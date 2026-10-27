@@ -721,7 +721,7 @@ impl Review {
                 str::to_string,
             );
         }
-        "History stays. Archiving stops active work and removes the managed workspace.".into()
+        "History stays. Archiving stops active work and removes any managed workspaces in scope after cleanup checks.".into()
     }
 
     fn scope_note(&self) -> Option<String> {
@@ -851,7 +851,7 @@ impl Review {
                         } else if self.pending.is_some() {
                             "Retry archive"
                         } else {
-                            "Archive & remove workspace"
+                            "Archive session"
                         },
                         window,
                     )
@@ -1063,6 +1063,19 @@ fn normalized_labels(existing: &[String], input: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use gpui::{Keystroke, TestAppContext};
+
+    #[gpui::test]
+    fn archive_notice_qualifies_workspace_cleanup(cx: &mut TestAppContext) {
+        for scope in [1, 3] {
+            let view = cx.new(|cx| Review::new("Chat", "Draft", None, scope, cx));
+            view.read_with(cx, |view, cx| {
+                assert_eq!(
+                    view.notice_text(cx),
+                    "History stays. Archiving stops active work and removes any managed workspaces in scope after cleanup checks."
+                );
+            });
+        }
+    }
 
     #[gpui::test]
     fn dispatched_send_cannot_confirm_discard(cx: &mut TestAppContext) {
