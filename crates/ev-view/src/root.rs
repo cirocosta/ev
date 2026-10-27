@@ -351,7 +351,11 @@ impl Root {
                 crate::perf::startup_frame("sessions drawn");
             }
         }
-        self.replace_listing(update);
+        // freeing tens of thousands of sessions takes milliseconds.
+        let old = self.replace_listing(update);
+        cx.background_executor()
+            .spawn(async move { drop(old) })
+            .detach();
         self.forget_renamed_titles();
         self.tell_voice(cx);
         self.follow_notifications(cx);

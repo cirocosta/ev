@@ -221,17 +221,25 @@ impl Root {
         h.finish()
     }
 
-    /// Replaces the listing. Rows address conversations by their place in
-    /// it, so the conversation at the top is noted first, by identity; the
-    /// earliest note stands until the rows are rebuilt.
-    pub(super) fn replace_listing(&mut self, update: Result<Vec<MachineSessions>, String>) {
+    /// Replaces the listing, and hands back the sessions it listed, to
+    /// free where it costs no frame. Rows address conversations by their
+    /// place in it, so the conversation at the top is noted first, by
+    /// identity; the earliest note stands until the rows are rebuilt.
+    pub(super) fn replace_listing(
+        &mut self,
+        update: Result<Vec<MachineSessions>, String>,
+    ) -> Vec<Vec<ev_client::SessionInfo>> {
         if self.side_anchor.is_none() {
             self.side_anchor = self.top_conversation();
         }
-        self.machines = update;
+        let old = std::mem::replace(&mut self.machines, update);
         self.forests.get_mut().clear();
         self.listing_changes += 1;
         self.prune_unfolded();
+        old.into_iter()
+            .flatten()
+            .filter_map(|m| m.sessions.ok())
+            .collect()
     }
 
     /// Forgets the unfolded branches of conversations a machine stopped
