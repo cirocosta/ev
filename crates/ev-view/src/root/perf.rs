@@ -48,6 +48,9 @@ pub const CASES: &[Case] = &[
     Case::new("scale.10k.listing", 16_667, |cx| scale_listing(cx, 10_000)),
     Case::new("scale.50k.frame", 16_667, |cx| scale_frames(cx, 50_000)),
     Case::new("scale.50k.listing", 16_667, |cx| scale_listing(cx, 50_000)),
+    // the 50k root frame with 12 tabs open: the tab strip names and
+    // marks each tab from the listing.
+    Case::new("scale.50k.tabs", 16_667, scale_tabs),
     // a listing of idle machines: the same sessions heard again.
     Case::new("scale.50k.relisting", 16_667, scale_relisting),
     // stress: 16 windows, each over a session of some 800 events, with
@@ -1409,4 +1412,35 @@ fn scale_relisting(cx: &mut App) -> Vec<Sample> {
         .collect();
     bench::close(cx, window);
     frames
+}
+
+fn scale_tabs(cx: &mut App) -> Vec<Sample> {
+    let root = root_with(cx, scale_machines(50_000), true);
+    let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
+        let machines = root.machines.as_ref().unwrap();
+        (0..super::tabs::MAX_TABS)
+            .map(|i| {
+                // the oldest sessions, at the end of each listing.
+                let m = &machines[i % machines.len()];
+                let sessions = m.sessions.as_ref().unwrap();
+                let s = &sessions[sessions.len() - 1 - i];
+                (
+                    m.server.machine.clone(),
+                    s.id.clone(),
+                    m.server.client.clone(),
+                )
+            })
+            .collect()
+    });
+    let window = bench::window(cx, |_, _| root.clone());
+    let events = crate::session::perf::long_session(2);
+    for (machine, id, client) in picks {
+        let view = crate::session::perf::replayed_view(cx, &events);
+        root.update(cx, |root, cx| {
+            root.retained.insert((machine.clone(), id.clone()), view);
+            root.select(machine, id, &client, cx);
+        });
+        bench::draw(cx, window);
+    }
+    frames(cx, window, |_, _| {})
 }
