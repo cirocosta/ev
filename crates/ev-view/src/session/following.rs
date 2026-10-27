@@ -792,7 +792,10 @@ impl SessionView {
         // a child's rows sit under its call: entries before it keep theirs.
         self.relayout_from(false, call.0);
         self.mark_latest_unseen();
-        cx.notify();
+        // its rows and the files it changed show in the transcript, the
+        // bar and the inspector, never in the box: leave that laid out.
+        self.panes.redraw_transcript(cx);
+        self.panes.redraw_chrome(cx);
     }
 
     /// Hands the memory panel what the log says of the facts the session

@@ -981,6 +981,40 @@ mod tests {
         assert!(transcript > drawn[1], "text did not redraw the transcript");
     }
 
+    /// A subagent's batch draws the transcript and the chrome, which show
+    /// its rows and the files it changed, and leaves the box as drawn.
+    #[gpui::test]
+    fn a_child_batch_leaves_the_box_alone(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        let call = (0, 1);
+        view.update(cx, |view, _| {
+            let child = crate::subagent::Child::new("mac".into(), "child".into());
+            view.children.insert(call, child);
+        });
+        // the box keeps the height it measured on the frame after its first.
+        view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+        cx.run_until_parked();
+        let drawn = renders(&view, cx);
+        let boxed = view.read_with(cx, |view, cx| view.panes.composer_renders(cx));
+        let status: ev_protocol::Event = serde_json::from_value(serde_json::json!({
+            "seq": 1, "time": "2026-10-19T00:00:02Z", "type": "status",
+            "status": {"activity": "reading"}}))
+        .unwrap();
+        view.update(cx, |view, cx| {
+            view.child_changed(call, vec![followed(status)], cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            renders(&view, cx)[1] > drawn[1],
+            "the child's rows did not redraw"
+        );
+        assert_eq!(
+            view.read_with(cx, |view, cx| view.panes.composer_renders(cx)),
+            boxed,
+            "a child's batch redrew the box"
+        );
+    }
+
     fn active_session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
         let (view, cx) = session(cx);
         let start = serde_json::from_value(serde_json::json!({
