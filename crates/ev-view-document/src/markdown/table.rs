@@ -335,6 +335,10 @@ enum Face {
     Italic,
     Medium,
     Mono,
+    MonoMedium,
+    MonoItalic,
+    MonoMediumItalic,
+    MediumItalic,
 }
 
 impl Face {
@@ -344,6 +348,10 @@ impl Face {
             Face::Italic => (theme::SANS, FontWeight::NORMAL, FontStyle::Italic),
             Face::Medium => (theme::SANS, FontWeight::MEDIUM, FontStyle::Normal),
             Face::Mono => (theme::MONO, FontWeight::NORMAL, FontStyle::Normal),
+            Face::MonoMedium => (theme::MONO, FontWeight::MEDIUM, FontStyle::Normal),
+            Face::MonoItalic => (theme::MONO, FontWeight::NORMAL, FontStyle::Italic),
+            Face::MonoMediumItalic => (theme::MONO, FontWeight::MEDIUM, FontStyle::Italic),
+            Face::MediumItalic => (theme::SANS, FontWeight::MEDIUM, FontStyle::Italic),
         };
         gpui::Font {
             weight,
@@ -357,7 +365,7 @@ impl Face {
     fn average(self) -> f32 {
         match self {
             Face::Regular | Face::Italic => 0.56,
-            Face::Medium | Face::Mono => 0.6,
+            _ => 0.6,
         }
     }
 }
@@ -393,8 +401,14 @@ fn measure(cell: &Inline, base: Face, size: f32) -> Size {
             fonts,
             advances,
         } = &mut *t.borrow_mut();
-        let (mut line, mut word, mut longest) = (0f32, 0f32, 0f32);
+        let (mut line, mut word, mut longest, mut widest) = (0f32, 0f32, 0f32, 0f32);
         for (at, ch) in cell.text.char_indices() {
+            if ch == '\n' {
+                widest = widest.max(line);
+                line = 0.;
+                word = 0.;
+                continue;
+            }
             let face = face_at(cell, at, base);
             let advance = *advances.entry((face, ch)).or_insert_with(|| {
                 let Some(system) = system else {
@@ -416,7 +430,7 @@ fn measure(cell: &Inline, base: Face, size: f32) -> Size {
             }
         }
         Size {
-            line: line * size,
+            line: widest.max(line) * size,
             word: longest * size,
         }
     })
@@ -429,14 +443,16 @@ fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
             .iter()
             .any(|(range, s)| *s == span && range.contains(&at))
     };
-    if styled(Span::Code) {
-        Face::Mono
-    } else if styled(Span::Strong) {
-        Face::Medium
-    } else if styled(Span::Emphasis) {
-        Face::Italic
-    } else {
-        base
+    let strong = styled(Span::Strong) || base == Face::Medium;
+    match (styled(Span::Code), strong, styled(Span::Emphasis)) {
+        (true, true, true) => Face::MonoMediumItalic,
+        (true, true, false) => Face::MonoMedium,
+        (true, false, true) => Face::MonoItalic,
+        (true, false, false) => Face::Mono,
+        (false, true, true) => Face::MediumItalic,
+        (false, true, false) => Face::Medium,
+        (false, false, true) => Face::Italic,
+        (false, false, false) => base,
     }
 }
 
@@ -926,5 +942,43 @@ mod tests {
             assert!(!s.handles.contains_key(&u64::MAX), "the oldest forgets");
             assert!(s.handles.contains_key(&last), "the newest stays");
         });
+    }
+}
+
+#[cfg(test)]
+mod html_style_tests {
+    use super::*;
+    #[test]
+    fn overlapping_code_strong_and_emphasis_compose_the_measured_face() {
+        let cell = Inline {
+            text: "é bold".into(),
+            spans: vec![
+                (0..7, Span::Code),
+                (3..7, Span::Strong),
+                (3..7, Span::Emphasis),
+            ],
+            links: Vec::new(),
+        };
+        assert_eq!(face_at(&cell, 0, Face::Regular), Face::Mono);
+        let face = face_at(&cell, 3, Face::Regular);
+        assert_eq!(face, Face::MonoMediumItalic);
+        assert_eq!(face.font().family.as_ref(), theme::MONO);
+        assert_eq!(face.font().weight, FontWeight::MEDIUM);
+        assert_eq!(face.font().style, FontStyle::Italic);
+    }
+    #[test]
+    fn multiline_natural_width_is_the_longest_line_not_the_sum() {
+        let one = Inline {
+            text: "same".into(),
+            ..Inline::default()
+        };
+        let many = Inline {
+            text: "same\nsame\nsame".into(),
+            ..Inline::default()
+        };
+        assert_eq!(
+            measure(&one, Face::Regular, 13.5),
+            measure(&many, Face::Regular, 13.5)
+        );
     }
 }

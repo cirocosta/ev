@@ -26,6 +26,7 @@ mod code_text;
 pub mod column;
 pub mod document;
 pub mod frontmatter;
+mod html;
 mod image;
 pub use image::ImageBounds;
 #[cfg(test)]
@@ -162,7 +163,51 @@ pub fn parse_document(source: &str) -> Vec<Block> {
 }
 
 fn build(source: &str, mut builder: Builder) -> Vec<Block> {
-    for (event, range) in Parser::new_ext(source, OPTIONS).into_offset_iter() {
+    let mut events = Parser::new_ext(source, OPTIONS).into_offset_iter();
+    while let Some((event, range)) = events.next() {
+        if builder.images
+            && matches!(event, Event::Start(Tag::HtmlBlock))
+            && let Some(end) = html::split_table_end(&source[range.start..], range.len())
+        {
+            let end = range.start + end;
+            let line_end = source[end..]
+                .find('\n')
+                .map_or(source.len(), |offset| end + offset + 1);
+            let mut depth = 1usize;
+            let mut last = range.end;
+            let mut buffered = Vec::new();
+            let mut safe = true;
+            for (event, next) in events.by_ref() {
+                let fence = matches!(event, Event::Start(Tag::CodeBlock(_)));
+                match event {
+                    Event::Start(_) => depth += 1,
+                    Event::End(_) => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                last = last.max(next.end);
+                let crossed_boundary =
+                    next.end > line_end || next.end.saturating_sub(range.start) > html::MAX_BYTES;
+                buffered.push((event, next));
+                if fence || crossed_boundary || buffered.len() >= 4096 {
+                    safe = false;
+                    break;
+                }
+                if depth == 0 && last >= end {
+                    break;
+                }
+            }
+            if !safe {
+                builder.feed(event, range.start, &source[range]);
+                for (event, range) in buffered {
+                    builder.feed(event, range.start, &source[range]);
+                }
+                continue;
+            }
+            builder.event(Event::Start(Tag::HtmlBlock));
+            builder.html = Some(source[range.start..last].to_string());
+            builder.event(Event::End(TagEnd::HtmlBlock));
+            continue;
+        }
         builder.feed(event, range.start, &source[range]);
     }
     builder.finish()
@@ -409,6 +454,7 @@ struct Builder {
     at: usize,
     /// Whether images become blocks (documents) or stay alt text.
     images: bool,
+    html: Option<String>,
     /// The image being read: its source, its alt text so far, and how
     /// many images deep the alt text is.
     image: Option<(String, String, usize)>,
@@ -427,6 +473,35 @@ impl Builder {
     fn event(&mut self, event: Event<'_>) {
         if self.frames.is_empty() {
             self.frames.push(Frame::default());
+        }
+        if self.images {
+            match &event {
+                Event::Start(Tag::HtmlBlock) => {
+                    self.flush_inline();
+                    self.html = Some(String::new());
+                    return;
+                }
+                Event::Html(text) if self.html.is_some() => {
+                    self.html.as_mut().unwrap().push_str(text);
+                    return;
+                }
+                Event::End(TagEnd::HtmlBlock) if self.html.is_some() => {
+                    let source = self.html.take().unwrap();
+                    match html::parse(&source) {
+                        Some(blocks) => {
+                            for block in blocks {
+                                self.push(block);
+                            }
+                        }
+                        None => self.push(Block::Paragraph(Inline {
+                            text: source.into(),
+                            ..Inline::default()
+                        })),
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         if let Some((_, alt, depth)) = &mut self.image {
             match event {

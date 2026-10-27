@@ -54,7 +54,7 @@ pub(super) fn tag(html: &str) -> Option<(String, String, ImageBounds)> {
     Some((source?, alt, bounds))
 }
 
-fn entities(value: &str) -> String {
+pub(super) fn entities(value: &str) -> String {
     // parse only isolated entity candidates, never the attribute's markup or markdown.
     // the existing parser supplies HTML's named and numeric entity rules in one pass.
     let mut decoded = String::with_capacity(value.len());
@@ -82,7 +82,7 @@ fn entities(value: &str) -> String {
     decoded
 }
 
-fn attribute(rest: &str) -> Option<(&str, Option<&str>, &str)> {
+pub(super) fn attribute(rest: &str) -> Option<(&str, Option<&str>, &str)> {
     let rest = rest.trim_start();
     let end = rest
         .find(|c: char| c.is_whitespace() || c == '=')

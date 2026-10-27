@@ -90,3 +90,40 @@ fn streamed_code_spans_match_collected_events() {
         );
     }
 }
+
+#[test]
+fn document_html_table_json_and_adjacent_image_are_native_blocks() {
+    let source = "<table><thead><tr><th>Explicit Food Profile</th><th>Recipe attribute source data</th></tr></thead><tbody><tr><td><pre><code>{\n  &quot;é&quot;: <strong>bold value</strong>\n}</code></pre></td><td>one &amp;lt; two<br>three</td></tr></tbody></table><img src='synthetic.png' width='100'>";
+    let blocks = super::parse_document(source);
+    assert!(
+        matches!(
+            blocks.as_slice(),
+            [super::Block::Table { .. }, super::Block::Image { .. }]
+        ),
+        "{blocks:?}"
+    );
+    let super::Block::Table { head, rows, .. } = &blocks[0] else {
+        unreachable!()
+    };
+    assert_eq!(head[0].text, "Explicit Food Profile");
+    assert_eq!(rows[0][0].text, "{\n  \"é\": bold value\n}");
+    assert_eq!(rows[0][1].text, "one &lt; two\nthree");
+    for cell in head.iter().chain(rows.iter().flatten()) {
+        for (range, _) in &cell.spans {
+            assert!(cell.text.get(range.clone()).is_some());
+        }
+    }
+    let cell = &rows[0][0];
+    let at = cell.text.find("bold").unwrap();
+    for style in [super::Span::Strong, super::Span::Code] {
+        assert!(
+            cell.spans
+                .iter()
+                .any(|(range, span)| *span == style && range.contains(&at))
+        );
+    }
+    assert!(!matches!(
+        super::parse(source).first(),
+        Some(super::Block::Table { .. })
+    ));
+}
