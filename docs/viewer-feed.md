@@ -24,6 +24,8 @@ block comment or navigating to a search result reveals the required content.
 Session identity and session listings show readable facts; **Raw output** opens
 the original response independently of **View more**. Click a delegated agent's
 name to open its session, or use the chevron to expand its activity inline.
+Agent labels stay on one bounded line with an ellipsis for long tasks. Hover the
+label to see the full assignment, executing machine, and session ID.
 The name also supports Enter and Space when focused.
 
 Clicking the transcript pauses following. The compact **Latest** control stays
