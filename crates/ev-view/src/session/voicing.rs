@@ -98,12 +98,13 @@ impl SessionView {
                 .map(|(input, r)| (input.clone(), r.status.clone()))
                 .collect();
             self.relayout(false);
+            self.mark_latest_unseen();
         }
         let lines: &[VoiceLine] = if here { &voice.lines } else { &[] };
         if lines != self.voice_lines.as_slice() {
             self.voice_lines = lines.to_vec();
             self.revoice();
-            self.keep_tail();
+            self.mark_latest_unseen();
         }
         // the chips of /voice follow where it stands.
         if self.slash.items.is_some() {
@@ -119,7 +120,7 @@ impl SessionView {
         self.transcript
             .spoken(chrono::Utc::now().fixed_offset(), role, text);
         self.relayout_from(false, from);
-        self.keep_tail();
+        self.mark_latest_unseen();
         cx.notify();
     }
 

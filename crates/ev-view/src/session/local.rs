@@ -134,19 +134,16 @@ impl SessionView {
         self.auto_expand_latest_answer();
         self.sync_children(cx);
         self.relayout(false);
-        self.at_tail.set(local.tail);
-        if local.tail {
-            self.keep_tail();
-        } else {
-            self.list.scroll_to(ListOffset {
-                item_ix: local.row.min(self.list.item_count().saturating_sub(1)),
-                offset_in_item: px(if local.offset.is_finite() {
-                    local.offset.max(0.)
-                } else {
-                    0.
-                }),
-            });
-        }
+        // legacy tail flags never override the actual saved reader position.
+        self.at_tail.set(false);
+        self.list.scroll_to(ListOffset {
+            item_ix: local.row.min(self.list.item_count().saturating_sub(1)),
+            offset_in_item: px(if local.offset.is_finite() {
+                local.offset.max(0.)
+            } else {
+                0.
+            }),
+        });
     }
 }
 

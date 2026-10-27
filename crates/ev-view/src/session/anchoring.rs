@@ -134,11 +134,7 @@ impl SessionView {
                     .active_search_block(key)
                     .or(self.hovered_answer_block(key))
                     .or(reading.map(|anchor| anchor.block));
-                let lean = if self.at_tail.get() {
-                    Lean::Tail
-                } else {
-                    Lean::Head
-                };
+                let lean = Lean::Head;
                 let shift = Shift {
                     row: ix,
                     pending: self.shift.clone(),

@@ -140,6 +140,7 @@ fn draw_transcript(
     cx: &mut Context<SessionView>,
 ) -> AnyElement {
     view.open_transcript(cx);
+    view.settle_latest_jump(cx);
     // a cached view's root lays out as a block: fill it, and let
     // the list fill the column.
     let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
@@ -149,8 +150,8 @@ fn draw_transcript(
         .id("transcript-pane")
         .relative()
         .capture_scroll_wheel(move |event, _, cx| {
-            let delta = event.delta.pixel_delta(px(20.)).y;
-            if delta == px(0.) {
+            let delta = event.delta.pixel_delta(px(20.));
+            if delta.x == px(0.) && delta.y == px(0.) {
                 return;
             }
             wheel.update(cx, |view, cx| {
@@ -158,8 +159,8 @@ fn draw_transcript(
                     .set(view.scroll_intent_generation.get().wrapping_add(1));
                 view.stream_anchor.set(None);
                 // observe intent before nested scrolling or an unmeasured list
-                // can consume the wheel. only Jump to latest resumes following.
-                if delta > px(0.) && view.at_tail.replace(false) {
+                // can consume the wheel. any movement invalidates the latest hint.
+                if view.at_tail.replace(false) {
                     view.panes.redraw_transcript(cx);
                 }
             });
@@ -236,8 +237,7 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                                 cx.stop_propagation();
                                 latest_keys.update(cx, |view, cx| {
-                                    view.at_tail.set(true);
-                                    view.keep_tail();
+                                    view.jump_to_latest();
                                     view.panes.redraw_transcript(cx);
                                 });
                             }
@@ -248,8 +248,7 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             latest.update(cx, |view, cx| {
-                                view.at_tail.set(true);
-                                view.keep_tail();
+                                view.jump_to_latest();
                                 view.panes.redraw_transcript(cx);
                             });
                         })
@@ -1114,7 +1113,7 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.at_tail.set(at_tail);
                 if at_tail {
-                    view.keep_tail();
+                    view.jump_to_latest();
                 } else {
                     view.list.scroll_to(gpui::ListOffset::default());
                 }

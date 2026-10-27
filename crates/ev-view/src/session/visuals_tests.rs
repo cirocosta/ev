@@ -142,6 +142,11 @@ fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut 
     for _ in 0..4 {
         draw(cx);
     }
+    view.update(cx, |view, cx| {
+        view.jump_to_latest();
+        view.panes.redraw_transcript(cx);
+    });
+    draw(cx);
     feed_wheel(cx, 25.);
     let anchor = cx
         .debug_bounds("table-viewport")
@@ -181,6 +186,13 @@ fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut 
         json!({"type":"message","message":{"role":"assistant","text":text}}),
     );
     check(cx, "finalize");
+    view.read_with(cx, |view, _| assert!(view.stream_anchor.get().is_none()));
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"after-finalize","name":"shell","arguments":{"command":"echo hello"}}]}}),
+    );
+    check(cx, "new tool after finalize");
     feed_event(
         &view,
         cx,
@@ -208,6 +220,11 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
     for _ in 0..4 {
         draw(cx);
     }
+    view.update(cx, |view, cx| {
+        view.jump_to_latest();
+        view.panes.redraw_transcript(cx);
+    });
+    draw(cx);
     feed_wheel(cx, 25.);
     feed_event(
         &view,
@@ -242,7 +259,7 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn following_stream_stays_at_real_bottom_through_finalization(cx: &mut TestAppContext) {
+fn stream_preserves_head_through_finalization(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
         &view,
@@ -254,23 +271,18 @@ fn following_stream_stays_at_real_bottom_through_finalization(cx: &mut TestAppCo
             .full
             .insert(super::rows::stream_key(&view.transcript).unwrap());
     });
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
     let mut text = String::new();
     let check = |cx: &mut VisualTestContext| {
         for _ in 0..3 {
             draw(cx);
         }
         view.read_with(cx, |view, _| {
-            assert!(view.at_tail.get());
-            let bottom = view
-                .list
-                .bounds_for_item(view.rows.len() - 1)
-                .unwrap()
-                .bottom()
-                + px(super::TRANSCRIPT_BOTTOM_PADDING);
-            assert!(
-                (bottom - view.list.viewport_bounds().bottom()).abs() <= px(1.),
-                "tail is not at bottom: {bottom:?} vs {:?}",
-                view.list.viewport_bounds()
+            assert!(!view.at_tail.get());
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
             );
         });
     };
@@ -674,7 +686,7 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 #[gpui::test]
 fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     let position = point(px(500.), px(250.));
@@ -699,7 +711,7 @@ fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppCo
 #[gpui::test]
 fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     feed_wheel(cx, 0.25);
@@ -709,7 +721,7 @@ fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
             "upward intent must pause even within the bottom tolerance"
         );
         let before = view.list.logical_scroll_top();
-        view.keep_tail();
+        view.mark_latest_unseen();
         assert_eq!(view.list.logical_scroll_top().item_ix, before.item_ix);
         assert_eq!(
             view.list.logical_scroll_top().offset_in_item,
@@ -719,9 +731,9 @@ fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn wheel_intent_pauses_before_keep_tail_and_uses_latest_direction(cx: &mut TestAppContext) {
+fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     let position = point(px(500.), px(250.));
@@ -741,7 +753,7 @@ fn wheel_intent_pauses_before_keep_tail_and_uses_latest_direction(cx: &mut TestA
         );
         if index == 0 {
             let before = session.list.logical_scroll_top();
-            session.keep_tail();
+            session.mark_latest_unseen();
             let after = session.list.logical_scroll_top();
             assert_eq!(before.item_ix, after.item_ix);
             assert_eq!(before.offset_in_item, after.offset_in_item);
@@ -796,7 +808,7 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
 #[gpui::test]
 fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     let position = point(px(500.), px(250.));
@@ -941,7 +953,7 @@ fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext
 fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     let wheel = |cx: &mut VisualTestContext, delta| {
@@ -962,7 +974,7 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
             "scrolling up within the last row pauses following"
         );
         let before = view.list.logical_scroll_top();
-        view.keep_tail();
+        view.mark_latest_unseen();
         let after = view.list.logical_scroll_top();
         assert_eq!(before.item_ix, after.item_ix);
         assert_eq!(before.offset_in_item, after.offset_in_item);
@@ -984,7 +996,7 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn reading_click_pauses_and_jump_to_latest_resumes_stream_follow(cx: &mut TestAppContext) {
+fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
     draw(cx);
@@ -1041,7 +1053,7 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
         };
         turn.end = None;
     });
-    view.read_with(cx, |view, _| view.keep_tail());
+    view.read_with(cx, |view, _| view.jump_to_latest());
     draw(cx);
     draw(cx);
     feed_wheel(cx, 40.);
@@ -1109,8 +1121,10 @@ fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestA
         cx.simulate_keystrokes("enter");
         draw(cx);
         view.read_with(cx, |view, _| {
-            assert!(view.at_tail.get(), "keyboard resumes follow");
+            assert!(view.at_tail.get(), "keyboard performs a one-shot jump");
+            assert!(view.latest_jump.get().is_none(), "short content settles");
         });
+        assert!(cx.debug_bounds("jump-to-latest").is_none());
     }
 }
 
@@ -1178,4 +1192,320 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
             }
         });
     }
+}
+
+#[gpui::test]
+fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    for round in 0..3 {
+        let jump = cx
+            .debug_bounds("jump-to-latest")
+            .expect("content exposes Jump");
+        let generation = view.read_with(cx, |view, _| {
+            view.shift
+                .set(Some((view.list.logical_scroll_top().item_ix, px(100.))));
+            view.scroll_intent_generation.get()
+        });
+        if round == 0 {
+            cx.update(|window, _| {
+                window.blur();
+                window.focus_next();
+            });
+            cx.simulate_keystrokes("enter");
+        } else {
+            cx.simulate_click(jump.center(), Modifiers::default());
+        }
+        draw(cx);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("jump-to-latest").is_none(),
+            "round {round}, hint={}, generation={}",
+            view.read_with(cx, |view, _| view.at_tail.get()),
+            view.read_with(cx, |view, _| view.scroll_intent_generation.get())
+        );
+        let before = view.read_with(cx, |view, _| {
+            assert_eq!(view.scroll_intent_generation.get(), generation + 1);
+            assert!(view.at_tail.get());
+            assert!(view.shift.get().is_none());
+            view.list.logical_scroll_top()
+        });
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"turn.start","turn_start":{"id":format!("next{round}")}}),
+        );
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"text","text":{"turn":format!("next{round}"),"offset":0,"delta":"new answer\n".repeat(100)}}),
+        );
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+        assert!(cx.debug_bounds("jump-to-latest").is_some());
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"assistant","text":"new answer\n".repeat(100)}}),
+        );
+        draw(cx);
+        let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":format!("c{round}"),"name":"shell","arguments":{"command":"echo hello"}}]}}),
+        );
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"turn.end","turn_end":{"id":format!("next{round}"),"status":"done"}}),
+        );
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+fn saved_legacy_tail_restores_actual_offset(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    let top = gpui::ListOffset {
+        item_ix: 1,
+        offset_in_item: px(80.),
+    };
+    view.update(cx, |view, cx| {
+        view.restore_local(
+            super::local::LocalState {
+                row: top.item_ix,
+                offset: f32::from(top.offset_in_item),
+                tail: true,
+                folds: view.folds.clone(),
+                ..Default::default()
+            },
+            "unsent draft",
+            cx,
+        );
+    });
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        let actual = view.list.logical_scroll_top();
+        assert_eq!(
+            (actual.item_ix, actual.offset_in_item),
+            (top.item_ix, top.offset_in_item)
+        );
+        assert!(!view.at_tail.get());
+    });
+    assert!(cx.debug_bounds("jump-to-latest").is_some());
+}
+
+#[gpui::test]
+fn explicit_latest_reaches_real_bottom_of_cold_lazy_answer(cx: &mut TestAppContext) {
+    use std::fmt::Write as _;
+
+    let (view, cx) = session(cx, "Earlier answer.");
+    let mut text = String::new();
+    for ix in 0..150 {
+        writeln!(
+            text,
+            "Paragraph {ix}: {}\n",
+            "words that wrap ".repeat(10 + ix % 9)
+        )
+        .unwrap();
+    }
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"cold"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+    );
+    view.update(cx, |view, cx| {
+        view.jump_to_latest();
+        view.panes.redraw_transcript(cx);
+    });
+    for _ in 0..24 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        let bottom = view
+            .list
+            .bounds_for_item(view.rows.len() - 1)
+            .unwrap()
+            .bottom()
+            + px(super::TRANSCRIPT_BOTTOM_PADDING);
+        assert!(
+            (bottom - view.list.viewport_bounds().bottom()).abs() <= px(1.),
+            "actual bottom {bottom:?}, viewport {:?}",
+            view.list.viewport_bounds()
+        );
+    });
+}
+
+#[gpui::test]
+fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+    let before = view.update(cx, |view, cx| {
+        view.jump_to_latest();
+        view.settle_latest_jump(cx);
+        let entry = view.turn_entries()[0];
+        view.reveal((entry, 0), cx);
+        assert!(view.latest_jump.get().is_none());
+        view.list.logical_scroll_top()
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+    });
+}
+
+#[gpui::test]
+fn pending_latest_correction_yields_to_search(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.jump_to_latest();
+            view.settle_latest_jump(cx);
+            view.start_feed_search(window, cx);
+            assert!(view.feed_search.is_some());
+            assert!(view.latest_jump.get().is_none());
+        });
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        assert!(view.latest_jump.get().is_none());
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"stream"}}),
+    );
+    let before = view.update(cx, |view, cx| {
+        view.jump_to_latest();
+        view.settle_latest_jump(cx);
+        // a valid measured offset distinguishes cancellation from past-end clamping.
+        view.list.scroll_to(gpui::ListOffset { item_ix: 1, offset_in_item: px(80.) });
+        let value = json!({"type":"text","time":"2026-10-25T15:00:00Z","text":{"turn":"stream","offset":0,"delta":"New text\n".repeat(100)}});
+        view.apply(vec![Followed::Signal(ev_client::Signal::Event(Box::new(serde_json::from_value(value).unwrap())))], cx);
+        assert!(view.latest_jump.get().is_none());
+        view.list.logical_scroll_top()
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+        assert!(view.latest_jump.get().is_none());
+    });
+}
+
+#[gpui::test]
+fn pending_latest_correction_yields_to_wheel(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let mut before = None;
+    let events = [0., 40.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, _, cx| {
+        if index == 0 {
+            view.update(cx, |view, cx| {
+                view.jump_to_latest();
+                view.settle_latest_jump(cx);
+            });
+        } else {
+            before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
+        }
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        let before = before.unwrap();
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+        assert!(view.latest_jump.get().is_none());
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer\n".repeat(200));
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let mut before = None;
+    let events = [0., 40.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(delta), px(0.))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, _, cx| {
+        if index == 0 {
+            view.update(cx, |view, cx| {
+                view.jump_to_latest();
+                view.settle_latest_jump(cx);
+            });
+        } else {
+            before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
+        }
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        draw(cx);
+    }
+    view.read_with(cx, |view, _| {
+        let before = before.unwrap();
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+        assert!(view.latest_jump.get().is_none());
+        assert!(!view.at_tail.get());
+    });
 }

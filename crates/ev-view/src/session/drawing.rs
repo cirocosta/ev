@@ -32,7 +32,7 @@ impl SessionView {
         // SVG completion can reflow a cached pane without a session event.
         let revision = crate::svg::revision(cx);
         if self.svg_revision.replace(revision) != revision {
-            self.keep_tail();
+            self.mark_latest_unseen();
         }
         let rows_view = view.clone();
         list(self.list.clone(), move |ix, _window, cx| {

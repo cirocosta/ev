@@ -97,6 +97,7 @@ impl SessionView {
         {
             return;
         }
+        self.mark_latest_unseen();
         self.search_restore = None;
         self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
         let reading = self.search_reading();
@@ -489,10 +490,7 @@ impl SessionView {
                 });
                 view.shift.set(None);
                 if view.feed_search.is_none() {
-                    view.at_tail.set(
-                        reading.tail
-                            && reading.intent_generation == view.scroll_intent_generation.get(),
-                    );
+                    view.at_tail.set(false);
                     view.search_follow.set(false);
                 }
                 cx.notify();

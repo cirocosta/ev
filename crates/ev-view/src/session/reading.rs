@@ -57,7 +57,7 @@ impl SessionView {
     }
 
     pub(super) fn stream_reading_anchor(&self) -> Option<Anchor> {
-        if self.at_tail.get() || self.search_follow.get() {
+        if self.search_follow.get() {
             return None;
         }
         let top = self.list.logical_scroll_top();
