@@ -27,6 +27,7 @@ pub mod column;
 pub mod document;
 pub mod frontmatter;
 mod image;
+pub use image::ImageBounds;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub enum Block {
     Image {
         source: String,
         alt: String,
+        bounds: ImageBounds,
     },
     /// A closed ```` ```mermaid ```` fence: drawn as a diagram, or as its
     /// source with the reason it does not draw. A fence still open while
@@ -432,7 +434,7 @@ impl Builder {
                 Event::End(TagEnd::Image) if *depth > 1 => *depth -= 1,
                 Event::End(TagEnd::Image) => {
                     let (source, alt, _) = self.image.take().unwrap();
-                    self.finish_image(source, alt);
+                    self.finish_image(source, alt, ImageBounds::default());
                 }
                 Event::Text(text) | Event::Code(text) => alt.push_str(&text),
                 Event::SoftBreak | Event::HardBreak => alt.push(' '),
@@ -456,8 +458,8 @@ impl Builder {
             Event::SoftBreak => self.text(" "),
             Event::HardBreak => self.text("\n"),
             Event::Html(html) | Event::InlineHtml(html) => {
-                if let Some((source, alt)) = image::tag(&html).filter(|_| self.images) {
-                    self.finish_image(source, alt);
+                if let Some((source, alt, bounds)) = image::tag(&html).filter(|_| self.images) {
+                    self.finish_image(source, alt, bounds);
                 } else {
                     self.text(&html);
                 }
@@ -615,13 +617,17 @@ impl Builder {
         }
     }
 
-    fn finish_image(&mut self, source: String, alt: String) {
+    fn finish_image(&mut self, source: String, alt: String, bounds: ImageBounds) {
         if self.table.is_some() {
             // cells store styled text only; keep selectable alt in its original position.
             self.text(&alt);
         } else {
             self.split_image();
-            self.push(Block::Image { source, alt });
+            self.push(Block::Image {
+                source,
+                alt,
+                bounds,
+            });
         }
     }
 
@@ -1006,7 +1012,11 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .min_w_0()
             .child(code_block(text, diagrams, Some(language.as_str())))
             .into_any_element(),
-        Block::Image { source, alt } => image::render(source, alt, diagrams),
+        Block::Image {
+            source,
+            alt,
+            bounds,
+        } => image::render(source, alt, *bounds, diagrams),
         Block::Rule => div().h(px(1.)).bg(theme::border()).into_any_element(),
         Block::List { start, items } => list(*start, items, diagrams),
         Block::Quote(blocks) => quote(blocks, diagrams),
