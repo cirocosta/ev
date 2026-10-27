@@ -41,6 +41,7 @@ fn call(name: &str, command: &str) -> ToolCallItem {
 struct ChildNavigation {
     view: Entity<SessionView>,
     machine: String,
+    width: f32,
 }
 impl Render for ChildNavigation {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -50,7 +51,7 @@ impl Render for ChildNavigation {
             machine: self.machine.clone(),
             session: "child-id".into(),
         });
-        div().w(px(420.)).child(super::tool(
+        div().w(px(self.width)).child(super::tool(
             0,
             key(0),
             &tool,
@@ -72,6 +73,29 @@ impl Render for ChildNavigation {
 }
 
 #[gpui::test]
+fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (_, cx) = cx.add_window_view(|_, _| ChildNavigation {
+        view,
+        machine: "remote".into(),
+        width: 900.,
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+    draw(cx);
+    let label = cx.debug_bounds("activity-child-name").unwrap();
+    assert!(
+        label.size.width <= px(360.),
+        "long tasks must not fill wide rows"
+    );
+    cx.simulate_mouse_move(label.center(), None, gpui::Modifiers::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("activity-child-session-id").is_some());
+    assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), label);
+}
+
+#[gpui::test]
 fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
     cx: &mut TestAppContext,
 ) {
@@ -80,6 +104,7 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
         let (navigation, cx) = cx.add_window_view(|_, _| ChildNavigation {
             view: view.clone(),
             machine: machine.into(),
+            width: 420.,
         });
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let events = opened.clone();

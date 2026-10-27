@@ -638,6 +638,12 @@ fn activity_label(
                 } else {
                     name
                 },
+                tool.call
+                    .arguments
+                    .get("task")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
             ))
             .into_any_element();
     }
@@ -1634,7 +1640,10 @@ fn child_link(
     machine: String,
     session: String,
     name: String,
+    task: String,
 ) -> impl IntoElement {
+    let identity = format!("{machine} · {session}");
+    let task = if task.is_empty() { name.clone() } else { task };
     let keyboard = view.clone();
     let keyboard_machine = machine.clone();
     let keyboard_session = session.clone();
@@ -1643,7 +1652,15 @@ fn child_link(
         .debug_selector(|| "activity-child-name".into())
         .ml_1()
         .min_w_0()
+        .max_w(px(360.))
         .truncate()
+        .tooltip(move |_, cx| {
+            cx.new(|_| ChildTip {
+                identity: identity.clone(),
+                task: task.clone(),
+            })
+            .into()
+        })
         .rounded_md()
         .text_color(theme::link())
         .hover(|link| link.bg(theme::selected()))
@@ -1671,6 +1688,37 @@ fn child_link(
             });
         })
         .child(name)
+}
+
+struct ChildTip {
+    identity: String,
+    task: String,
+}
+
+impl gpui::Render for ChildTip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .id("activity-child-tooltip")
+            .debug_selector(|| "activity-child-tooltip".into())
+            .max_w(px(480.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .p_2()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_xs()
+            .text_color(theme::text())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| "activity-child-session-id".into())
+                    .font_family(theme::MONO)
+                    .child(self.identity.clone()),
+            )
+            .child(self.task.clone())
+    }
 }
 
 /// The line under a subagent call while its child has no steps to show.
