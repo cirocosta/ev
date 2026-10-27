@@ -31,7 +31,7 @@ pub fn open(cx: &mut gpui::App) -> bool {
 
 impl Root {
     pub(super) fn request_settings(&mut self, cx: &mut Context<Self>) {
-        if self.connection.is_some() || !self.leave_archive_review(cx) {
+        if self.recovery_open() || self.connection.is_some() || !self.leave_archive_review(cx) {
             return;
         }
         if !self.settings.visible {
@@ -112,7 +112,7 @@ impl Root {
         cx.notify();
     }
 
-    fn content_id(&self) -> Option<EntityId> {
+    pub(super) fn content_id(&self) -> Option<EntityId> {
         self.page
             .as_ref()
             .map(|p| p.view().entity_id())

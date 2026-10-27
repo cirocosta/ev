@@ -43,6 +43,10 @@ mod sidebar;
 
 pub use settings::open as open_settings;
 mod persistence;
+#[cfg(test)]
+mod recovery_dispatch_tests;
+#[cfg(test)]
+mod recovery_tests;
 mod starting;
 mod tabs;
 mod workbench;

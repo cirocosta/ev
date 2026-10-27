@@ -4,9 +4,13 @@ use crate::{
     session::{LocalState, SessionView},
     workbench_store::{Draft, Restored, Store},
 };
-use gpui::{Context, Entity, Task};
+use gpui::{Context, Entity, EntityId, FocusHandle, Task, Window};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+#[cfg(test)]
+#[path = "recovery_lifecycle_tests.rs"]
+mod recovery_lifecycle_tests;
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Snapshot {
@@ -26,9 +30,19 @@ pub(super) struct Persistence {
     pub(super) window: Option<gpui::AnyWindowHandle>,
     recoveries: Vec<std::path::PathBuf>,
     recovery_open: bool,
+    recovery_opening: u64,
+    recovery_focus: Option<RecoveryFocus>,
     recovery_generation: u64,
     discard_recovery: Option<std::path::PathBuf>,
     timer: Option<Task<()>>,
+}
+
+// an opening owns presentation, independently of list refreshes and recovered data.
+struct RecoveryFocus {
+    opening: u64,
+    handle: FocusHandle,
+    prior: Option<FocusHandle>,
+    content: Option<EntityId>,
 }
 
 #[derive(Default)]
@@ -313,11 +327,124 @@ impl Root {
         .detach();
     }
 
+    pub(super) fn recovery_open(&self) -> bool {
+        self.persistence.recovery_open
+    }
+
+    fn recovery_other_modal(&self) -> bool {
+        self.settings.visible
+            || self.connection.is_some()
+            || self.connection_wanted.is_some()
+            || self.deletion.is_some()
+            || self.archive_review_visible()
+            || !matches!(self.palette, super::palette::State::Closed)
+    }
+
     pub(super) fn show_recovery_drafts(&mut self, cx: &mut Context<Self>) {
-        self.refresh_recoveries(cx);
-        self.persistence.recovery_open = !self.persistence.recovery_open;
+        if self.recovery_open() {
+            self.persistence.recovery_open = false;
+        } else {
+            if self.recovery_other_modal() {
+                return;
+            }
+            self.persistence.recovery_opening += 1;
+            self.persistence.recovery_open = true;
+            self.composer_focus = None;
+            self.menu = None;
+            self.placing = None;
+            self.connection_selection = None;
+            self.hide_card(cx);
+            self.refresh_recoveries(cx);
+        }
         self.persistence.discard_recovery = None;
         cx.notify();
+    }
+
+    pub(super) fn prepare_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.recovery_open() {
+            self.dismiss_file_path_menu(window, cx);
+            self.composer_focus = None;
+            if self
+                .persistence
+                .recovery_focus
+                .as_ref()
+                .is_none_or(|focus| focus.opening != self.persistence.recovery_opening)
+            {
+                let handle = cx.focus_handle();
+                self.persistence.recovery_focus = Some(RecoveryFocus {
+                    opening: self.persistence.recovery_opening,
+                    prior: window.focused(cx),
+                    content: self.content_id(),
+                    handle: handle.clone(),
+                });
+                window.focus(&handle);
+            }
+        } else if let Some(focus) = self.persistence.recovery_focus.take() {
+            // check the previous frame's distinct Root ancestor before unmounting.
+            if focus.opening != self.persistence.recovery_opening
+                || !focus.handle.contains_focused(window, cx)
+                || self.recovery_other_modal()
+            {
+                return;
+            }
+            if focus.content == self.content_id()
+                && let Some(prior) = focus
+                    .prior
+                    .filter(|prior| self.focus.contains(prior, window))
+            {
+                window.focus(&prior);
+            } else {
+                window.focus(&self.focus);
+                self.focus_composer(cx);
+            }
+        }
+    }
+
+    fn finish_recovery(&mut self, key: &Key, opening: u64, cx: &mut Context<Self>) {
+        let Some(window) = self.persistence.window else {
+            return;
+        };
+        let root = cx.weak_entity();
+        let key = key.clone();
+        // data already succeeded; only presentation waits for actual window ownership.
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = root.update(cx, |root, cx| {
+                    if !root.recovery_open()
+                        || opening != root.persistence.recovery_opening
+                        || root.recovery_other_modal()
+                        || root
+                            .persistence
+                            .recovery_focus
+                            .as_ref()
+                            .is_none_or(|focus| {
+                                focus.opening != opening
+                                    || !focus.handle.contains_focused(window, cx)
+                            })
+                    {
+                        return;
+                    }
+                    root.persistence.recovery_open = false;
+                    root.persistence.recovery_focus = None;
+                    root.persistence.discard_recovery = None;
+                    root.select_tab(&key, cx);
+                    root.focus_composer(cx);
+                });
+            });
+        });
+    }
+
+    pub(super) fn recovery_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            self.show_recovery_drafts(cx);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
     }
 
     pub(super) fn recovery_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -346,8 +473,10 @@ impl Root {
         local.dedup();
         let local_rows = local.into_iter().map(|key| {
             let recover = key.clone();
+            let selector = format!("recover-local-{}", key.1);
             div()
                 .id(crate::cards::hashed("recover-local", &key))
+                .debug_selector(move || selector.clone())
                 .py_2()
                 .cursor_pointer()
                 .child(format!("Recover unsent draft: {} on {}", key.1, key.0))
@@ -355,8 +484,22 @@ impl Root {
         });
         Some(
             div()
+                .id("recovery-drafts")
+                .debug_selector(|| "recovery-drafts".into())
+                .track_focus(&self.persistence.recovery_focus.as_ref().unwrap().handle)
                 .absolute()
                 .inset_0()
+                .occlude()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(|root, _, window, cx| {
+                        if let Some(focus) = &root.persistence.recovery_focus {
+                            window.focus(&focus.handle);
+                        }
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .flex()
                 .justify_center()
                 .items_center()
@@ -452,8 +595,7 @@ impl Root {
         if self.persistence.conflicts.is_empty() {
             self.persistence.status = Status::Ready;
         }
-        self.select_tab(key, cx);
-        self.persistence.recovery_open = false;
+        self.finish_recovery(key, self.persistence.recovery_opening, cx);
         cx.notify();
     }
 
@@ -463,21 +605,70 @@ impl Root {
         };
         let path = path.to_path_buf();
         let target = path.clone();
+        let opening = self.persistence.recovery_opening;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { if discard { store.remove_recovery(&target).map(|()| None) } else { store.read_recovery(&target).map(Some) } }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if discard {
+                        store.remove_recovery(&target).map(|()| None)
+                    } else {
+                        store.read_recovery(&target).map(Some)
+                    }
+                })
+                .await;
             let _ = this.update(cx, |root, cx| {
-                match result {
-                    Ok(None) => { root.persistence.recovery_generation += 1; root.persistence.recoveries.retain(|p| p != &path); root.persistence.discard_recovery = None; }
-                    Ok(Some((encoded, text))) => match serde_json::from_str::<Key>(&encoded) {
-                        Ok(key) => { if let Some(store) = &root.persistence.store { store.claim_recovery(encoded, text.clone(), path.clone()); }
-                            if let Some(client) = root.client_for(&key.0) { let view = root.ensure_tab(key.clone(), &client, cx); view.update(cx, |view, cx| view.recover_text(&text, cx)); root.select_tab(&key, cx); root.persistence.recovery_open = false; } else { root.persistence.pending.entry(key).or_default().1.push_str(&text); root.report("info", "Draft recovered locally", "The machine is unavailable. The text is retained until its session can reopen.", cx); } }
-                        Err(error) => root.report("failed", "Recovery key unreadable", error.to_string(), cx),
-                    },
-                    Err(error) => root.report("failed", "Draft recovery failed", error.to_string(), cx),
-                }
-                cx.notify();
+                root.finish_draft_read(path, opening, result, cx);
             });
-        }).detach();
+        })
+        .detach();
+    }
+
+    fn finish_draft_read(
+        &mut self,
+        path: std::path::PathBuf,
+        opening: u64,
+        result: std::io::Result<Option<(String, String)>>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(None) => {
+                self.persistence.recovery_generation += 1;
+                self.persistence.recoveries.retain(|p| p != &path);
+                if self.recovery_open()
+                    && opening == self.persistence.recovery_opening
+                    && self.persistence.discard_recovery.as_ref() == Some(&path)
+                {
+                    self.persistence.discard_recovery = None;
+                }
+            }
+            Ok(Some((encoded, text))) => match serde_json::from_str::<Key>(&encoded) {
+                Ok(key) => {
+                    if let Some(store) = &self.persistence.store {
+                        store.claim_recovery(encoded, text.clone(), path);
+                    }
+                    // successful data work survives dismissal, but its opening alone owns focus.
+                    if let Some(client) = self.client_for(&key.0) {
+                        let view = self.ensure_tab(key.clone(), &client, cx);
+                        view.update(cx, |view, cx| view.recover_text(&text, cx));
+                        self.finish_recovery(&key, opening, cx);
+                    } else {
+                        self.persistence
+                            .pending
+                            .entry(key)
+                            .or_default()
+                            .1
+                            .push_str(&text);
+                        self.report("info", "Draft recovered locally", "The machine is unavailable. The text is retained until its session can reopen.", cx);
+                    }
+                }
+                Err(error) => {
+                    self.report("failed", "Recovery key unreadable", error.to_string(), cx);
+                }
+            },
+            Err(error) => self.report("failed", "Draft recovery failed", error.to_string(), cx),
+        }
+        cx.notify();
     }
 
     pub(super) fn persist_mutation(
