@@ -1689,6 +1689,13 @@ extern "C" fn handle_key_up(this: &Object, _: Sel, native_event: id) {
 //  Japanese (Romaji) layout:
 //   - type `a i left down up enter enter` should create an unmarked text "愛"
 extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
+    let idle = clock_paused(this);
+    let handled = dispatch_key_event(this, native_event, key_equivalent);
+    frame_if_idle(this, idle);
+    handled
+}
+
+fn dispatch_key_event(this: &Object, native_event: id, key_equivalent: bool) -> BOOL {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
 
@@ -1806,6 +1813,28 @@ extern "C" fn handle_key_event(this: &Object, native_event: id, key_equivalent: 
 }
 
 extern "C" fn handle_view_event(this: &Object, _: Sel, native_event: id) {
+    let idle = clock_paused(this);
+    dispatch_view_event(this, native_event);
+    frame_if_idle(this, idle);
+}
+
+/// Whether the window's display clock stopped for being idle.
+fn clock_paused(this: &Object) -> bool {
+    let window_state = unsafe { get_window_state(this) };
+    window_state.lock().display_link_paused.get()
+}
+
+/// Draws the frame input asked for now, when the clock was stopped: the
+/// restarted display link calls back a refresh or more later, which held
+/// the first click, key or wheel step after a pause by about a frame. the
+/// layer still presents it at the next refresh; the link runs on after.
+fn frame_if_idle(this: &Object, idle: bool) {
+    if idle {
+        unsafe { step(this as *const Object as *mut c_void) };
+    }
+}
+
+fn dispatch_view_event(this: &Object, native_event: id) {
     let window_state = unsafe { get_window_state(this) };
     let weak_window_state = Arc::downgrade(&window_state);
     let mut lock = window_state.as_ref().lock();
