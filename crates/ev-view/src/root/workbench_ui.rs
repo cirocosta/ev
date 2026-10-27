@@ -320,13 +320,17 @@ impl Root {
     pub(super) fn peer_tabs(
         &self,
         column: &super::workbench::Column,
+        reveal_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = column.id;
         let root = cx.weak_entity();
+        let reveal_active = std::cell::Cell::new(reveal_active);
         div()
             .on_children_prepainted(move |_, _, cx| {
-                let _ = root.update(cx, |root, cx| root.reveal_peer_tab(id, cx));
+                let _ = root.update(cx, |root, cx| {
+                    root.reveal_peer_tab(id, reveal_active.replace(false), cx);
+                });
             })
             .id(("peer-tabs", id))
             .debug_selector(move || format!("peer-tabs-{id}"))
@@ -802,6 +806,214 @@ mod tests {
             assert_eq!(root.closed_tabs, [] as [Key; 0]);
             assert_eq!(root.selected.as_ref(), Some(&key(5)));
         });
+    }
+
+    fn peer_tab_frames(cx: &mut gpui::VisualTestContext) {
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.simulate_modifiers_change(gpui::Modifiers::default());
+        }
+        cx.run_until_parked();
+    }
+
+    fn context_dock_split(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<Root>,
+        &mut gpui::VisualTestContext,
+        gpui::Entity<crate::session::SessionView>,
+    ) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..9).map(fixture::session)));
+            for id in 5..8 {
+                root.select_tab(&key(id), cx);
+            }
+            root.focus_composer(cx);
+            root
+        });
+        cx.update(|window, cx| {
+            crate::shortcuts::init(cx);
+            super::super::tabs::window_keys(&root.downgrade(), window.window_handle(), cx);
+            window.activate_window();
+        });
+        cx.simulate_resize(gpui::size(px(1450.), px(900.)));
+        peer_tab_frames(cx);
+        let single_offset = root.read_with(cx, |root, _| root.tab_scroll.offset());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.tab_scroll.offset()),
+            single_offset
+        );
+        let single = cx.debug_bounds("conversation-tabs").unwrap();
+        let tab = cx.debug_bounds("conversation-tab-2").unwrap();
+        assert!(
+            tab.left() >= single.left() && tab.right() <= single.right(),
+            "single tab {tab:?}, strip {single:?}"
+        );
+        let source = root.read_with(cx, |root, _| root.retained[&key(7)].clone());
+        source.update(cx, |view, cx| view.prefill("retained C draft", cx));
+        source.update(cx, |_, cx| {
+            cx.emit(crate::session::CompanionCreated {
+                session: crate::session::OpenSession {
+                    machine: "mac".into(),
+                    session: key(8).1,
+                },
+                dock: true,
+            });
+        });
+        peer_tab_frames(cx);
+        source.update(cx, |_, cx| cx.emit(crate::session::OpenContextDock));
+        peer_tab_frames(cx);
+        (root, cx, source)
+    }
+
+    #[gpui::test]
+    fn context_dock_split_reveals_retained_active_peer_tab(cx: &mut TestAppContext) {
+        let (root, cx, source) = context_dock_split(cx);
+        let mounted_offset = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            mounted_offset
+        );
+        let mounted_strip = cx.debug_bounds("peer-tabs-1").unwrap();
+        let mounted_tab = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000007")
+            .unwrap();
+        let mounted_close = cx
+            .debug_bounds("peer-close-00000000000000000000000000000007")
+            .unwrap();
+        assert!(
+            mounted_tab.left() >= mounted_strip.left()
+                && mounted_tab.right() <= mounted_strip.right(),
+            "new peer strip must reveal active C: tab {mounted_tab:?}, close {mounted_close:?}, strip {mounted_strip:?}, offset {mounted_offset:?}"
+        );
+        assert!(
+            mounted_close.left() >= mounted_strip.left()
+                && mounted_close.right() <= mounted_strip.right()
+        );
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: mounted_strip.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(500.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        peer_tab_frames(cx);
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset().x),
+            px(0.)
+        );
+        cx.simulate_keystrokes("cmd-alt-[");
+        peer_tab_frames(cx);
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.workbench.columns.len(), 2);
+            assert_eq!(root.selected, Some(key(7)));
+            assert_eq!(root.session.as_ref().unwrap(), &source);
+            assert_eq!(source.read(cx).box_text(cx), "retained C draft");
+        });
+        cx.update(|window, cx| assert!(source.read(cx).box_focused(window, cx)));
+        let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            settled,
+            "sampling must not finish the reveal"
+        );
+        let strip = cx.debug_bounds("peer-tabs-1").unwrap();
+        let tab = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000007")
+            .unwrap();
+        let close = cx
+            .debug_bounds("peer-close-00000000000000000000000000000007")
+            .unwrap();
+        assert_eq!(tab.size.width, px(200.));
+        assert!(
+            tab.left() >= strip.left() && tab.right() <= strip.right(),
+            "selected C must fit: tab {tab:?}, strip {strip:?}, offset {settled:?}"
+        );
+        assert!(close.left() >= strip.left() && close.right() <= strip.right());
+    }
+
+    #[gpui::test]
+    fn peer_tab_manual_scroll_survives_frames_until_navigation(cx: &mut TestAppContext) {
+        let (root, cx, source) = context_dock_split(cx);
+        cx.simulate_keystrokes("cmd-alt-[");
+        peer_tab_frames(cx);
+        assert!(source.read_with(cx, |view, cx| view.box_text(cx) == "retained C draft"));
+        let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let strip = cx.debug_bounds("peer-tabs-1").unwrap();
+        // a reader can deliberately scroll away from the active tab. ordinary
+        // frames and typing must not undo that choice, but navigation must.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: strip.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(500.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        peer_tab_frames(cx);
+        let manual = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        assert_eq!(manual.x, px(0.));
+        assert_ne!(manual, settled);
+        root.update(cx, |_, cx| cx.notify());
+        cx.simulate_keystrokes("x");
+        peer_tab_frames(cx);
+        assert_eq!(
+            source.read_with(cx, crate::session::SessionView::box_text),
+            "retained C draftx"
+        );
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            manual
+        );
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            manual
+        );
+        cx.simulate_keystrokes("cmd-alt-]");
+        peer_tab_frames(cx);
+        cx.simulate_keystrokes("cmd-alt-[");
+        peer_tab_frames(cx);
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            settled
+        );
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert_eq!(
+            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            settled
+        );
+        let tab = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000007")
+            .unwrap();
+        let close = cx
+            .debug_bounds("peer-close-00000000000000000000000000000007")
+            .unwrap();
+        assert!(tab.left() >= strip.left() && tab.right() <= strip.right());
+        assert!(close.left() >= strip.left() && close.right() <= strip.right());
     }
 
     #[gpui::test]
