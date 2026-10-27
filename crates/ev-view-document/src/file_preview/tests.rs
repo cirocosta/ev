@@ -240,7 +240,7 @@ fn background_parse_updates_and_drop_is_safe(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
-    let (_, cx) =
+    let (preview, cx) =
         cx.add_window_view(|_, cx| ready("**First** paragraph.\n\nSecond paragraph.", cx));
     cx.update(|window, cx| window.draw(cx).clear());
     let first = cx.debug_bounds("preview-block-0").unwrap();
@@ -265,6 +265,150 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some("First paragraph.\n\nSecond paragraph.".into())
     );
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+        let preview = preview.read(cx);
+        assert!(!preview.focus.is_focused(window));
+        assert!(preview.selection.as_ref().unwrap().is_focused(window));
+        assert!(preview.is_focused(window));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
+    use std::fmt::Write as _;
+    let source = (0..100).fold(String::new(), |mut source, i| {
+        writeln!(source, "paragraph {i:03}\n").unwrap();
+        source
+    });
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    cx.simulate_resize(gpui::size(px(800.), px(300.)));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let first = cx.debug_bounds("preview-block-0").unwrap();
+    let second = cx.debug_bounds("preview-block-1").unwrap();
+    cx.simulate_mouse_down(
+        first.origin + point(px(0.5), px(15.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    let end = point(second.right(), second.bottom() + px(4.));
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("paragraph 000\n\nparagraph 001")
+    );
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: first.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        let preview = preview.read(cx);
+        assert!(preview.list.logical_scroll_top().item_ix > 1);
+        assert!(preview.selection.as_ref().unwrap().is_focused(window));
+        assert!(preview.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppContext) {
+    for (source, expected) in [
+        ("```rust\nlet value = 1;\n```", "let value = 1;"),
+        ("| Field |\n|---|\n| value |", "Field\nvalue"),
+        (
+            "```mermaid\nflowchart LR\nA --> B\n```",
+            "flowchart LR\nA --> B",
+        ),
+    ] {
+        let (preview, cx) = cx.add_window_view(|_, cx| {
+            let mut preview = ready(source, cx);
+            if let Block::Diagram { hash, .. } = &preview.blocks[0] {
+                Rc::make_mut(&mut preview.sources).insert(*hash);
+            }
+            preview
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let (start, end) = preview.read_with(cx, |preview, _| {
+            let selection = preview.selection.as_ref().unwrap();
+            let last = selection.len() - 1;
+            let bytes = selection.texts(last..last + 1)[0].0.len();
+            (
+                selection.position_for_test(0, 0).unwrap(),
+                selection.position_for_test(last, bytes).unwrap(),
+            )
+        });
+        cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some(expected),
+            "{source}"
+        );
+        cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
+    }
+}
+
+struct ForeignSelection {
+    preview: gpui::Entity<FilePreview>,
+}
+
+impl Render for ForeignSelection {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.preview.clone()))
+            .child(
+                div()
+                    .id("foreign")
+                    .debug_selector(|| "foreign-selection".into())
+                    .h(px(60.))
+                    .child(selection::plain("foreign text")),
+            )
+    }
+}
+
+#[gpui::test]
+fn foreign_selection_does_not_own_preview_focus(cx: &mut TestAppContext) {
+    let preview = cx.new(|cx| ready("ordinary body", cx));
+    let (_, cx) = cx.add_window_view(|_, _| ForeignSelection {
+        preview: preview.clone(),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let body = cx.debug_bounds("preview-block-0").unwrap();
+    cx.simulate_click(body.origin + point(px(2.), px(15.)), Modifiers::default());
+    cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
+    let foreign = cx.debug_bounds("foreign-selection").unwrap();
+    cx.simulate_mouse_down(
+        foreign.origin + point(px(0.5), px(10.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    let end = point(foreign.right(), foreign.top() + px(10.));
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("foreign text")
+    );
+    cx.update(|window, cx| assert!(!preview.read(cx).is_focused(window)));
 }
 
 #[test]
