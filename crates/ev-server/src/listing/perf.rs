@@ -418,3 +418,121 @@ fn bench_server_activity() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The listing over tens of thousands of short journals
+/// (`EV_LISTING_SESSIONS`, default 10000,50000): the first listing that
+/// folds every journal, a restart that keeps the summaries, a warm
+/// listing, an unchanged poll, and a poll after one session changed.
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_listing_scale() {
+    perf::header("GET /v1/sessions over tens of thousands of sessions");
+    let rt = runtime();
+    let _context = rt.enter();
+    let counts: Vec<u64> = std::env::var("EV_LISTING_SESSIONS")
+        .unwrap_or_else(|_| "10000,50000".into())
+        .split(',')
+        .map(|n| n.trim().parse().unwrap())
+        .collect();
+    let root = perf::scratch("listing-scale");
+    let directory = root.join("state").join("sessions");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cwd = root.to_str().unwrap();
+    let mut records = perf::journal(&perf::id(0), cwd, 8, Mix::Small);
+    let tail = perf::encode(&records[1..]);
+    let each = (perf::encode(&records[..1]).len() + tail.len()) as u64;
+    let summaries = directory.join(".summaries.json");
+    let budget = Duration::from_secs(1);
+    let mut written = 0;
+    for sessions in counts {
+        while written < sessions {
+            written += 1;
+            let id = perf::id(written);
+            records[0]["session"]["id"] = serde_json::json!(id);
+            let mut bytes = perf::encode(&records[..1]);
+            bytes.extend_from_slice(&tail);
+            perf::write(&directory, &id, &bytes);
+        }
+        let size = sessions * each;
+        let _ = std::fs::remove_file(&summaries);
+        let samples = perf::repeat(0, 1, Duration::ZERO, || {
+            let app = app(&root);
+            let timer = Timer::start();
+            black_box(get(&rt, &app));
+            timer.stop()
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} cold"),
+            sessions,
+            size,
+            &samples,
+        );
+        let kept = std::fs::metadata(&summaries).map_or(0, |m| m.len());
+        println!("-- {sessions}: summaries file {} KB", kept / 1024);
+        let samples = perf::repeat(0, 2, budget, || {
+            let app = app(&root);
+            let timer = Timer::start();
+            black_box(get(&rt, &app));
+            timer.stop()
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} restart"),
+            sessions,
+            size,
+            &samples,
+        );
+        let app = app(&root);
+        let body = get(&rt, &app);
+        println!("-- {sessions}: body {} KB", body.len() / 1024);
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            black_box(get(&rt, &app));
+            timer.stop()
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} warm"),
+            sessions,
+            size,
+            &samples,
+        );
+        let (_, tag) = poll(&rt, &app, "\"none\"");
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            let (status, _) = poll(&rt, &app, &tag);
+            assert_eq!(status, StatusCode::NOT_MODIFIED);
+            timer.stop()
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} unchanged, 304"),
+            sessions,
+            size,
+            &samples,
+        );
+        let one = app.sessions.get(&perf::id(1)).unwrap();
+        let mut tag = poll(&rt, &app, "\"none\"").1;
+        let mut client = 0;
+        let rounds = std::env::var("EV_LISTING_CHANGES").map_or(3, |n| n.parse().unwrap());
+        let samples = perf::repeat(1, rounds, budget, || {
+            client += 1;
+            one.claim(&format!("perf-{}", client % 2)).unwrap();
+            let timer = Timer::start();
+            let (status, next) = poll(&rt, &app, &tag);
+            let sample = timer.stop();
+            assert_eq!(status, StatusCode::OK);
+            tag = next;
+            sample
+        });
+        perf::report(
+            "listing.scale",
+            &format!("{sessions} one changed"),
+            sessions,
+            size,
+            &samples,
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
