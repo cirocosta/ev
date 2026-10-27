@@ -1896,6 +1896,8 @@ fn a_tab_out_of_sight_draws_nothing_as_it_streams(cx: &mut TestAppContext) {
             root.workbench.ensure(&key);
             root.retained.insert(key.clone(), view.clone());
             if n == 5 {
+                // as opening it does: the strip lists the column's tabs.
+                root.workbench.focus(&key);
                 root.selected = Some(key);
                 root.session = Some(view);
             }

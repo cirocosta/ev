@@ -69,11 +69,11 @@ impl Root {
         cx: &gpui::App,
     ) -> (u64, u64, usize) {
         let strip = self.tab_view.as_ref().unwrap().read(cx);
-        (self.tabs_shown(window, cx), strip.shown, strip.renders)
+        (self.tabs_shown(window), strip.shown, strip.renders)
     }
 
     pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
-        let shown = self.tabs_shown(window, cx);
+        let shown = self.tabs_shown(window);
         let view = self
             .tab_view
             .get_or_insert_with(|| {
@@ -116,7 +116,7 @@ impl Root {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
             self.tab_mark(key).hash(&mut hash);
-            self.tab_file(key, cx).hash(&mut hash);
+            self.tab_file(key).hash(&mut hash);
         }
         let shown = hash.finish();
         let view = self
@@ -145,7 +145,7 @@ impl Root {
 
     /// A digest of everything the strip draws, so that other root frames
     /// leave it cached without keeping a copy.
-    fn tabs_shown(&self, window: &Window, cx: &gpui::App) -> u64 {
+    fn tabs_shown(&self, window: &Window) -> u64 {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
@@ -153,7 +153,7 @@ impl Root {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
             self.tab_mark(key).hash(&mut hash);
-            self.tab_file(key, cx).hash(&mut hash);
+            self.tab_file(key).hash(&mut hash);
         }
         hash.finish()
     }
@@ -223,7 +223,7 @@ impl Root {
     ) -> gpui::AnyElement {
         let select = key.clone();
         let title = self.tab_title(key).to_owned();
-        let file = self.tab_file(key, cx);
+        let file = self.tab_file(key);
         let hint = file.as_ref().map_or_else(
             || format!("{} ({})", title, key.0),
             |file| {
@@ -294,7 +294,7 @@ impl Root {
                 gpui::MouseButton::Right,
                 cx.listener(move |root, e: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    if let Some(file) = root.tab_file(&menu, cx) {
+                    if let Some(file) = root.tab_file(&menu) {
                         root.open_file_path_menu(menu.clone(), file, e.position, window, cx);
                     } else {
                         root.open_menu(menu.clone(), e.position, cx);
@@ -863,8 +863,24 @@ pub(super) struct FilePathMenu {
 }
 
 impl Root {
-    fn tab_file(&self, key: &Key, cx: &gpui::App) -> Option<crate::session::FileTab> {
-        self.retained.get(key)?.read(cx).file_tab(cx)
+    fn tab_file(&self, key: &Key) -> Option<crate::session::FileTab> {
+        self.file_tabs.get(key).cloned()
+    }
+
+    /// Notes the file the tab `key` shows; whether that changed.
+    pub(super) fn keep_file_tab(
+        tabs: &mut std::collections::HashMap<Key, crate::session::FileTab>,
+        key: &Key,
+        file: Option<crate::session::FileTab>,
+    ) -> bool {
+        if tabs.get(key) == file.as_ref() {
+            return false;
+        }
+        match file {
+            Some(file) => tabs.insert(key.clone(), file),
+            None => tabs.remove(key),
+        };
+        true
     }
 
     fn open_file_path_menu(
@@ -892,10 +908,10 @@ impl Root {
         cx.notify();
     }
 
-    fn valid_file_path_menu(&self, cx: &gpui::App) -> bool {
+    fn valid_file_path_menu(&self) -> bool {
         self.file_path_menu.as_ref().is_some_and(|menu| {
             self.tabs.contains(&menu.key)
-                && self.tab_file(&menu.key, cx).is_some_and(|file| {
+                && self.tab_file(&menu.key).is_some_and(|file| {
                     file.machine == menu.file.machine
                         && file.session == menu.file.session
                         && file.path == menu.file.path
@@ -916,7 +932,7 @@ impl Root {
     }
 
     fn copy_file_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.valid_file_path_menu(cx)
+        if self.valid_file_path_menu()
             && let Some(path) = self
                 .file_path_menu
                 .as_ref()
@@ -936,7 +952,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         if self.file_path_menu.is_some()
-            && (!self.valid_file_path_menu(cx) || self.menu.is_some() || self.placing.is_some())
+            && (!self.valid_file_path_menu() || self.menu.is_some() || self.placing.is_some())
         {
             self.dismiss_file_path_menu(window, cx);
         }

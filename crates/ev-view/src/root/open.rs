@@ -244,11 +244,12 @@ impl Root {
                 root.begin_archive_review(&key, cx);
             },
         ));
-        let mut file_tab = session.read(cx).file_tab(cx);
-        events.push(cx.observe(&session, move |_, view, cx| {
+        let file = session.read(cx).file_tab(cx);
+        Self::keep_file_tab(&mut self.file_tabs, &key, file);
+        let tab = key.clone();
+        events.push(cx.observe(&session, move |root, view, cx| {
             let next = view.read(cx).file_tab(cx);
-            if next != file_tab {
-                file_tab = next;
+            if Self::keep_file_tab(&mut root.file_tabs, &tab, next) {
                 cx.notify();
             }
         }));
@@ -567,6 +568,8 @@ impl Root {
                     .get(key)
                     .is_some_and(|view| view.read(cx).has_fork_work())
         });
+        self.file_tabs
+            .retain(|key, _| self.session_events.contains_key(key));
     }
 
     /// Hands the machine page the latest listing of its sessions.

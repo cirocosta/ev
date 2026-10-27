@@ -402,6 +402,7 @@ impl Root {
         for key in &removed {
             self.retained.remove(key);
             self.session_events.remove(key);
+            self.file_tabs.remove(key);
             self.workbench.clear_dock(key);
             if self.tabs.contains(key) {
                 self.remove_tab(key, cx);

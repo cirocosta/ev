@@ -141,6 +141,10 @@ pub struct Root {
     project_archive: Option<project_archive::Batch>,
     project_moves: HashMap<Key, ev_protocol::ProjectAssociation>,
     session_events: HashMap<Key, Vec<Subscription>>,
+    /// The files that tabs show, as their views last said: the tab strip
+    /// reads these rather than the views, so that a tab streaming out of
+    /// sight does not make the window draw.
+    file_tabs: HashMap<Key, crate::session::FileTab>,
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
@@ -466,6 +470,7 @@ impl Root {
             project_archive: None,
             project_moves: HashMap::new(),
             session_events: HashMap::new(),
+            file_tabs: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
             workbench_scroll: gpui::ScrollHandle::new(),
