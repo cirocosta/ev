@@ -161,8 +161,9 @@ fn sort_sprites<T: Clone>(
         let (order, texture) = key(sprite);
         ((u64::from(order) << 32) | u64::from(texture), at)
     }));
-    // the index breaks ties, so the unstable sort keeps paint order.
-    keys.sort_unstable();
+    // the chunks come sorted, so the keys hold a few sorted runs, which a
+    // merging sort takes in about a pass and quicksort cannot see.
+    keys.sort();
     spare.clear();
     spare.extend(keys.iter().map(|&(_, at)| sprites[at as usize].clone()));
     std::mem::swap(sprites, spare);
