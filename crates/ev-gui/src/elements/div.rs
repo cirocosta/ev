@@ -3040,7 +3040,11 @@ fn handle_tooltip_check_visible_and_update(
         }
     }
 
-    active_tooltip.borrow().is_some()
+    // cached requests can outlive a visible tooltip while its replacement waits to show.
+    matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::Visible { .. } | ActiveTooltip::WaitingForHide { .. })
+    )
 }
 
 #[derive(Default)]
