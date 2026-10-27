@@ -1,38 +1,93 @@
-use crate::{Bounds, Half};
-use std::{
-    cmp,
-    fmt::Debug,
-    ops::{Add, Sub},
-};
+use crate::{Bounds, ScaledPixels};
+use std::{cmp, marker::PhantomData};
 
-#[derive(Debug)]
-pub(crate) struct BoundsTree<U>
-where
-    U: Clone + Debug + Default + PartialEq,
+/// A unit the tree keeps bounds in: plain floats underneath.
+pub(crate) trait TreeUnit:
+    Copy + std::ops::Add<Output = Self> + std::fmt::Debug + Default + PartialEq
 {
-    root: Option<usize>,
-    nodes: Vec<Node<U>>,
-    stack: Vec<usize>,
-    /// The leaf inserted last, which a new primitive most often overlaps.
-    last: Option<usize>,
+    fn value(self) -> f32;
 }
 
-impl<U> BoundsTree<U>
-where
-    U: Clone
-        + Debug
-        + PartialEq
-        + PartialOrd
-        + Add<U, Output = U>
-        + Sub<Output = U>
-        + Half
-        + Default,
-{
+impl TreeUnit for f32 {
+    #[inline]
+    fn value(self) -> f32 {
+        self
+    }
+}
+
+impl TreeUnit for ScaledPixels {
+    #[inline]
+    fn value(self) -> f32 {
+        self.0
+    }
+}
+
+const NONE: u32 = u32::MAX;
+
+/// Hands out draw orders: each bounds inserted gets one above the highest
+/// order among the bounds it intersects, so primitives that do not
+/// overlap share orders and batch together.
+///
+/// A bounding volume hierarchy over the inserted bounds, kept as parallel
+/// arrays: the corners every visit tests, the children of internal nodes,
+/// and each node's highest order beneath, so a search reads little memory.
+#[derive(Debug)]
+pub(crate) struct BoundsTree<U> {
+    root: u32,
+    /// x0, y0, x1, y1: a leaf's bounds, an internal node's union.
+    rects: Vec<[f32; 4]>,
+    /// An internal node's children; `NONE` for a leaf.
+    kids: Vec<[u32; 2]>,
+    /// A leaf's order, an internal node's highest order beneath it.
+    orders: Vec<u32>,
+    stack: Vec<u32>,
+    /// The leaf inserted last, which a new primitive most often overlaps.
+    last: u32,
+    unit: PhantomData<U>,
+}
+
+impl<U> Default for BoundsTree<U> {
+    fn default() -> Self {
+        BoundsTree {
+            root: NONE,
+            rects: Vec::new(),
+            kids: Vec::new(),
+            orders: Vec::new(),
+            stack: Vec::new(),
+            last: NONE,
+            unit: PhantomData,
+        }
+    }
+}
+
+#[inline]
+fn intersects(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
+}
+
+#[inline]
+fn union(a: &[f32; 4], b: &[f32; 4]) -> [f32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+#[inline]
+fn half_perimeter(r: &[f32; 4]) -> f32 {
+    (r[2] - r[0]) + (r[3] - r[1])
+}
+
+impl<U: TreeUnit> BoundsTree<U> {
     pub fn clear(&mut self) {
-        self.root = None;
-        self.nodes.clear();
+        self.root = NONE;
+        self.rects.clear();
+        self.kids.clear();
+        self.orders.clear();
         self.stack.clear();
-        self.last = None;
+        self.last = NONE;
     }
 
     pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
@@ -44,214 +99,114 @@ where
     /// sealed scene chunk whose own orders run from 1 to `span` takes
     /// those orders above the base it returns.
     pub fn insert_spanning(&mut self, new_bounds: Bounds<U>, span: u32) -> u32 {
-        // If the tree is empty, make the root the new leaf.
-        if self.root.is_none() {
-            let new_node = self.push_leaf(new_bounds, span);
-            self.root = Some(new_node);
-            self.last = Some(new_node);
+        let origin = new_bounds.origin;
+        let size = new_bounds.size;
+        let new = [
+            origin.x.value(),
+            origin.y.value(),
+            (origin.x + size.width).value(),
+            (origin.y + size.height).value(),
+        ];
+
+        if self.root == NONE {
+            let leaf = self.push_leaf(new, span);
+            self.root = leaf;
+            self.last = leaf;
             return 0;
         }
 
-        // Search for the best place to add the new leaf based on heuristics.
         // paint is local: a primitive mostly overlaps the one painted just
         // before, often the highest order yet, which prunes every search.
-        let mut max_intersecting_ordering = match self.last.map(|last| &self.nodes[last]) {
-            Some(Node::Leaf { bounds, order }) if bounds.intersects(&new_bounds) => *order,
-            _ => 0,
-        };
-        let mut index = self.root.unwrap();
-        while let Node::Internal {
-            left,
-            right,
-            bounds: node_bounds,
-            ..
-        } = &mut self.nodes[index]
-        {
-            let left = *left;
-            let right = *right;
-            *node_bounds = node_bounds.union(&new_bounds);
-            self.stack.push(index);
-
-            // Descend to the best-fit child, based on which one would increase
-            // the surface area the least. This attempts to keep the tree balanced
-            // in terms of surface area. If there is an intersection with the other child,
-            // add its keys to the intersections vector.
-            let left_cost = new_bounds.union(self.nodes[left].bounds()).half_perimeter();
-            let right_cost = new_bounds
-                .union(self.nodes[right].bounds())
-                .half_perimeter();
-            if left_cost < right_cost {
-                max_intersecting_ordering =
-                    self.find_max_ordering(right, &new_bounds, max_intersecting_ordering);
-                index = left;
-            } else {
-                max_intersecting_ordering =
-                    self.find_max_ordering(left, &new_bounds, max_intersecting_ordering);
-                index = right;
-            }
-        }
-
-        // We've found a leaf ('index' now refers to a leaf node).
-        // We'll insert a new parent node above the leaf and attach our new leaf to it.
-        let sibling = index;
-
-        // Check for collision with the located leaf node
-        let Node::Leaf {
-            bounds: sibling_bounds,
-            order: sibling_ordering,
-            ..
-        } = &self.nodes[index]
-        else {
-            unreachable!();
-        };
-        if sibling_bounds.intersects(&new_bounds) {
-            max_intersecting_ordering = cmp::max(max_intersecting_ordering, *sibling_ordering);
-        }
-
-        let ordering = max_intersecting_ordering + span;
-        let new_node = self.push_leaf(new_bounds, ordering);
-        self.last = Some(new_node);
-        let new_parent = self.push_internal(sibling, new_node);
-
-        // If there was an old parent, we need to update its children indices.
-        if let Some(old_parent) = self.stack.last().copied() {
-            let Node::Internal { left, right, .. } = &mut self.nodes[old_parent] else {
-                unreachable!();
-            };
-
-            if *left == sibling {
-                *left = new_parent;
-            } else {
-                *right = new_parent;
-            }
+        let last = self.last as usize;
+        let mut max_intersecting = if intersects(&self.rects[last], &new) {
+            self.orders[last]
         } else {
-            // If the old parent was the root, the new parent is the new root.
-            self.root = Some(new_parent);
+            0
+        };
+
+        // descend to the child whose bounds grow least, searching the other
+        // for orders the new bounds overlap.
+        let mut index = self.root as usize;
+        while self.kids[index][0] != NONE {
+            let [left, right] = self.kids[index];
+            self.rects[index] = union(&self.rects[index], &new);
+            self.stack.push(index as u32);
+            let left_cost = half_perimeter(&union(&new, &self.rects[left as usize]));
+            let right_cost = half_perimeter(&union(&new, &self.rects[right as usize]));
+            let (descend, other) = if left_cost < right_cost {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            max_intersecting = self.find_max_ordering(other as usize, &new, max_intersecting);
+            index = descend as usize;
         }
 
-        for node_index in self.stack.drain(..).rev() {
-            let Node::Internal {
-                max_order: max_ordering,
-                ..
-            } = &mut self.nodes[node_index]
-            else {
-                unreachable!()
-            };
-            if *max_ordering >= ordering {
+        let sibling = index;
+        if intersects(&self.rects[sibling], &new) {
+            max_intersecting = cmp::max(max_intersecting, self.orders[sibling]);
+        }
+
+        let ordering = max_intersecting + span;
+        let leaf = self.push_leaf(new, ordering);
+        self.last = leaf;
+        let parent = self.push_internal(sibling as u32, leaf);
+
+        match self.stack.last() {
+            Some(&old_parent) => {
+                let kids = &mut self.kids[old_parent as usize];
+                if kids[0] == sibling as u32 {
+                    kids[0] = parent;
+                } else {
+                    kids[1] = parent;
+                }
+            }
+            None => self.root = parent,
+        }
+
+        for node in self.stack.drain(..).rev() {
+            let max = &mut self.orders[node as usize];
+            if *max >= ordering {
                 break;
             }
-            *max_ordering = ordering;
+            *max = ordering;
         }
 
-        max_intersecting_ordering
+        max_intersecting
     }
 
-    fn find_max_ordering(&self, index: usize, bounds: &Bounds<U>, mut max_ordering: u32) -> u32 {
-        match &self.nodes[index] {
-            Node::Leaf {
-                bounds: node_bounds,
-                order: ordering,
-                ..
-            } => {
-                if bounds.intersects(node_bounds) {
-                    max_ordering = cmp::max(*ordering, max_ordering);
-                }
+    fn find_max_ordering(&self, index: usize, new: &[f32; 4], mut max_ordering: u32) -> u32 {
+        let [left, right] = self.kids[index];
+        if left == NONE {
+            if intersects(new, &self.rects[index]) {
+                max_ordering = cmp::max(self.orders[index], max_ordering);
             }
-            Node::Internal {
-                left,
-                right,
-                bounds: node_bounds,
-                max_order: node_max_ordering,
-                ..
-            } => {
-                if bounds.intersects(node_bounds) && max_ordering < *node_max_ordering {
-                    let left_max_ordering = self.nodes[*left].max_ordering();
-                    let right_max_ordering = self.nodes[*right].max_ordering();
-                    if left_max_ordering > right_max_ordering {
-                        max_ordering = self.find_max_ordering(*left, bounds, max_ordering);
-                        max_ordering = self.find_max_ordering(*right, bounds, max_ordering);
-                    } else {
-                        max_ordering = self.find_max_ordering(*right, bounds, max_ordering);
-                        max_ordering = self.find_max_ordering(*left, bounds, max_ordering);
-                    }
-                }
-            }
+        } else if max_ordering < self.orders[index] && intersects(new, &self.rects[index]) {
+            // the child with the higher orders first, to prune the other.
+            let (first, second) = if self.orders[left as usize] > self.orders[right as usize] {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            max_ordering = self.find_max_ordering(first as usize, new, max_ordering);
+            max_ordering = self.find_max_ordering(second as usize, new, max_ordering);
         }
         max_ordering
     }
 
-    fn push_leaf(&mut self, bounds: Bounds<U>, order: u32) -> usize {
-        self.nodes.push(Node::Leaf { bounds, order });
-        self.nodes.len() - 1
+    fn push_leaf(&mut self, rect: [f32; 4], order: u32) -> u32 {
+        self.rects.push(rect);
+        self.kids.push([NONE, NONE]);
+        self.orders.push(order);
+        (self.rects.len() - 1) as u32
     }
 
-    fn push_internal(&mut self, left: usize, right: usize) -> usize {
-        let left_node = &self.nodes[left];
-        let right_node = &self.nodes[right];
-        let new_bounds = left_node.bounds().union(right_node.bounds());
-        let max_ordering = cmp::max(left_node.max_ordering(), right_node.max_ordering());
-        self.nodes.push(Node::Internal {
-            bounds: new_bounds,
-            left,
-            right,
-            max_order: max_ordering,
-        });
-        self.nodes.len() - 1
-    }
-}
-
-impl<U> Default for BoundsTree<U>
-where
-    U: Clone + Debug + Default + PartialEq,
-{
-    fn default() -> Self {
-        BoundsTree {
-            root: None,
-            nodes: Vec::new(),
-            stack: Vec::new(),
-            last: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-enum Node<U>
-where
-    U: Clone + Debug + Default + PartialEq,
-{
-    Leaf {
-        bounds: Bounds<U>,
-        order: u32,
-    },
-    Internal {
-        left: usize,
-        right: usize,
-        bounds: Bounds<U>,
-        max_order: u32,
-    },
-}
-
-impl<U> Node<U>
-where
-    U: Clone + Debug + Default + PartialEq,
-{
-    fn bounds(&self) -> &Bounds<U> {
-        match self {
-            Node::Leaf { bounds, .. } => bounds,
-            Node::Internal { bounds, .. } => bounds,
-        }
-    }
-
-    fn max_ordering(&self) -> u32 {
-        match self {
-            Node::Leaf {
-                order: ordering, ..
-            } => *ordering,
-            Node::Internal {
-                max_order: max_ordering,
-                ..
-            } => *max_ordering,
-        }
+    fn push_internal(&mut self, left: u32, right: u32) -> u32 {
+        let (l, r) = (left as usize, right as usize);
+        self.rects.push(union(&self.rects[l], &self.rects[r]));
+        self.kids.push([left, right]);
+        self.orders.push(cmp::max(self.orders[l], self.orders[r]));
+        (self.rects.len() - 1) as u32
     }
 }
 
