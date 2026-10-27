@@ -675,9 +675,15 @@ pub(crate) struct TooltipBounds {
 }
 
 #[derive(Clone)]
-pub(crate) struct TooltipRequest {
-    id: TooltipId,
-    tooltip: AnyTooltip,
+pub(crate) enum TooltipRequest {
+    Visible {
+        id: TooltipId,
+        tooltip: AnyTooltip,
+    },
+    Owner {
+        snapshot: Option<(Bounds<Pixels>, HitboxId)>,
+        state: Rc<crate::TooltipOwnerState>,
+    },
 }
 
 pub(crate) struct DeferredDraw {
@@ -2166,7 +2172,27 @@ impl Window {
             element.prepaint_as_root(offset, AvailableSpace::min_size(), self, cx);
             active_drag_element = Some(element);
             cx.active_drag = Some(active_drag);
-        } else {
+        }
+
+        // publish only surviving prepaint snapshots, before any owner validates shared state.
+        for request in self.next_frame.tooltip_requests.iter().flatten() {
+            if let TooltipRequest::Owner { snapshot, state } = request {
+                state.publish(*snapshot);
+            }
+        }
+        self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        for request in self
+            .next_frame
+            .tooltip_requests
+            .iter()
+            .chain(&self.rendered_frame.tooltip_requests)
+            .flatten()
+        {
+            if let TooltipRequest::Owner { state, .. } = request {
+                state.cancel_pending_if_not_hovered(self);
+            }
+        }
+        if prompt_element.is_none() && active_drag_element.is_none() {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
@@ -2196,7 +2222,7 @@ impl Window {
     fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<AnyElement> {
         // Use indexing instead of iteration to avoid borrowing self for the duration of the loop.
         for tooltip_request_index in (0..self.next_frame.tooltip_requests.len()).rev() {
-            let Some(Some(tooltip_request)) = self
+            let Some(Some(request)) = self
                 .next_frame
                 .tooltip_requests
                 .get(tooltip_request_index)
@@ -2205,8 +2231,11 @@ impl Window {
                 log::error!("Unexpectedly absent TooltipRequest");
                 continue;
             };
-            let mut element = tooltip_request.tooltip.view.clone().into_any();
-            let mouse_position = tooltip_request.tooltip.mouse_position;
+            let TooltipRequest::Visible { id, tooltip } = request else {
+                continue;
+            };
+            let mut element = tooltip.view.clone().into_any();
+            let mouse_position = tooltip.mouse_position;
             let tooltip_size = element.layout_as_root(AvailableSpace::min_size(), self, cx);
 
             let mut tooltip_bounds =
@@ -2243,8 +2272,7 @@ impl Window {
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
             // case, instead update the tooltip's visibility here.
-            let is_visible =
-                (tooltip_request.tooltip.check_visible_and_update)(tooltip_bounds, self, cx);
+            let is_visible = (tooltip.check_visible_and_update)(tooltip_bounds, self, cx);
             if !is_visible {
                 continue;
             }
@@ -2254,7 +2282,7 @@ impl Window {
             });
 
             self.tooltip_bounds = Some(TooltipBounds {
-                id: tooltip_request.id,
+                id,
                 bounds: tooltip_bounds,
             });
             return Some(element);
@@ -2503,7 +2531,7 @@ impl Window {
         let id = TooltipId(post_inc(&mut self.next_tooltip_id.0));
         self.next_frame
             .tooltip_requests
-            .push(Some(TooltipRequest { id, tooltip }));
+            .push(Some(TooltipRequest::Visible { id, tooltip }));
         id
     }
 
