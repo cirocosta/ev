@@ -30,6 +30,19 @@ pub fn open(cx: &mut gpui::App) -> bool {
 }
 
 impl Root {
+    pub(super) fn settings_recorded_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.visible
+            && let Some(view) = &self.settings.view
+        {
+            view.update(cx, |view, cx| view.capture_recorded_key(event, cx));
+        }
+    }
+
     pub(super) fn request_settings(&mut self, cx: &mut Context<Self>) {
         if self.recovery_open() || self.connection.is_some() || !self.leave_archive_review(cx) {
             return;
@@ -170,6 +183,141 @@ mod tests {
     use super::*;
     use crate::attention::Seen;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn embedded_settings_recorder_captures_before_root_key_listeners(cx: &mut TestAppContext) {
+        use crate::shortcuts::tests::{candidate, install_owner, platform_key, record};
+        cx.update(install_owner);
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            root.settings.view = Some(cx.new(|cx| Settings::test_embedded(window, cx)));
+            root
+        });
+        root.update(cx, Root::request_settings);
+        cx.run_until_parked();
+        let settings = root.read_with(cx, |root, _| root.settings.view.clone().unwrap());
+        let panel =
+            cx.update(|window, cx| settings.update(cx, |s, cx| s.test_shortcuts(window, cx)));
+        cx.run_until_parked();
+        let actions = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let quit = actions.clone();
+            cx.on_action(move |_: &crate::Quit, _| quit.set(quit.get() + 1));
+            let palette = actions.clone();
+            cx.on_action(move |_: &super::super::TogglePalette, _| palette.set(palette.get() + 1));
+        });
+        let mut candidates = Vec::new();
+        for key in ["cmd-k", "x"] {
+            record(&panel, cx);
+            cx.simulate_keystrokes(key);
+            assert_eq!(actions.get(), 0);
+            candidates.push(candidate(&panel, cx));
+            root.read_with(cx, |root, _| {
+                assert!(matches!(root.palette, super::super::palette::State::Closed));
+                assert!(root.settings.visible);
+            });
+        }
+        let cmd_k = platform_key("cmd-k");
+        assert_eq!(candidates, vec![Some(cmd_k.clone()), Some("x".into())]);
+
+        record(&panel, cx);
+        for key in ["shift", "control", "alt", "platform", "function"] {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+                is_held: false,
+            });
+            assert_eq!(candidate(&panel, cx), None);
+        }
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("cmd-q").unwrap(),
+            is_held: true,
+        });
+        assert_eq!(candidate(&panel, cx), None);
+        cx.simulate_keystrokes("cmd-k x cmd-q");
+        assert_eq!(candidate(&panel, cx).as_deref(), Some(cmd_k.as_str()));
+        assert_eq!(actions.get(), 0);
+        // a conflicting candidate cannot be saved, but controls still receive keys.
+        cx.simulate_keystrokes("tab enter");
+        assert!(
+            crate::shortcuts::tests::recording_error(&panel, cx)
+                .unwrap()
+                .contains("conflicts")
+        );
+        assert_eq!(candidate(&panel, cx).as_deref(), Some(cmd_k.as_str()));
+        cx.simulate_keystrokes("tab space");
+        crate::shortcuts::tests::assert_inactive(&panel, cx);
+        cx.simulate_keystrokes("x");
+        assert_eq!(crate::shortcuts::tests::search_text(&panel, cx), "x");
+        record(&panel, cx);
+        cx.update(|window, cx| window.focus(&root.read(cx).focus));
+        cx.run_until_parked();
+        crate::shortcuts::tests::assert_inactive(&panel, cx);
+        record(&panel, cx);
+        root.update(cx, Root::hide_settings);
+        cx.run_until_parked();
+        crate::shortcuts::tests::assert_inactive(&panel, cx);
+        root.read_with(cx, |root, _| assert!(!root.settings.visible));
+        assert_eq!(actions.get(), 0);
+    }
+
+    #[gpui::test]
+    fn embedded_settings_recorder_preserves_recovery_modal_precedence(cx: &mut TestAppContext) {
+        use crate::shortcuts::tests::{assert_inactive, candidate, install_owner, record};
+        use gpui::Focusable as _;
+        cx.update(install_owner);
+        let input = cx.new(|cx| crate::editor::Editor::new("Background fixture", cx));
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            root.probe = Some(input.clone().into());
+            root.settings.view = Some(cx.new(|cx| Settings::test_embedded(window, cx)));
+            root
+        });
+        let navigation = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.focus(&input.focus_handle(cx));
+            let navigation = navigation.clone();
+            cx.on_action(move |_: &super::super::NextTab, _| {
+                navigation.set(navigation.get() + 1);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("x cmd-shift-]");
+        input.read_with(cx, |input, _| assert_eq!(input.text(), "x"));
+        assert_eq!(navigation.get(), 1);
+        root.update(cx, Root::request_settings);
+        cx.run_until_parked();
+        let settings = root.read_with(cx, |root, _| root.settings.view.clone().unwrap());
+        let panel =
+            cx.update(|window, cx| settings.update(cx, |s, cx| s.test_shortcuts(window, cx)));
+        cx.run_until_parked();
+        record(&panel, cx);
+        root.update(cx, Root::show_recovery_drafts);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| assert!(!root.recovery_open()));
+        cx.simulate_keystrokes("x");
+        assert_eq!(candidate(&panel, cx).as_deref(), Some("x"));
+        root.update(cx, Root::hide_settings);
+        root.update(cx, Root::show_recovery_drafts);
+        cx.run_until_parked();
+        assert_inactive(&panel, cx);
+        cx.simulate_keystrokes("x cmd-shift-]");
+        input.read_with(cx, |input, _| assert_eq!(input.text(), "x"));
+        assert_eq!(navigation.get(), 1);
+        root.read_with(cx, |root, _| {
+            assert!(root.recovery_open());
+            assert!(root.selected.is_none());
+            assert!(root.retained.is_empty());
+            assert!(root.session.is_none());
+        });
+        root.update(cx, Root::show_recovery_drafts);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("y cmd-shift-]");
+        input.read_with(cx, |input, _| assert_eq!(input.text(), "xy"));
+        assert_eq!(navigation.get(), 2);
+    }
 
     #[gpui::test]
     fn settings_immediately_cancels_every_dictation_phase(cx: &mut TestAppContext) {

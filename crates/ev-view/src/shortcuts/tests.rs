@@ -255,6 +255,56 @@ fn recorder_swallows_quit_and_typing_freezes_and_accepts_escape(cx: &mut TestApp
     panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
 }
 
+pub(crate) fn install_owner(cx: &mut App) {
+    let owner = cx.new(|_| Owner {
+        active: Overrides::new(),
+        snapshot: Some(store::Snapshot {
+            path: std::env::temp_dir().join(format!(
+                "ev-shortcuts-recorder-{}.json",
+                ev_client::new_client_id()
+            )),
+            bytes: None,
+            values: Overrides::new(),
+        }),
+        busy: false,
+        error: None,
+    });
+    cx.set_global(Shared(owner));
+    cx.bind_keys(model::bindings(&Overrides::new()));
+}
+
+pub(crate) fn record(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| panel.record("composer.send", window, cx));
+    });
+}
+
+pub(crate) fn candidate(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) -> Option<String> {
+    panel.read_with(cx, |panel, _| {
+        panel.recording.as_ref().and_then(|r| r.candidate.clone())
+    })
+}
+
+pub(crate) fn search_text(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) -> String {
+    panel.read_with(cx, |panel, cx| panel.search.read(cx).text().to_owned())
+}
+
+pub(crate) fn assert_inactive(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) {
+    panel.read_with(cx, |panel, _| {
+        assert!(panel.recording.is_none());
+        assert!(panel.interceptor.is_none());
+        assert!(panel.activation.is_none());
+        assert!(panel.focus_loss.is_none());
+    });
+}
+
+pub(crate) fn recording_error(
+    panel: &Entity<Shortcuts>,
+    cx: &gpui::VisualTestContext,
+) -> Option<String> {
+    panel.read_with(cx, |panel, cx| panel.owner.read(cx).error.clone())
+}
+
 fn ready(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
     static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     cx.update(|window, _| window.activate_window());
@@ -1048,7 +1098,7 @@ fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
     );
 }
 
-fn platform_key(key: &str) -> String {
+pub(crate) fn platform_key(key: &str) -> String {
     if cfg!(target_os = "macos") {
         key.into()
     } else {

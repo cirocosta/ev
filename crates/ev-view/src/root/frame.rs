@@ -40,7 +40,9 @@ impl Render for Root {
         let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
         self.show_meter(cx);
-        self.frame_actions(div(), cx)
+        // intercepted recorder strokes still enter raw dispatch with propagation stopped.
+        let frame = div().capture_key_down(cx.listener(Self::settings_recorded_key));
+        self.frame_actions(frame, cx)
             .track_focus(&self.focus)
             .when(self.deletion.is_some(), |frame| {
                 frame.capture_key_down(cx.listener(Self::delete_key))
