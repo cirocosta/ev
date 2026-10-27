@@ -209,11 +209,138 @@ fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn file_failures_keep_drafts_and_share_recovery_controls(cx: &mut gpui::TestAppContext) {
+    for failure in ["load", "save", "claim"] {
+        let view = view(cx);
+        view.update(cx, |v, cx| v.surface_mode(true, true, cx));
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+        cx.run_until_parked();
+        let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
+        let claim_error = view.read_with(cx, |v, _| {
+            let target = v.files.target.as_ref().unwrap();
+            target
+                .client
+                .claim(&target.session)
+                .unwrap_err()
+                .to_string()
+        });
+        view.update(cx, |v, cx| match failure {
+            "load" => v.load_file(cx),
+            "save" => v.save_file(cx),
+            _ => v.claim_file_control(cx),
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(v.files.operation == Operation::Idle);
+            assert_eq!(v.files.editor.as_ref(), Some(&editor));
+            assert_eq!(editor.read(cx).text(), "draft");
+            assert_eq!(v.files.version, "v1");
+            match failure {
+                "load" => assert!(v.files.notice.starts_with("Could not open a.rs:")),
+                "save" => assert!(
+                    v.files
+                        .notice
+                        .ends_with("Copy the draft before reloading to recover your text.")
+                ),
+                _ => assert_eq!(v.files.notice, claim_error),
+            }
+        });
+        assert!(cx.debug_bounds("file-reload").is_some(), "{failure}");
+        assert!(cx.debug_bounds("file-claim").is_some(), "{failure}");
+        view.update(cx, |v, cx| {
+            v.files.operation = Operation::Save;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-reload").is_none());
+        assert!(cx.debug_bounds("file-claim").is_none());
+        view.update(cx, |v, cx| {
+            v.files.operation = Operation::Idle;
+            v.files.discard = Some(Discard::Reload);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("file-reload").is_none());
+        assert!(cx.debug_bounds("file-claim").is_none());
+        click(cx, "file-keep");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.files.notice, "");
+            assert!(v.files.discard.is_none());
+            assert_eq!(editor.read(cx).text(), "draft");
+            assert_eq!(v.files.version, "v1");
+        });
+        assert!(cx.debug_bounds("file-reload").is_none());
+        assert!(cx.debug_bounds("file-claim").is_none());
+    }
+}
+
+#[gpui::test]
+fn connection_recovery_depends_on_pending_operation(cx: &mut gpui::TestAppContext) {
+    for (operation, notice) in [
+        (Operation::Idle, ""),
+        (
+            Operation::Load,
+            "Connection changed while loading. Kept the draft; reload to retry.",
+        ),
+        (
+            Operation::Save,
+            "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.",
+        ),
+        (
+            Operation::Claim,
+            "Connection changed while claiming control; check control before saving.",
+        ),
+    ] {
+        let pending = operation != Operation::Idle;
+        let view = view(cx);
+        view.update(cx, |v, cx| v.surface_mode(true, true, cx));
+        let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+        cx.run_until_parked();
+        let generation = view.read_with(cx, |v, _| v.files.generation);
+        let client = Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/reconnected-editor-test.sock".into()),
+            "test",
+        );
+        view.update(cx, |v, cx| {
+            v.files.operation = operation;
+            v.refresh_file_client("machine", &client, cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.files.generation, generation + 1);
+            assert!(v.files.operation == Operation::Idle);
+            assert_eq!(v.files.notice, notice);
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), "draft");
+            assert_eq!(v.files.version, "v1");
+        });
+        assert_eq!(cx.debug_bounds("file-reload").is_some(), pending);
+        assert_eq!(cx.debug_bounds("file-claim").is_some(), pending);
+        view.update(cx, |v, cx| {
+            v.loaded_file(
+                FileContent {
+                    git_head: None,
+                    path: "a.rs".into(),
+                    content: "draft".into(),
+                    version: "v2".into(),
+                },
+                1,
+                cx,
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.files.notice.is_empty()));
+        assert!(cx.debug_bounds("file-reload").is_none());
+        assert!(cx.debug_bounds("file-claim").is_none());
+    }
+}
+
+#[gpui::test]
 fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) {
     let view = view(cx);
     view.update(cx, |v, cx| {
         v.surface_mode(true, true, cx);
-        v.files.recovery = Some(Recovery::Load);
+        v.files.recovery = Recovery::Available;
         v.files.notice =
             "Connection changed while loading. Kept the draft; reload to retry.".into();
     });
@@ -229,7 +356,7 @@ fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) 
     assert!(cx.debug_bounds("file-discard").is_some());
     click(cx, "file-keep");
     view.update(cx, |v, cx| {
-        v.files.recovery = Some(Recovery::Load);
+        v.files.recovery = Recovery::Available;
         v.file_saved(
             FileContent {
                 git_head: None,
@@ -250,7 +377,7 @@ fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) 
     });
     view.read_with(cx, |v, _| {
         assert!(
-            v.files.recovery.is_none(),
+            v.files.recovery == Recovery::Unavailable,
             "successful save must retire recovery controls"
         );
         assert_eq!(v.files.notice, "File saved");
