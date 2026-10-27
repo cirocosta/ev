@@ -698,6 +698,35 @@ fn listing_summaries_survive_a_restart_until_the_journal_changes() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn listings_read_journal_metadata_once_a_minute() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let listed = observer.list().unwrap();
+    {
+        // another process appends to a journal the observer keeps a summary of.
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"later"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    assert_eq!(observer.list().unwrap(), listed, "kept within the minute");
+    // a minute later, the next listing reads every journal's metadata.
+    lock(&observer.stamped).at = Some(Instant::now() - RESTAMP_EVERY);
+    assert_eq!(observer.list().unwrap()[0]["turn"], "later");
+    assert_eq!(observer.describe(&id).unwrap()["turn"], "later");
+    observer.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn shutdown_caches_loaded_summaries_for_the_next_start() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

@@ -45,14 +45,14 @@ use journal::{AppendClass, Journal};
 pub use pods::{Compute, IMAGE as POD_IMAGE, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Tests and embedded hosts can supply a provider without process-global state.
@@ -144,6 +144,12 @@ pub struct Manager {
     /// background tick at startup, then reads them instead of decoding the
     /// same journals again.
     listing: Arc<Mutex<()>>,
+    /// When a listing last read the metadata of every journal it kept a
+    /// summary for, and the sessions loaded since, whose journals this
+    /// manager may have written. Until the next pass, the other kept
+    /// summaries stand without a `stat` each: over tens of thousands of
+    /// journals those took most of a listing.
+    stamped: Arc<Mutex<Stamped>>,
     /// The last `ev compute` listing, and the checks it runs.
     compute: Arc<pods::Listing>,
     /// The environments of sessions unloaded while idle: a session's
@@ -181,6 +187,7 @@ impl Manager {
             stopped: Arc::new(AtomicBool::new(false)),
             peeks: Arc::new(Mutex::new(peeks)),
             listing: Arc::default(),
+            stamped: Arc::default(),
             compute: Arc::default(),
             environments: Arc::default(),
             generation: Arc::default(),
@@ -537,6 +544,7 @@ impl Manager {
         Ok(())
     }
     fn insert_loaded(&self, id: &str, session: &Arc<Session>) {
+        lock(&self.stamped).loaded.insert(id.to_owned());
         lock(&self.sessions).insert(id.to_owned(), session.clone());
         self.generation.fetch_add(1, Ordering::Release);
         self.release_parked(id);
@@ -555,6 +563,11 @@ impl Manager {
     /// is now. `None` when only a fold can tell, without reading the
     /// journal's metadata when nothing is kept for it.
     fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
+        self.describe_kept_as(id, false)
+    }
+    /// [`Self::describe_kept`], taking the kept summary as it stands when
+    /// `trusted`, without reading the journal's metadata.
+    fn describe_kept_as(&self, id: &str, trusted: bool) -> Option<Result<Value>> {
         if let Err(error) = validate_id(id) {
             return Some(Err(error));
         }
@@ -564,14 +577,18 @@ impl Manager {
         if !lock(&self.peeks).map.contains_key(id) {
             return None;
         }
-        let stamp = match journal_stamp(&self.path(id)) {
-            Ok(stamp) => stamp,
-            Err(error) => return Some(Err(error)),
+        let stamp = if trusted {
+            None
+        } else {
+            match journal_stamp(&self.path(id)) {
+                Ok(stamp) => Some(stamp),
+                Err(error) => return Some(Err(error)),
+            }
         };
         let mut summary = lock(&self.peeks)
             .map
             .get(id)
-            .filter(|(previous, _)| previous == &stamp)
+            .filter(|(previous, _)| stamp.as_ref().is_none_or(|stamp| previous == stamp))
             .map(|(_, summary)| summary.clone())?;
         // the viewers following it without keeping it loaded.
         summary["watchers"] = json!(self.dormancy.watchers(id));
@@ -625,7 +642,24 @@ impl Manager {
     fn describe_journals(&self) -> Result<(Vec<String>, Vec<Result<Value>>)> {
         let ids = self.journal_ids()?;
         let listing = lock(&self.listing);
-        let described = self.describe_all(&ids);
+        let started = Instant::now();
+        let mut stamped = lock(&self.stamped);
+        let trusted = stamped.at.is_some_and(|at| at.elapsed() < RESTAMP_EVERY);
+        let loaded = if trusted {
+            std::mem::take(&mut stamped.loaded)
+        } else {
+            stamped.loaded.clear();
+            HashSet::new()
+        };
+        drop(stamped);
+        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id));
+        let mut stamped = lock(&self.stamped);
+        if trusted {
+            stamped.loaded.extend(loaded);
+        } else {
+            stamped.at = Some(started);
+        }
+        drop(stamped);
         summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
         drop(listing);
         Ok((ids, described))
@@ -651,11 +685,11 @@ impl Manager {
     /// decodes the whole journal and is CPU bound (1000 cold journals:
     /// 242 ms on one thread, 84 on 4, 61 on 8). A warm listing starts no
     /// threads, and a cold one reads no metadata before its workers do.
-    fn describe_all(&self, ids: &[String]) -> Vec<Result<Value>> {
+    fn describe_all(&self, ids: &[String], trusted: impl Fn(&str) -> bool) -> Vec<Result<Value>> {
         let mut described = Vec::with_capacity(ids.len());
         let mut cold = Vec::new();
         for (index, id) in ids.iter().enumerate() {
-            let kept = self.describe_kept(id);
+            let kept = self.describe_kept_as(id, trusted(id));
             if kept.is_none() {
                 cold.push(index);
             }
@@ -1893,6 +1927,19 @@ fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
             .map_err(|e| SessionError::invalid(e.to_string()))
     })?;
     Ok((journal, state))
+}
+
+/// How long kept summaries stand without a `stat` of their journals.
+/// It bounds how long a journal another process wrote goes unlisted, as
+/// the server's listing cache already does.
+const RESTAMP_EVERY: Duration = Duration::from_secs(60);
+
+/// When a listing last stamped every kept journal, and the sessions
+/// loaded since.
+#[derive(Default)]
+struct Stamped {
+    at: Option<Instant>,
+    loaded: HashSet<String>,
 }
 
 /// The stamp of the journal at `path`, which must be a regular file.

@@ -142,6 +142,8 @@ fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
     // unkept: nothing is kept for the journal, so only a fold describes it.
     let unkept = text(&sessions[5].info(), "id").to_owned();
     lock(&observer.peeks).map.remove(&unkept);
+    // a minute on, when a listing reads every journal's metadata again.
+    lock(&observer.stamped).at = None;
     let (listed_ids, mixed) = observer.describe_journals().unwrap();
     assert_eq!(listed_ids, ids);
     let folds: Vec<_> = ids
