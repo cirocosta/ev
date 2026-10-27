@@ -1,0 +1,283 @@
+# The viewer workspace
+
+This page explains how the viewer window is organized: the sidebar and its
+attention marks, the panes and tabs of the workbench, the crumbs of the
+session bar, where new sessions run, and how a new session is created. You
+will learn which module owns each region and which state survives a restart.
+[Architecture](architecture.md) explains where the data comes from;
+[Commands](commands.md) lists every shortcut and palette action.
+
+## The window at a glance
+
+`ev-view` opens one main window per process
+([main.rs](../../crates/ev-view/src/main.rs)): 1440 by 900 points, centered,
+with a transparent title bar. `setup` turns off AppKit's automatic window
+tabbing because the viewer has tabs of its own. Settings opens inside the main
+window when there is one, and as a separate Settings window otherwise, as with
+`ev-view settings` ([settings.rs](../../crates/ev-view/src/settings.rs)).
+
+The schematic below shows the regions with two columns open. It is not to
+scale and omits controls.
+
+![Schematic of the ev-view window regions](../images/ev-view-window.svg)
+
+[frame.rs](../../crates/ev-view/src/root/frame.rs) builds the frame as one
+row: the sidebar, the main pane, and a resize edge between them. Layers drawn
+over the row include the breathing-dot halos, the notification bell and
+center, toasts, context and placement menus, the delete dialog, the recovery
+panel, the command palette, and machine connection. The sidebar and the empty
+main pane are cached `Part` views: they redraw when `Root` changes, not on
+every frame of an animation elsewhere.
+
+The main pane shows the first of these that applies
+(`conversation_pane` in `frame.rs`): the archive review; a "Restoring
+workbench..." placeholder while the workbench loads; Settings, which is a
+flag on `Root` (`settings.visible`) rather than a page; a `Page` (a machine,
+setup progress, a new session draft, and the other variants in
+[open.rs](../../crates/ev-view/src/root/open.rs)); the workbench columns; a
+lone session view; and, with nothing open, the empty state
+([empty.rs](../../crates/ev-view/src/root/empty.rs)). So Settings or a page
+covers the workbench without closing its columns.
+
+## Pane sizes
+
+[layout.rs](../../crates/ev-view/src/layout.rs) keeps one `Panes` global,
+shared by every session and saved to `view-layout.json`:
+
+| Pane | Default width | Bounds | Toggle |
+| --- | --- | --- | --- |
+| Sidebar | 272 | 200 to 480 | `ToggleSidebar` (Cmd-B) |
+| Inspector | 280 | 220 to 640 | `ToggleInspector` (Cmd-R) |
+
+Dragging either edge below 150 hides the pane but keeps the width the drag
+started from for when it shows again. An inspector drag never leaves the
+transcript under 420, and a double click on the sidebar edge resets it. The
+record is written when a drag ends and on each Cmd-B or Cmd-R toggle. While
+the sidebar is hidden, each page's top bar leaves room for the window
+controls (`chrome_inset`).
+
+## The sidebar
+
+[sidebar.rs](../../crates/ev-view/src/root/sidebar.rs) lays the sidebar out as
+plain `SideRow` values and draws them in a virtual `list`, so only rows in
+view are built. [rows.rs](../../crates/ev-view/src/root/rows.rs) draws each
+kind of row. From top to bottom, `side_rows` produces:
+
+1. Sessions still being set up (`Side::Setup`), oldest first.
+2. The **Projects** section: one group per organizational project across all
+   machines, sorted by name, plus "Unassigned" for sessions without one.
+   Groups start folded. An open group shows a **New session** row, its live
+   sessions, and a row that shows or hides its archived sessions. Then come
+   **Start without a project**, **New directory session**, and **Manage
+   projects**.
+3. **Archive**, which opens the archive library page.
+4. The **Cluster** section: one row per machine; an opened machine lists its
+   own sessions grouped by project, or why it could not be listed.
+
+Sessions nest by provenance ([ancestry.rs](../../crates/ev-view/src/root/ancestry.rs)):
+a subagent under the session that delegated it, a fork under its source.
+Nesting stops indenting at depth 3 (`DEPTH`). A folded branch shows the most
+pressing mark it hides. Provenance only shapes the list; archive and delete
+follow subagent ownership alone.
+
+Background activity must not move what you are looking at. Sessions sort by
+creation time, not by last update (`sort_created` in
+[listing.rs](../../crates/ev-view/src/root/listing.rs)). When a listing
+replaces the previous one, `replace_listing` notes the conversation at the top
+of the view, and `splice_side` re-measures only the rows that changed and
+keeps that conversation in place.
+
+Hovering a session row shows a hover card, and a right click opens a context
+menu; both can approve or deny, answer, stop, archive, or open the session
+([card.rs](../../crates/ev-view/src/root/card.rs)). A machine row has its own
+hover card ([machine_card.rs](../../crates/ev-view/src/root/machine_card.rs)).
+
+The Back, Forward, and Home controls above the list walk window history
+([history.rs](../../crates/ev-view/src/root/history.rs)), up to 32 visits.
+History records destinations (Home, a session, a machine, a page), not old
+workbench layouts.
+
+## Attention marks
+
+[attention.rs](../../crates/ev-view/src/attention.rs) turns a listed session
+into one `Mark`, most pressing first:
+
+| Mark | When | Dot |
+| --- | --- | --- |
+| `Approval` | An approval waits | Blue, breathing |
+| `Question` | A question waits | Blue, breathing |
+| `Unread` | A turn finished since this viewer last showed the session | Blue |
+| `Failed` | The last turn failed, or the session's label says blocked | Red |
+| `Running` | A turn runs | Muted, still |
+| `Quiet` | Idle and seen, or closed | None |
+
+The blue marks "need you" (`Mark::needs_you`). Subagents never count as
+unread; their results belong to the parent. `Seen` records what this viewer
+showed in `view-seen.json`, so unread marks survive a restart.
+`NextNeedingYou` (Cmd-J) opens the next session whose mark needs you, or
+reports "Nothing needs you".
+
+Breathing dots are animated without redrawing the sidebar. Each moving dot
+records where it was drawn in `Spots`, and the `Halos` view repaints only those
+spots. `frame_interval` asks for a frame every 50 ms while any drawn dot
+moves, and for none otherwise, so an idle window draws nothing.
+
+## Tabs, columns, and the workbench
+
+Open conversations belong to the window, not to their sidebar groups
+([tabs.rs](../../crates/ev-view/src/root/tabs.rs)). `Root.tabs` lists them in
+the order you opened them, and `Root.retained` keeps a live `SessionView` for
+each. At most 12 stay open (`MAX_TABS`): opening another closes the one used
+longest ago that is not visible, not selected, and holds no local work such
+as a draft or a send in flight. Closing a tab only detaches the viewer; the
+session keeps running. Reopen Closed Tab remembers up to 12 closed tabs.
+
+Where tabs appear is the `Workbench`
+([workbench.rs](../../crates/ev-view/src/root/workbench.rs)): an ordered list
+of `Column`s, each with an id, its tabs, its active tab, and a width (default
+560, clamped to 400 to 1600), plus the `focused` tab. A tab lives in exactly
+one column; `validate` repairs a restored record that breaks this. The
+workbench also keeps `Group`s: a session's context dock, a bounded preview of
+another session shown without a tab ([context_dock.rs](../../crates/ev-view/src/session/context_dock.rs)).
+
+The window actions map onto small `Workbench` operations:
+
+| Action (default key) | Effect |
+| --- | --- |
+| Move Session Beside (Cmd-Alt-Right) | `beside`: move the tab into the next column, creating one if needed. |
+| Move Tab to Next/Previous Column (Cmd-Ctrl-Alt-Right/Left) | `move_to_column`: move the focused tab, wrapping around. |
+| Move Tab Left/Right (Cmd-Alt-Shift-Left/Right) | `reorder` within the column. |
+| Merge Pane (Keep Tabs) (Cmd-Alt-W) | `close_column`: move the column's tabs into its neighbor. |
+| Swap Panes (Cmd-Alt-S) | Swap the focused column with the next one. |
+| Widen/Narrow Pane (Cmd-Alt-= / Cmd-Alt--) | Change the focused column's width by 40. |
+| Focus Next/Previous Pane (Cmd-Alt-] / Cmd-Alt-[) | `adjacent`: select the active tab of the neighboring column. |
+
+Dragging a tab onto another column calls `place_in_column`. When a session
+creates a companion, such as a fork opened in a pane, `open_right` places it
+in the column to the right without taking focus from the tab you are reading.
+
+[workbench_ui.rs](../../crates/ev-view/src/root/workbench_ui.rs) draws the
+columns. With one column, the active session view fills the main pane and
+draws its own inspector; a tab strip shows only when the column has more than
+one tab or a file tab. With several columns, the row scrolls horizontally,
+each column has its own tab strip, and the inspector of the focused session
+sits once at the right edge.
+
+A session view ([session.rs](../../crates/ev-view/src/session.rs)) stacks
+its bar, tab strip, goal line, timeline strip, transcript (or Changes, or a
+file pane), and composer, with the inspector to the right. [Feed](feed.md)
+and [Panels](panels.md) describe these parts.
+
+The workbench, each surface's local state, and composer drafts are restored
+at startup through the workbench store; see
+[What the viewer stores locally](architecture.md#what-the-viewer-stores-locally).
+If another viewer process owns the store, this window says so and keeps its
+drafts in recovery files.
+
+## Crumbs
+
+The session bar starts with crumbs ([crumbs.rs](../../crates/ev-view/src/crumbs.rs)):
+the project, the sessions that delegated this one (outermost first), and the
+session's own title. `trail` in [listing.rs](../../crates/ev-view/src/root/listing.rs)
+climbs subagent `parent` links across machines; forks have no such link, so
+their sources never show as crumbs. A parent no machine lists still appears
+as a short-id crumb, and the climb stops there, as it does at a cycle. The
+project shown is that of the outermost listed parent, where the sidebar files
+the whole tree.
+
+Clicking the project reveals it in the sidebar (`Reveal::Project`), and
+clicking a parent opens it. With more than one parent, all but the nearest
+fold into a "..." crumb that expands on click; when the bar is too narrow
+(`fits` estimates label widths), all parents fold.
+
+## Projects and placement
+
+A project is organizational: a name and an optional description, with no
+repository or directory attached ([work_project_manager.rs](../../crates/ev-view/src/work_project_manager.rs)).
+Each server keeps its own catalog (`ev_client::WorkProject`), and **Manage
+projects** edits it. The sidebar groups sessions by `project_id`
+(`project_key` in [listing.rs](../../crates/ev-view/src/root/listing.rs)).
+
+[placement.rs](../../crates/ev-view/src/placement.rs) decides where a new
+session in a project may run, using only the projects each machine offers and
+machine health from the last listing. No repository or directory discovery is
+involved. `place` ranks online machines that offer the project by:
+
+1. Enough memory: under 1 GiB available is a last resort (`MIN_FREE`).
+2. Load per CPU, in steps of 0.25 (`LOAD_STEP`), unknown load last.
+3. The machine you last chose for this project.
+4. Name.
+
+Offline machines and machines without the project come last, with a reason
+such as "offline" or "project unavailable". Auto is the first usable choice.
+Your last choice per project is saved in `view-placement.json`
+(`Preferences`). The placement menu ([place.rs](../../crates/ev-view/src/root/place.rs))
+is built from the last listing, so it opens without asking any server.
+
+## Starting a new session
+
+New Session (Cmd-N), Home, **Start without a project**, and a project's **New
+session** row all open the same retained draft page,
+[new_session.rs](../../crates/ev-view/src/new_session.rs). Opening it never
+creates anything on a server; a project row only seeds the project mention and
+selects the machine the row would start on. The draft can reference a project, a
+Git repository to copy (an endpoint, a required branch, and an optional full
+commit), a local folder to copy (offered only over the local socket), or
+previous work from a closed session.
+
+When you send, the page emits `Submit` and `Root::start_setup_with_origin`
+creates a `Setup` ([starting.rs](../../crates/ev-view/src/root/starting.rs)).
+The setup's id is the creation request's id, so a retry reaches the same
+session instead of making a second one. The exception is correcting the
+directory of a failed plain setup: `take_path` gives it a new id, so a
+session the failed request made after all cannot answer for the new
+directory. `attempt` runs `Client::create` (or `create_volume_session` when
+inputs are copied) on the background executor. If the setup page is out of
+sight, `send_first` then submits the first message; if it shows, the session
+opens and its own box sends it.
+
+The states are the `State` enum of a setup, shown as a row at the top of the
+sidebar while it lasts. This diagram simplifies `send_first`,
+`send_origin`, and `settle`:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Running: create request
+  Running --> Sending: session exists
+  Running --> Failed: create failed
+  Running --> Stopped: cancelled
+  Sending --> Ready: sent while out of sight
+  Sending --> [*]: sent, session opens
+  Sending --> Failed: upload or send failed
+  Failed --> Running: Retry
+  Stopped --> Running: Retry
+  Ready --> [*]: you open it
+```
+
+Retry continues under the same id; once the session exists, it only resends
+the first message. A cancelled attempt that the server completed anyway
+stays on the server, and discarding a setup forgets the viewer's draft but
+deletes nothing a server made.
+
+## Directory sessions
+
+A directory session runs in an existing directory on a machine you pick, with
+no project provisioning ([directory_session.rs](../../crates/ev-view/src/directory_session.rs)).
+New Directory Session (Cmd-Shift-N) or the sidebar row opens the form.
+`check_path` only checks the path lexically, because the directory may be on
+another machine: it must be absolute or start with `~`, which that machine's
+server resolves. Directory creation bypasses placement and project lookup
+([directory.rs](../../crates/ev-view/src/root/directory.rs)).
+
+From a terminal, `ev view DIR` creates the session on the local server and
+opens it; see [Launch the viewer](README.md#launch-the-viewer).
+
+## Pitfalls
+
+- Do not key UI state on sidebar row indexes across listings; rows are
+  rebuilt from each listing. Use `(machine, session id)` keys, as `Workbench`
+  and `Seen` do.
+- Tab eviction (`trim_tabs`) skips visible, selected, and docked tabs and
+  tabs with local work, and it only closes tabs; it never closes a session.
+- Placement is advisory and comes from the last listing; the server still
+  decides whether a session can start.

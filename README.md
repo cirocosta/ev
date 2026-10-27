@@ -1,0 +1,94 @@
+# ev
+
+ev is a coding agent whose sessions live on a server. You talk to a session
+from the terminal or from `ev-view`, a native macOS desktop viewer, and the
+work keeps running when you close either one.
+
+The server keeps an append-only journal per session: messages, tool calls,
+approvals, and file changes. Clients follow that journal and submit requests.
+Tools run on the session's machine, in its working directory, with the server
+account's access.
+
+## Features
+
+- Detachable sessions: start in the terminal, reconnect later, follow the same
+  session from the viewer.
+- A native desktop viewer built on `ev-gui`, ev's own GPU-rendered UI framework,
+  designed for long sessions and *many* long horizon sessions at once.
+- Configured projects that give each task its own Git workspace.
+- Remote machines and pods for running sessions somewhere else.
+- Skills, MCP servers, browser and desktop tools, subagents, and voice
+  dictation.
+
+## Platforms
+
+| Component | Platforms |
+| --- | --- |
+| `ev` (CLI and server) | macOS, Linux |
+| `ev-view` (desktop viewer) | macOS |
+
+## Build and install
+
+You need Git, Make, a C/C++ compiler, CMake, and Rust through
+[rustup](https://rustup.rs), which picks up the toolchain pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml). On macOS, install the Xcode
+command-line tools.
+
+```sh
+git clone https://github.com/cirocosta/ev.git
+cd ev
+make install
+```
+
+`make install` builds `ev` into `~/.cargo/bin` (set `BINDIR` to change it). On
+macOS it also builds and installs `ev-view`.
+
+## First session
+
+The default provider reads the Codex CLI login. On the machine that runs ev,
+install the Codex CLI and run `codex login`. ev reads that login; it does not
+write it.
+
+From the directory you want to work in:
+
+```sh
+ev --permissions ask "explain this repository"   # interactive session
+ev sessions                                      # list sessions
+ev resume                                        # reattach to the latest one here
+ev view                                          # open the desktop viewer
+```
+
+**The default permission mode is `full-access`.** Pass `--permissions ask` to
+approve commands and file changes before they run. Approval is not a sandbox:
+tools always run with the server account's access, and a project workspace is
+not a security boundary.
+
+Run `ev --help` for a summary of commands and flags.
+
+## Documentation
+
+Start at the [documentation index](docs/README.md). It currently covers the
+desktop side in depth:
+
+- [ev-view](docs/ev-view/README.md): the viewer, its architecture, and its
+  features.
+- [ev-gui](docs/ev-gui/README.md): how the UI framework works, from entities
+  and elements down to the Metal renderer.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the code. The main
+checks are:
+
+```sh
+make fmt check test
+make docs-check
+```
+
+## Acknowledgements
+
+`ev-gui` and the `ev-gui-*` crates started from Zed's
+[gpui](https://github.com/zed-industries/zed) 0.2.2 and remain under the
+Apache-2.0 license; see [LICENSE-APACHE](crates/ev-gui/LICENSE-APACHE).
+`ev-mermaid` ports layout and rendering from Pele under the MIT license; see
+its [NOTICE](crates/ev-mermaid/NOTICE).

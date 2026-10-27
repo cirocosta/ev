@@ -1,8 +1,10 @@
 # Contributing
 
 This guide applies to human and agent contributors. Read the
-[architecture](docs/architecture.md) for crate boundaries. Run commands from the
-repository root. The project is a Rust workspace; Go is not required.
+[viewer overview](docs/ev-view/README.md) for the viewer's crate boundaries;
+[the crate check](scripts/check-crates.sh) enforces the protocol, client,
+viewer, and ev-gui dependency rules. Run commands from the repository root.
+The project is a Rust workspace; Go is not required.
 
 ## Approach a change
 
@@ -46,7 +48,6 @@ client for genuine outbound operations, such as remote child sessions.
 
 Request acceptance differs from execution completion. A lost response does not
 prove a mutation failed. Retry only operations whose identity makes that safe.
-Use the [HTTP API](docs/http-api.md) when changing the transport contract.
 
 Tools execute with the server account's access. Check permissions before effects,
 keep resources session-owned, and preserve evidence when cancellation leaves an
@@ -55,10 +56,10 @@ browser, desktop, MCP, voice, and remote integrations lazy.
 
 ## Build and scratch verification
 
-Install the prerequisites in [Install](docs/install.md). The root
+Install the prerequisites in the [README](README.md#build-and-install). The root
 [rust-toolchain.toml](rust-toolchain.toml) selects Rust, rustfmt, and clippy.
-A C compiler and CMake build bundled audio dependencies. GUI builds need the
-platform libraries listed in the installation guide.
+A C compiler and CMake build bundled audio dependencies. The viewer runs only
+on macOS; its headless tests also run on Linux.
 
 Use private scratch paths for branch builds. Do not replace an installation or
 state directory used by a running personal or shared server.
@@ -77,7 +78,8 @@ chmod 600 "$EV_HOME/settings.json"
 Use distinct paths for concurrent experiments. Keep socket paths short for macOS.
 In another terminal, use the same state and settings variables to connect. Isolate
 `CODEX_HOME` too when tests must not use personal provider credentials. Configure
-[provider access](docs/providers.md) only for deliberate live model checks.
+provider access ([first session](README.md#first-session)) only for deliberate
+live model checks.
 
 ## Checks
 
@@ -111,7 +113,7 @@ cargo test -p ev-view-document --lib -- --nocapture
 
 `cargo test -p ev-view` does not run dependency unit tests. Run `make view-test`
 for the complete viewer gate. Follow the one-way viewer dependencies in the
-[architecture](docs/architecture.md#viewer-dependency-direction): application to
+[viewer overview](docs/ev-view/README.md#viewer-dependency-direction): application to
 document/editor/UI, document to editor/UI, and editor to UI. Keep session and
 card policy in the application, not reusable components.
 

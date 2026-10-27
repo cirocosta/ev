@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" font-family="sans-serif" font-size="11" fill="#222">
+  <rect width="640" height="300" fill="#fff"/>
+  <title>Schematic of the ev-view window regions</title>
+  <rect x="1" y="1" width="638" height="298" fill="none" stroke="#888"/>
+  <rect x="1" y="1" width="150" height="298" fill="#8881" stroke="#888"/>
+  <text x="10" y="20">window controls</text><text x="118" y="20">bell</text>
+  <text x="10" y="42">Back  Forward  Home</text>
+  <text x="10" y="66" font-weight="bold">Projects</text>
+  <text x="18" y="84">project group</text><text x="26" y="100">New session</text>
+  <text x="26" y="116">session (dot)</text><text x="34" y="132">subagent or fork</text>
+  <text x="10" y="156">Start without a project</text>
+  <text x="10" y="172">New directory session</text><text x="10" y="188">Manage projects</text>
+  <text x="10" y="210" font-weight="bold">Archive</text>
+  <text x="10" y="232" font-weight="bold">Cluster</text><text x="18" y="250">machine</text>
+  <rect x="151" y="1" width="190" height="298" fill="none" stroke="#888"/>
+  <text x="160" y="20">bar: crumbs and title</text><text x="160" y="40">tab strip</text>
+  <text x="160" y="60">goal line, timeline</text><text x="160" y="150">transcript</text>
+  <rect x="160" y="240" width="172" height="50" fill="none" stroke="#888"/>
+  <text x="168" y="262">composer</text>
+  <rect x="341" y="1" width="190" height="298" fill="none" stroke="#888"/>
+  <text x="350" y="20">second column</text><text x="350" y="40">its own tab strip</text>
+  <rect x="531" y="1" width="108" height="298" fill="#8881" stroke="#888"/>
+  <text x="540" y="20">inspector</text><text x="540" y="36" fill="#888">focused session</text>
+</svg>
