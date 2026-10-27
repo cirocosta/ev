@@ -144,11 +144,30 @@ fn draw_transcript(
     // the list fill the column.
     let (moved, left, keys) = (entity.clone(), entity.clone(), entity.clone());
     let pause = entity.clone();
+    let wheel = entity.clone();
     div()
         .id("transcript-pane")
         .relative()
+        .capture_scroll_wheel(move |event, _, cx| {
+            let delta = event.delta.pixel_delta(px(20.)).y;
+            if delta == px(0.) {
+                return;
+            }
+            wheel.update(cx, |view, cx| {
+                view.scroll_intent_generation
+                    .set(view.scroll_intent_generation.get().wrapping_add(1));
+                view.stream_anchor.set(None);
+                // observe intent before nested scrolling or an unmeasured list
+                // can consume the wheel. only Jump to latest resumes following.
+                if delta > px(0.) && view.at_tail.replace(false) {
+                    view.panes.redraw_transcript(cx);
+                }
+            });
+        })
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             pause.update(cx, |view, cx| {
+                view.scroll_intent_generation
+                    .set(view.scroll_intent_generation.get().wrapping_add(1));
                 view.stream_anchor.set(None);
                 if view.at_tail.replace(false) {
                     view.panes.redraw_transcript(cx);

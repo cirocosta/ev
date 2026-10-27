@@ -22,6 +22,7 @@ pub(super) struct Reading {
     pub(super) top: ListOffset,
     pub(super) row: Option<Row>,
     pub(super) tail: bool,
+    pub(super) intent_generation: u64,
 }
 
 struct Checkpoint {
@@ -80,6 +81,7 @@ impl SessionView {
             top,
             row: self.rows.get(top.item_ix).map(|(row, _)| *row),
             tail: self.at_tail.get(),
+            intent_generation: self.scroll_intent_generation.get(),
         }
     }
 
@@ -297,7 +299,10 @@ impl SessionView {
         state.reveal = Rc::new(Cell::new(None));
         state.pending_reveal = reveal && state.active.is_some();
         if state.active.is_none() && preview {
-            self.search_restore = Some(state.edit_origin.clone());
+            self.search_restore = Some((
+                state.edit_origin.clone(),
+                self.scroll_intent_generation.get(),
+            ));
         }
         state.intent = Intent::None;
         if reveal {
@@ -359,7 +364,10 @@ impl SessionView {
                 .update(cx, |editor, cx| editor.set_text(&checkpoint.query, cx));
             state.results.clone_from(&checkpoint.results);
             state.active = checkpoint.active;
-            self.search_restore = Some(checkpoint.reading.clone());
+            self.search_restore = Some((
+                checkpoint.reading.clone(),
+                self.scroll_intent_generation.get(),
+            ));
             state.committed = Some(checkpoint);
             state.editing = false;
             state.focus = Some(self.feed_focus.clone());
@@ -371,7 +379,7 @@ impl SessionView {
             );
             self.feed_search = Some(state);
         } else {
-            self.search_restore = Some(state.original);
+            self.search_restore = Some((state.original, self.scroll_intent_generation.get()));
             self.refocus = super::naming::Refocus::Box;
         }
         self.relayout(false);
@@ -440,9 +448,15 @@ impl SessionView {
         {
             focus.focus(window);
         }
-        let Some(reading) = self.search_restore.take() else {
+        let Some((reading, generation)) = self.search_restore.take() else {
             return;
         };
+        if generation != self.scroll_intent_generation.get() {
+            if self.feed_search.is_none() {
+                self.search_follow.set(false);
+            }
+            return;
+        }
         self.shift.set(None);
         self.folds = reading.folds.clone();
         self.relayout(false);
@@ -452,6 +466,12 @@ impl SessionView {
         cx.defer(move |cx| {
             let _ = view.update(cx, |view, cx| {
                 if epoch != view.search_restore_epoch {
+                    return;
+                }
+                if view.feed_search.is_none() {
+                    view.search_follow.set(false);
+                }
+                if view.scroll_intent_generation.get() != generation {
                     return;
                 }
                 let item_ix = reading
@@ -469,7 +489,10 @@ impl SessionView {
                 });
                 view.shift.set(None);
                 if view.feed_search.is_none() {
-                    view.at_tail.set(reading.tail);
+                    view.at_tail.set(
+                        reading.tail
+                            && reading.intent_generation == view.scroll_intent_generation.get(),
+                    );
                     view.search_follow.set(false);
                 }
                 cx.notify();

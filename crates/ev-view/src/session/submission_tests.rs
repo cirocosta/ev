@@ -220,6 +220,25 @@ fn accepted_requests_clear_only_the_unchanged_revision() {
 }
 
 #[test]
+fn sending_preserves_the_readers_follow_intent() {
+    for following in [false, true] {
+        let mut cx = TestAppContext::single();
+        let (client, worker) = server(200);
+        let view = session(&mut cx, client);
+        view.update(&mut cx, |view, cx| {
+            view.at_tail.set(following);
+            view.set_box("Continue investigating", cx);
+            view.send(false, false, cx);
+            assert!(view.submitting.is_some());
+            assert_eq!(view.at_tail.get(), following);
+        });
+        cx.run_until_parked();
+        worker.join().unwrap();
+        view.read_with(&cx, |view, _| assert_eq!(view.at_tail.get(), following));
+    }
+}
+
+#[test]
 fn rejected_input_preserves_whitespace_and_attachment_chips() {
     let mut cx = TestAppContext::single();
     let (client, worker) = server(400);

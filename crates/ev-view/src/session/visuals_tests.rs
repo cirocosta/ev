@@ -672,7 +672,273 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestAppContext) {
+fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let before = view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y);
+    cx.simulate_events([-10000., 40.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    }));
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.list.scroll_px_offset_for_scrollbar().y > before,
+            "upward input must not repay prior bottom overscroll"
+        );
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    feed_wheel(cx, 0.25);
+    view.read_with(cx, |view, _| {
+        assert!(
+            !view.at_tail.get(),
+            "upward intent must pause even within the bottom tolerance"
+        );
+        let before = view.list.logical_scroll_top();
+        view.keep_tail();
+        assert_eq!(view.list.logical_scroll_top().item_ix, before.item_ix);
+        assert_eq!(
+            view.list.logical_scroll_top().offset_in_item,
+            before.offset_in_item
+        );
+    });
+}
+
+#[gpui::test]
+fn wheel_intent_pauses_before_keep_tail_and_uses_latest_direction(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let events = [0.25, -0.1, -10000., 0.25].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, _, cx| {
+        let session = view.read(cx);
+        assert!(
+            !session.at_tail.get(),
+            "latest raw direction controls follow before deferred work"
+        );
+        if index == 0 {
+            let before = session.list.logical_scroll_top();
+            session.keep_tail();
+            let after = session.list.logical_scroll_top();
+            assert_eq!(before.item_ix, after.item_ix);
+            assert_eq!(before.offset_in_item, after.offset_in_item);
+        }
+    });
+}
+
+#[gpui::test]
+fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "A short answer");
+    view.update(cx, |view, _| {
+        let ev_protocol::Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            unreachable!()
+        };
+        turn.items.insert(
+            0,
+            ev_protocol::Item::User {
+                seq: 1,
+                time: chrono::DateTime::default(),
+                text: "Last question".into(),
+                input: String::new(),
+                attachments: Vec::new(),
+            },
+        );
+        view.relayout(true);
+    });
+    draw(cx);
+    draw(cx);
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let events = [0., 0.25].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, _, cx| {
+        if index == 0 {
+            view.update(cx, |view, cx| {
+                view.opening = super::listing::Opening::Pending;
+                view.at_tail.set(true);
+                view.open_transcript(cx);
+                assert!(!view.at_tail.get());
+            });
+        }
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.at_tail.get()));
+}
+
+#[gpui::test]
+fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    view.read_with(cx, |view, _| view.list.reset(view.rows.len()));
+    cx.simulate_events_with(
+        [gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
+            ..Default::default()
+        })],
+        |_, _, cx| assert!(!view.read(cx).at_tail.get()),
+    );
+}
+
+#[gpui::test]
+fn delayed_local_restore_cannot_override_upward_intent(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.update(cx, |view, cx| {
+        let (mut local, _) = view.capture_local(cx);
+        local.tail = true;
+        view.replayed = false;
+        view.restore_local(local, "draft", cx);
+    });
+    feed_wheel(cx, 1.);
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    view.update(cx, |view, cx| {
+        view.replayed = true;
+        view.apply_restored_anchor(cx);
+        assert!(!view.at_tail.get());
+        let after = view.list.logical_scroll_top();
+        assert_eq!(before.item_ix, after.item_ix);
+        assert_eq!(before.offset_in_item, after.offset_in_item);
+    });
+}
+
+#[gpui::test]
+fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let events = [0., 1.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, window, cx| {
+        if index == 0 {
+            view.update(cx, |view, cx| {
+                view.find_feed(&super::FindFeed, window, cx);
+                view.cancel_feed_search(cx);
+                view.prepare_search(window, cx);
+                assert!(view.search_follow.get());
+            });
+        }
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.search_follow.get());
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let events = [0., 1.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, window, cx| {
+        if index == 0 {
+            view.update(cx, |view, cx| {
+                view.find_feed(&super::FindFeed, window, cx);
+                view.cancel_feed_search(cx);
+                assert!(view.search_follow.get());
+            });
+        } else {
+            view.update(cx, |view, cx| view.prepare_search(window, cx));
+        }
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.search_follow.get());
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    let events = [0., 1., 0.].map(|delta| {
+        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    });
+    cx.simulate_events_with(events, |index, window, cx| {
+        view.update(cx, |view, cx| match index {
+            0 => view.find_feed(&super::FindFeed, window, cx),
+            1 => assert!(!view.capture_local(cx).0.tail),
+            _ => {
+                view.cancel_feed_search(cx);
+                view.prepare_search(window, cx);
+            }
+        });
+    });
+    view.read_with(cx, |view, _| {
+        assert!(!view.search_follow.get());
+        assert!(!view.at_tail.get());
+    });
+}
+
+#[gpui::test]
+fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "A short answer");
+    cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
+    draw(cx);
+    assert!(!view.read_with(cx, |view, _| view.at_tail.get()));
+    let position = point(px(500.), px(250.));
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(10.), px(0.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |view, _| view.at_tail.get()),
+        "horizontal input cannot grant follow intent"
+    );
+}
+
+#[gpui::test]
+fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
     view.read_with(cx, |view, _| view.keep_tail());
@@ -710,7 +976,10 @@ fn feed_wheel_yields_within_last_row_and_resumes_only_at_bottom(cx: &mut TestApp
     });
     wheel(cx, -10000.);
     view.read_with(cx, |view, _| {
-        assert!(view.at_tail.get(), "reaching the bottom resumes following");
+        assert!(
+            !view.at_tail.get(),
+            "even reaching the bottom does not grant follow intent"
+        );
     });
 }
 
@@ -760,6 +1029,60 @@ fn reading_click_pauses_and_jump_to_latest_resumes_stream_follow(cx: &mut TestAp
     cx.simulate_click(jump.center(), Modifiers::default());
     draw(cx);
     view.read_with(cx, |view, _| assert!(view.at_tail.get()));
+}
+
+#[gpui::test]
+fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
+    view.update(cx, |view, _| {
+        view.transcript.state.turn = Some("t".into());
+        let ev_protocol::Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            unreachable!()
+        };
+        turn.end = None;
+    });
+    view.read_with(cx, |view, _| view.keep_tail());
+    draw(cx);
+    draw(cx);
+    feed_wheel(cx, 40.);
+    let (before, painted_top) = view.read_with(cx, |view, _| {
+        let top = view.list.logical_scroll_top();
+        (top, view.list.bounds_for_item(top.item_ix).unwrap().top())
+    });
+    for call in 0u16..8 {
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"assistant",
+            "tool_calls":[{"id":format!("c{call}"),"name":"shell","arguments":{"command":"echo hello"}}]}}),
+        );
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(px(500.), px(250.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
+            ..Default::default()
+        });
+        draw(cx);
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"tool",
+            "tool_call_id":format!("c{call}"),"text":"hello", "facts":{"process":{"exit_code":0}}}}),
+        );
+        draw(cx);
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            assert!(!view.at_tail.get());
+            let after = view.list.logical_scroll_top();
+            assert_eq!(before.item_ix, after.item_ix, "call {call}");
+            assert!(
+                (before.offset_in_item - px(f32::from(call + 1)) - after.offset_in_item).abs()
+                    < px(0.5),
+                "call {call}: {before:?} -> {after:?}"
+            );
+            let painted_after = view.list.bounds_for_item(after.item_ix).unwrap().top();
+            assert!((painted_after - painted_top - px(f32::from(call + 1))).abs() < px(0.5));
+        });
+    }
 }
 
 #[gpui::test]

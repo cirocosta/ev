@@ -42,9 +42,13 @@ impl SessionView {
             item_ix: ix,
             offset_in_item: px(0.),
         });
+        let generation = self.scroll_intent_generation.get();
         let view = cx.weak_entity();
         cx.defer(move |cx| {
             let _ = view.update(cx, |view, cx| {
+                if view.scroll_intent_generation.get() != generation {
+                    return;
+                }
                 // a short last turn is clamped to the end by the list.
                 let bottom = view
                     .rows
@@ -345,7 +349,7 @@ impl SessionView {
         if let Some(search) = &mut self.feed_search {
             search.auto_expand_answer(key);
         }
-        if let Some(reading) = &mut self.search_restore {
+        if let Some((reading, _)) = &mut self.search_restore {
             reading.folds.latest = Some(key);
             reading.folds.auto_full.insert(key);
         }

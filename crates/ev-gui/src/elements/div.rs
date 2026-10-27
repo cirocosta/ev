@@ -315,6 +315,20 @@ impl Interactivity {
         ));
     }
 
+    /// Bind the given callback to scroll wheel events during the capture phase.
+    pub fn capture_scroll_wheel(
+        &mut self,
+        listener: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.handlers().scroll_wheel_listeners.push(Box::new(
+            move |event, phase, hitbox, window, cx| {
+                if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
+                    listener(event, window, cx);
+                }
+            },
+        ));
+    }
+
     /// Bind the given callback to scroll wheel events during the bubble phase
     /// The imperative API equivalent to [`InteractiveElement::on_scroll_wheel`]
     ///
@@ -838,6 +852,15 @@ pub trait InteractiveElement: Sized {
         listener: impl Fn(&DragMoveEvent<T>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.interactivity().on_drag_move(listener);
+        self
+    }
+
+    /// Bind the given callback to scroll wheel events during the capture phase.
+    fn capture_scroll_wheel(
+        mut self,
+        listener: impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().capture_scroll_wheel(listener);
         self
     }
 
@@ -3421,5 +3444,47 @@ impl ScrollHandle {
     /// Get the count of children for scrollable item.
     pub fn children_count(&self) -> usize {
         self.0.borrow().child_bounds.len()
+    }
+}
+
+#[cfg(test)]
+mod scroll_capture_tests {
+    use crate::{
+        self as gpui, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+        ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, Window, div, point, px, size,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    #[gpui::test]
+    fn capture_observes_consumed_child_wheel_only_inside_its_bounds(cx: &mut TestAppContext) {
+        struct TestView(Rc<Cell<usize>>, Rc<Cell<usize>>);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let captured = self.0.clone();
+                let consumed = self.1.clone();
+                div()
+                    .size(px(100.))
+                    .capture_scroll_wheel(move |_, _, _| captured.set(captured.get() + 1))
+                    .child(div().size_full().on_scroll_wheel(move |_, _, cx| {
+                        consumed.set(consumed.get() + 1);
+                        cx.stop_propagation();
+                    }))
+            }
+        }
+        let cx = cx.add_empty_window();
+        let captured = Rc::new(Cell::new(0));
+        let consumed = Rc::new(Cell::new(0));
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(200.)), |_, cx| {
+            cx.new(|_| TestView(captured.clone(), consumed.clone()))
+        });
+        for position in [point(px(50.), px(50.)), point(px(150.), px(150.))] {
+            cx.simulate_event(ScrollWheelEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(1.))),
+                ..Default::default()
+            });
+        }
+        assert_eq!(captured.get(), 1);
+        assert_eq!(consumed.get(), 1);
     }
 }
