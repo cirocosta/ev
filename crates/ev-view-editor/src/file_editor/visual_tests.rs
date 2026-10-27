@@ -229,3 +229,27 @@ fn visual_case_input_routes_once_without_clipboard_changes(cx: &mut TestAppConte
     cx.simulate_keystrokes("u");
     editor.read_with(cx, |e, _| assert_eq!(e.text(), "ß AB\r\nİ"));
 }
+
+#[gpui::test]
+fn visual_gq_routes_keys_and_input_without_yanking(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let original = format!("\t{}\r\n\tmore  words\r\nend", "a".repeat(76));
+    let expected = format!("\t{}\r\n\tmore words\r\nend", "a".repeat(76));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(original.clone(), 1, cx));
+    cx.update(|window, cx| {
+        window.focus(&editor.read(cx).focus);
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+    });
+    cx.simulate_keystrokes("v j g q");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), expected));
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "sentinel"
+    );
+    cx.simulate_keystrokes("u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), original));
+    cx.simulate_input("Vjgq");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), expected));
+    cx.simulate_keystrokes("u ctrl-r");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), expected));
+}
