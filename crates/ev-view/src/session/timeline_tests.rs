@@ -217,6 +217,57 @@ fn listing_cannot_overwrite_accepted_observation_with_stale_summary() {
 }
 
 #[test]
+fn listing_titles_redraw_only_for_linked_children() {
+    let mut cx = TestAppContext::single();
+    let view = cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let mut view = SessionView::with_feed(
+            "test".into(),
+            "test".into(),
+            crate::bench_client(),
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        view.summary.children = vec![("mac".into(), "child".into(), "running".into())];
+        view
+    });
+    let notified = Rc::new(std::cell::Cell::new(0));
+    let count = notified.clone();
+    let _observe = cx.update(|cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    let titles = |pairs: &[(&str, &str)]| {
+        Rc::new(
+            pairs
+                .iter()
+                .map(|(id, t)| ((*id).to_string(), (*t).to_string()))
+                .collect::<HashMap<_, _>>(),
+        )
+    };
+    // the view starts its feed and fetches on its own; count from here.
+    cx.run_until_parked();
+    notified.set(0);
+    let set = |cx: &mut TestAppContext, pairs: &[(&str, &str)]| {
+        let titles = titles(pairs);
+        view.update(cx, |view, cx| view.set_label(None, titles, cx));
+        cx.run_until_parked();
+    };
+    set(&mut cx, &[("child", "Review"), ("other", "Old")]);
+    assert_eq!(notified.get(), 1, "the first titles name the child");
+    set(
+        &mut cx,
+        &[("child", "Review"), ("other", "Renamed"), ("new", "Fresh")],
+    );
+    assert_eq!(
+        notified.get(),
+        1,
+        "sessions the view does not link redraw nothing"
+    );
+    view.read_with(&cx, |view, _| assert_eq!(view.titles["new"], "Fresh"));
+    set(&mut cx, &[("child", "Review again"), ("other", "Renamed")]);
+    assert_eq!(notified.get(), 2, "a renamed child redraws its link");
+}
+
+#[test]
 fn observation_event_updates_sidebar_and_preserves_human_metadata_and_plan() {
     let mut cx = TestAppContext::single();
     cx.new(|cx| {

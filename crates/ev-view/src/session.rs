@@ -547,10 +547,17 @@ impl SessionView {
             }
             _ => label,
         };
-        let same_titles = Rc::ptr_eq(&self.titles, &titles) || self.titles == titles;
-        if self.label != label || !same_titles {
+        // the titles cover every listed session; only the children the
+        // inspector links to show, so a new session elsewhere redraws nothing.
+        let linked_renamed = !Rc::ptr_eq(&self.titles, &titles)
+            && self
+                .summary
+                .children
+                .iter()
+                .any(|(_, id, _)| self.titles.get(id) != titles.get(id));
+        self.titles = titles;
+        if self.label != label || linked_renamed {
             self.label = label;
-            self.titles = titles;
             cx.notify();
         }
     }
