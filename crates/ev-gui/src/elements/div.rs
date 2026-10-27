@@ -31,7 +31,7 @@ use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    cell::{Cell, RefCell},
     cmp::Ordering,
     fmt::Debug,
     marker::PhantomData,
@@ -1715,6 +1715,17 @@ impl Interactivity {
                 let style = self.compute_style_internal(None, element_state.as_mut(), window, cx);
 
                 if let Some(element_state) = element_state.as_mut() {
+                    if self.has_tooltip() {
+                        // the delayed tooltip tests this frame's owner, not its original geometry.
+                        element_state
+                            .tooltip_source_bounds
+                            .get_or_insert_with(Default::default)
+                            .set(
+                                (style.visibility != Visibility::Hidden
+                                    && style.display != Display::None)
+                                    .then(|| bounds.intersect(&window.content_mask().bounds)),
+                            );
+                    }
                     if let Some(clicked_state) = element_state.clicked_state.as_ref() {
                         let clicked_state = clicked_state.borrow();
                         self.active = Some(clicked_state.element);
@@ -2373,10 +2384,16 @@ impl Interactivity {
                 // Use bounds instead of testing hitbox since this is called during prepaint.
                 let check_is_hovered_during_prepaint = Rc::new({
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let source_bounds = hitbox.bounds;
+                    let source_bounds = element_state
+                        .tooltip_source_bounds
+                        .as_ref()
+                        .expect("tooltip bounds are initialized during prepaint")
+                        .clone();
                     move |window: &Window| {
                         pending_mouse_down.borrow().is_none()
-                            && source_bounds.contains(&window.mouse_position())
+                            && source_bounds
+                                .get()
+                                .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
                     }
                 });
                 let check_is_hovered = Rc::new({
@@ -2668,6 +2685,7 @@ pub struct InteractiveElementState {
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
+    tooltip_source_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.
