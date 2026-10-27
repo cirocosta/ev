@@ -356,6 +356,149 @@ mod tests {
         });
     }
 
+    fn ordinary_draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    fn naming_fixture(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<SessionView>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
+        cx.add_window_view(|_, cx| {
+            let (tx, rx) = async_channel::unbounded();
+            std::mem::forget(tx);
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.replayed = true;
+            view.label = Some(ev_client::Label {
+                title: "Old selected title".into(),
+                description: "Old selected description".into(),
+                ..Default::default()
+            });
+            view
+        })
+    }
+
+    fn cached_naming_paints_input(cx: &mut gpui::TestAppContext, surface: Surface, field: Field) {
+        let (view, cx) = naming_fixture(cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        ordinary_draw(cx);
+        let selector = match (surface, field) {
+            (Surface::Bar, _) => "crumb-title",
+            (Surface::Inspector, Field::Title) => "inspector-title",
+            (Surface::Inspector, Field::Description) => "inspector-description",
+        };
+        let seed = match field {
+            Field::Title => "Old selected title",
+            Field::Description => "Old selected description",
+        };
+        let title = cx.debug_bounds(selector).expect("title painted");
+        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        ordinary_draw(cx);
+        let editor = view.read_with(cx, |view, _| view.naming.as_ref().unwrap().editor.clone());
+        let counts = view.read_with(cx, |view, cx| {
+            (
+                view.panes.chrome_renders(cx),
+                view.panes.transcript_renders(cx),
+                view.panes.composer_renders(cx),
+            )
+        });
+        // tracking reads above cannot rescue the editor across these cache hits.
+        ordinary_draw(cx);
+        ordinary_draw(cx);
+        let cached_counts = view.read_with(cx, |view, cx| view.panes.chrome_renders(cx));
+        assert_eq!(
+            cached_counts, counts.0,
+            "both chrome panes reused cached paint"
+        );
+        for (keys, expected) in [("x", "x"), ("y", "xy"), ("backspace", "x")] {
+            cx.simulate_keystrokes(keys);
+            ordinary_draw(cx);
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.text(), expected, "real input advanced model");
+                assert_eq!(
+                    editor.last_painted_text(),
+                    Some((editor.text_revision(), expected.into())),
+                    "retained actual paint must follow input on {surface:?}"
+                );
+            });
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.panes.transcript_renders(cx), counts.1);
+                assert_eq!(view.panes.composer_renders(cx), counts.2);
+                let chrome = view.panes.chrome_renders(cx);
+                match surface {
+                    Surface::Bar => {
+                        assert!(chrome.0 > counts.0.0);
+                        assert_eq!(chrome.1, counts.0.1);
+                    }
+                    Surface::Inspector => {
+                        assert_eq!(chrome.0, counts.0.0);
+                        assert!(chrome.1 > counts.0.1);
+                    }
+                }
+            });
+            ordinary_draw(cx);
+            ordinary_draw(cx);
+        }
+        if field == Field::Description {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                "first café line\nsecond β line".into(),
+            ));
+            cx.simulate_keystrokes("cmd-a cmd-v");
+            ordinary_draw(cx);
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.text(), "first café line\nsecond β line");
+                assert_eq!(
+                    editor.last_painted_text(),
+                    Some((editor.text_revision(), editor.text().into()))
+                );
+            });
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.panes.transcript_renders(cx), counts.1);
+                assert_eq!(view.panes.composer_renders(cx), counts.2);
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, _| {
+            assert!(view.naming.is_none());
+            assert_eq!(view.current(field), seed);
+        });
+        ordinary_draw(cx);
+        let title = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        ordinary_draw(cx);
+        view.read_with(cx, |view, cx| {
+            let editor = view.naming.as_ref().unwrap().editor.read(cx);
+            assert_eq!(editor.text(), seed);
+            assert_eq!(
+                editor.last_painted_text(),
+                Some((editor.text_revision(), seed.into()))
+            );
+        });
+        cx.simulate_keystrokes("escape");
+    }
+
+    #[gpui::test]
+    fn cached_bar_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+        cached_naming_paints_input(cx, Surface::Bar, Field::Title);
+    }
+
+    #[gpui::test]
+    fn cached_inspector_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+        cached_naming_paints_input(cx, Surface::Inspector, Field::Title);
+    }
+
+    #[gpui::test]
+    fn cached_description_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+        cached_naming_paints_input(cx, Surface::Inspector, Field::Description);
+    }
+
     #[gpui::test]
     fn sidebar_title_opens_its_own_editor(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));

@@ -795,14 +795,27 @@ impl App {
         &mut self,
         callback: impl FnOnce(&mut App) -> R,
     ) -> (R, FxHashSet<EntityId>) {
-        let accessed_entities_start = self.entities.accessed_entities.borrow().clone();
-        let result = callback(self);
-        let accessed_entities_end = self.entities.accessed_entities.borrow().clone();
-        let entities_accessed_in_callback = accessed_entities_end
-            .difference(&accessed_entities_start)
-            .copied()
-            .collect::<FxHashSet<EntityId>>();
-        (result, entities_accessed_in_callback)
+        struct Capture<'a> {
+            app: &'a mut App,
+            prior: FxHashSet<EntityId>,
+        }
+
+        impl Drop for Capture<'_> {
+            fn drop(&mut self) {
+                // also restore the frame union if the callback unwinds.
+                let mut accessed = self.app.entities.accessed_entities.borrow_mut();
+                self.prior.extend(accessed.drain());
+                *accessed = std::mem::take(&mut self.prior);
+            }
+        }
+
+        // membership before the callback must not hide reads inside it.
+        let prior = std::mem::take(&mut *self.entities.accessed_entities.borrow_mut());
+        let capture = Capture { app: self, prior };
+        let result = callback(capture.app);
+        let accessed = capture.app.entities.accessed_entities.borrow().clone();
+        drop(capture);
+        (result, accessed)
     }
 
     pub(crate) fn record_entities_accessed(
@@ -2400,6 +2413,109 @@ mod test {
     use std::{cell::RefCell, rc::Rc};
 
     use crate::{AppContext, TestAppContext};
+
+    #[test]
+    fn capture_includes_rereads_but_not_prior_only_entities() {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let prior = cx.new(|_| ());
+            let repeated = cx.new(|_| ());
+            cx.entities.clear_accessed();
+            prior.read(cx);
+            repeated.read(cx);
+            let (value, captured) = cx.detect_accessed_entities(|cx| {
+                repeated.read(cx);
+                42
+            });
+            assert_eq!(value, 42);
+            assert_eq!(captured, [repeated.entity_id()].into_iter().collect());
+            assert_eq!(
+                *cx.entities.accessed_entities.borrow(),
+                [prior.entity_id(), repeated.entity_id()]
+                    .into_iter()
+                    .collect()
+            );
+        });
+    }
+
+    #[test]
+    fn capture_nested_reads_and_cached_replay_are_exact() {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let prior = cx.new(|_| ());
+            let repeated = cx.new(|_| ());
+            let inner = cx.new(|_| ());
+            let outer = cx.new(|_| ());
+            cx.entities.clear_accessed();
+            prior.read(cx);
+            repeated.read(cx);
+            let (inner_accessed, outer_accessed) = cx.detect_accessed_entities(|cx| {
+                repeated.read(cx);
+                let (_, captured) = cx.detect_accessed_entities(|cx| {
+                    // cached views replay dependencies through this same operation.
+                    cx.entities.extend_accessed(
+                        &[repeated.entity_id(), inner.entity_id()]
+                            .into_iter()
+                            .collect(),
+                    );
+                });
+                outer.read(cx);
+                captured
+            });
+            assert_eq!(
+                inner_accessed,
+                [repeated.entity_id(), inner.entity_id()]
+                    .into_iter()
+                    .collect()
+            );
+            assert_eq!(
+                outer_accessed,
+                [repeated.entity_id(), inner.entity_id(), outer.entity_id()]
+                    .into_iter()
+                    .collect()
+            );
+            assert_eq!(
+                *cx.entities.accessed_entities.borrow(),
+                [
+                    prior.entity_id(),
+                    repeated.entity_id(),
+                    inner.entity_id(),
+                    outer.entity_id()
+                ]
+                .into_iter()
+                .collect()
+            );
+        });
+    }
+
+    #[test]
+    fn capture_nested_panic_restores_frame_accesses() {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let prior = cx.new(|_| ());
+            let outer = cx.new(|_| ());
+            let inner = cx.new(|_| ());
+            cx.entities.clear_accessed();
+            prior.read(cx);
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cx.detect_accessed_entities(|cx| {
+                    outer.read(cx);
+                    cx.detect_accessed_entities(|cx| {
+                        inner.read(cx);
+                        std::panic::panic_any(173usize);
+                    });
+                });
+            }))
+            .expect_err("original panic propagates");
+            assert_eq!(panic.downcast_ref::<usize>(), Some(&173));
+            assert_eq!(
+                *cx.entities.accessed_entities.borrow(),
+                [prior.entity_id(), outer.entity_id(), inner.entity_id()]
+                    .into_iter()
+                    .collect()
+            );
+        });
+    }
 
     #[test]
     fn test_gpui_borrow() {

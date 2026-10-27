@@ -315,6 +315,11 @@ impl Panes {
     }
 
     #[cfg(test)]
+    pub(super) fn chrome_renders(&self, cx: &App) -> (usize, usize) {
+        (self.bar.read(cx).renders, self.inspector.read(cx).renders)
+    }
+
+    #[cfg(test)]
     pub(super) fn transcript_renders(&self, cx: &App) -> usize {
         self.transcript.read(cx).renders
     }

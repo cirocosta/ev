@@ -54,6 +54,8 @@ use util::{ResultExt, measure};
 use uuid::Uuid;
 
 #[cfg(test)]
+mod cached_dependency_tests;
+#[cfg(test)]
 mod debug_selector_tests;
 mod input_frames;
 mod prompts;
