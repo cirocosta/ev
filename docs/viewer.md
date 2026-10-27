@@ -203,31 +203,8 @@ Use Cmd-F to search the current conversation. See
 ## Browse and edit files
 
 Cmd-E or `/files` opens the workspace file browser. Cmd-P opens the file picker.
-Choose a file to inspect it without leaving the session.
-
-See [File read activity and editor changes](viewer-activity.md#file-read-activity-and-editor-changes)
-for blue filename read counts and Git HEAD-based editor markers.
-
-Markdown files open in Preview with serif headings, larger sans-serif prose, and
-a centered reading column; Cmd-Shift-V switches between Preview and Edit. Tables
-and diagrams have a wider measure; nested tables stay within their list or quote,
-with horizontal scrolling when needed. Code fences retain syntax colors and show
-their language above the source. This presentation follows the light or dark
-theme without changing conversation text.
-
-The text editor has a small Vim-style command set. Press `i` to insert text and
-Escape to return to normal mode. Use Cmd-S to save. The editor also supports
-`:w`, `:q`, `:wq`, and `:q!`; use the visible save and discard controls if you are
-unsure which edits remain in the draft.
-
-Saving changes the file on the session's machine. The viewer can require you to
-take control and wait until the session is idle before saving. If the file changed
-elsewhere, resolve the reported conflict rather than assuming the draft replaced
-it. A draft can stay open after a failed save.
-
-Save or explicitly discard an unsaved draft before opening another file or closing
-its surface. If you type while a save is in progress, newer edits can remain
-unsaved after that save completes; check the editor's status.
+See [Browse and edit files](viewer-files.md) for file tabs, Markdown previews,
+Vim commands, saving, and draft recovery.
 
 ## Review changes
 
