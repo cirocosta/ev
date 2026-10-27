@@ -23,7 +23,7 @@ use crate::theme;
 mod origin;
 
 /// What a setup does now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum State {
     Running,
     /// The session exists; its first message is on its way.

@@ -189,6 +189,14 @@ pub struct Root {
     /// The sidebar's forests, kept from frame to frame until the listing
     /// changes.
     forests: std::cell::RefCell<ancestry::Cache>,
+    /// Which change of the listing in place this is, for the sidebar to
+    /// tell its rows still apply.
+    listing_changes: u64,
+    /// What the sidebar's rows were last built from, and how often the
+    /// dots they hold breathe: hovering a row redraws the sidebar, and
+    /// over tens of thousands of sessions building rows takes longer
+    /// than a frame.
+    side_built: Option<(u64, Option<Duration>)>,
     /// The lists whose archived sessions or projects the reader asked
     /// to see.
     archives: HashSet<Archive>,
@@ -499,6 +507,8 @@ impl Root {
             opened: HashSet::new(),
             unfolded: HashSet::new(),
             forests: std::cell::RefCell::default(),
+            listing_changes: 0,
+            side_built: None,
             archives: HashSet::new(),
             titles: Titles::default(),
             side_anchor: None,
@@ -936,6 +946,7 @@ impl Root {
     fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
         // what changes in place reshapes the forests too.
         self.forests.get_mut().clear();
+        self.listing_changes += 1;
         self.machines
             .as_mut()
             .ok()?

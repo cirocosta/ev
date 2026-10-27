@@ -117,8 +117,20 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
-        let (rows, at) = self.side_rows(scroll_to);
-        self.splice_side(rows);
+        let built = self.side_inputs();
+        let at = match self.side_built {
+            // a place to scroll to is found as the rows are built.
+            Some((inputs, frames)) if inputs == built && scroll_to.is_none() => {
+                self.frames.set(frames);
+                None
+            }
+            _ => {
+                let (rows, at) = self.side_rows(scroll_to);
+                self.splice_side(rows);
+                self.side_built = Some((built, self.frames.get()));
+                at
+            }
+        };
         if let Some(at) = at {
             self.sidebar_list.scroll_to(ListOffset {
                 item_ix: at,
@@ -154,6 +166,61 @@ impl Root {
             .into_any_element()
     }
 
+    /// A hash of everything [`Self::side_rows`] reads: the listing, by its
+    /// changes and where its sessions live, and the reader's folds, which
+    /// stay few, so hashing them each frame costs little.
+    fn side_inputs(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        // sets hash in no order: each member mixes alone, then they add.
+        fn set<T: Hash>(set: impl ExactSizeIterator<Item = T>) -> u64 {
+            let len = set.len() as u64;
+            set.map(|x| {
+                let mut h = rustc_hash::FxHasher::default();
+                x.hash(&mut h);
+                // spread the bits, so that sums of near hashes stay apart.
+                h.finish()
+                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                    .rotate_left(29)
+            })
+            .fold(len, u64::wrapping_add)
+        }
+        let mut h = rustc_hash::FxHasher::default();
+        self.listing_changes.hash(&mut h);
+        self.seen.generation().hash(&mut h);
+        match &self.machines {
+            Ok(machines) => {
+                for m in machines {
+                    m.server.machine.hash(&mut h);
+                    match &m.sessions {
+                        Ok(s) => (s.as_ptr() as usize, s.len()).hash(&mut h),
+                        Err(why) => why.hash(&mut h),
+                    }
+                    m.work_projects
+                        .as_ref()
+                        .map(|p| (p.as_ptr() as usize, p.len()))
+                        .ok()
+                        .hash(&mut h);
+                }
+            }
+            Err(why) => why.hash(&mut h),
+        }
+        for s in &self.setups {
+            (&s.id, &s.title, s.state).hash(&mut h);
+        }
+        (self.projects_folded, self.cluster_folded).hash(&mut h);
+        set(self.opened.iter()).hash(&mut h);
+        set(self.archives.iter()).hash(&mut h);
+        set(self.unfolded.iter()).hash(&mut h);
+        set(self.opened_machines.iter()).hash(&mut h);
+        set(self
+            .placements
+            .projects
+            .iter()
+            .map(|(key, p)| (key, p.auto().map(|c| &c.machine))))
+        .hash(&mut h);
+        h.finish()
+    }
+
     /// Replaces the listing. Rows address conversations by their place in
     /// it, so the conversation at the top is noted first, by identity; the
     /// earliest note stands until the rows are rebuilt.
@@ -163,6 +230,7 @@ impl Root {
         }
         self.machines = update;
         self.forests.get_mut().clear();
+        self.listing_changes += 1;
         self.prune_unfolded();
     }
 
