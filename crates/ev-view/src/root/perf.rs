@@ -40,6 +40,14 @@ pub const CASES: &[Case] = &[
         ancestry_two_thousand,
     ),
     Case::new("sidebar.first_frame", 80_000, first_frame),
+    // tens of thousands of sessions, a third of them subagents or forks
+    // of others, every project and archive open: a frame after the root
+    // changed (as hovering a row does), and a 5 s listing in which 64
+    // sessions changed.
+    Case::new("scale.10k.frame", 16_667, |cx| scale_frames(cx, 10_000)),
+    Case::new("scale.10k.listing", 16_667, |cx| scale_listing(cx, 10_000)),
+    Case::new("scale.50k.frame", 16_667, |cx| scale_frames(cx, 50_000)),
+    Case::new("scale.50k.listing", 16_667, |cx| scale_listing(cx, 50_000)),
     // stress: 16 windows, each over a session of some 800 events, with
     // an answer streaming into the first; each frame applies a delta and
     // draws every window, as a change that every window shows would.
@@ -1319,6 +1327,58 @@ fn listing_tick(cx: &mut App) -> Vec<Sample> {
                 let mut new = super::fixture::session(5000 + i);
                 new.updated = at(0);
                 sessions.push(new);
+            }
+            let update = listing.clone();
+            let start = Timer::start();
+            root.update(cx, |root, cx| root.take_listing(Ok(update), cx));
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+/// `n` sessions on three machines, created in an order unrelated to their
+/// last activity, with about 30% of them subagents or forks of others.
+fn scale_machines(n: usize) -> Vec<MachineSessions> {
+    let mut machines = machines_with(n);
+    for m in &mut machines {
+        let machine = m.server.machine.clone();
+        let sessions = m.sessions.as_mut().unwrap();
+        for s in sessions.iter_mut() {
+            let i = i64::from_str_radix(&s.id, 16).unwrap_or(0);
+            s.created = Some(at((i * 7919) % 2000 + 1));
+        }
+        for i in (1..sessions.len()).filter(|i| i % 10 < 3) {
+            let origin = sessions[i / 2].id.clone();
+            link(&mut sessions[i], origin, i % 10 == 2);
+            if let Some(parent) = &mut sessions[i].parent {
+                parent.machine.clone_from(&machine);
+            }
+        }
+    }
+    machines
+}
+
+fn scale_frames(cx: &mut App, n: usize) -> Vec<Sample> {
+    let root = root_with(cx, scale_machines(n), true);
+    let window = bench::window(cx, |_, _| root);
+    frames(cx, window, |_, _| {})
+}
+
+fn scale_listing(cx: &mut App, n: usize) -> Vec<Sample> {
+    let mut listing = scale_machines(n);
+    let root = root_with(cx, listing.clone(), true);
+    let window = bench::window(cx, |_, _| root.clone());
+    bench::draw(cx, window);
+    let frames = (0..STRESS_FRAMES / 4)
+        .map(|i| {
+            for s in 0..STRESS_SESSIONS {
+                let m = &mut listing[s % 3];
+                let session = &mut m.sessions.as_mut().unwrap()[1 + s / 3];
+                session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
+                session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
             }
             let update = listing.clone();
             let start = Timer::start();
