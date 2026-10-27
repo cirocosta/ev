@@ -26,6 +26,7 @@ pub(super) struct Strip {
     root: WeakEntity<Root>,
     shown: u64,
     column: Option<u64>,
+    reveal_active: bool,
     #[cfg(test)]
     pub(super) renders: usize,
 }
@@ -46,7 +47,11 @@ impl Render for Strip {
                         .find(|column| column.id == id)
                         .cloned()
                     {
-                        return root.peer_tabs(&column, cx);
+                        return root.peer_tabs(
+                            &column,
+                            std::mem::take(&mut self.reveal_active),
+                            cx,
+                        );
                     }
                     return div().into_any_element();
                 }
@@ -67,6 +72,7 @@ impl Root {
                     root,
                     shown: !shown,
                     column: None,
+                    reveal_active: false,
                     #[cfg(test)]
                     renders: 0,
                 })
@@ -91,6 +97,11 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
+        // explicit navigation must prepaint even when this column stays active.
+        self.tab_reveal
+            .as_ref()
+            .filter(|key| column.tabs.contains(key))
+            .hash(&mut hash);
         for key in &column.tabs {
             key.hash(&mut hash);
             self.tab_title(key).hash(&mut hash);
@@ -107,6 +118,7 @@ impl Root {
                     root,
                     shown: !shown,
                     column: Some(column.id),
+                    reveal_active: true,
                     #[cfg(test)]
                     renders: 0,
                 })
@@ -386,11 +398,20 @@ impl Root {
         }
     }
 
-    pub(super) fn reveal_peer_tab(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(key) = self.tab_reveal.as_ref() else {
+    pub(super) fn reveal_peer_tab(&mut self, id: u64, reveal_active: bool, cx: &mut Context<Self>) {
+        let Some(column) = self.workbench.columns.iter().find(|column| column.id == id) else {
             return;
         };
-        let Some(column) = self.workbench.columns.iter().find(|column| column.id == id) else {
+        let requested = self
+            .tab_reveal
+            .as_ref()
+            .filter(|key| column.tabs.contains(key));
+        // a new peer viewport has no offset from the former single-column strip.
+        let Some(key) = requested.or(if reveal_active {
+            column.active.as_ref()
+        } else {
+            None
+        }) else {
             return;
         };
         let Some(index) = column.tabs.iter().position(|tab| tab == key) else {
@@ -399,7 +420,9 @@ impl Root {
         if let Some(scroll) = self.peer_tab_scroll.get(&id) {
             scroll.scroll_to_item(index);
         }
-        self.tab_reveal = None;
+        if requested.is_some() {
+            self.tab_reveal = None;
+        }
         if let Some(view) = self.peer_tab_views.get(&id).cloned() {
             cx.defer(move |cx| view.update(cx, |_, cx| cx.notify()));
         }
