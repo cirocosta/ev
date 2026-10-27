@@ -26,7 +26,7 @@ impl Render for Root {
         }
         self.prepare_overlays(window, cx);
         let main = self.conversation_pane(window, cx);
-        let recovery = self.recovery_panel(cx);
+        let recovery = self.recovery_panel(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
