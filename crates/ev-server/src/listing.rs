@@ -62,8 +62,9 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
         return Ok((listed.body.clone(), listed.tag.clone()));
     }
     let (infos, until) = sessions(app, decisions)?;
-    let mut body =
-        serde_json::to_vec(&json!(infos)).map_err(|e| ServerError::internal(e.to_string()))?;
+    // encode the summaries as they are: a `Value` of them all would copy
+    // every one first.
+    let mut body = serde_json::to_vec(&infos).map_err(|e| ServerError::internal(e.to_string()))?;
     body.push(b'\n');
     let tag = format!("\"{:x}\"", Sha256::digest(&body));
     let body = Bytes::from(body);
