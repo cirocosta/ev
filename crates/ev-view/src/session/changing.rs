@@ -474,7 +474,7 @@ impl SessionView {
             .composing
             .as_ref()
             .filter(|c| c.spot == spot)
-            .map_or(0, |c| c.shape.rotate_left(17) | 1);
+            .map_or(0, |_| 1);
         self.reviewing.placement.row_shape(spot.row()) ^ composing
     }
 

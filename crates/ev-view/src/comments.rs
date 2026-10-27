@@ -1,5 +1,5 @@
 //! How review comments look: the button that opens one at an anchor, the
-//! composer card under the anchor, and the cards of draft and sent
+//! main composer for writing one, and the cards of draft and sent
 //! comments.
 
 use std::rc::Rc;
@@ -294,89 +294,167 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
     card.into_any_element()
 }
 
-/// The composer under an anchor: where the comment is, the editor, and
-/// how to add or cancel it.
+/// The source stays marked while its comment is written in the main composer.
+pub fn composing_marker() -> AnyElement {
+    div()
+        .debug_selector(|| "comment-source-marker".into())
+        .py_1()
+        .text_xs()
+        .text_color(theme::link())
+        .child("Commenting in composer")
+        .into_any_element()
+}
+
+/// A local review draft in the same input shell as an answer or message.
 pub struct Composer<'a> {
     pub location: &'a str,
     pub editor: &'a Entity<Editor>,
-    /// Diff lines can take a suggested edit.
     pub can_suggest: bool,
+    pub editing: bool,
+    pub message_saved: bool,
+    pub height: f32,
     pub view: &'a Entity<SessionView>,
 }
 
 impl Composer<'_> {
-    pub fn render(self) -> AnyElement {
-        let view = self.view.clone();
-        let add = {
-            let view = view.clone();
-            move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-                view.update(cx, SessionView::add_comment);
-            }
-        };
-        let cancel = {
-            let view = view.clone();
-            move |_: &ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-                view.update(cx, SessionView::cancel_comment);
-            }
-        };
+    pub fn render(self, window: &Window, cx: &App) -> AnyElement {
+        use crate::composer::{Mode, center, input_row};
+        use gpui::Focusable as _;
+
+        let cancel = self.view.clone();
+        let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
+        let shell = Mode::Comment
+            .shell(focused)
+            .debug_selector(|| "comment-composer".into())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::link())
+                            .child(if self.editing {
+                                "Editing a comment"
+                            } else {
+                                "Adding a comment"
+                            }),
+                    )
+                    .child(
+                        clickable("comment-cancel")
+                            .debug_selector(|| "comment-cancel".into())
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .hover(|button| button.text_color(theme::text()))
+                            .on_click(move |_, _, cx| {
+                                cancel.update(cx, SessionView::cancel_comment);
+                            })
+                            .child("Cancel"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("comment-location")
+                    .mt_2()
+                    .max_h(px((self.height * 0.12).clamp(24., 66.)))
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.location.to_owned()),
+            )
+            .child(
+                div()
+                    .id("comment-field")
+                    .debug_selector(|| "comment-field".into())
+                    .mt_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(input_row(
+                        self.editor,
+                        Mode::Comment,
+                        (self.height * 0.18).clamp(44., 160.),
+                    )),
+            )
+            .child(self.actions(cx));
+        let send = crate::shortcuts::hints::key("composer.send", cx).map_or_else(
+            || "Click Add comment".to_string(),
+            |key| format!("{key} to add"),
+        );
+        let hint = crate::shortcuts::hints::key("composer.interrupt", cx)
+            .map_or(send.clone(), |key| format!("{send} · {key} to cancel"));
+        center(
+            div()
+                .w_full()
+                .max_w(px(theme::READING_MEASURE))
+                .flex()
+                .flex_col()
+                .child(shell)
+                .child(
+                    div()
+                        .mt_2()
+                        .flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(if self.message_saved {
+                            "Message draft preserved"
+                        } else {
+                            "Comment mode"
+                        })
+                        .child(hint),
+                ),
+        )
+    }
+
+    fn actions(&self, cx: &App) -> Div {
+        let add = self.view.clone();
+        let empty = self.editor.read(cx).text().trim().is_empty();
         let suggest = self.can_suggest.then(|| {
-            let view = view.clone();
+            let view = self.view.clone();
             action(
                 "comment-suggest".into(),
                 "Suggest edit",
                 Box::new(move |_, window, cx| {
-                    view.update(cx, |v, cx| v.suggest_edit(window, cx));
+                    view.update(cx, |view, cx| view.suggest_edit(window, cx));
                 }),
             )
         });
-        // the comment is written straight into the card, as it will read.
-        let field = div()
-            .id("comment-field")
-            .min_h(px(22.))
-            .max_h(px(200.))
-            .overflow_y_scroll()
-            .text_size(px(theme::SMALL))
-            .line_height(gpui::relative(1.5))
-            .child(self.editor.clone());
-        // a plain bordered button, as calm as the card it sits in.
-        let button = clickable("comment-add")
-            .h(px(24.))
-            .px_2p5()
+        div()
+            .debug_selector(|| "comment-actions".into())
+            .mt_3()
             .flex()
+            .flex_wrap()
+            .gap_2()
             .items_center()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::ground())
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::text())
-            .hover(|b| b.bg(theme::hover()))
-            .active(|b| b.bg(theme::selected()))
-            .on_click(add)
-            .child("Comment");
-        frame()
-            .shadow_sm()
-            .child(label(&format!("Comment · {}", self.location)))
-            .child(field)
+            .justify_end()
+            .children(suggest)
             .child(
-                div()
-                    .pt_0p5()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::faint())
-                            .child("Cmd-Enter to add, Esc to cancel"),
-                    )
-                    .child(div().flex_1())
-                    .children(suggest)
-                    .child(action("comment-cancel".into(), "Cancel", Box::new(cancel)))
-                    .child(button),
+                clickable("comment-add")
+                    .debug_selector(|| "comment-add".into())
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(theme::link())
+                    .text_color(theme::raised())
+                    .when(empty, |button| button.opacity(0.45).cursor_default())
+                    .when(!empty, |button| {
+                        button.on_click(move |_, _, cx| {
+                            add.update(cx, SessionView::add_comment);
+                        })
+                    })
+                    .child(if self.editing {
+                        "Save comment"
+                    } else {
+                        "Add comment"
+                    }),
             )
-            .into_any_element()
     }
 }
 

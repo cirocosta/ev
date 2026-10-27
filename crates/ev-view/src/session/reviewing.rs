@@ -26,8 +26,6 @@ pub struct Composing {
     pub kind: &'static str,
     pub location: String,
     pub quote: String,
-    /// What the editor holds that changes its height.
-    pub shape: u64,
     /// The file of a spot on a net diff.
     pub net_path: Option<String>,
 }
@@ -52,7 +50,7 @@ pub struct Reviewing {
 
 impl Reviewing {
     pub fn new(machine: &str, session: &str, cx: &mut Context<SessionView>) -> Self {
-        let comment_editor = cx.new(|cx| Editor::new("Write a comment", cx));
+        let comment_editor = cx.new(|cx| Editor::new("Write a comment", cx).composer());
         let events = SessionView::comment_events(&comment_editor, cx);
         Self {
             drafts: review::Drafts::load(machine, session),
@@ -89,8 +87,47 @@ pub fn row_key(row: Row) -> Option<(usize, usize, RowPart)> {
 }
 
 impl SessionView {
-    /// Cmd-Enter or Enter in the composer adds the comment, and Esc
-    /// cancels it; its row grows with what it holds.
+    /// A comment can also use the bottom of Changes, without exposing message input.
+    pub(super) fn commenting(&self) -> bool {
+        self.reviewing.composing.is_some()
+            && !self.files.visible
+            && self.draft.is_none()
+            && self.feed_search.is_none()
+            && self.attaching.markup.is_none()
+            && self.prompt_inspector.is_none()
+            && self.diagram_preview.is_none()
+    }
+
+    pub(super) fn comment_composer(
+        &self,
+        view: &Entity<Self>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.commenting() {
+            return None;
+        }
+        let comment = self.reviewing.composing.as_ref()?;
+        Some(
+            comments::Composer {
+                location: &comment.location,
+                editor: &self.reviewing.comment_editor,
+                can_suggest: matches!(comment.spot.part, Part::Line(_)),
+                editing: comment.editing.is_some(),
+                message_saved: !self.editor.read(cx).text().is_empty()
+                    || !self.attaching.pending.is_empty(),
+                height: f32::from(
+                    self.surface_height
+                        .get()
+                        .unwrap_or(window.viewport_size().height),
+                ),
+                view,
+            }
+            .render(window, cx),
+        )
+    }
+
+    /// Composer submit adds a local comment; interrupt cancels, never stops the turn.
     pub(super) fn comment_events(
         editor: &Entity<Editor>,
         cx: &mut Context<Self>,
@@ -99,6 +136,7 @@ impl SessionView {
             cx.subscribe(editor, |view, _, e: &crate::editor::EditorEvent, cx| {
                 use crate::editor::EditorEvent;
                 match e {
+                    _ if !view.commenting() => {}
                     EditorEvent::Send | EditorEvent::Queue => view.add_comment(cx),
                     EditorEvent::Interrupt => view.cancel_comment(cx),
                     EditorEvent::Complete
@@ -139,7 +177,7 @@ impl SessionView {
             .composing
             .as_ref()
             .filter(|c| c.spot.row() == key)
-            .map_or(0, |c| c.shape.rotate_left(17) | 1);
+            .map_or(0, |_| 1);
         self.reviewing.placement.row_shape(key) ^ composing
     }
 
@@ -228,6 +266,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_dictation(cx);
+        // opening a comment keeps its target in view, not the search's old position.
+        self.leave_feed_search(cx);
         if matches!(composing.spot.part, review::Part::Block(..)) {
             self.folds
                 .full
@@ -237,7 +278,7 @@ impl SessionView {
         self.reviewing
             .comment_editor
             .update(cx, |editor, cx| editor.set_text(text, cx));
-        focus(&self.reviewing.comment_editor, window, cx);
+        self.focus_box(window, cx);
         self.relayout(false);
         cx.notify();
     }
@@ -261,14 +302,13 @@ impl SessionView {
     /// Adds what the composer holds as a draft, or saves the draft it
     /// edits.
     pub fn add_comment(&mut self, cx: &mut Context<Self>) {
-        let Some(composing) = self.reviewing.composing.take() else {
+        let Some(composing) = self.reviewing.composing.clone() else {
             return;
         };
         let text = self.reviewing.comment_editor.read(cx).text().to_string();
         let (comment, suggestion) = comments::split_suggestion(&text);
         if comment.is_empty() && suggestion.is_empty() {
-            self.relayout(false);
-            cx.notify();
+            self.cancel_comment(cx);
             return;
         }
         let anchor = match (&composing.net_path, composing.spot.part) {
@@ -295,16 +335,13 @@ impl SessionView {
             }
             _ => self.reviewing.drafts.comments.push(draft),
         }
-        self.reviewing
-            .comment_editor
-            .update(cx, |editor, cx| editor.set_text("", cx));
         self.save_drafts(cx);
-        self.relayout(false);
-        cx.notify();
+        self.cancel_comment(cx);
     }
 
     pub fn cancel_comment(&mut self, cx: &mut Context<Self>) {
         if self.reviewing.composing.take().is_some() {
+            self.refocus = super::naming::Refocus::Box;
             self.reviewing
                 .comment_editor
                 .update(cx, |editor, cx| editor.set_text("", cx));
@@ -347,17 +384,9 @@ impl SessionView {
         focus(&self.reviewing.comment_editor, window, cx);
     }
 
-    /// Follows what the composer holds, so its row grows with its lines.
-    pub(super) fn comment_edited(&mut self, cx: &mut Context<Self>) {
-        let text = self.reviewing.comment_editor.read(cx).text();
-        let shape = (text.lines().count() as u64) << 32 | (text.len() / 60) as u64;
-        if let Some(c) = self.reviewing.composing.as_mut()
-            && c.shape != shape
-        {
-            c.shape = shape;
-            self.relayout(false);
-            cx.notify();
-        }
+    /// Typing changes the box height, not the transcript's source marker.
+    pub(super) fn comment_edited(&mut self, _cx: &mut Context<Self>) {
+        self.panes.box_changed();
     }
 
     /// The review the drafts make, with `summary`, when there are any.
@@ -526,6 +555,383 @@ mod tests {
             view.relayout(true);
             view
         })
+    }
+
+    #[gpui::test]
+    fn comment_composer_uses_the_main_box_and_preserves_the_message(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::shortcuts::init(cx);
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        let (view, cx) = long_answer(cx, 4);
+        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("message to preserve", cx));
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.compose(
+                    Spot {
+                        entry: 0,
+                        item: 0,
+                        part: Part::Whole,
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+            });
+        });
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        let shell = cx
+            .debug_bounds("comment-composer")
+            .expect("comment mode belongs in the main composer");
+        let field = cx.debug_bounds("comment-field").unwrap();
+        let actions = cx.debug_bounds("comment-actions").unwrap();
+        assert!(field.top() >= shell.top() && field.bottom() <= shell.bottom());
+        assert!(actions.bottom() <= gpui::px(600.));
+        let (rows, renders) = view.read_with(cx, |view, cx| {
+            (view.rows.clone(), view.panes.transcript_renders(cx))
+        });
+        for text in ["a", "a comment"] {
+            view.update(cx, |view, cx| {
+                view.reviewing
+                    .comment_editor
+                    .update(cx, |editor, cx| editor.set_text(text, cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.rows, rows, "typing must not change source row shapes");
+                assert_eq!(
+                    view.panes.transcript_renders(cx),
+                    renders,
+                    "typing must not redraw the transcript"
+                );
+                assert_eq!(view.editor.read(cx).text(), "message to preserve");
+            });
+        }
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |view, cx| {
+            assert!(view.reviewing.composing.is_none());
+            assert_eq!(view.reviewing.drafts.comments.len(), 1);
+            assert_eq!(view.reviewing.drafts.comments[0].comment, "a comment");
+            assert_eq!(view.editor.read(cx).text(), "message to preserve");
+            assert!(view.sending.is_empty(), "adding a comment must stay local");
+        });
+        cx.update(|window, cx| {
+            view.read_with(cx, |view, cx| assert!(view.box_focused(window, cx)));
+        });
+    }
+
+    fn open_prompt_comment(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.compose(
+                    Spot {
+                        entry: 0,
+                        item: 0,
+                        part: Part::Whole,
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+            });
+        });
+    }
+
+    fn draw_comment(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    #[gpui::test]
+    fn comment_composer_suspends_questions_and_survives_search(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_answer(cx, 4);
+        view.update(cx, |view, cx| {
+            view.transcript.state.question = Some(serde_json::from_value(serde_json::json!({
+                "id":"q", "call_id":"ask", "questions":[{"question":"Which one?", "options":[{"title":"First"},{"title":"Second"}]}]
+            })).unwrap());
+            view.sync_question(cx);
+            view.answer_mode(true, cx);
+            view.pick_option(0, cx);
+            view.asking.editor.update(cx, |editor, cx| editor.set_text("answer detail", cx));
+        });
+        open_prompt_comment(&view, cx);
+        draw_comment(cx);
+        view.update(cx, |view, cx| {
+            assert!(!view.answering());
+            view.question_step(1, cx);
+            assert!(!view.asking.draft.as_ref().unwrap().sending);
+            view.reviewing
+                .comment_editor
+                .update(cx, |editor, cx| editor.set_text("unfinished comment", cx));
+            view.send(false, true, cx);
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.find_feed(&super::super::FindFeed, window, cx);
+            });
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.feed_search.is_some());
+            assert!(!view.commenting());
+        });
+        view.update(cx, SessionView::cancel_feed_search);
+        draw_comment(cx);
+        view.read_with(cx, |view, cx| {
+            assert!(view.commenting());
+            assert_eq!(
+                view.reviewing.comment_editor.read(cx).text(),
+                "unfinished comment"
+            );
+        });
+        view.update(cx, SessionView::cancel_comment);
+        draw_comment(cx);
+        cx.update(|window, cx| {
+            use gpui::Focusable as _;
+            view.read_with(cx, |view, cx| {
+                assert!(view.answering());
+                assert_eq!(view.asking.editor.read(cx).text(), "answer detail");
+                assert_eq!(view.asking.draft.as_ref().unwrap().picks[0], [0]);
+                assert!(
+                    view.asking
+                        .editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn comment_composer_replaces_a_refined_committed_search(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = long_answer(cx, 4);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
+        view.update(cx, |view, cx| {
+            let editor = view.feed_search.as_ref().unwrap().editor.clone();
+            editor.update(cx, |_, cx| cx.emit(crate::editor::EditorEvent::Send));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
+        assert!(view.read_with(cx, |view, _| view.feed_search.as_ref().unwrap().editing));
+        open_prompt_comment(&view, cx);
+        draw_comment(cx);
+        cx.update(|window, cx| {
+            use gpui::Focusable as _;
+            view.read_with(cx, |view, cx| {
+                assert!(view.feed_search.is_none());
+                assert!(view.commenting());
+                assert!(
+                    view.reviewing
+                        .comment_editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn comment_composer_keeps_actions_visible_and_editing_local_in_closed_sessions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            crate::shortcuts::init(cx);
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        let (view, cx) = long_answer(cx, 4);
+        view.update(cx, |view, _| view.transcript.state.closed = true);
+        open_prompt_comment(&view, cx);
+        view.update(cx, |view, cx| {
+            view.reviewing.composing.as_mut().unwrap().location =
+                "A long comment target ".repeat(20);
+            view.reviewing.comment_editor.update(cx, |editor, cx| {
+                editor.set_text(&"A line of comment\n".repeat(30), cx);
+            });
+        });
+        for width in [360., 800.] {
+            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(400.)));
+            draw_comment(cx);
+            let shell = cx.debug_bounds("comment-composer").unwrap();
+            for selector in ["comment-add", "comment-cancel", "comment-actions"] {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                assert!(
+                    bounds.top() >= gpui::px(0.) && bounds.bottom() <= gpui::px(400.),
+                    "{selector}: {bounds:?}"
+                );
+                assert!(bounds.left() >= shell.left() && bounds.right() <= shell.right());
+            }
+        }
+        view.update(cx, SessionView::add_comment);
+        assert_eq!(view.read_with(cx, |view, _| view.draft_count()), 1);
+        cx.update(|window, cx| view.update(cx, |view, cx| view.edit_comment(0, window, cx)));
+        view.update(cx, |view, cx| {
+            view.reviewing
+                .comment_editor
+                .update(cx, |editor, cx| editor.set_text("edited", cx));
+            view.add_comment(cx);
+            assert_eq!(view.draft_count(), 1);
+            assert_eq!(view.reviewing.drafts.comments[0].comment, "edited");
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+        cx.update(|window, cx| view.update(cx, |view, cx| view.edit_comment(0, window, cx)));
+        view.update(cx, |view, cx| {
+            view.reviewing
+                .comment_editor
+                .update(cx, |editor, cx| editor.set_text("discard this edit", cx));
+            view.cancel_comment(cx);
+            assert_eq!(view.reviewing.drafts.comments[0].comment, "edited");
+        });
+    }
+
+    #[gpui::test]
+    fn comment_composer_respects_configured_keys_and_cannot_submit_a_covered_fork(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = long_answer(cx, 4);
+        view.update(cx, |view, cx| {
+            assert!(view.open_fork_composer("fork prompt".into(), cx));
+        });
+        open_prompt_comment(&view, cx);
+        draw_comment(cx);
+        cx.update(|window, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys(crate::editor::bindings());
+            cx.bind_keys([
+                gpui::KeyBinding::new(
+                    "ctrl-enter",
+                    crate::editor::Send,
+                    Some("Editor && Composer"),
+                ),
+                gpui::KeyBinding::new(
+                    "ctrl-k",
+                    crate::editor::Interrupt,
+                    Some("Editor && Composer"),
+                ),
+            ]);
+            view.read_with(cx, |view, cx| view.focus_box(window, cx));
+        });
+        view.update(cx, |view, cx| {
+            view.create_composed_fork(cx);
+            view.editor.update(cx, |_, cx| {
+                cx.emit(crate::editor::EditorEvent::Send);
+                cx.emit(crate::editor::EditorEvent::Interrupt);
+            });
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(view.fork_composer.is_some());
+            assert!(!view.fork_composer_pending());
+            assert_eq!(view.editor.read(cx).text(), "fork prompt");
+        });
+        cx.simulate_keystrokes("a enter cmd-enter escape");
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.reviewing.composing.is_some(),
+                "unbound defaults must not submit or cancel"
+            );
+            assert_eq!(view.draft_count(), 0);
+        });
+        cx.simulate_keystrokes("ctrl-enter");
+        view.read_with(cx, |view, _| {
+            assert!(view.reviewing.composing.is_none());
+            assert_eq!(view.draft_count(), 1);
+            assert!(view.fork_composer.is_some());
+            assert!(!view.fork_composer_pending());
+        });
+        open_prompt_comment(&view, cx);
+        draw_comment(cx);
+        cx.simulate_keystrokes("ctrl-k");
+        view.read_with(cx, |view, _| {
+            assert!(view.reviewing.composing.is_none());
+            assert!(view.fork_composer.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn comment_composer_in_changes_preserves_line_ranges_and_suggestions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (_, rx) = async_channel::unbounded();
+            let mut view = SessionView::with_feed(
+                "test".into(),
+                "test".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            );
+            view.reviewing.drafts = review::Drafts::load_from(None);
+            let batch = crate::session::diff_events(1, 1)
+                .into_iter()
+                .map(|event| {
+                    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event)))
+                })
+                .collect();
+            view.apply(batch, cx);
+            view.replayed = true;
+            view.changing.open = true;
+            view
+        });
+        let spot = Spot {
+            entry: 0,
+            item: 1,
+            part: Part::Line(12),
+        };
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.compose(spot, false, window, cx);
+                view.reviewing
+                    .comment_editor
+                    .update(cx, |editor, cx| editor.set_text("Use a guard.", cx));
+                view.compose(
+                    Spot {
+                        part: Part::Line(13),
+                        ..spot
+                    },
+                    true,
+                    window,
+                    cx,
+                );
+                view.suggest_edit(window, cx);
+            });
+        });
+        draw_comment(cx);
+        assert!(cx.debug_bounds("comment-composer").is_some());
+        view.update(cx, |view, cx| {
+            assert!(view.changing.open);
+            assert_eq!(view.reviewing.composing.as_ref().unwrap().from, Some(12));
+            view.add_comment(cx);
+            assert_eq!(view.draft_count(), 1);
+            let comment = &view.reviewing.drafts.comments[0];
+            assert_eq!(comment.anchor, "diff:c0:12-13");
+            assert_eq!(comment.comment, "Use a guard.");
+            assert_ne!(comment.suggestion, "");
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+        draw_comment(cx);
+        cx.update(|window, cx| {
+            view.read_with(cx, |view, _| {
+                assert!(view.changing.open);
+                assert!(view.changing.focus.is_focused(window));
+            });
+        });
     }
 
     #[gpui::test]

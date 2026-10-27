@@ -30,16 +30,13 @@ impl SessionView {
             .enumerate()
             .map(|(k, placed)| self.card(ix * 64 + k, placed, view))
             .collect();
-        if let Some(c) = self.reviewing.composing.as_ref().filter(|c| c.spot == spot) {
-            out.push(
-                comments::Composer {
-                    location: &c.location,
-                    editor: &self.reviewing.comment_editor,
-                    can_suggest: matches!(spot.part, Part::Line(_)),
-                    view,
-                }
-                .render(),
-            );
+        if self
+            .reviewing
+            .composing
+            .as_ref()
+            .is_some_and(|c| c.spot == spot)
+        {
+            out.push(comments::composing_marker());
         }
         out
     }
@@ -378,7 +375,6 @@ impl SessionView {
         let view = view.clone();
         let placement = Rc::clone(&self.reviewing.placement);
         let composing = self.reviewing.composing.clone();
-        let editor = self.reviewing.comment_editor.clone();
         let hovered = Rc::clone(&self.reviewing.hovered);
         move |step, body| {
             let spot = Spot {
@@ -393,15 +389,10 @@ impl SessionView {
                 .iter()
                 .enumerate()
                 .map(|(k, placed)| card(ix * 64 + 32 + k + step, placed, &view, None));
-            let composer = composing.as_ref().filter(|c| c.spot == spot).map(|c| {
-                comments::Composer {
-                    location: &c.location,
-                    editor: &editor,
-                    can_suggest: false,
-                    view: &view,
-                }
-                .render()
-            });
+            let composer = composing
+                .as_ref()
+                .filter(|c| c.spot == spot)
+                .map(|_| comments::composing_marker());
             with_below(anchor, cards.chain(composer).collect())
         }
     }

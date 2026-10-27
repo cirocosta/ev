@@ -130,6 +130,7 @@ impl SessionView {
                 _ if view.feed_search.is_some() => {}
                 EditorEvent::Interrupt if view.dictation.is_some() => view.cancel_dictation(cx),
                 _ if view.dictation.is_some() => {}
+                _ if view.reviewing.composing.is_some() => {}
                 EditorEvent::EditDraft => view.edit_draft(cx),
                 EditorEvent::Pasted => view.attach_pasted(cx),
                 EditorEvent::Send | EditorEvent::Queue if view.fork_composer.is_some() => {
@@ -952,6 +953,9 @@ impl SessionView {
     ) -> AnyElement {
         if let Some(search) = self.search_composer(view, cx) {
             return search;
+        }
+        if let Some(comment) = self.comment_composer(view, window, cx) {
+            return comment;
         }
         if let Some(question) = self.question_composer(view, window, cx) {
             return question;

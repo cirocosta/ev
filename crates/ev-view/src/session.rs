@@ -344,6 +344,7 @@ impl SessionView {
             || self.prompt_inspector.is_some()
             || self.diagram_preview.is_some()
             || self.answering()
+            || self.reviewing.composing.is_some()
     }
 
     /// Puts the cursor in the message box, for a session just started.
@@ -364,7 +365,9 @@ impl SessionView {
             self.focus_open_file(window, cx);
             return;
         }
-        if self.changing.open {
+        if self.commenting() {
+            gpui::Focusable::focus_handle(self.reviewing.comment_editor.read(cx), cx).focus(window);
+        } else if self.changing.open {
             self.changing.focus.focus(window);
         } else if let Some(draft) = &self.draft {
             draft.focus(window, cx);
@@ -664,7 +667,7 @@ impl SessionView {
         } else {
             self.panes.transcript()
         };
-        let composer = (conversation && self.draft.is_none()).then(|| {
+        let composer = ((conversation || self.commenting()) && self.draft.is_none()).then(|| {
             self.panes.composer(
                 window,
                 cx,

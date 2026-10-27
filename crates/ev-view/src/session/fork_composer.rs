@@ -107,6 +107,9 @@ impl SessionView {
     }
 
     pub(super) fn create_composed_fork(&mut self, cx: &mut Context<Self>) {
+        if self.reviewing.composing.is_some() {
+            return;
+        }
         if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
             self.notice = Some("Forks start with a plain prompt. Remove attachments and review comments first; they have not been sent.".into());
             cx.notify();

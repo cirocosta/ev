@@ -19,6 +19,7 @@ impl SessionView {
             && !self.transcript.state.closed
             && self.fork_composer.is_none()
             && self.dictation.is_none()
+            && self.reviewing.composing.is_none()
     }
 
     pub fn answer_mode(&mut self, active: bool, cx: &mut Context<Self>) {

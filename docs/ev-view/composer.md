@@ -2,9 +2,9 @@
 
 The composer is the message box under a session's feed. You use it to send
 messages, run slash commands, attach images, answer the model's questions,
-dictate, and talk by voice. This page explains how it is built, so you can
-change it without breaking its rules: a draft is never lost, nothing sends
-while a dictation holds the box, and control never changes hands silently.
+write review comments, dictate, and talk by voice. This page explains the
+building blocks and their rules: a draft is never lost, nothing sends while
+a dictation holds the box, and control never changes hands silently.
 For the feed, see [feed.md](feed.md); for key bindings, see
 [commands.md](commands.md).
 
@@ -40,8 +40,8 @@ borrows the editor and the model and effort choice, and owns copies made for
 this frame: mode, chips, the voice bar and other elements, who has control,
 waiting input, and a notice. Its `Mode` is "presentation derived from the
 draft and session, never a second mode state". Before building it,
-`SessionView::composer` lets two other surfaces take the place: the feed's
-search box and the question form.
+`SessionView::composer` prefers search, comment, then question input. Comments
+use a separate buffer and save locally; message and answer drafts stay intact.
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ From top to bottom, `Composer::render` draws:
 - A footer with the model and effort pickers, a hint, and control status.
 
 The border color and icon follow `Mode`: `Compose` ("Message"), `Search`,
-`Answer`, `Goal`, `Plan`. `Mode::of` derives it from the text (`/goal ...`
+`Answer`, `Comment`, `Goal`, `Plan`. `Mode::of` derives it from the text (`/goal ...`
 or a one-line `/plan ...`) and from whether Plan mode or a goal is active.
 The hint follows your bindings: `shortcuts::hints::composer` says "Enter to
 send, Cmd-Enter to queue, Ctrl-G to edit" with the defaults

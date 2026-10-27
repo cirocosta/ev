@@ -227,16 +227,16 @@ code line as one element.
 [review.rs](../../crates/ev-view/src/review.rs) and
 [comments.rs](../../crates/ev-view/src/comments.rs) let you comment on a
 diff line or range, an answer block, a prompt, a tool call, a test, a plan
-step, or a question. A hover-only button on each anchor opens a comment
-composer ("Cmd-Enter to add, Esc to cancel"), and "Suggest edit" turns it
-into a suggested edit.
+step, or a question. Its hover button opens blue comment mode in the main composer,
+with target, Add comment, and Cancel; only a marker stays at the source. Message
+drafts and configured keys are preserved. "Suggest edit" adds a diff-line suggestion.
+In Changes, the same box appears below the diff without closing Changes.
 
 - Anchors are locators every viewer agrees on, such as `diff:CALL:3-5`.
 - Drafts are saved to `$EV_STATE/view-reviews/` per machine and session,
   and the file is deleted when no drafts remain.
-- There is no separate send button: sending the composer attaches the
-  drafts as one review, with the message as its summary. The server keeps
-  the comments in that input, so every viewer shows them at their anchors.
+- Sending a message attaches local drafts as one review, using the message
+  as its summary. The server records the comments for every viewer.
 
 ## Inspector
 

@@ -88,7 +88,6 @@ impl SessionView {
                 kind: ev_protocol::COMMENT_DIFF,
                 location,
                 quote,
-                shape: 0,
                 net_path: Some(path),
             });
         }
@@ -163,7 +162,6 @@ impl SessionView {
             kind: review::kind(&self.transcript, spot),
             location,
             quote,
-            shape: 0,
             net_path: None,
         })
     }

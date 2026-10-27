@@ -20,6 +20,7 @@ pub enum Mode {
     Compose,
     Search,
     Answer,
+    Comment,
     Goal,
     Plan,
 }
@@ -44,6 +45,7 @@ impl Mode {
             Self::Compose => "Message",
             Self::Search => "Search this chat",
             Self::Answer => "Answering question",
+            Self::Comment => "Adding a comment",
             Self::Goal => "Goal",
             Self::Plan => "Plan",
         }
@@ -54,6 +56,7 @@ impl Mode {
             Self::Compose => Icon::ChevronRight,
             Self::Search => Icon::Search,
             Self::Answer => Icon::MessageQuestion,
+            Self::Comment => Icon::MessageSquarePlus,
             Self::Goal => Icon::Target,
             Self::Plan => Icon::ListChecks,
         }
@@ -62,7 +65,7 @@ impl Mode {
     fn color(self) -> gpui::Rgba {
         match self {
             Self::Compose => theme::muted(),
-            Self::Search | Self::Answer => theme::link(),
+            Self::Search | Self::Answer | Self::Comment => theme::link(),
             Self::Goal => theme::accent(),
             Self::Plan => theme::planning(),
         }
