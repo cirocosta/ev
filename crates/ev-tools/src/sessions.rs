@@ -274,7 +274,7 @@ pub fn definitions() -> Vec<ToolSpec> {
     vec![
         spec(
             SELF,
-            "Report your ev harness identity: session ID, machine, parent and task tree root, working directory, managed workspace, permissions, offered tools, child limit, and lifecycle rules.",
+            "Report your ev harness identity: session ID, machine, parent and task tree root, working directory, managed workspace, permissions, configured provider/model and configured_effort, offered tools, child limit, and lifecycle rules. configured_effort is the current session setting, not effective current-turn or provider-resolved effort; empty or auto leaves effort to the provider, and null means unavailable.",
             json!({}),
             &[],
         ),

@@ -712,6 +712,37 @@ fn identity_attention_and_context_describe_this_session() {
 }
 
 #[test]
+fn identity_reports_configured_effort_without_resolving_provider_defaults() {
+    let fixture = Fixture::new();
+    let session = fixture.session("self", &new_id(), None);
+    for effort in [
+        json!("high"),
+        json!("low"),
+        json!("auto"),
+        json!(""),
+        Value::Null,
+    ] {
+        {
+            let mut owner = lock(&session.inner);
+            if effort.is_null() {
+                owner.state.session["settings"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("effort");
+            } else {
+                owner.state.session["settings"]["effort"] = effort.clone();
+            }
+        }
+        let result = native(&session, "session_self", json!({}));
+        assert!(!result.failed, "{}", result.text);
+        let identity: Value = serde_json::from_str(&result.text).unwrap();
+        assert!(identity.get("configured_effort").is_some());
+        assert_eq!(identity["configured_effort"], effort);
+        assert!(identity.get("effort").is_none());
+    }
+}
+
+#[test]
 fn required_child_approval_relays_to_a_person_in_the_full_access_parent() {
     let fixture = Fixture::new();
     fixture.ask_policy();

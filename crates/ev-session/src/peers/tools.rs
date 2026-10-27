@@ -254,6 +254,7 @@ impl Session {
             "permissions":session["settings"]["permissions"],
             "provider":session["settings"]["provider"],
             "model":session["settings"]["model"],
+            "configured_effort":session["settings"]["effort"],
             "tools":tools,
             "max_active_children":if child {0} else {crate::delegation::MAX_ACTIVE_CHILDREN},
             "active_children":active,
