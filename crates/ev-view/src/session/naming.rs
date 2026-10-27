@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn overview_keeps_primary_context_when_details_are_closed(cx: &mut gpui::TestAppContext) {
+    fn overview_shows_identity_without_a_details_disclosure(cx: &mut gpui::TestAppContext) {
         let id = "6299687de3c2110123456789abcdef0123";
         let path = format!("/work/{}/checkout", "very-long-workspace/".repeat(8));
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -642,7 +642,7 @@ mod tests {
             "session-workspace",
             "session-settings",
             "session-permissions",
-            "section-Session details",
+            "session-id",
         ] {
             let row = cx.debug_bounds(selector).unwrap();
             assert!(row.left() >= overview.left() - px(8.), "{selector}");
@@ -653,7 +653,7 @@ mod tests {
         let permissions = cx.debug_bounds("session-permissions").unwrap();
         assert!(permissions.size.height > px(0.));
         assert!(permissions.bottom() < px(1800.));
-        assert!(cx.debug_bounds("session-id").is_none());
+        assert!(cx.debug_bounds("section-Session details").is_none());
         assert!(cx.debug_bounds("section-Title").is_none());
         assert!(cx.debug_bounds("section-Session").is_none());
         for selector in ["inspector-description", "plan-summary", "plan-title"] {
@@ -664,11 +664,7 @@ mod tests {
         let workspace = cx.debug_bounds("session-workspace").unwrap();
         cx.simulate_click(workspace.center(), gpui::Modifiers::default());
         assert_clipboard(cx, &path);
-        let details = cx.debug_bounds("section-Session details").unwrap();
-        cx.simulate_click(details.center(), gpui::Modifiers::default());
-        redraw(cx);
         view.read_with(cx, |v, _| {
-            assert!(!v.closed_sections.contains("Session details"));
             assert!(v.naming.is_none());
         });
         let bounds = cx.debug_bounds("session-id").unwrap();

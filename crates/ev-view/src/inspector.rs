@@ -20,13 +20,7 @@ use crate::theme;
 
 /// The sections that start folded. The rest read top down: what the
 /// session is for, where it stands and runs, then its plan.
-pub const FOLDED: [&str; 5] = [
-    "Session details",
-    "Linked sessions",
-    "Tools",
-    "Files",
-    "Skills",
-];
+pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
 
 /// The skills one group lists before it counts the rest, so a huge
 /// catalog stays a short panel.
@@ -251,7 +245,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .text_size(px(13.))
                 .children(metadata(Field::Title, Some(&d.title), d.naming, view))
                 .children(session_primary(d, voice))
-                .child(section.make("Session details", None, || session_details(d))),
+                .children(session_details(d)),
         )
         .child(section.make("Goal", None, || goal(d, view)))
         .children({
