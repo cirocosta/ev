@@ -533,7 +533,7 @@ fn rule(strong: bool) -> Rgba {
 
 fn typography(document: bool) -> (f32, f32, f32) {
     if document {
-        (14., 16., 10.)
+        (12., 13.5, 6.)
     } else {
         (HEAD_TEXT, CELL_TEXT, ROW_PAD)
     }
