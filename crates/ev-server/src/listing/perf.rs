@@ -512,27 +512,39 @@ fn bench_server_listing_scale() {
             size,
             &samples,
         );
-        let one = app.sessions.get(&perf::id(1)).unwrap();
-        let mut tag = poll(&rt, &app, "\"none\"").1;
-        let mut client = 0;
-        let rounds = std::env::var("EV_LISTING_CHANGES").map_or(3, |n| n.parse().unwrap());
-        let samples = perf::repeat(1, rounds, budget, || {
-            client += 1;
-            one.claim(&format!("perf-{}", client % 2)).unwrap();
-            let timer = Timer::start();
-            let (status, next) = poll(&rt, &app, &tag);
-            let sample = timer.stop();
-            assert_eq!(status, StatusCode::OK);
-            tag = next;
-            sample
-        });
-        perf::report(
-            "listing.scale",
-            &format!("{sessions} one changed"),
-            sessions,
-            size,
-            &samples,
-        );
+        one_changed(&rt, &app, sessions, size, budget);
     }
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Polls with the last tag while one session changes between them, as
+/// while one session runs.
+fn one_changed(
+    rt: &tokio::runtime::Runtime,
+    app: &App,
+    sessions: u64,
+    size: u64,
+    budget: Duration,
+) {
+    let one = app.sessions.get(&perf::id(1)).unwrap();
+    let mut tag = poll(rt, app, "\"none\"").1;
+    let mut client = 0;
+    let rounds = std::env::var("EV_LISTING_CHANGES").map_or(3, |n| n.parse().unwrap());
+    let samples = perf::repeat(1, rounds, budget, || {
+        client += 1;
+        one.claim(&format!("perf-{}", client % 2)).unwrap();
+        let timer = Timer::start();
+        let (status, next) = poll(rt, app, &tag);
+        let sample = timer.stop();
+        assert_eq!(status, StatusCode::OK);
+        tag = next;
+        sample
+    });
+    perf::report(
+        "listing.scale",
+        &format!("{sessions} one changed"),
+        sessions,
+        size,
+        &samples,
+    );
 }
