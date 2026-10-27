@@ -40,9 +40,8 @@ Do not impose dictionary compliance or stilted prose on ordinary conversation.
 
 ## GitHub communications
 
-Apply these rules to new agent-authored GitHub content and commits instead of
-older skill-specific attribution instructions. Attribution does not authorize
-commits or publication; the separate approval rules still apply.
+Apply these rules to new agent-authored GitHub content and commits. Attribution
+does not authorize commits or publication; the separate approval rules still apply.
 
 Use `[<harness>:<model>#<effort>]` with the actual identity responsible for the
 content. Read it from authoritative harness context or an available native identity
