@@ -15,9 +15,7 @@ const SERIF: &str = "IBM Plex Serif";
 
 pub fn measure(block: &Block) -> f32 {
     match block {
-        Block::Table { .. } | Block::Diagram { .. } | Block::Svg { .. } | Block::Image { .. } => {
-            TECHNICAL_MEASURE
-        }
+        Block::Table { .. } | Block::Diagram { .. } | Block::Svg { .. } => TECHNICAL_MEASURE,
         _ => MEASURE,
     }
 }

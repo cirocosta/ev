@@ -406,7 +406,7 @@ fn complexity(block: &Block, depth: usize) -> Result<usize, &'static str> {
         Block::Code { text, .. } => text.len(),
         Block::Diagram { source, .. } => source.len(),
         Block::Svg { source, .. } => source.len(),
-        Block::Image { source, alt } => source.len() + alt.len(),
+        Block::Image { source, alt, .. } => source.len() + alt.len(),
         Block::Rule => 1,
     };
     if size > 16 * 1024 {

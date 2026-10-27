@@ -17,7 +17,7 @@ pub(super) enum Prepared {
     List(Option<u64>, Vec<Vec<Self>>),
     Quote(Vec<Self>),
     Rule,
-    Image(String, String),
+    Image(String, String, crate::markdown::ImageBounds),
     Diagram(String, u64, Option<String>),
     Svg(Arc<str>, u64, Option<(f32, f32)>),
     Table(Vec<Align>, Vec<Inline>, Vec<Vec<Inline>>),
@@ -45,7 +45,11 @@ impl Prepared {
             ),
             Block::Quote(blocks) => Self::Quote(blocks.into_iter().map(Self::take).collect()),
             Block::Rule => Self::Rule,
-            Block::Image { source, alt } => Self::Image(source, alt),
+            Block::Image {
+                source,
+                alt,
+                bounds,
+            } => Self::Image(source, alt, bounds),
             Block::Svg { source, hash, size } => Self::Svg(source, hash, size),
             Block::Diagram {
                 source,
@@ -88,7 +92,11 @@ impl Prepared {
                 Block::Quote(blocks.into_iter().map(|block| block.restore(out)).collect())
             }
             Self::Rule => Block::Rule,
-            Self::Image(source, alt) => Block::Image { source, alt },
+            Self::Image(source, alt, bounds) => Block::Image {
+                source,
+                alt,
+                bounds,
+            },
             Self::Svg(source, hash, size) => Block::Svg { source, hash, size },
             Self::Diagram(source, hash, problem) => {
                 // the renderer's diagram cache is thread-local; prime the bounded

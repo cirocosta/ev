@@ -3,7 +3,23 @@ use super::Diagrams;
 use crate::theme;
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, img, px};
 
-pub(super) fn tag(html: &str) -> Option<(String, String)> {
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ImageBounds {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+fn dimension(value: &str) -> Option<f32> {
+    if !value.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+        return None;
+    }
+    value
+        .parse::<f32>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0. && *n <= 16384.)
+}
+
+pub(super) fn tag(html: &str) -> Option<(String, String, ImageBounds)> {
     let html = html.trim();
     let mut rest = html.get(1..)?.strip_suffix('>')?;
     if rest.contains('<') {
@@ -14,6 +30,7 @@ pub(super) fn tag(html: &str) -> Option<(String, String)> {
         return None;
     }
     rest = &rest[end..];
+    let mut bounds = ImageBounds::default();
     let (mut source, mut alt) = (None, String::new());
     while !rest.trim().is_empty() && rest.trim() != "/" {
         let (name, value, tail) = attribute(rest)?;
@@ -26,11 +43,15 @@ pub(super) fn tag(html: &str) -> Option<(String, String)> {
                 return None;
             }
             source = Some(entities(value));
+        } else if name.eq_ignore_ascii_case("width") {
+            bounds.width = dimension(value);
+        } else if name.eq_ignore_ascii_case("height") {
+            bounds.height = dimension(value);
         } else if name.eq_ignore_ascii_case("alt") {
             alt = entities(value);
         }
     }
-    Some((source?, alt))
+    Some((source?, alt, bounds))
 }
 
 fn entities(value: &str) -> String {
@@ -86,15 +107,32 @@ fn attribute(rest: &str) -> Option<(&str, Option<&str>, &str)> {
     }
 }
 
-pub(super) fn render(source: &str, alt: &str, diagrams: &Diagrams) -> AnyElement {
+pub(super) fn render(
+    source: &str,
+    alt: &str,
+    bounds: ImageBounds,
+    diagrams: &Diagrams,
+) -> AnyElement {
     let Some(images) = &diagrams.images else {
         return super::selectable_text(alt, diagrams, None);
     };
     match images.get(source) {
-        Some(Ok(image)) => img(image.clone())
-            .max_w_full()
-            .max_h(px(600.))
-            .into_any_element(),
+        Some(Ok(image)) => {
+            let natural = image.size(0);
+            #[allow(clippy::cast_precision_loss)]
+            // decoded image dimensions are bounded by the loader
+            #[allow(clippy::cast_precision_loss)] // loader bounds decoded dimensions
+            let natural = (natural.width.0 as f32, natural.height.0 as f32);
+            let (width, height) = fit(
+                natural,
+                diagrams.preview_width.unwrap_or(super::document::MEASURE),
+                bounds,
+            );
+            img(image.clone())
+                .w(px(width))
+                .h(px(height))
+                .into_any_element()
+        }
         status => {
             let reason = match status {
                 Some(Err(reason)) => reason.as_str(),
@@ -122,7 +160,7 @@ mod tests {
         );
         assert!(matches!(&blocks[0], Block::Paragraph(t) if t.text == "before "));
         assert!(
-            matches!(&blocks[1], Block::Image { source, alt } if source == "pic.png" && alt == "a bold alt")
+            matches!(&blocks[1], Block::Image { source, alt, .. } if source == "pic.png" && alt == "a bold alt")
         );
         assert!(matches!(&blocks[2], Block::Paragraph(t) if t.text == " after"));
         assert!(
@@ -136,7 +174,14 @@ mod tests {
     fn restricted_html_extracts_only_img_attributes() {
         assert_eq!(
             tag("<IMG width=200 src='https://example.com/a' alt=hello onerror='evil()' />"),
-            Some(("https://example.com/a".into(), "hello".into()))
+            Some((
+                "https://example.com/a".into(),
+                "hello".into(),
+                ImageBounds {
+                    width: Some(200.),
+                    height: None
+                }
+            ))
         );
         for html in [
             "<script><img src='x'></script>",
@@ -148,7 +193,7 @@ mod tests {
         }
         let blocks = parse_document("before <img src=\"a.png\" alt=\"hello\" /> after");
         assert!(
-            matches!(&blocks[1], Block::Image { source, alt } if source == "a.png" && alt == "hello")
+            matches!(&blocks[1], Block::Image { source, alt, .. } if source == "a.png" && alt == "hello")
         );
     }
 }
@@ -159,7 +204,11 @@ mod boundary_tests {
     fn html_img_decodes_common_attribute_entities() {
         assert_eq!(
             super::tag(r#"<img src="a?x=1&amp;y=2" alt="&lt;map&gt;">"#),
-            Some(("a?x=1&y=2".into(), "<map>".into()))
+            Some((
+                "a?x=1&y=2".into(),
+                "<map>".into(),
+                super::ImageBounds::default()
+            ))
         );
     }
 
@@ -227,7 +276,7 @@ mod regression_tests {
     fn nested_image_captures_complete_outer_alt() {
         let blocks = parse_document("![outer ![inner](inner.png) tail](outer.png)");
         assert_eq!(blocks.len(), 1, "{blocks:?}");
-        assert!(matches!(&blocks[0], Block::Image { source, alt }
+        assert!(matches!(&blocks[0], Block::Image { source, alt, .. }
             if source == "outer.png" && alt == "outer inner tail"));
     }
 
@@ -239,7 +288,8 @@ mod regression_tests {
             ),
             Some((
                 "a.png?x=1&y=2".into(),
-                "\u{a0}© A 😀 &#65; **literal** \"".into()
+                "\u{a0}© A 😀 &#65; **literal** \"".into(),
+                super::ImageBounds::default()
             ))
         );
     }
@@ -261,4 +311,42 @@ mod regression_tests {
         };
         assert_eq!(text.text.as_ref(), "before a diagram after");
     }
+}
+
+#[cfg(test)]
+mod sizing_regressions {
+    use super::*;
+    #[test]
+    fn html_dimensions_are_per_occurrence_bounds() {
+        let blocks = crate::markdown::parse_document(
+            "<img src='same.png' width='120'>\n\n<img src='same.png' height='80'>",
+        );
+        assert!(
+            matches!(&blocks[0], crate::markdown::Block::Image { bounds, .. } if bounds.width == Some(120.))
+        );
+        assert!(
+            matches!(&blocks[1], crate::markdown::Block::Image { bounds, .. } if bounds.height == Some(80.))
+        );
+    }
+    #[test]
+    fn image_fit_preserves_ratio_without_upscaling() {
+        let bounds = super::super::ImageBounds::default();
+        assert_eq!(fit((40., 20.), 680., bounds), (40., 20.));
+        assert_eq!(fit((1000., 2000.), 680., bounds), (210., 420.));
+        assert_eq!(fit((2000., 100.), 680., bounds), (680., 34.));
+        assert_eq!(fit((1000., 500.), 200., bounds), (200., 100.));
+    }
+}
+
+fn fit((width, height): (f32, f32), room: f32, bounds: ImageBounds) -> (f32, f32) {
+    let safe = |n: Option<f32>| {
+        n.filter(|n| n.is_finite() && *n > 0.)
+            .unwrap_or(f32::INFINITY)
+    };
+    let scale = 1f32
+        .min(room.clamp(1., super::document::MEASURE) / width)
+        .min(420. / height)
+        .min(safe(bounds.width) / width)
+        .min(safe(bounds.height) / height);
+    (width * scale, height * scale)
 }
