@@ -55,6 +55,9 @@ pub const CASES: &[Case] = &[
     Case::new("session.read_fold", 150_000, session_read_fold),
     Case::new("session.read_then_fold", 150_000, session_read_then_fold),
     Case::new("subagent.fold", 150_000, subagent_fold),
+    // the long session in a window, its 4 shown subagents streaming
+    // answers in turn: each frame applies a child's text and draws.
+    Case::new("subagent.stream", 8_333, subagent_stream),
     Case::new("subagent.live", 4_000, subagent_live),
     Case::new("session.first_frame", 50_000, session_first_frame),
     // half a frame at 120 Hz, leaving the rest to layout and paint.
@@ -2657,6 +2660,54 @@ fn terminal_append(cx: &mut App) -> Vec<Sample> {
         window.update(cx, |view, _, cx| view.apply_sync(batch, cx)).unwrap();
         start.stop() + bench::draw(cx, window)
     }).collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn subagent_stream(cx: &mut App) -> Vec<Sample> {
+    let view = session_view(cx, &long());
+    let (events, turn, last) = streaming_session(1);
+    let calls: Vec<(usize, usize)> = view.update(cx, |view, _| {
+        let entry = view.transcript.entries.len() - 1;
+        (0..4)
+            .map(|item| {
+                let call = (entry, item);
+                let mut child = Child::new("perf".into(), format!("child-{item}"));
+                child.apply(replay(&events));
+                view.children.insert(call, child);
+                call
+            })
+            .collect()
+    });
+    let window = bench::window(cx, |_, _| view.clone());
+    bench::draw(cx, window);
+    let answer = long_answer(30);
+    let mut offsets = [0; 4];
+    let frames = (0..120)
+        .map(|i| {
+            let n = i % calls.len();
+            let mut end = (offsets[n] + STREAM_BYTES).min(answer.len());
+            while !answer.is_char_boundary(end) {
+                end += 1;
+            }
+            let text: Event = serde_json::from_value(json!({
+                "time": last.to_rfc3339(), "type": "text",
+                "text": {"turn": turn, "offset": offsets[n], "delta": &answer[offsets[n]..end]},
+            }))
+            .unwrap();
+            offsets[n] = end;
+            let start = Timer::start();
+            view.update(cx, |view, cx| {
+                view.child_changed(
+                    calls[n],
+                    vec![Followed::Signal(Signal::Event(Box::new(text)))],
+                    cx,
+                );
+            });
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
     bench::close(cx, window);
     frames
 }
