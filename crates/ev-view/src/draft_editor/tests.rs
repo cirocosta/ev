@@ -390,3 +390,35 @@ fn search_prompt_cannot_submit_or_close_the_draft(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-w");
     owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
 }
+
+#[gpui::test]
+fn visual_substitute_and_case_stay_in_draft_until_save(cx: &mut TestAppContext) {
+    let (owner, cx) = setup(cx, "ONE\r\ntwo");
+    let submissions = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let count = submissions.clone();
+        let source = owner.read(cx).source.clone();
+        cx.subscribe(&source, move |_, event, _| {
+            if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("shift-v u");
+    assert_eq!(text(&owner, cx), "ONE\r\ntwo");
+    draft(&owner, cx).read_with(cx, |v, cx| {
+        assert_eq!(v.editor.read(cx).text(), "one\r\ntwo")
+    });
+    cx.simulate_input("VU");
+    draft(&owner, cx).read_with(cx, |v, cx| {
+        assert_eq!(v.editor.read(cx).text(), "ONE\r\ntwo")
+    });
+    cx.simulate_keystrokes("shift-v s");
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(text(&owner, cx), "ONE\r\ntwo");
+    cx.simulate_keystrokes("cmd-s");
+    assert_eq!(text(&owner, cx), "new\r\ntwo");
+    assert_eq!(submissions.get(), 0);
+}

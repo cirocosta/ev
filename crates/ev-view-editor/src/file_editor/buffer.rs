@@ -357,13 +357,20 @@ impl Buffer {
 
     /// whether `key` acts on the visual selection.
     pub fn is_visual_command(&self, key: &str) -> bool {
-        self.visual.is_some() && self.pending.is_empty() && matches!(key, "d" | "x" | "y" | "c")
+        self.visual.is_some()
+            && self.pending.is_empty()
+            && matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U")
     }
 
     fn visual_command(&mut self, key: &str) -> bool {
         if !self.is_visual_command(key) {
             return false;
         }
+        if matches!(key, "u" | "U") {
+            self.visual_case(key == "U");
+            return true;
+        }
+        let key = if key == "s" { "c" } else { key };
         let Some(v) = self.visual.as_ref() else {
             return false;
         };
@@ -423,6 +430,38 @@ impl Buffer {
             }
         }
         true
+    }
+
+    fn visual_case(&mut self, uppercase: bool) {
+        let ranges = self.visual_ranges();
+        let first = ranges.first().map_or(self.cursor, |range| range.start);
+        let edits = ranges
+            .into_iter()
+            .filter_map(|range| {
+                let removed = &self.text[range.clone()];
+                let inserted = if uppercase {
+                    removed.to_uppercase()
+                } else {
+                    removed.to_lowercase()
+                };
+                (inserted != removed).then(|| Edit {
+                    at: range.start,
+                    removed: removed.to_owned(),
+                    inserted,
+                })
+            })
+            .collect::<Vec<_>>();
+        self.clear_visual();
+        self.cursor = first;
+        if edits.is_empty() {
+            return;
+        }
+        let patch = Patch { edits };
+        self.change(|b| {
+            let (range, replacement) = patch.replacement(&b.text, false);
+            b.replace(range, &replacement);
+            b.record(patch);
+        });
     }
 
     fn line_edit_range(&self, range: &mut Range<usize>, key: &str) {
