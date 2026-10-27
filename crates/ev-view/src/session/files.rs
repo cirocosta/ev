@@ -981,6 +981,22 @@ impl SessionView {
                 .into_any_element()
         } else if self.files.preview {
             div()
+                .key_context("FilePreviewSave")
+                .on_action(
+                    cx.listener(|view, _: &crate::file_editor::Save, window, cx| {
+                        // descendant controls, including expanded diagrams, keep their own keys.
+                        if view
+                            .files
+                            .rendered
+                            .as_ref()
+                            .is_some_and(|preview| preview.read(cx).is_focused(window))
+                        {
+                            view.save_file(cx);
+                        } else {
+                            cx.propagate();
+                        }
+                    }),
+                )
                 .flex_1()
                 .min_h_0()
                 .px_4()
@@ -1112,6 +1128,7 @@ mod tests {
     use super::*;
 
     mod closing;
+    mod saving;
 
     #[gpui::test]
     fn file_tab_origin_paths_and_pending_identity(cx: &mut gpui::TestAppContext) {

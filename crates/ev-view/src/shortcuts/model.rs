@@ -266,9 +266,10 @@ pub fn canonical(key: &str) -> Result<String, String> {
     Ok(stroke.unparse())
 }
 
-fn fixed_bindings() -> [KeyBinding; 16] {
+fn fixed_bindings() -> [KeyBinding; 17] {
     use crate::root::{NextTab, PreviousTab};
     [
+        KeyBinding::new("cmd-s", file_editor::Save, Some("FilePreviewSave")),
         // Safari, Chrome and Zed move between tabs with Cmd-Shift-[ and ];
         // macOS folds shift into the punctuation before dispatching.
         KeyBinding::new("cmd-shift-]", NextTab, None),

@@ -1,0 +1,307 @@
+use super::*;
+use std::io::{BufRead, Read, Write};
+
+const DRAFT: &str = "# café\n\nunsaved 世界\n\n```mermaid\nflowchart LR\nA --> B\n```\n";
+
+// observe the real HTTP boundary, including no-op dispatch, without hanging on accept.
+fn save_server(
+    conflict: bool,
+) -> (
+    Client,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<String>>,
+) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test",
+    );
+    let (stop, stopped) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut requests = Vec::new();
+        while std::time::Instant::now() < deadline {
+            let (mut stream, _) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if stopped.try_recv().is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(
+                    reader.read_line(&mut line).unwrap(),
+                    0,
+                    "incomplete request"
+                );
+                if line == "\r\n" {
+                    request.push_str(&line);
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            let saving = request.starts_with("POST ");
+            let (status, response) = if saving && conflict {
+                (
+                    "409 Conflict",
+                    serde_json::json!({"error": "file changed", "code": "file_conflict"})
+                        .to_string(),
+                )
+            } else if saving {
+                (
+                    "200 OK",
+                    serde_json::to_string(&FileContent {
+                        path: "note.md".into(),
+                        content: DRAFT.into(),
+                        version: "v2".into(),
+                        git_head: None,
+                    })
+                    .unwrap(),
+                )
+            } else {
+                ("404 Not Found", "{}".into())
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    (client, stop, worker)
+}
+
+fn setup(cx: &mut gpui::TestAppContext, client: Client) -> Entity<SessionView> {
+    cx.update(|cx| {
+        cx.bind_keys(crate::shortcuts::bindings(
+            &std::collections::BTreeMap::default(),
+        ));
+    });
+    let view = view(cx);
+    view.update(cx, |v, cx| {
+        v.surface_mode(true, true, cx);
+        let target = v.files.target.as_mut().unwrap();
+        target.path = "note.md".into();
+        target.client = client;
+        v.files.editor.as_ref().unwrap().update(cx, |e, cx| {
+            e.replace(DRAFT.into(), 1, cx);
+            e.saved("original".into(), cx);
+        });
+    });
+    view
+}
+
+fn dispatch_save(cx: &mut gpui::TestAppContext, preview: bool, conflict: bool) {
+    let (client, stop, worker) = save_server(conflict);
+    let view = setup(cx, client);
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.read(cx).focus_open_file(window, cx));
+    if preview {
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.files.preview));
+    }
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    stop.send(()).unwrap();
+    let requests = worker.join().unwrap();
+    let saves: Vec<_> = requests.iter().filter(|r| r.starts_with("POST ")).collect();
+    assert_eq!(
+        saves.len(),
+        1,
+        "Cmd-S must issue exactly one POST: {requests:?}"
+    );
+    assert!(saves[0].starts_with("POST /v1/sessions/session/file "));
+    let body: serde_json::Value =
+        serde_json::from_str(saves[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["content"], DRAFT);
+    assert_eq!(body["version"], "v1");
+    assert_eq!(body["path"], "note.md");
+    view.read_with(cx, |v, cx| {
+        assert!(v.files.visible);
+        assert_eq!(v.files.preview, preview);
+        assert_eq!(v.files.version, if conflict { "v1" } else { "v2" });
+        assert_eq!(v.dirty_file(cx), conflict);
+        assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), DRAFT);
+        if conflict {
+            assert!(
+                v.files.notice.contains("file_conflict"),
+                "{}",
+                v.files.notice
+            );
+        } else {
+            assert_eq!(v.files.notice, "File saved");
+        }
+    });
+}
+
+#[gpui::test]
+fn editor_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+    dispatch_save(cx, false, false);
+}
+
+#[gpui::test]
+fn preview_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+    dispatch_save(cx, true, false);
+}
+
+#[gpui::test]
+fn preview_command_s_conflict_keeps_draft(cx: &mut gpui::TestAppContext) {
+    dispatch_save(cx, true, true);
+}
+
+#[gpui::test]
+fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppContext) {
+    let (client, stop, worker) = save_server(false);
+    let view = setup(cx, client);
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.read(cx).focus_open_file(window, cx));
+    cx.simulate_keystrokes("cmd-shift-v");
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let diagram = cx.debug_bounds("preview-block-2").unwrap();
+    cx.simulate_click(
+        diagram.origin + gpui::point(gpui::px(100.), gpui::px(60.)),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(
+            !view
+                .read(cx)
+                .files
+                .rendered
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .is_focused(window)
+        );
+    });
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    stop.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(), [] as [String; 0]);
+    view.read_with(cx, |v, cx| {
+        assert!(v.dirty_file(cx));
+        assert_eq!(v.files.version, "v1");
+        assert_eq!(v.files.notice, "");
+    });
+    // dismissing the modal restores the ordinary viewport, not a new save scope.
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx)
+                .files
+                .rendered
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn hidden_preview_command_s_does_not_save_composer_or_search(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+    let (client, stop, worker) = save_server(false);
+    let view = setup(cx, client);
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    cx.run_until_parked();
+    cx.update(|window, cx| view.read(cx).focus_open_file(window, cx));
+    cx.simulate_keystrokes("cmd-shift-v");
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        v.files.visible = false;
+        v.files.focus = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.read(cx).editor.read(cx).focus_handle(cx).focus(window);
+    });
+    cx.simulate_input("composer stays local");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |v, cx| v.start_feed_search(window, cx)));
+    cx.run_until_parked();
+    cx.simulate_input("search query");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    stop.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(), [] as [String; 0]);
+    view.read_with(cx, |v, cx| {
+        assert!(v.dirty_file(cx));
+        assert_eq!(v.files.version, "v1");
+        assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), DRAFT);
+        assert!(v.files.preview);
+        assert!(!v.files.visible);
+    });
+}
+
+// a sibling input models an application overlay while the preview stays rendered.
+struct OverlayInput {
+    session: Entity<SessionView>,
+    input: Entity<crate::editor::Editor>,
+}
+
+impl gpui::Render for OverlayInput {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(self.session.clone())
+            .child(self.input.clone())
+    }
+}
+
+#[gpui::test]
+fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+    let (client, stop, worker) = save_server(false);
+    let view = setup(cx, client);
+    let input = cx.new(|cx| crate::editor::Editor::new("Overlay query", cx));
+    let (_, cx) = cx.add_window_view(|_, _| OverlayInput {
+        session: view.clone(),
+        input: input.clone(),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| view.read(cx).focus_open_file(window, cx));
+    cx.simulate_keystrokes("cmd-shift-v");
+    cx.run_until_parked();
+    cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
+    cx.simulate_input("local query");
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    stop.send(()).unwrap();
+    assert_eq!(worker.join().unwrap(), [] as [String; 0]);
+    view.read_with(cx, |v, cx| {
+        assert!(v.files.visible && v.files.preview);
+        assert!(v.dirty_file(cx));
+        assert_eq!(v.files.version, "v1");
+        assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), DRAFT);
+    });
+    input.read_with(cx, |input, _| assert_eq!(input.text(), "local query"));
+}

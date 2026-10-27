@@ -309,7 +309,12 @@ fn diagram_expansion_escape_and_backdrop_restore_preview(cx: &mut TestAppContext
     let inside = bounds.origin + point(px(100.), px(60.));
     cx.simulate_click(inside, Modifiers::default());
     preview.read_with(cx, |p, _| assert!(p.expanded.is_some()));
-    cx.update(|window, cx| assert!(preview.read(cx).modal_focus.is_focused(window)));
+    cx.update(|window, cx| {
+        let preview = preview.read(cx);
+        assert!(preview.modal_focus.is_focused(window));
+        assert!(preview.focus.contains_focused(window, cx));
+        assert!(!preview.is_focused(window));
+    });
     cx.simulate_keystrokes("escape");
     preview.read_with(cx, |p, _| assert!(p.expanded.is_none()));
     cx.update(|window, cx| assert!(preview.read(cx).focus.is_focused(window)));
