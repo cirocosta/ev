@@ -157,7 +157,7 @@ impl SessionView {
             return;
         };
         self.at_tail.set(false);
-        self.shift.set(None);
+        self.shift.borrow_mut().take();
         self.folds.open.insert(hit.document.entry);
         let key = Key::top(hit.document.entry, hit.document.item);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry) {

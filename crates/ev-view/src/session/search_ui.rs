@@ -348,7 +348,7 @@ impl SessionView {
     pub(super) fn cancel_feed_search(&mut self, cx: &mut Context<Self>) {
         self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
         self.search_generation = self.search_generation.wrapping_add(1);
-        self.shift.set(None);
+        self.shift.borrow_mut().take();
         let Some(mut state) = self.feed_search.take() else {
             return;
         };
@@ -400,7 +400,7 @@ impl SessionView {
         self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
         self.search_follow.set(false);
         self.at_tail.set(false);
-        self.shift.set(None);
+        self.shift.borrow_mut().take();
         self.refocus = super::naming::Refocus::Box;
         self.relayout(false);
         self.panes.box_changed();
@@ -458,7 +458,7 @@ impl SessionView {
             }
             return;
         }
-        self.shift.set(None);
+        self.shift.borrow_mut().take();
         self.folds = reading.folds.clone();
         self.relayout(false);
         let epoch = self.search_restore_epoch;
@@ -488,7 +488,7 @@ impl SessionView {
                     item_ix,
                     offset_in_item: reading.top.offset_in_item,
                 });
-                view.shift.set(None);
+                view.shift.borrow_mut().take();
                 if view.feed_search.is_none() {
                     view.at_tail.set(false);
                     view.search_follow.set(false);

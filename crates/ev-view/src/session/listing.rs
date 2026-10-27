@@ -77,7 +77,7 @@ impl SessionView {
     /// Only an explicit reader action reveals the end, once.
     pub(super) fn jump_to_latest(&self) {
         self.stream_anchor.set(None);
-        self.shift.set(None);
+        self.shift.borrow_mut().take();
         self.scroll_intent_generation
             .set(self.scroll_intent_generation.get().wrapping_add(1));
         self.list.scroll_to(ListOffset {
@@ -104,7 +104,7 @@ impl SessionView {
                 if view.scroll_intent_generation.get() != generation {
                     return;
                 }
-                let measuring = view.shift.take().is_some();
+                let measuring = view.shift.borrow_mut().take().is_some();
                 let bottom = view
                     .rows
                     .len()

@@ -64,19 +64,46 @@ pub struct Shift {
 }
 
 impl Shift {
-    /// Asks the list to move by `by` more, once it lays out its rows.
-    fn ask(&self, by: Pixels) {
-        let before = self
-            .pending
-            .get()
-            .filter(|p| p.0 == self.row)
-            .map_or(px(0.), |p| p.1);
-        self.pending.set(Some((self.row, before + by)));
+    fn ask(&self, changes: Vec<(Range<Pixels>, Pixels)>) {
+        *self.pending.borrow_mut() = Some(PendingShift {
+            row: self.row,
+            origin: px(0.),
+            changes,
+        });
     }
 }
 
-/// A move a column asks of its list: by how much, for which row.
-pub type Pending = Rc<Cell<Option<(usize, Pixels)>>>;
+/// One layout transition, with old block ranges relative to its viewport.
+#[derive(Default)]
+pub struct PendingShift {
+    row: usize,
+    origin: Pixels,
+    changes: Vec<(Range<Pixels>, Pixels)>,
+}
+
+impl PendingShift {
+    fn correction(&self, offset: Pixels) -> Pixels {
+        let at = offset - self.origin;
+        self.changes
+            .iter()
+            .map(|(range, by)| {
+                if at <= range.start {
+                    px(0.)
+                } else if at >= range.end {
+                    *by
+                } else {
+                    // inside a changed block, retain distance from its start, capped
+                    // by its new height rather than forcing a proportional jump.
+                    let within = at - range.start;
+                    within.min((range.end - range.start + *by).max(px(0.))) - within
+                }
+            })
+            .fold(px(0.), |total, by| total + by)
+    }
+}
+
+/// The next correction, consumed before the list lays its rows out again.
+pub type Pending = Rc<RefCell<Option<PendingShift>>>;
 
 /// Space between blocks.
 const GAP: f32 = 10.;
@@ -344,11 +371,11 @@ fn lay_alone(
 }
 
 /// Measures blocks out of view whose heights are guesses, nearest the
-/// view first, until `budget` of guessed height; returns how much the
-/// blocks above the view grew.
+/// view first, until `budget` of guessed height; keeps their old ranges so
+/// correction can follow the reader's position if input arrives before layout.
 #[allow(clippy::too_many_arguments)]
 fn measure_far(
-    far: &[(Pixels, usize, bool)],
+    far: &[(Pixels, usize, Range<Pixels>)],
     mut budget: Pixels,
     blocks: &mut Blocks,
     placed: &mut Placed,
@@ -356,9 +383,10 @@ fn measure_far(
     width: Pixels,
     window: &mut Window,
     cx: &mut App,
-) -> Pixels {
-    let mut moved = px(0.);
-    for &(_, ix, above) in far {
+) -> Vec<(Range<Pixels>, Pixels)> {
+    let mut changes = Vec::new();
+    for (.., ix, range) in far {
+        let ix = *ix;
         if budget <= px(0.) {
             break;
         }
@@ -386,11 +414,11 @@ fn measure_far(
         let now = heights.borrow()[ix].unwrap_or(was);
         placed.heights[ix] = now;
         placed.exact[ix] = true;
-        if above {
-            moved += now - was;
+        if now != was {
+            changes.push((range.clone(), now - was));
         }
     }
-    moved
+    changes
 }
 
 /// How each block was laid out this frame.
@@ -668,7 +696,11 @@ impl Element for Column {
                         } else {
                             self.blocks.unplace(ix);
                             let distance = (mask.top() - b.bottom()).max(b.top() - mask.bottom());
-                            far.push((distance, ix, b.bottom() < mask.top()));
+                            far.push((
+                                distance,
+                                ix,
+                                (b.top() - mask.top())..(b.bottom() - mask.top()),
+                            ));
                         }
                     }
                 }
@@ -679,23 +711,29 @@ impl Element for Column {
         let key = self.key;
         let scale = window.scale_factor();
         let (whole, measure) = (layout.whole, layout.measure);
+        // a second prepaint must not mix another transition into pending geometry.
+        let measure = measure
+            && self
+                .shift
+                .as_ref()
+                .is_none_or(|shift| shift.pending.borrow().is_none());
         let estimated = self.estimate.is_some();
         let heights = layout.heights.clone();
         let width = bounds.size.width;
         let blocks = &mut self.blocks;
-        let (kept, unsure, moved) =
+        let (kept, unsure, changes) =
             window.with_element_state(id, |placed: Option<Placed>, window| {
                 let mut placed = placed.unwrap_or_default();
                 placed.note(&heights.borrow(), &layout.parts, whole);
                 // a block that did not note its height leaves the column to be
                 // laid out whole again.
                 let noted = !whole || heights.borrow().iter().all(Option::is_some);
-                let mut moved = px(0.);
+                let mut changes = Vec::new();
                 if measure && !missed {
                     far.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
                     let budget = mask.size.height * MEASURE;
                     window.with_text_style(Some(text_style()), |window| {
-                        moved = measure_far(
+                        changes = measure_far(
                             &far,
                             budget,
                             blocks,
@@ -711,17 +749,13 @@ impl Element for Column {
                 placed.scale = scale;
                 placed.seen = Some((seen.clone(), mask.size.height));
                 let unsure = estimated && placed.key.is_some() && placed.exact.contains(&false);
-                ((placed.key.is_some(), unsure, moved), placed)
+                ((placed.key.is_some(), unsure, changes), placed)
             });
-        if moved != px(0.)
-            && bounds.top() < mask.top()
-            && let Some(shift) = &self.shift
-        {
-            // the row starts above the view, so the list keeps its place
-            // by it: move by what the blocks above grew.
-            shift.ask(moved);
+        let reflowed = !changes.is_empty();
+        if reflowed && let Some(shift) = &self.shift {
+            shift.ask(changes);
         }
-        if missed || (whole && kept) || unsure || moved != px(0.) {
+        if missed || (whole && kept) || unsure || reflowed {
             // the next frame lays out only the blocks near the view, and
             // frames that reuse it then carry no more than those; or it
             // measures more of the blocks out of view.
@@ -819,19 +853,39 @@ impl Element for Probe {
         cx: &mut App,
     ) {
         if let Some((list, pending)) = &self.shift
-            && let Some((row, by)) = pending.take()
+            && let Some(shift) = pending.borrow_mut().take()
         {
             let top = list.logical_scroll_top();
-            if top.item_ix == row {
+            if top.item_ix == shift.row {
                 list.scroll_to(ListOffset {
-                    item_ix: row,
-                    offset_in_item: (top.offset_in_item + by).max(px(0.)),
+                    item_ix: shift.row,
+                    offset_in_item: (top.offset_in_item + shift.correction(top.offset_in_item))
+                        .max(px(0.)),
                 });
             }
         }
+        let navigation = self
+            .shift
+            .as_ref()
+            .map(|(list, _)| list.autoscroll_generation());
         self.width.set(Some(bounds.size.width));
         self.child.prepaint(window, cx);
         self.width.set(None);
+        if let Some((list, pending)) = &self.shift {
+            let top = list.logical_scroll_top();
+            let mut pending = pending.borrow_mut();
+            if let Some(shift) = pending.as_mut() {
+                if shift.row == top.item_ix && navigation == Some(list.autoscroll_generation()) {
+                    // ranges are viewport-relative, so recording the laid-out offset
+                    // avoids assuming that the column and row have the same origin.
+                    shift.origin = top.offset_in_item;
+                } else {
+                    // explicit navigation during prepaint supersedes this correction;
+                    // normal tail clamping still needs its measured-height compensation.
+                    *pending = None;
+                }
+            }
+        }
     }
 
     fn paint(
@@ -1187,6 +1241,221 @@ mod tests {
 
     /// Where each block's text was drawn this frame.
     type Texts = Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>;
+
+    struct ChangingHeights {
+        list: ListState,
+        width: Rc<Cell<Option<Pixels>>>,
+        pending: super::Pending,
+        changed: usize,
+        navigate: Rc<Cell<bool>>,
+    }
+
+    impl Render for ChangingHeights {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let (width, pending, changed) =
+                (self.width.clone(), self.pending.clone(), self.changed);
+            let navigate = self.navigate.clone();
+            let list = gpui::list(self.list.clone(), move |row, _, _| {
+                let key = width.get().map(|w| (1, w));
+                let mut column = Column::new("changing".into(), key, None, None).guessed(
+                    |_, _| px(40.),
+                    super::Lean::Tail,
+                    Some(super::Shift {
+                        row,
+                        pending: pending.clone(),
+                    }),
+                );
+                for ix in 0..20 {
+                    column.block(
+                        gpui::div()
+                            .h(px(if ix == changed { 200. } else { 40. }))
+                            .into_any_element(),
+                        0..0,
+                    );
+                }
+                let (pending, navigate) = (pending.clone(), navigate.clone());
+                gpui::div()
+                    .relative()
+                    .pt(px(17.))
+                    .child(column)
+                    .child(
+                        gpui::canvas(
+                            move |_, window, _| {
+                                if pending.borrow().is_some() && navigate.replace(false) {
+                                    let mut wanted = window.content_mask().bounds;
+                                    wanted.origin.y += px(50.);
+                                    window.request_autoscroll(wanted);
+                                }
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .into_any_element()
+            })
+            .size_full();
+            gpui::div().size_full().child(Probe {
+                child: list.into_any_element(),
+                width: self.width.clone(),
+                shift: Some((self.list.clone(), self.pending.clone())),
+            })
+        }
+    }
+
+    fn assert_measured_scroll(
+        cx: &mut gpui::TestAppContext,
+        changed: usize,
+        start: f32,
+        target: f32,
+        expected: f32,
+    ) {
+        let list = ListState::new(0, ListAlignment::Top, px(0.));
+        let pending: super::Pending = Rc::default();
+        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
+            list: list.clone(),
+            width: Rc::default(),
+            pending: pending.clone(),
+            changed,
+            navigate: Rc::default(),
+        }));
+        cx.simulate_window_resize(window, gpui::size(px(500.), px(100.)));
+        list.reset(1);
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(start),
+        });
+        for _ in 0..12 {
+            draw(cx, window);
+            if pending.borrow().is_some() {
+                break;
+            }
+        }
+        assert!(
+            pending.borrow().is_some(),
+            "offscreen growth queues a correction"
+        );
+        // input arrives after measurement, before the frame applying its correction.
+        list.scroll_by(px(target - start));
+        draw(cx, window);
+        assert_eq!(list.logical_scroll_top().offset_in_item, px(expected));
+    }
+
+    #[gpui::test]
+    fn pending_height_growth_does_not_pull_a_reader_back_across_a_block(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_measured_scroll(cx, 0, 200., 0., 0.);
+    }
+
+    #[gpui::test]
+    fn pending_height_growth_preserves_a_reader_still_below_the_block(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_measured_scroll(cx, 0, 200., 180., 340.);
+    }
+
+    #[gpui::test]
+    fn pending_height_growth_accounts_for_a_block_the_reader_passed_downward(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_measured_scroll(cx, 10, 200., 650., 810.);
+    }
+
+    #[gpui::test]
+    fn pending_height_growth_survives_input_from_the_padded_row_head(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        assert_measured_scroll(cx, 10, 0., 650., 810.);
+    }
+
+    #[gpui::test]
+    fn pending_height_growth_yields_to_same_frame_navigation(cx: &mut gpui::TestAppContext) {
+        let list = ListState::new(0, ListAlignment::Top, px(0.));
+        let navigate = Rc::new(Cell::new(true));
+        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
+            list: list.clone(),
+            width: Rc::default(),
+            pending: Rc::default(),
+            changed: 0,
+            navigate: navigate.clone(),
+        }));
+        cx.simulate_window_resize(window, gpui::size(px(500.), px(100.)));
+        list.reset(1);
+        list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(200.),
+        });
+        for _ in 0..12 {
+            draw(cx, window);
+            if !navigate.get() {
+                break;
+            }
+        }
+        assert!(!navigate.get(), "a measured frame requested navigation");
+        let at = list.logical_scroll_top();
+        assert_eq!(at.offset_in_item, px(250.));
+        for _ in 0..3 {
+            draw(cx, window);
+            assert_eq!(list.logical_scroll_top().offset_in_item, at.offset_in_item);
+        }
+    }
+
+    #[test]
+    fn pending_height_changes_map_original_coordinates_independently() {
+        let shift = super::PendingShift {
+            row: 0,
+            origin: px(200.),
+            // measurement order need not be document order; growth cancels overall.
+            changes: vec![(px(50.)..px(90.), px(-20.)), (px(-60.)..px(-40.), px(20.))],
+        };
+        for (at, expected) in [
+            (100., 0.),
+            (140., 0.),
+            (160., 20.),
+            (200., 20.),
+            (250., 20.),
+            (290., 0.),
+        ] {
+            assert_eq!(shift.correction(px(at)), px(expected), "at {at}");
+        }
+        let shift = super::PendingShift {
+            row: 0,
+            origin: px(0.),
+            changes: vec![(px(0.)..px(20.), px(100.)), (px(75.)..px(95.), px(50.))],
+        };
+        assert_eq!(shift.correction(px(50.)), px(100.));
+    }
+
+    #[test]
+    fn pending_height_changes_keep_local_distance_inside_changed_blocks() {
+        for (by, at, expected) in [
+            (100., 20., 0.),
+            (100., 40., 0.),
+            (100., 60., 100.),
+            (-30., 20., 0.),
+            (-30., 25., 0.),
+            (-30., 55., -25.),
+            (-30., 60., -30.),
+        ] {
+            let shift = super::PendingShift {
+                row: 0,
+                origin: px(0.),
+                changes: vec![(px(20.)..px(60.), px(by))],
+            };
+            assert_eq!(
+                shift.correction(px(at)),
+                px(expected),
+                "change {by} at {at}"
+            );
+        }
+    }
 
     /// A long answer that lands at the tail of a list shows its end at
     /// once, laid out as the whole column lays it out, and keeps it in

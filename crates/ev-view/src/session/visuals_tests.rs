@@ -1202,8 +1202,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
             .debug_bounds("jump-to-latest")
             .expect("content exposes Jump");
         let generation = view.read_with(cx, |view, _| {
-            view.shift
-                .set(Some((view.list.logical_scroll_top().item_ix, px(100.))));
+            *view.shift.borrow_mut() = Some(crate::markdown::column::PendingShift::default());
             view.scroll_intent_generation.get()
         });
         if round == 0 {
@@ -1226,7 +1225,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
         let before = view.read_with(cx, |view, _| {
             assert_eq!(view.scroll_intent_generation.get(), generation + 1);
             assert!(view.at_tail.get());
-            assert!(view.shift.get().is_none());
+            assert!(view.shift.borrow().is_none());
             view.list.logical_scroll_top()
         });
         feed_event(
