@@ -380,3 +380,149 @@ fn visual_case_preserves_reversed_ranges_endings_and_replacement_prefix() {
         assert!(!b.insert);
     }
 }
+
+#[test]
+fn visual_gq_joins_and_wraps_full_touched_rows_in_every_mode() {
+    for newline in ["\n", "\r\n"] {
+        for mode in ["v", "V", "ctrl-v"] {
+            for reversed in [false, true] {
+                let word = "a".repeat(38);
+                let original = format!(
+                    "outside{newline}  {word}  {word}{newline}  third   fourth{newline}outside"
+                );
+                let expected = format!(
+                    "outside{newline}  {word} {word}{newline}  third fourth{newline}outside"
+                );
+                let mut b = Buffer::new(original.clone());
+                b.command("j");
+                if reversed {
+                    b.command("j");
+                }
+                b.command("l");
+                b.command(mode);
+                b.command(if reversed { "k" } else { "j" });
+                b.command("g");
+                assert_eq!(b.status(), "g");
+                assert_eq!(b.text(), original);
+                b.command("q");
+                assert_eq!(b.text(), expected);
+                assert_eq!(b.cursor, "outside".len() + newline.len());
+                assert_eq!(b.visual_mode(), None);
+                assert_eq!(b.take_yank(), None);
+                b.command("u");
+                assert_eq!(b.text(), original);
+                b.command("ctrl-r");
+                assert_eq!(b.text(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn visual_gq_preserves_blanks_indent_boundaries_and_final_separator() {
+    for newline in ["\n", "\r\n"] {
+        for final_separator in ["", newline] {
+            let original = format!(
+                "  one  two{newline}  three{newline} {newline}\t{newline}    four{newline}    five{newline}\tsix  seven{final_separator}"
+            );
+            let expected = format!(
+                "  one two three{newline} {newline}\t{newline}    four five{newline}\tsix seven{final_separator}"
+            );
+            let mut b = Buffer::new(original.clone());
+            b.command("V");
+            b.command("G");
+            b.command("g");
+            b.command("q");
+            assert_eq!(b.text(), expected);
+            b.command("u");
+            assert_eq!(b.text(), original);
+        }
+    }
+}
+
+#[test]
+fn visual_gq_logical_width_exact_boundary_and_long_words() {
+    let cases = [
+        (
+            format!("{} b c", "a".repeat(78)),
+            format!("{} b\nc", "a".repeat(78)),
+        ),
+        (
+            format!("\t{} b c", "a".repeat(74)),
+            format!("\t{} b\n\tc", "a".repeat(74)),
+        ),
+        (
+            format!("{} b", "e\u{301}😀".repeat(40)),
+            format!("{}\nb", "e\u{301}😀".repeat(40)),
+        ),
+        (
+            format!("{} short", "a".repeat(100)),
+            format!("{}\nshort", "a".repeat(100)),
+        ),
+        (
+            format!("{}one two", " ".repeat(80)),
+            format!("{}one\n{}two", " ".repeat(80), " ".repeat(80)),
+        ),
+    ];
+    for (original, expected) in cases {
+        let mut b = Buffer::new(original);
+        b.command("V");
+        b.command("g");
+        b.command("q");
+        assert_eq!(b.text(), expected);
+    }
+}
+
+#[test]
+fn visual_gq_mixed_endings_use_document_newline_but_keep_final_separator() {
+    let original = format!("{} b\r\nc d\nuntouched", "a".repeat(78));
+    let mut b = Buffer::new(original.clone());
+    b.command("V");
+    b.command("j");
+    b.command("g");
+    b.command("q");
+    assert_eq!(b.text(), format!("{} b\r\nc d\nuntouched", "a".repeat(78)));
+    // already wrapped mixed separators must not create an undo step.
+    assert!(b.undo.is_empty());
+    let mut b = Buffer::new(format!("{}\r\nb c\nuntouched", "a".repeat(78)));
+    b.command("V");
+    b.command("j");
+    b.command("g");
+    b.command("q");
+    assert_eq!(b.text(), format!("{} b\r\nc\nuntouched", "a".repeat(78)));
+}
+
+#[test]
+fn visual_gq_noop_keeps_redo_and_prefixes_do_not_leak() {
+    let mut b = Buffer::new("one two\nthree".into());
+    b.command("x");
+    b.command("u");
+    b.command("V");
+    b.command("g");
+    b.command("q");
+    assert_eq!(b.visual_mode(), None);
+    b.command("ctrl-r");
+    assert_eq!(b.text(), "ne two\nthree");
+    for text in ["", "\n", " \t\r\n"] {
+        let mut b = Buffer::new(text.into());
+        b.command("V");
+        b.command("G");
+        b.command("g");
+        b.command("q");
+        assert_eq!(b.text(), text);
+        assert!(b.undo.is_empty());
+    }
+    let mut b = Buffer::new("one\ntwo".into());
+    b.command("V");
+    b.command("g");
+    b.command("x");
+    assert_eq!(b.text(), "one\ntwo");
+    b.command("g");
+    b.command("escape");
+    b.command("q");
+    assert_eq!(b.text(), "one\ntwo");
+    assert_eq!(b.visual_mode(), None);
+    b.command("g");
+    b.command("q");
+    assert_eq!(b.text(), "one\ntwo");
+}

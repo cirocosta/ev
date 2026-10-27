@@ -359,12 +359,16 @@ impl Buffer {
     pub fn is_visual_command(&self, key: &str) -> bool {
         self.visual.is_some()
             && self.pending.is_empty()
-            && matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U")
+            && matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U" | "gq")
     }
 
     fn visual_command(&mut self, key: &str) -> bool {
         if !self.is_visual_command(key) {
             return false;
+        }
+        if key == "gq" {
+            self.visual_reflow();
+            return true;
         }
         if matches!(key, "u" | "U") {
             self.visual_case(key == "U");
@@ -430,6 +434,70 @@ impl Buffer {
             }
         }
         true
+    }
+
+    fn visual_reflow(&mut self) {
+        let Some(visual) = &self.visual else {
+            return;
+        };
+        // every visual mode formats complete touched rows, never block fragments.
+        let first = self.row(visual.anchor.min(self.cursor));
+        let last = self.row(visual.anchor.max(self.cursor));
+        let start = self.row_start(first);
+        let end = self.lines.get(last + 1).copied().unwrap_or(self.text.len());
+        let mut formatted = String::new();
+        let mut row = first;
+        while row <= last {
+            let paragraph_start = self.row_start(row);
+            let line = &self.text[paragraph_start..self.row_end(row)];
+            let content = line.trim_start_matches(char::is_whitespace);
+            if content.is_empty() {
+                let next = self.lines.get(row + 1).copied().unwrap_or(self.text.len());
+                formatted.push_str(&self.text[paragraph_start..next]);
+                row += 1;
+                continue;
+            }
+            let indent = &line[..line.len() - content.len()];
+            let indent_width =
+                graphemes(indent).fold(0, |column, (_, g)| column + Self::column_width(g, column));
+            // indentation changes conservatively separate paragraphs.
+            while row < last {
+                let next = &self.text[self.row_start(row + 1)..self.row_end(row + 1)];
+                let content = next.trim_start_matches(char::is_whitespace);
+                if content.is_empty() || &next[..next.len() - content.len()] != indent {
+                    break;
+                }
+                row += 1;
+            }
+            let mut column = indent_width;
+            let mut has_word = false;
+            formatted.push_str(indent);
+            for word in self.text[paragraph_start..self.row_end(row)].split_whitespace() {
+                let width = graphemes(word).count();
+                if has_word && column + 1 + width > 80 {
+                    formatted.push_str(self.newline);
+                    formatted.push_str(indent);
+                    column = indent_width;
+                    has_word = false;
+                }
+                if has_word {
+                    formatted.push(' ');
+                    column += 1;
+                }
+                formatted.push_str(word);
+                column += width;
+                has_word = true;
+            }
+            // retain the paragraph's final separator, including unterminated EOF.
+            let next = self.lines.get(row + 1).copied().unwrap_or(self.text.len());
+            formatted.push_str(&self.text[self.row_end(row)..next]);
+            row += 1;
+        }
+        self.clear_visual();
+        self.cursor = start;
+        self.change(|b| {
+            b.splice(start..end, &formatted);
+        });
     }
 
     fn visual_case(&mut self, uppercase: bool) {
