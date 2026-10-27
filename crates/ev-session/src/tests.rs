@@ -719,7 +719,7 @@ fn listings_read_journal_metadata_once_a_minute() {
     }
     assert_eq!(observer.list().unwrap(), listed, "kept within the minute");
     // a minute later, the next listing reads every journal's metadata.
-    lock(&observer.stamped).at = Some(Instant::now() - RESTAMP_EVERY);
+    lock(&observer.stamped).at = Instant::now().checked_sub(RESTAMP_EVERY);
     assert_eq!(observer.list().unwrap()[0]["turn"], "later");
     assert_eq!(observer.describe(&id).unwrap()["turn"], "later");
     observer.shutdown().unwrap();
