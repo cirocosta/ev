@@ -443,7 +443,11 @@ pub fn adapters() -> Value {
 }
 fn default_models(adapter: &str) -> Vec<String> {
     match adapter {
-        "codex" => vec!["gpt-6.1-sol".into(), "gpt-6-luna".into()],
+        "codex" => vec![
+            "gpt-6.1-terra".into(),
+            "gpt-6.1-sol".into(),
+            "gpt-6-luna".into(),
+        ],
         "claude" => crate::catalog::builtin("claude")
             .into_iter()
             .map(|m| m.id)
@@ -483,7 +487,7 @@ fn seed() -> Config {
     }
     config.defaults.work = Assignment {
         connection: "codex".into(),
-        model: "gpt-6.1-sol".into(),
+        model: "gpt-6.1-terra".into(),
         effort: "low".into(),
         enabled: true,
         ..Assignment::default()
@@ -728,10 +732,22 @@ mod tests {
         let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
         let (config, _) = store.config().unwrap();
         assert_eq!(config.defaults.work.connection, "codex");
+        assert_eq!(config.defaults.work.model, "gpt-6.1-terra");
+        assert_eq!(store.defaults().unwrap().model, "gpt-6.1-terra");
         assert_eq!(config.defaults.background.model, "gpt-6-luna");
         let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
-        assert_eq!(codex.models, ["gpt-6.1-sol", "gpt-6-luna"]);
+        assert_eq!(codex.models, ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]);
+        assert_eq!(store.catalog().unwrap()["models"], json!(codex.models));
         assert!(!temp.0.join("providers.json").exists());
+    }
+    #[test]
+    fn saved_work_model_is_not_replaced_by_built_in_default() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.work.model = "gpt-6.1-sol".into();
+        store.save(&revision, config).unwrap();
+        assert_eq!(store.defaults().unwrap().model, "gpt-6.1-sol");
     }
     #[test]
     fn adapter_auth_files_do_not_supply_built_in_keys() {

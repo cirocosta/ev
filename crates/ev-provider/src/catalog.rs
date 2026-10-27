@@ -26,6 +26,7 @@ fn model(id: &str, context_tokens: usize, vision: Option<bool>) -> Model {
 pub fn builtin(adapter: &str) -> Vec<Model> {
     match adapter {
         "codex" => vec![
+            model("gpt-6.1-terra", 500_000, None),
             model("gpt-6.1-sol", 500_000, None),
             model("gpt-6-luna", 272_000, None),
         ],
@@ -264,6 +265,18 @@ fn normalize(mut model: Model) -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terra_has_native_codex_context_budget() {
+        let home = Path::new("/nonexistent");
+        assert_eq!(
+            describe(home, "codex", "codex", "gpt-6.1-terra").context_tokens,
+            500_000
+        );
+        assert_eq!(
+            budget(home, "codex", "codex", "gpt-6.1-terra"),
+            (500_000, 450_000)
+        );
+    }
     #[test]
     fn native_compaction_limits_are_capped_by_model_window() {
         let home = std::env::temp_dir().join(format!(
