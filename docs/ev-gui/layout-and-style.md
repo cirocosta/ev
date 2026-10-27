@@ -138,20 +138,21 @@ visibility. In debug builds the trait also carries
 `Div`, `Stateful<Div>`, `Img`, `Svg`, `Canvas` and `Surface` all implement
 `Styled` by returning their stored refinement.
 
-## From Style to taffy
+## From Style to layout
 
 `Window::request_layout(style, children, cx)` in
 [window.rs](../../crates/ev-gui/src/window.rs) passes the style, the window's
-`rem_size()` and `scale_factor()` to `TaffyLayoutEngine::request_layout` in
-[taffy.rs](../../crates/ev-gui/src/taffy.rs). That converts with
-`Style::to_taffy` and creates `new_leaf` or `new_with_children`. The returned
-`LayoutId` is a `repr(transparent)` wrapper around taffy's `NodeId`.
+`rem_size()` and `scale_factor()` to `LayoutEngine::request_layout` in
+[layout_engine.rs](../../crates/ev-gui/src/layout_engine.rs). That fills a
+node of ev's own layout engine, [ev-gui-layout](../ev-gui-layout/README.md),
+a port of taffy 0.9's flexbox, block and leaf algorithms that keeps the
+frame's nodes in flat arrays. `LayoutId` is that engine's `NodeId`, a `u32`
+index into the frame's tree.
 
-`to_taffy` resolves every length to device pixels: rems are multiplied by the
-rem size, and everything by the scale factor. Fractions become taffy percents.
-The engine calls `enable_rounding()`, so taffy rounds in device space and
-edges land on whole physical pixels. `grid_cols(n)` becomes
-`repeat(n, minmax(0, 1fr))`.
+`fill_style` resolves every length to device pixels: rems are multiplied by
+the rem size, and everything by the scale factor. Fractions become percents.
+The engine rounds in device space, so edges land on whole physical pixels.
+There is no grid layout.
 
 The tree is built during `request_layout`, and nothing is solved yet. Solving
 happens once per layout root when `AnyElement::layout_as_root` calls
@@ -161,7 +162,7 @@ previews, tooltips, and the items of `list` and `uniform_list` are laid out
 as their own roots. `AvailableSpace` is `Definite`, `MinContent` or
 `MaxContent`.
 
-`layout_bounds(layout_id)` reads taffy's parent-relative result, divides by the
+`layout_bounds(layout_id)` reads the engine's parent-relative result, divides by the
 scale factor, adds the parent's origin recursively, and caches the absolute
 `Bounds<Pixels>`. `Window::layout_bounds` then adds the current element offset,
 which is how scrolled children move. The engine is cleared at the end of every
@@ -170,15 +171,15 @@ which is how scrolled children move. The engine is cleared at the end of every
 ### Measured leaves
 
 Some leaves cannot know their size up front. Text width depends on wrapping,
-which depends on the width taffy offers. `Window::request_measured_layout(style,
-measure)` stores a closure in the node; during `compute_layout` taffy calls it
+which depends on the width layout offers. `Window::request_measured_layout(style,
+measure)` stores a closure in the node; during `compute_layout` the engine calls it
 with `known_dimensions` and `available_space`, converted back to logical
 pixels, and the closure returns a `Size<Pixels>`.
 
 `TextLayout::layout` in [text.rs](../../crates/ev-gui/src/elements/text.rs)
 uses this. Its closure picks a wrap width from the known width or a definite
 available width (only for `WhiteSpace::Normal`), shapes the text once, and
-answers later probes from the shaped lines; taffy may probe several widths in
+answers later probes from the shaped lines; layout may probe several widths in
 one frame. See [text.md](text.md) for shaping and wrapping.
 
 ## Units and geometry
