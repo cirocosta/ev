@@ -358,9 +358,6 @@ pub fn render(
     let details = detail
         .filter(|_| panel.gesture.is_none())
         .map(|text| details(panel, model, text, view, window));
-    let height = panel
-        .height
-        .unwrap_or_else(|| content_height(panel, painted) + 68.);
     let frame_bounds = panel.frame.clone();
     let (resize, reset) = (view.clone(), view.clone());
     div()
@@ -369,7 +366,7 @@ pub fn render(
         .flex_col()
         .min_w_0()
         .w_full()
-        .h(px(height))
+        .when_some(panel.height, |d, height| d.h(px(height)))
         .max_h(relative(0.72))
         .flex_none()
         .min_h_0()
@@ -386,7 +383,8 @@ pub fn render(
         )
         .child(
             div()
-                .size_full()
+                .w_full()
+                .flex_auto()
                 .min_h_0()
                 .min_w_0()
                 .flex()
@@ -506,7 +504,8 @@ fn surface(panel: &Panel, model: &Rc<Model>, view: &Entity<SessionView>) -> AnyE
         .id("flame-scroll")
         .debug_selector(|| "flame-scroll".into())
         .w_full()
-        .flex_1()
+        .h(px(height))
+        .flex_auto()
         .min_h_0()
         .overflow_y_scroll()
         .child(surface)
@@ -669,69 +668,92 @@ fn mode_option(
         .child(label)
 }
 
-fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
+fn navigation_controls(view: &Entity<SessionView>) -> Div {
     let back = view.clone();
     let all = view.clone();
+    div()
+        .flex()
+        .flex_none()
+        .gap_2()
+        .child(
+            clickable("flame-back")
+                .debug_selector(|| "flame-back".into())
+                .text_color(theme::link())
+                .on_click(move |_, _, cx| {
+                    back.update(cx, |v, cx| v.panel_back(false, cx));
+                })
+                .child("Back"),
+        )
+        .child(
+            clickable("flame-all")
+                .debug_selector(|| "flame-all".into())
+                .text_color(theme::link())
+                .on_click(move |_, _, cx| {
+                    all.update(cx, |v, cx| v.panel_back(true, cx));
+                })
+                .child("Reset"),
+        )
+}
+
+fn header(panel: &Panel, model: &Model, view: &Entity<SessionView>) -> Div {
     let details = view.clone();
     div()
         .flex_none()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .text_xs()
         .child(
             div()
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(theme::muted())
-                .child(if model.pending > 0 {
-                    format!("{} · loading history…", model.summary)
-                } else {
-                    model.summary.clone()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::muted())
+                        .child(if model.pending > 0 {
+                            format!("{} · loading history…", model.summary)
+                        } else {
+                            model.summary.clone()
+                        }),
+                )
+                .when(panel.range().is_some() || !panel.path.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .max_w(relative(0.38))
+                            .truncate()
+                            .text_color(theme::muted())
+                            .child(panel.range().map_or_else(
+                                || {
+                                    format!(
+                                        "/ {}",
+                                        short(&panel.path.last().expect("path").1, CRUMB_CHARS)
+                                    )
+                                },
+                                |range| {
+                                    let label = navigation::range_label(range);
+                                    if panel.graph {
+                                        format!("Filter: {label}")
+                                    } else {
+                                        label
+                                    }
+                                },
+                            )),
+                    )
                 }),
         )
         .when(panel.range().is_some() || !panel.path.is_empty(), |d| {
-            d.child(
-                clickable("flame-back")
-                    .debug_selector(|| "flame-back".into())
-                    .text_color(theme::link())
-                    .on_click(move |_, _, cx| back.update(cx, |v, cx| v.panel_back(false, cx)))
-                    .child("Back"),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .max_w(relative(0.38))
-                    .truncate()
-                    .text_color(theme::muted())
-                    .child(panel.range().map_or_else(
-                        || {
-                            format!(
-                                "/ {}",
-                                short(&panel.path.last().expect("path").1, CRUMB_CHARS)
-                            )
-                        },
-                        |range| {
-                            let label = navigation::range_label(range);
-                            if panel.graph {
-                                format!("Filter: {label}")
-                            } else {
-                                label
-                            }
-                        },
-                    )),
-            )
-            .child(
-                clickable("flame-all")
-                    .debug_selector(|| "flame-all".into())
-                    .text_color(theme::link())
-                    .on_click(move |_, _, cx| all.update(cx, |v, cx| v.panel_back(true, cx)))
-                    .child("Reset"),
-            )
+            d.child(navigation_controls(view))
         })
         .child(
             clickable("flame-subagent-details")
+                .flex_none()
                 .debug_selector(|| "flame-subagent-details".into())
                 .text_color(if panel.subagent_details {
                     theme::link()
@@ -1249,6 +1271,68 @@ fn paint_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn resizing_active_brush_cancels_preview_without_committing_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        fn draw(cx: &mut gpui::VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        }
+        let (tx, rx) = async_channel::unbounded();
+        for line in include_str!("../../ev-protocol/tests/fixtures/timeline-study.jsonl").lines() {
+            tx.try_send(crate::feed::Followed::Signal(ev_client::Signal::Event(
+                Box::new(serde_json::from_str(line).unwrap()),
+            )))
+            .unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            cx.set_global(crate::layout::Panes::default());
+            SessionView::with_feed(
+                "synthetic".into(),
+                "timeline".into(),
+                crate::bench_client(),
+                crate::subagent::Clients::default(),
+                rx,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        cx.simulate_resize(size(px(1120.), px(620.)));
+        view.update(cx, SessionView::show_timeline);
+        draw(cx);
+        let b = cx.debug_bounds("flame-surface").unwrap();
+        let from = b.origin + point(b.size.width * 0.1, px(9.));
+        let to = b.origin + point(b.size.width * 0.4, px(9.));
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        let history = view.read_with(cx, |v, _| v.panel.zoom.clone());
+        assert_eq!(history.len(), 1);
+        let b = cx.debug_bounds("flame-surface").unwrap();
+        let from = b.origin + point(b.size.width * 0.2, px(9.));
+        let to = b.origin + point(b.size.width * 0.8, px(9.));
+        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        view.read_with(cx, |v, _| {
+            assert!(v.panel.gesture.as_ref().unwrap().preview.is_some());
+        });
+        cx.simulate_resize(size(px(580.), px(620.)));
+        draw(cx);
+        let at = cx.debug_bounds("flame-scroll").unwrap().center();
+        cx.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        view.read_with(cx, |v, _| {
+            assert!(v.panel.gesture.is_none());
+            assert_eq!(v.panel.zoom, history);
+        });
+    }
 
     fn frame(label: &str, ms: i64, children: Vec<Frame>) -> Frame {
         Frame {
