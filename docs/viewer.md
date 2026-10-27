@@ -228,9 +228,11 @@ workflow to check the complete working tree before committing.
 
 ## Use images and diagrams
 
-Paste an image into the message box or drop an image file onto the session. The
-viewer uploads it to that session's server and shows an attachment chip. Wait for
-the upload before sending. Retry a failed upload or remove the attachment.
+Paste an image into the message box or drop an image file onto the session. In a
+new-session draft, images and annotation edits stay local until **Send**. In an
+existing session, the viewer uploads the image to that session's server and shows
+an attachment chip. Wait for the upload before sending. Retry a failed upload or
+remove the attachment.
 
 Open an image to inspect it. The image, filename, and controls share an opaque
 preview panel. Choose **Arrow**, **Rectangle**, or a color to annotate directly

@@ -33,7 +33,7 @@ fn saved(reference: &str) -> Saved {
     (
         Arc::new(images::prepare(&bytes).unwrap()),
         bytes,
-        attachment(reference),
+        Some(attachment(reference)),
     )
 }
 
@@ -801,10 +801,10 @@ fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
         cx,
         ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
     );
-    view.update(cx, |v, _| {
+    view.update(cx, |v, cx| {
         v.attaching.restore(&[attachment("restored")]);
         let (prepared, bytes, copy) = saved("copy");
-        assert!(v.commit_markup(None, &prepared, bytes, copy));
+        assert!(v.commit_markup(None, &prepared, bytes, copy, cx));
         assert_eq!(v.attaching.pending.len(), 2);
         assert_eq!(
             v.attaching.pending[0].state,
@@ -824,10 +824,10 @@ fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
         cx,
         ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
     );
-    view.update(cx, |v, _| {
+    view.update(cx, |v, cx| {
         v.attaching.restore_interrupted(&["interrupted.png".into()]);
         let (prepared, bytes, copy) = saved("copy");
-        assert!(v.commit_markup(None, &prepared, bytes, copy));
+        assert!(v.commit_markup(None, &prepared, bytes, copy, cx));
         assert_eq!(v.attaching.pending.len(), 2);
         assert!(matches!(v.attaching.pending[0].state, Upload::Failed(_)));
         assert_ne!(v.attaching.pending[0].key, v.attaching.pending[1].key);
@@ -894,4 +894,75 @@ async fn decoded_upload_becomes_editable_without_reopening(cx: &mut TestAppConte
     stroke(cx);
     click(cx, "annotation-Apply");
     wait_for(&view, cx, |v| v.attaching.preview.is_none()).await;
+}
+
+#[gpui::test]
+async fn initial_annotation_apply_stays_local_and_submits_marked_bytes(cx: &mut TestAppContext) {
+    let (client, requests) = server(false);
+    let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    let dir = std::env::temp_dir().join(format!("ev-annotation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("local.png");
+    std::fs::write(&path, png()).unwrap();
+    view.update(cx, |v, cx| v.attach_paths(std::slice::from_ref(&path), cx));
+    wait_for(&view, cx, |v| v.attaching.pending[0].state == Upload::Local).await;
+    let key = view.read_with(cx, |v, _| v.attaching.pending[0].key);
+    for _ in 0..2 {
+        cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+        wait_for(&view, cx, |v| {
+            v.attaching
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.source.is_some())
+        })
+        .await;
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("annotation-Arrow").is_some(),
+            "local preview must have shared tools"
+        );
+        stroke(cx);
+        click(cx, "annotation-Apply");
+        wait_for(&view, cx, |v| v.attaching.markup.is_none()).await;
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.attaching.pending[0].state, Upload::Local);
+            let images = v.initial_images().unwrap();
+            assert_eq!(images[0].key, key);
+            assert_eq!(images[0].name, "local.png");
+            assert_marked(&images[0].prepared.bytes);
+        });
+    }
+    assert!(
+        !requests.try_iter().any(|(head, _)| head.contains("/blobs")),
+        "local edits must not fetch or upload blobs"
+    );
+    let before = view.read_with(cx, |v, _| {
+        v.initial_images().unwrap()[0].prepared.bytes.clone()
+    });
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    stroke(cx);
+    click(cx, "annotation-Cancel");
+    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_pending(key, window, cx)));
+    wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
+    view.update(cx, |v, cx| {
+        arm(v, 100);
+        v.initial.as_mut().unwrap().frozen.insert(key);
+        let (prepared, bytes, _) = saved("unused");
+        v.markup_saved(100, Ok((prepared.clone(), bytes.clone(), None)), cx);
+        assert!(!v.markup_target_ready(Some(key)));
+        v.initial.as_mut().unwrap().frozen.clear();
+        v.initial.as_mut().unwrap().pending = true;
+        assert!(!v.commit_markup(Some(key), &prepared, bytes.clone(), None, cx));
+        v.initial.as_mut().unwrap().pending = false;
+        let id = v.attaching.markup.as_ref().unwrap().editor_id;
+        v.cancel_markup(id, cx);
+        assert_eq!(v.initial_images().unwrap()[0].prepared.bytes, before);
+        v.remove_attachment(key, cx);
+        assert!(!v.commit_markup(Some(key), &prepared, bytes.clone(), None, cx));
+        v.initial = None;
+        assert!(!v.commit_markup(Some(key), &prepared, bytes, None, cx));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -247,8 +247,16 @@ pub struct Preview {
 
 impl SessionView {
     pub(super) fn markup_target_ready(&self, target: Option<u64>) -> bool {
-        if self.initial.is_some() {
-            return false;
+        if let Some(initial) = &self.initial {
+            return !initial.pending
+                && target.is_some_and(|key| {
+                    !initial.frozen.contains(&key)
+                        && self
+                            .attaching
+                            .pending
+                            .iter()
+                            .any(|p| p.key == key && matches!(p.state, Upload::Local))
+                });
         }
         target.is_none_or(|key| {
             self.attaching
@@ -263,11 +271,25 @@ impl SessionView {
         target: Option<u64>,
         prepared: &Arc<Prepared>,
         bytes: Arc<Vec<u8>>,
-        attachment: Attachment,
+        attachment: Option<Attachment>,
+        cx: &mut Context<Self>,
     ) -> bool {
-        if !self.markup_target_ready(target) {
+        if !self.markup_target_ready(target) || self.initial.is_some() != attachment.is_none() {
             return false;
         }
+        if attachment.is_none() {
+            let pending = self.pending_mut(target.unwrap()).unwrap();
+            if let Some(old) = pending.prepared.replace(prepared.clone()) {
+                cx.drop_image(old.thumb.image.clone(), None);
+            }
+            if let Some(icon) = pending.icon.replace(prepared.thumb.icon.clone()) {
+                cx.drop_image(icon, None);
+            }
+            pending.size = prepared.bytes.len() as u64;
+            pending.source = Source::Bytes(bytes);
+            return true;
+        }
+        let attachment = attachment.unwrap();
         let key = target.unwrap_or_else(|| {
             let key = self.attaching.next_key;
             self.attaching.next_key += 1;

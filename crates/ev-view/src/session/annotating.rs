@@ -24,7 +24,8 @@ pub(super) struct Markup {
     _events: Subscription,
 }
 
-type Saved = (Arc<Prepared>, Arc<Vec<u8>>, ev_protocol::Attachment);
+// local exports have no server attachment until session submission.
+type Saved = (Arc<Prepared>, Arc<Vec<u8>>, Option<ev_protocol::Attachment>);
 
 impl SessionView {
     /// Whether an open annotation holds marks or is saving them: a preview
@@ -120,6 +121,14 @@ impl SessionView {
         let Some(source) = preview.source.clone() else {
             return;
         };
+        if !self.markup_target_ready(markup.target) {
+            self.markup_failed(
+                "The attachment is no longer editable. Cancel and select it again.".into(),
+                cx,
+            );
+            return;
+        }
+        let local = self.initial.is_some();
         let name = preview.name.clone();
         self.attaching.next_markup += 1;
         let save_id = self.attaching.next_markup;
@@ -137,10 +146,15 @@ impl SessionView {
                 .spawn(async move {
                     let bytes = source.export(&shapes)?;
                     let prepared = Arc::new(images::prepare(&bytes)?);
-                    let mut attachment = client
-                        .upload(&session, prepared.mime, &prepared.bytes, &mut |_| {})
-                        .map_err(|e| e.to_string())?;
-                    attachment.name = name;
+                    let attachment = if local {
+                        None
+                    } else {
+                        let mut attachment = client
+                            .upload(&session, prepared.mime, &prepared.bytes, &mut |_| {})
+                            .map_err(|e| e.to_string())?;
+                        attachment.name = name;
+                        Some(attachment)
+                    };
                     Ok::<_, String>((prepared, Arc::new(bytes), attachment))
                 })
                 .await;
@@ -171,9 +185,9 @@ impl SessionView {
         let target = markup.target;
         match result {
             Ok((prepared, bytes, attachment)) => {
-                if !self.commit_markup(target, &prepared, bytes, attachment) {
+                if !self.commit_markup(target, &prepared, bytes, attachment, cx) {
                     self.markup_failed(
-                        "The attachment was removed. Cancel and select it again.".into(),
+                        "The attachment is no longer editable. Cancel and select it again.".into(),
                         cx,
                     );
                     return;
