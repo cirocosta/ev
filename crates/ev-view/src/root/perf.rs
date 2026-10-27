@@ -55,6 +55,10 @@ pub const CASES: &[Case] = &[
     // frame takes a listing in which those 64 changed, applies a delta
     // to each of their views, and draws the window.
     Case::new("stress.sessions_stream", 16_667, sessions_stream),
+    // the 5 s listing over 2000 sessions with the long session open, 64
+    // of them running and a new one every minute (12 listings): the
+    // window draws what changed, which is the sidebar, not the transcript.
+    Case::new("listing.tick", 16_667, listing_tick),
     Case::new("sidebar.scroll", 4_000, scroll),
     // a frame of the halos reuses the sidebar and the session view.
     Case::new("sidebar.halo", 3_000, halo),
@@ -1274,6 +1278,51 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
                 let frame = text_frame(turn, from, &piece, last);
                 view.update(cx, |view, cx| view.apply_sync(vec![frame], cx));
             }
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn listing_tick(cx: &mut App) -> Vec<Sample> {
+    let mut listing = two_thousand_machines();
+    let root = root_with(cx, listing.clone(), true);
+    let view = crate::session::perf::session_view(cx, &crate::session::perf::long());
+    let (name, id, client) = {
+        let m = &listing[0];
+        let s = &m.sessions.as_ref().unwrap()[0];
+        (
+            m.server.machine.clone(),
+            s.id.clone(),
+            m.server.client.clone(),
+        )
+    };
+    root.update(cx, |root, cx| {
+        root.retained
+            .insert((name.clone(), id.clone()), view.clone());
+        root.select(name, id, &client, cx);
+    });
+    let window = bench::window(cx, |_, _| root.clone());
+    bench::draw(cx, window);
+    let frames = (0..STRESS_FRAMES)
+        .map(|i| {
+            for s in 0..STRESS_SESSIONS {
+                let m = &mut listing[s % 3];
+                let session = &mut m.sessions.as_mut().unwrap()[1 + s / 3];
+                session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
+                session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
+            }
+            if i % 12 == 0 {
+                let sessions = listing[i % 3].sessions.as_mut().unwrap();
+                let mut new = super::fixture::session(5000 + i);
+                new.updated = at(0);
+                sessions.push(new);
+            }
+            let update = listing.clone();
+            let start = Timer::start();
+            root.update(cx, |root, cx| root.take_listing(Ok(update), cx));
             bench::draw(cx, window);
             start.stop()
         })
