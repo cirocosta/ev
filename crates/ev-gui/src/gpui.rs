@@ -27,6 +27,7 @@ mod inspector;
 mod interactive;
 mod key_dispatch;
 mod keymap;
+mod layout_engine;
 mod path_builder;
 mod platform;
 pub mod prelude;
@@ -39,7 +40,6 @@ mod styled;
 mod subscription;
 mod svg_renderer;
 mod tab_stop;
-mod taffy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 mod text_system;
@@ -86,6 +86,7 @@ pub use inspector::*;
 pub use interactive::*;
 use key_dispatch::*;
 pub use keymap::*;
+pub use layout_engine::{AvailableSpace, LayoutId};
 pub use path_builder::*;
 pub use platform::*;
 pub use refineable::*;
@@ -99,7 +100,6 @@ pub use styled::*;
 pub use subscription::*;
 use svg_renderer::*;
 pub(crate) use tab_stop::*;
-pub use taffy::{AvailableSpace, LayoutId};
 #[cfg(any(test, feature = "test-support"))]
 pub use test::*;
 pub use text_system::*;
@@ -109,8 +109,8 @@ pub use util::{FutureExt, Timeout, arc_cow::ArcCow};
 pub use view::*;
 pub use window::*;
 
+use layout_engine::LayoutEngine;
 use std::{any::Any, borrow::BorrowMut, future::Future};
-use taffy::TaffyLayoutEngine;
 
 /// The context trait, allows the different contexts in GPUI to be used
 /// interchangeably for certain operations.

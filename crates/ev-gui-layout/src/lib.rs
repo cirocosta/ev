@@ -159,10 +159,10 @@ impl LayoutTree {
     }
 
     /// The node's box after the last layout of its root, rounded to whole
-    /// units.
+    /// units; empty before its root is laid out.
     #[inline]
     pub fn layout(&self, node: NodeId) -> Layout {
-        self.rounded[node.ix()]
+        self.rounded.get(node.ix()).copied().unwrap_or_default()
     }
 
     /// Lays out the tree under `root` in `available_space`, measuring
