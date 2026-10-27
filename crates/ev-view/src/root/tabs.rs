@@ -62,6 +62,16 @@ impl Render for Strip {
 }
 
 impl Root {
+    #[cfg(test)]
+    pub(super) fn test_tab_strip_state(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> (u64, u64, usize) {
+        let strip = self.tab_view.as_ref().unwrap().read(cx);
+        (self.tabs_shown(window, cx), strip.shown, strip.renders)
+    }
+
     pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
         let shown = self.tabs_shown(window, cx);
         let view = self

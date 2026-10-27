@@ -488,10 +488,36 @@ mod tests {
         assert!(cx.debug_bounds("file-name").is_some());
         assert!(cx.debug_bounds("file-header").is_none());
         let editor = view.read_with(cx, |view, _| view.file_editor().unwrap());
+        let clean_strip = cx.update(|window, cx| root.read(cx).test_tab_strip_state(window, cx));
+        assert_eq!(clean_strip.0, clean_strip.1);
         editor.update(cx, |editor, cx| editor.saved("baseline".into(), cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("file-modified").is_some());
+        let dirty_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, cx| {
+                assert_eq!(view.file_editor().unwrap(), editor);
+                assert!(view.file_tab(cx).unwrap().dirty);
+            });
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(editor.text(), "text");
+                assert!(editor.dirty());
+            });
+            let strip = cx.update(|window, cx| root.read(cx).test_tab_strip_state(window, cx));
+            assert_ne!(strip.0, clean_strip.0);
+            assert_eq!(strip.0, strip.1);
+            assert!(strip.2 > clean_strip.2);
+            strip
+        };
+        let dirty_strip = dirty_state(cx);
+        let modified = cx.debug_bounds("file-modified");
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(dirty_state(cx), dirty_strip);
+        let modified_next = cx.debug_bounds("file-modified");
+        eprintln!(
+            "dirty selector counterfactual: clean={clean_strip:?}, dirty={dirty_strip:?}, first={modified:?}, ordinary_next={modified_next:?}"
+        );
+        assert_eq!(modified, modified_next, "unchanged cached strip selector");
+        assert!(modified.is_some());
         let before = root.read_with(cx, |root, cx| {
             root.tab_view.as_ref().unwrap().read(cx).renders
         });
