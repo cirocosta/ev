@@ -27,14 +27,17 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
         .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
         .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
         .collect();
-    // ties break by machine and id, so equal times keep one order.
-    all.sort_by(|(am, a), (bm, b)| {
-        b.updated
-            .cmp(&a.updated)
-            .then_with(|| am.cmp(bm))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    all.sort_by(newer);
     all
+}
+
+/// The order of [`entries`]: most recently updated first. Ties break by
+/// machine and id, so equal times keep one order.
+pub(super) fn newer((am, a): &Entry, (bm, b): &Entry) -> std::cmp::Ordering {
+    b.updated
+        .cmp(&a.updated)
+        .then_with(|| am.cmp(bm))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// Sidebar conversations stay newest-created first, regardless of activity.
@@ -242,10 +245,12 @@ pub(crate) fn project_key(s: &SessionInfo) -> Cow<'_, str> {
 /// listed parent, as the sidebar files it there, and each parent by its
 /// label, title, or id. A parent that no machine lists ends the path.
 pub(super) fn trail(all: &[Entry], (machine, id): (&str, &str), local: Option<&str>) -> Trail {
+    // the first in the order of `entries`, without sorting them all.
     let current = all
         .iter()
         .copied()
-        .find(|(m, s)| *m == machine && s.id == id);
+        .filter(|(m, s)| *m == machine && s.id == id)
+        .min_by(newer);
     let mut parents = Vec::new();
     let mut top = current;
     let mut seen = HashSet::from([id.to_string()]);
@@ -255,7 +260,12 @@ pub(super) fn trail(all: &[Entry], (machine, id): (&str, &str), local: Option<&s
         if !seen.insert(link.session.clone()) {
             break;
         }
-        let Some(parent) = all.iter().copied().find(|(_, s)| s.id == link.session) else {
+        let Some(parent) = all
+            .iter()
+            .copied()
+            .filter(|(_, s)| s.id == link.session)
+            .min_by(newer)
+        else {
             let machine = if link.machine.is_empty() {
                 child_machine
             } else {

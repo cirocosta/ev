@@ -994,7 +994,11 @@ impl Root {
                 Rc::new(titles.collect())
             })
             .clone();
-        let all = entries(machines);
+        let all: Vec<Entry> = machines
+            .iter()
+            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+            .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
+            .collect();
         let local = machines
             .iter()
             .find(|m| m.server.local)
