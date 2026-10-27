@@ -216,6 +216,7 @@ pub struct Root {
     card_context_subscription: Option<gpui::Subscription>,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
+    menu_mode: card::MenuMode,
     file_path_menu: Option<tabs::FilePathMenu>,
     /// Where each project's new sessions may run, from the last listing.
     placements: Placements,
@@ -424,7 +425,6 @@ impl Root {
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
         let inbox_events = Self::inbox_events(&inbox, cx);
-        let task = Self::follow_machines(rx, cx);
         Self {
             focus: cx.focus_handle(),
             machines: Ok(Vec::new()),
@@ -491,6 +491,7 @@ impl Root {
             card_context: None,
             card_context_subscription: None,
             menu: None,
+            menu_mode: card::MenuMode::Session,
             file_path_menu: None,
             placements: Placements::default(),
             prefs: Preferences::default(),
@@ -513,7 +514,7 @@ impl Root {
             #[cfg(test)]
             probe: None,
             refresh: None,
-            _machines: task,
+            _machines: Self::follow_machines(rx, cx),
         }
     }
 
