@@ -10,8 +10,8 @@
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
-    Overflow, Pixels, Point, ScrollDelta, ScrollWheelEvent, Size, Style, StyleRefinement, Styled,
-    Window, point, px, size,
+    Overflow, Pixels, Point, ScrollWheelEvent, Size, Style, StyleRefinement, Styled, Window, point,
+    px, size,
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
@@ -64,6 +64,7 @@ struct StateInner {
     last_padding: Option<Edges<Pixels>>,
     items: SumTree<ListItem>,
     logical_scroll_top: Option<ListOffset>,
+    autoscroll_generation: u64,
     alignment: ListAlignment,
     overdraw: Pixels,
     reset: bool,
@@ -219,6 +220,7 @@ impl ListState {
             last_padding: None,
             items: SumTree::default(),
             logical_scroll_top: None,
+            autoscroll_generation: 0,
             alignment,
             overdraw,
             scroll_handler: None,
@@ -317,6 +319,12 @@ impl ListState {
     /// Get the current scroll offset, in terms of the list's items.
     pub fn logical_scroll_top(&self) -> ListOffset {
         self.0.borrow().logical_scroll_top()
+    }
+
+    /// The number of descendant autoscroll requests honored during prepaint.
+    /// Ordinary layout clamping does not advance this generation.
+    pub fn autoscroll_generation(&self) -> u64 {
+        self.0.borrow().autoscroll_generation
     }
 
     /// Scroll the list by the given offset
@@ -502,9 +510,8 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let scroll_max =
             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
-        let new_scroll_top = (self.scroll_top(scroll_top) - delta.y)
-            .max(px(0.))
-            .min(scroll_max);
+        let current_scroll_top = self.scroll_top(scroll_top).max(px(0.)).min(scroll_max);
+        let new_scroll_top = (current_scroll_top - delta.y).max(px(0.)).min(scroll_max);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.logical_scroll_top = None;
@@ -1046,6 +1053,7 @@ impl Element for List {
             match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
                 Ok(layout) => layout,
                 Err(autoscroll_request) => {
+                    state.autoscroll_generation = state.autoscroll_generation.wrapping_add(1);
                     state.logical_scroll_top = Some(autoscroll_request);
                     state
                         .prepaint_items(bounds, padding, false, &mut self.render_item, window, cx)
@@ -1077,17 +1085,16 @@ impl Element for List {
 
         let list_state = self.state.clone();
         let height = bounds.size.height;
-        let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
-        let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
-                let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
-                list_state.0.borrow_mut().scroll(
+                let state = &mut *list_state.0.borrow_mut();
+                // input can reverse or hit a boundary between paints; keep every delta.
+                let scroll_top = state.logical_scroll_top();
+                state.scroll(
                     &scroll_top,
                     height,
-                    pixel_delta,
+                    event.delta.pixel_delta(px(20.)),
                     current_view,
                     window,
                     cx,
@@ -1235,6 +1242,84 @@ mod test {
         // Scroll position should stay at the top of the list
         assert_eq!(state.logical_scroll_top().item_ix, 0);
         assert_eq!(state.logical_scroll_top().offset_in_item, px(0.));
+    }
+
+    fn assert_wheel_burst(cx: &mut TestAppContext, deltas: &[f32], expected: f32) {
+        assert_wheel_burst_with_alignment(cx, deltas, expected, crate::ListAlignment::Top);
+    }
+
+    fn assert_wheel_burst_with_alignment(
+        cx: &mut TestAppContext,
+        deltas: &[f32],
+        expected: f32,
+        alignment: crate::ListAlignment,
+    ) {
+        use crate::{
+            AppContext, Context, IntoElement, ListState, Render, Styled, Window, div, list, point,
+            px, size,
+        };
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(100, alignment, px(10.)).measure_all();
+        if alignment == crate::ListAlignment::Top {
+            state.scroll_to(gpui::ListOffset {
+                item_ix: 50,
+                offset_in_item: px(0.),
+            });
+        }
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| {
+                    div().h(px(20.)).w_full().into_any_element()
+                })
+                .size_full()
+            }
+        }
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
+            cx.new(|_| TestView(state.clone()))
+        });
+        cx.simulate_events(deltas.iter().map(|delta| {
+            gpui::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                position: point(px(1.), px(1.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(*delta))),
+                ..Default::default()
+            })
+        }));
+        let top = state.logical_scroll_top();
+        assert_eq!(
+            px(top.item_ix as f32 * 20.) + top.offset_in_item,
+            px(expected)
+        );
+    }
+
+    #[gpui::test]
+    fn wheel_reversal_uses_current_position_before_repaint(cx: &mut TestAppContext) {
+        assert_wheel_burst(cx, &[100., -10.], 910.);
+        assert_wheel_burst(cx, &[-100., 10.], 1090.);
+    }
+
+    #[gpui::test]
+    fn wheel_bursts_accumulate_same_direction_before_repaint(cx: &mut TestAppContext) {
+        assert_wheel_burst(cx, &[30., 20.], 950.);
+        assert_wheel_burst(cx, &[-30., -20.], 1050.);
+    }
+
+    #[gpui::test]
+    fn wheel_reversal_uses_clamped_position_before_repaint(cx: &mut TestAppContext) {
+        assert_wheel_burst(cx, &[10000., -10.], 10.);
+        assert_wheel_burst(cx, &[-10000., 10.], 1890.);
+    }
+
+    #[gpui::test]
+    fn wheel_leaves_bottom_alignment_before_repaint(cx: &mut TestAppContext) {
+        assert_wheel_burst_with_alignment(cx, &[10.], 1890., crate::ListAlignment::Bottom);
+        assert_wheel_burst_with_alignment(cx, &[-100., 10.], 1890., crate::ListAlignment::Bottom);
+    }
+
+    #[gpui::test]
+    fn zero_wheel_delta_preserves_prior_movement_before_repaint(cx: &mut TestAppContext) {
+        assert_wheel_burst(cx, &[100., 0.], 900.);
     }
 
     #[gpui::test]
