@@ -49,10 +49,12 @@ content. Read it from authoritative harness context or an available native ident
 tool. Refresh it after model or effort changes. Use the settings for the turn that
 produced the content, not an unrelated session or provider default. The provider
 is not the harness. Do not infer identity from repository settings or copy an
-example as your identity. Use the literal value `unknown` for any field the
-harness does not expose; do not guess or block publication solely on that gap.
-A session's `configured_effort` alone does not establish current-turn effort;
-provider-selected `auto` is also unknown unless resolved by the harness.
+example as your identity. Omit unavailable components and their separators
+instead of inserting placeholder values. For example, use `[ev:gpt-6.1-sol]`
+when effort is unavailable, or `[ev]` when only the harness is known. Do not
+guess or block publication solely on a missing field. A session's
+`configured_effort` alone does not establish current-turn effort; omit
+provider-selected `auto` effort unless resolved by the harness.
 
 Start every agent-authored issue/PR comment, review body, inline review comment,
 and discussion reply with the identity in inline code on its own line, followed

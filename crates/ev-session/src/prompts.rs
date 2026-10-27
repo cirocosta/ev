@@ -146,7 +146,9 @@ mod tests {
                 "Use `git ci`",
                 "Keep commit subjects within\n50 characters",
                 "`[<harness>:<model>#<effort>]`",
-                "`unknown` for any field",
+                "Omit unavailable components and their separators",
+                "use `[ev:gpt-6.1-sol]`",
+                "`[ev]` when only the harness is known",
                 "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
                 "Assisted-by: [ev:gpt-6.1-sol#high]",
                 "Confirm with the user before any `git push`.",
@@ -157,6 +159,11 @@ mod tests {
             ] {
                 assert!(policy.contains(required), "{runtime}: missing {required}");
             }
+            assert!(!policy.contains("#unknown"), "{runtime}");
+            assert!(
+                !policy.contains("Use the literal value `unknown`"),
+                "{runtime}"
+            );
             assert_eq!(policy.matches(SYSTEM.trim_end()).count(), 1, "{runtime}");
             assert_eq!(
                 policy.matches("## Communication style").count(),
