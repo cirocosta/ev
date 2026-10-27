@@ -12,6 +12,44 @@ use crate::crumbs::{self, Trail};
 use crate::icons::Icon;
 use crate::theme;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FoldingMenu {
+    pub(super) target: Option<usize>,
+}
+
+const FOLD_ACTIONS: &[(&str, &str, bool, bool, bool)] = &[
+    (
+        "groups-collapse-turn",
+        "Collapse groups in visible turn",
+        true,
+        true,
+        false,
+    ),
+    (
+        "groups-expand-turn",
+        "Expand groups in visible turn",
+        true,
+        false,
+        false,
+    ),
+    (
+        "groups-collapse-all",
+        "Collapse groups in all turns",
+        false,
+        true,
+        false,
+    ),
+    (
+        "groups-expand-all",
+        "Expand groups in all turns",
+        false,
+        false,
+        false,
+    ),
+    ("turns-collapse-all", "Fold all turns", false, true, true),
+    ("turns-expand-all", "Unfold all turns", false, false, true),
+];
+
 impl SessionView {
     /// Navigation and controls in a window `width` wide.
     pub(super) fn bar(&self, title: String, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -25,7 +63,8 @@ impl SessionView {
                 - crate::layout::Panes::chrome_inset(cx)
         };
         let crumbs = self.crumbs(title, room, &cx.entity(), inspector_open);
-        let all_folded = self.folds.open.is_empty() && self.transcript.turns().next().is_some();
+        let fold_bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let measure_fold = fold_bounds.clone();
         cards::window_bar("session-bar", cx)
             .child(crumbs.debug_selector(|| "bar-crumbs".into()))
             .children(self.transcript.state.session.fork.is_some().then(|| {
@@ -50,19 +89,40 @@ impl SessionView {
                 )
             }))
             .child(
-                div().ml_4().flex_none().child(
-                    bar_button(
-                        "fold-all",
-                        false,
-                        if all_folded {
-                            Icon::UnfoldVertical
-                        } else {
-                            Icon::FoldVertical
-                        },
-                        if all_folded { "Unfold all" } else { "Fold all" },
+                div()
+                    .ml_4()
+                    .flex_none()
+                    .child(
+                        bar_button(
+                            "fold-all",
+                            self.folding_menu.is_some(),
+                            Icon::FoldVertical,
+                            "Transcript folding",
+                        )
+                        .relative()
+                        .child(
+                            gpui::canvas(
+                                move |bounds, _, _| measure_fold.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.folding_menu = if view.folding_menu.is_some() {
+                                None
+                            } else {
+                                Some(FoldingMenu {
+                                    target: view.visible_turn(),
+                                })
+                            };
+                            cx.notify();
+                        })),
                     )
-                    .on_click(cx.listener(|view, _, _, cx| view.toggle_all(cx))),
-                ),
+                    .children(
+                        self.folding_menu
+                            .map(|menu| self.folding_menu(menu.target, fold_bounds, cx)),
+                    ),
             )
             .child(
                 div().ml_1().flex_none().child(
@@ -85,6 +145,88 @@ impl SessionView {
             .children(
                 (!inspector_open).then(|| div().ml_1().flex_none().child(inspector_toggle(false))),
             )
+    }
+
+    fn folding_menu(
+        &self,
+        target: Option<usize>,
+        trigger: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let turn = target.and_then(|entry| self.turn_entries().iter().position(|e| *e == entry));
+        let mut menu = div()
+            .id("folding-menu")
+            .debug_selector(|| "folding-menu".into())
+            .occlude()
+            .w(gpui::px(270.))
+            .py_1()
+            .rounded_md()
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_sm()
+            .text_color(theme::text())
+            .on_mouse_down_out(
+                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                    // the trigger owns its toggle; do not close then reopen on the same click.
+                    if !trigger
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                    {
+                        view.folding_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(theme::faint())
+                    .child(turn.map_or_else(
+                        || "No turn at viewport top".into(),
+                        |n| format!("Visible turn: {}", n + 1),
+                    )),
+            );
+        for &(id, label, visible, collapse, turns) in FOLD_ACTIONS {
+            if id == "turns-collapse-all" {
+                menu = menu.child(div().my_1().h(gpui::px(1.)).bg(theme::border()));
+            }
+            let enabled = !visible || target.is_some();
+            menu = menu.child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .px_3()
+                    .py_1()
+                    .when(!enabled, |row| row.opacity(0.4))
+                    .when(enabled, |row| {
+                        row.cursor_pointer()
+                            .hover(|row| row.bg(theme::hover()))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.folding_menu = None;
+                                if turns {
+                                    view.fold_all(collapse, cx);
+                                } else {
+                                    view.fold_groups(
+                                        if visible { target } else { None },
+                                        collapse,
+                                        cx,
+                                    );
+                                }
+                            }))
+                    })
+                    .child(label),
+            );
+        }
+        gpui::deferred(
+            gpui::anchored()
+                .snap_to_window_with_margin(gpui::px(8.))
+                .child(menu),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     /// The crumbs from the project to `title`, with the middle ones
@@ -374,6 +516,50 @@ mod tests {
         }
     }
 
+    fn exercise_folding_menu(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        let folding = cx.debug_bounds("fold-all").unwrap().center();
+        let (before, target) =
+            view.read_with(cx, |view, _| (view.folds.clone(), view.visible_turn()));
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("folding-menu").is_some());
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.folds, before,
+                "opening the menu must not fold anything"
+            );
+            assert_eq!(view.folding_menu.map(|menu| menu.target), Some(target));
+        });
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.folding_menu.is_none()));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let collapse = cx.debug_bounds("turns-collapse-all").unwrap().center();
+        cx.simulate_click(collapse, gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.folds.open.is_empty());
+            assert!(view.folding_menu.is_none());
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        let expand = cx.debug_bounds("turns-expand-all").unwrap().center();
+        cx.simulate_click(expand, gpui::Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.folds.open.contains(&0)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        view.update(cx, |view, cx| {
+            view.escape(cx);
+            assert!(view.folding_menu.is_none());
+            assert!(
+                view.steering.stopping.is_none(),
+                "Escape closes rather than interrupts"
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
     #[gpui::test]
     fn icon_controls_leave_room_for_navigation_while_running(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -456,6 +642,7 @@ mod tests {
                 );
                 right = bounds.right();
             }
+            exercise_folding_menu(&view, cx);
             let timeline = cx.debug_bounds("timeline-toggle").unwrap().center();
             for expected in [true, false] {
                 cx.simulate_click(timeline, gpui::Modifiers::default());

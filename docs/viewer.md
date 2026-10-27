@@ -188,6 +188,12 @@ the server's [provider configuration](providers.md).
 
 See [Compact activity and long replies](viewer-feed.md) for command groups, timings, bounded replies, session results, and **Latest**.
 
+The folding icon in the toolbar opens explicit collapse and expand actions for
+command groups in the visible turn or across all turns, plus folding and unfolding
+entire turns. The menu identifies the visible turn: the turn owning the top
+transcript row in the viewport when the menu opens, not necessarily the latest
+turn. Group actions leave turn visibility and individual tool outputs unchanged.
+
 Use `/fold` to collapse turns and `/unfold` to expand them. `/timeline` toggles the
 [timeline](timeline.md). Follow a child-session activity link to inspect delegated work in its
 own session. See [Tools](tools.md) for execution and permission boundaries.

@@ -249,6 +249,8 @@ pub struct SessionView {
     services_generation: u64,
     /// The open menu of the message box.
     picker: Option<Picker>,
+    /// the viewport turn captured when the folding menu opened.
+    folding_menu: Option<bar::FoldingMenu>,
     /// The commands the box suggests.
     slash: Slash,
     /// Where the session sits: its project and the sessions that led to
@@ -532,6 +534,7 @@ impl SessionView {
             goals: crate::commands::GoalSupport::default(),
             services_generation: 0,
             picker: None,
+            folding_menu: None,
             slash: Slash::default(),
             trail: Trail::default(),
             crumbs_open: None,
