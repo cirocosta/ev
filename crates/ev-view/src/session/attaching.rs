@@ -84,7 +84,7 @@ impl Attaching {
             self.pending.push(Pending {
                 key,
                 name: attachment.name.clone(),
-                size: 0,
+                size: attachment.size,
                 icon: None,
                 state: Upload::Ready(attachment.clone()),
                 source: Source::Bytes(Arc::new(Vec::new())),
