@@ -13,6 +13,8 @@ where
     root: Option<usize>,
     nodes: Vec<Node<U>>,
     stack: Vec<usize>,
+    /// The leaf inserted last, which a new primitive most often overlaps.
+    last: Option<usize>,
 }
 
 impl<U> BoundsTree<U>
@@ -30,6 +32,7 @@ where
         self.root = None;
         self.nodes.clear();
         self.stack.clear();
+        self.last = None;
     }
 
     pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
@@ -45,11 +48,17 @@ where
         if self.root.is_none() {
             let new_node = self.push_leaf(new_bounds, span);
             self.root = Some(new_node);
+            self.last = Some(new_node);
             return 0;
         }
 
         // Search for the best place to add the new leaf based on heuristics.
-        let mut max_intersecting_ordering = 0;
+        // paint is local: a primitive mostly overlaps the one painted just
+        // before, often the highest order yet, which prunes every search.
+        let mut max_intersecting_ordering = match self.last.map(|last| &self.nodes[last]) {
+            Some(Node::Leaf { bounds, order }) if bounds.intersects(&new_bounds) => *order,
+            _ => 0,
+        };
         let mut index = self.root.unwrap();
         while let Node::Internal {
             left,
@@ -101,6 +110,7 @@ where
 
         let ordering = max_intersecting_ordering + span;
         let new_node = self.push_leaf(new_bounds, ordering);
+        self.last = Some(new_node);
         let new_parent = self.push_internal(sibling, new_node);
 
         // If there was an old parent, we need to update its children indices.
@@ -199,6 +209,7 @@ where
             root: None,
             nodes: Vec::new(),
             stack: Vec::new(),
+            last: None,
         }
     }
 }
