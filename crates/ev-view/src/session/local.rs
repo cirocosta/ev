@@ -178,11 +178,19 @@ mod tests {
             )
         });
         let local = LocalState {
-            attachments: vec![ev_protocol::Attachment {
-                reference: "saved-ref".into(),
-                name: "diagram.png".into(),
-                ..ev_protocol::Attachment::default()
-            }],
+            attachments: vec![
+                ev_protocol::Attachment {
+                    reference: "saved-ref".into(),
+                    name: "diagram.png".into(),
+                    size: 20_709,
+                    ..ev_protocol::Attachment::default()
+                },
+                ev_protocol::Attachment {
+                    reference: "legacy-ref".into(),
+                    name: "unknown-size.png".into(),
+                    ..ev_protocol::Attachment::default()
+                },
+            ],
             interrupted_uploads: vec!["incomplete.png".into()],
             tail: false,
             row: 42,
@@ -192,6 +200,9 @@ mod tests {
         let text = "unsent\nmultiline draft";
         view.update(&mut cx, |view, cx| {
             view.restore_local(local.clone(), text, cx);
+            assert_eq!(view.attaching.pending[0].size, 20_709);
+            assert_eq!(view.attaching.pending[1].size, 0);
+            assert_eq!(view.attaching.pending[2].size, 0);
             let (captured, draft) = view.capture_local(cx);
             assert_eq!(draft, text);
             assert_eq!(captured.row, 42);
@@ -200,10 +211,10 @@ mod tests {
             assert_eq!(captured.interrupted_uploads, local.interrupted_uploads);
             assert_eq!(view.sending.len(), 0);
             assert!(view.restore_anchor.is_some());
-            let key = view.attaching.pending[1].key;
+            let key = view.attaching.pending[2].key;
             view.retry_attachment(key, cx);
             assert!(matches!(
-                view.attaching.pending[1].state,
+                view.attaching.pending[2].state,
                 super::super::attaching::Upload::Failed(_)
             ));
             view.remove_attachment(key, cx);
