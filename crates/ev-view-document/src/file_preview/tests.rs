@@ -750,3 +750,26 @@ fn highlight_handoff_preserves_nested_blocks_and_spans() {
         );
     }
 }
+
+#[test]
+fn image_handoff_preserves_occurrence_dimensions() {
+    let source = "<img src='same.png' width='120'>\n\n<img src='same.png' height='80'>";
+    assert_eq!(blocks(source), markdown::parse_document(source));
+}
+
+#[gpui::test]
+fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("<img src='test.png' width='120'>", cx));
+    preview.update(cx, |preview, _| {
+        preview.install_image(
+            "test.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(400, 200)),
+            ]))),
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let bounds = cx.debug_bounds("preview-block-0").unwrap();
+    assert_eq!(bounds.size.height, px(60.));
+    assert!(bounds.size.width <= px(markdown::document::MEASURE));
+}
