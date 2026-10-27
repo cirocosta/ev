@@ -1,0 +1,16 @@
+[package]
+name = "ev-gui-layout"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "flexbox and block layout over a per-frame arena, for ev-gui"
+license = "MIT"
+
+[dependencies]
+
+[dev-dependencies]
+# the oracle the differential tests compare against.
+taffy = { version = "=0.9.0" }
+
+[lints]
+workspace = true

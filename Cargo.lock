@@ -2144,6 +2144,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ev-gui-layout"
+version = "0.1.0"
+dependencies = [
+ "taffy",
+]
+
+[[package]]
 name = "ev-gui-macros"
 version = "0.1.0"
 dependencies = [
