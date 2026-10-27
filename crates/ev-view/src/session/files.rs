@@ -112,11 +112,11 @@ struct HeadRefresh {
     again: bool,
 }
 
+#[derive(Default, PartialEq, Eq)]
 enum Recovery {
-    Load,
-    Save,
-    Claim,
-    Connection,
+    #[default]
+    Unavailable,
+    Available,
 }
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ pub(super) struct Files {
     focus: bool,
     focus_scope: Option<gpui::FocusHandle>,
     notice: String,
-    recovery: Option<Recovery>,
+    recovery: Recovery,
     discard: Option<Discard>,
     subscription: Option<Subscription>,
     presentation_subscription: Option<Subscription>,
@@ -194,8 +194,11 @@ impl SessionView {
         }
         // a response from the previous endpoint must not settle this draft.
         self.files.generation += 1;
-        self.files.recovery =
-            (self.files.operation != Operation::Idle).then_some(Recovery::Connection);
+        self.files.recovery = if self.files.operation == Operation::Idle {
+            Recovery::Unavailable
+        } else {
+            Recovery::Available
+        };
         self.files.notice = match self.files.operation {
             Operation::Save => "Connection changed during save; it may have completed. Kept the draft; verify the remote file before saving again.".into(),
             Operation::Load => "Connection changed while loading. Kept the draft; reload to retry.".into(),
@@ -424,7 +427,7 @@ impl SessionView {
             }
             self.sync_skill_explorer(cx);
             self.files.notice.clear();
-            self.files.recovery = None;
+            self.files.recovery = Recovery::Unavailable;
             self.set_file_preview(preview, cx);
             return;
         }
@@ -507,7 +510,7 @@ impl SessionView {
                         } else {
                             view.files.pending = None;
                         }
-                        view.files.recovery = Some(Recovery::Load);
+                        view.files.recovery = Recovery::Available;
                         view.files.notice = format!(
                             "Could not open {path}: {error}. Reload to retry the displayed file."
                         );
@@ -624,7 +627,7 @@ impl SessionView {
         self.prepare_preview(cx);
         self.files.version = file.version;
         self.files.notice.clear();
-        self.files.recovery = None;
+        self.files.recovery = Recovery::Unavailable;
         self.files.focus = true;
     }
 
@@ -722,7 +725,11 @@ impl SessionView {
                     return;
                 }
                 view.files.operation = Operation::Idle;
-                view.files.recovery = result.as_ref().err().map(|_| Recovery::Claim);
+                view.files.recovery = if result.is_err() {
+                    Recovery::Available
+                } else {
+                    Recovery::Unavailable
+                };
                 view.files.notice = match result {
                     Ok(()) => "Control claimed. Save when the session is idle.".into(),
                     Err(error) => error.to_string(),
@@ -791,7 +798,7 @@ impl SessionView {
                         view.file_saved(file, close, closing_focus, cx);
                     }
                     Err(error) => {
-                        view.files.recovery = Some(Recovery::Save);
+                        view.files.recovery = Recovery::Available;
                         view.files.notice = format!(
                             "{}: {error}. Copy the draft before reloading to recover your text.",
                             error.code().unwrap_or("save failed")
@@ -813,7 +820,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         self.files.version = file.version;
-        self.files.recovery = None;
+        self.files.recovery = Recovery::Unavailable;
         self.files.notice = "File saved".into();
         self.fetch_nets(cx);
         self.refresh_visible_explorer(cx);
@@ -886,7 +893,7 @@ impl SessionView {
                     .child(self.files.notice.clone()),
             );
         }
-        if self.files.recovery.is_some()
+        if self.files.recovery == Recovery::Available
             && self.files.discard.is_none()
             && self.files.operation == Operation::Idle
         {
@@ -925,7 +932,7 @@ impl SessionView {
                             |v, _, _, cx| {
                                 v.files.discard = None;
                                 v.files.notice.clear();
-                                v.files.recovery = None;
+                                v.files.recovery = Recovery::Unavailable;
                                 v.files.focus = true;
                                 cx.notify();
                             },
