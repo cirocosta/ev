@@ -421,7 +421,8 @@ impl Root {
         self.listing_changes += 1;
         if let Ok(machines) = &mut self.machines {
             for m in machines {
-                if let Ok(sessions) = &mut m.sessions {
+                // the field alone, so the machine's name stays borrowable.
+                if let Ok(sessions) = m.sessions.as_mut().map(std::sync::Arc::make_mut) {
                     let machine = m.server.machine.as_str();
                     sessions.retain(|s| !gone.contains(&(machine, s.id.as_str())));
                 }
@@ -812,11 +813,7 @@ mod tests {
                 cx,
             );
             let plan = root.deletion.clone().unwrap();
-            root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap()[2]
-                .status = "closed".into();
+            root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[2].status = "closed".into();
             assert!(root.recheck_delete(&plan).is_ok());
             assert_eq!(plan.targets.len(), 1);
             let key = plan.targets[0].key.clone();
@@ -1034,25 +1031,17 @@ mod tests {
             root.machines.as_mut().unwrap()[0].stale = Some("offline".into());
             assert!(root.recheck_delete(&plan).is_err());
             root.machines = original.clone();
-            root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap()[0]
-                .workspace = Some(ev_protocol::WorkspaceIntent::default());
+            root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].workspace =
+                Some(ev_protocol::WorkspaceIntent::default());
             assert!(root.recheck_delete(&plan).is_err());
             root.machines = original.clone();
             root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
+                .sessions_mut()
                 .unwrap()
                 .push(target("mac", "new-child", Some("parent"), "idle").session);
             assert!(root.recheck_delete(&plan).is_err());
             root.machines = original;
-            root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap()[0]
-                .status = "idle".into();
+            root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].status = "idle".into();
             assert!(root.recheck_delete(&plan).is_err());
             root.deletion = None;
             root.prepare_delete(vec![key], cx);
@@ -1110,9 +1099,8 @@ mod tests {
             let mut remote = machines[0].clone();
             remote.server.machine = "remote".into();
             remote.work_projects = Ok(vec![]);
-            remote.sessions = Ok(vec![
-                target("remote", "child", Some("archived"), "closed").session,
-            ]);
+            remote.sessions =
+                Ok(vec![target("remote", "child", Some("archived"), "closed").session].into());
             machines.push(remote);
             root.machines = Ok(machines);
             root
@@ -1190,7 +1178,7 @@ mod tests {
                     Side::Archived { archive: a, .. } => archived_rows = a == archive,
                     Side::Project { .. } | Side::NewGeneral => archived_rows = false,
                     Side::Session { at: (mi, si), .. } if archived_rows => {
-                        shown.insert(machines[mi].sessions.as_ref().unwrap()[si].id.clone());
+                        shown.insert(machines[mi].sessions.as_deref().unwrap()[si].id.clone());
                     }
                     _ => {}
                 }

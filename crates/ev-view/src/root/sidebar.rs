@@ -228,7 +228,7 @@ impl Root {
     pub(super) fn replace_listing(
         &mut self,
         update: Result<Vec<MachineSessions>, String>,
-    ) -> Vec<Vec<ev_client::SessionInfo>> {
+    ) -> Vec<std::sync::Arc<Vec<ev_client::SessionInfo>>> {
         if self.side_anchor.is_none() {
             self.side_anchor = self.top_conversation();
         }
@@ -253,7 +253,7 @@ impl Root {
         }
         let listed: rustc_hash::FxHashSet<(&str, &str)> = machines
             .iter()
-            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
             .flat_map(|(m, sessions)| sessions.iter().map(move |s| (m, s.id.as_str())))
             .collect();
         let known = |machine: &str| {
@@ -273,7 +273,7 @@ impl Root {
             return None;
         };
         let m = self.machines.as_ref().ok()?.get(mi)?;
-        let s = m.sessions.as_ref().ok()?.get(si)?;
+        let s = m.sessions.as_deref().ok()?.get(si)?;
         Some(SideAnchor {
             indent: row.indent.to_bits(),
             machine: m.server.machine.clone(),
@@ -855,7 +855,7 @@ mod ordering_tests {
             .filter_map(|row| match row.side {
                 Side::Project { group, .. } => Some(format!("project/{group}")),
                 Side::Session { at: (mi, si), .. } => {
-                    Some(machines[mi].sessions.as_ref().unwrap()[si].id.clone())
+                    Some(machines[mi].sessions.as_deref().unwrap()[si].id.clone())
                 }
                 _ => None,
             })
@@ -896,10 +896,7 @@ mod ordering_tests {
                     "other",
                 ]
             );
-            let sessions = root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap();
+            let sessions = root.machines.as_mut().unwrap()[0].sessions_mut().unwrap();
             sessions[0].updated = fixture::at(0);
             sessions[0].status = "running".into();
             sessions[0].title = "A renamed conversation".into();
@@ -915,7 +912,7 @@ mod ordering_tests {
                     && group.key == "\0project:host/alpha"
                 {
                     assert_eq!(
-                        machines[mi].sessions.as_ref().unwrap()[si].id,
+                        machines[mi].sessions.as_deref().unwrap()[si].id,
                         "old",
                         "placement still follows recent activity"
                     );
@@ -994,7 +991,7 @@ mod ordering_tests {
                             return None;
                         };
                         let machines = root.machines.as_ref().unwrap();
-                        (machines[mi].sessions.as_ref().unwrap()[si].id == "b").then_some(i)
+                        (machines[mi].sessions.as_deref().unwrap()[si].id == "b").then_some(i)
                     })
                     .nth(occurrence)
                     .unwrap();
@@ -1005,8 +1002,7 @@ mod ordering_tests {
                 // a new listing, in another order, replaces the old one.
                 let mut machines = root.machines.clone();
                 machines.as_mut().unwrap()[0]
-                    .sessions
-                    .as_mut()
+                    .sessions_mut()
                     .unwrap()
                     .rotate_right(1);
                 root.replace_listing(machines);
@@ -1049,8 +1045,7 @@ mod ordering_tests {
             let before = projects(root);
             assert_eq!(before[0], "project/p/\0project:host/alpha");
             root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
+                .sessions_mut()
                 .unwrap()
                 .push(session("first", "host/alpha", 0, 0));
             assert_eq!(projects(root), before);
@@ -1129,10 +1124,7 @@ mod ordering_tests {
                     "archived",
                 ]
             );
-            let sessions = root.machines.as_mut().unwrap()[0]
-                .sessions
-                .as_mut()
-                .unwrap();
+            let sessions = root.machines.as_mut().unwrap()[0].sessions_mut().unwrap();
             sessions[1].updated = fixture::at(-1);
             sessions.reverse();
             assert_eq!(order(root), before);

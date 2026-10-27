@@ -96,7 +96,7 @@ pub fn listing(sessions: impl Iterator<Item = SessionInfo>) -> Vec<MachineSessio
             host: None,
             build: String::new(),
         },
-        sessions: Ok(sessions.collect()),
+        sessions: Ok(std::sync::Arc::new(sessions.collect())),
         work_projects: Err("fixture server has no organizational catalog".into()),
         stale: None,
         heard: Some(std::time::Instant::now()),

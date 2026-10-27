@@ -649,7 +649,7 @@ const SESSIONS: &str = "/v1/sessions";
 #[derive(Debug, Default)]
 pub struct Listed {
     tag: Option<String>,
-    sessions: Vec<SessionInfo>,
+    sessions: std::sync::Arc<Vec<SessionInfo>>,
 }
 
 impl Client {
@@ -979,9 +979,10 @@ impl Client {
     }
 
     /// Lists the sessions like `list`, keeping the answer in `last`, and
-    /// answers `last` again when the server says nothing changed since.
+    /// answers `last` again when the server says nothing changed since:
+    /// the same allocation, so a reader can tell it apart by its address.
     /// A server without an `ETag` answers in full every time.
-    pub fn list_again(&self, last: &mut Listed) -> Result<Vec<SessionInfo>, Error> {
+    pub fn list_again(&self, last: &mut Listed) -> Result<std::sync::Arc<Vec<SessionInfo>>, Error> {
         let tag = last.tag.as_deref();
         let response = http::get_unless(&self.endpoint, SESSIONS, &self.id, tag, HEAD_TIMEOUT)?;
         if response.status == 304 && tag.is_some() {
@@ -989,7 +990,7 @@ impl Client {
         }
         let tag = response.etag.clone();
         let decoded: Option<Vec<SessionInfo>> = decode(SESSIONS, &answer(response, SESSIONS)?)?;
-        let sessions = decoded.unwrap_or_default();
+        let sessions = std::sync::Arc::new(decoded.unwrap_or_default());
         *last = match tag {
             Some(_) => Listed {
                 tag,
@@ -1773,7 +1774,11 @@ mod tests {
         let mut last = Listed::default();
         let first = client.list_again(&mut last).unwrap();
         assert_eq!(first.len(), 1);
-        assert_eq!(client.list_again(&mut last).unwrap(), first, "304 reuses");
+        let again = client.list_again(&mut last).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&again, &first),
+            "304 shares the answer"
+        );
         assert_eq!(client.list_again(&mut last).unwrap(), first, "untagged");
         assert_eq!(client.list_again(&mut last).unwrap(), first);
         let seen = server.join().unwrap();

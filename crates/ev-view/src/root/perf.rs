@@ -285,7 +285,7 @@ fn thousand(cx: &mut App) -> Vec<Sample> {
 fn two_thousand_machines() -> Vec<MachineSessions> {
     let mut machines = machines_with(2000);
     for m in &mut machines {
-        for s in m.sessions.as_mut().unwrap() {
+        for s in m.sessions_mut().unwrap() {
             let i = i64::from_str_radix(&s.id, 16).unwrap_or(0);
             s.created = Some(at((i * 7919) % 2000 + 1));
         }
@@ -320,7 +320,7 @@ fn ancestry_two_thousand(cx: &mut App) -> Vec<Sample> {
     let mut machines = two_thousand_machines();
     for m in &mut machines {
         let machine = m.server.machine.clone();
-        let sessions = m.sessions.as_mut().unwrap();
+        let sessions = m.sessions_mut().unwrap();
         for i in (1..sessions.len()).filter(|i| i % 10 < 3) {
             let origin = sessions[i / 2].id.clone();
             link(&mut sessions[i], origin, i % 10 == 2);
@@ -359,7 +359,7 @@ fn tabs(cx: &mut App) -> Vec<Sample> {
         (0..super::tabs::MAX_TABS)
             .map(|i| {
                 let m = &machines[i % machines.len()];
-                let s = &m.sessions.as_ref().unwrap()[i];
+                let s = &m.sessions.as_deref().unwrap()[i];
                 (
                     m.server.machine.clone(),
                     s.id.clone(),
@@ -806,7 +806,7 @@ fn switch(cx: &mut App) -> Vec<Sample> {
             .iter()
             .take(2)
             .map(|m| {
-                let s = &m.sessions.as_ref().unwrap()[0];
+                let s = &m.sessions.as_deref().unwrap()[0];
                 (
                     m.server.machine.clone(),
                     s.id.clone(),
@@ -1252,7 +1252,7 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
     let mut views = Vec::with_capacity(STRESS_SESSIONS);
     for &(m, s) in &streaming {
         let machine = &listing[m];
-        let session = &machine.sessions.as_ref().unwrap()[s];
+        let session = &machine.sessions.as_deref().unwrap()[s];
         let view = crate::session::perf::session_view(cx, &events);
         let (name, id, client) = (
             machine.server.machine.clone(),
@@ -1277,7 +1277,7 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
         .map(|i| {
             let mut update = listing.clone();
             for &(m, s) in &streaming {
-                let session = &mut update[m].sessions.as_mut().unwrap()[s];
+                let session = &mut update[m].sessions_mut().unwrap()[s];
                 session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
                 session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
             }
@@ -1305,7 +1305,7 @@ fn listing_tick(cx: &mut App) -> Vec<Sample> {
     let view = crate::session::perf::session_view(cx, &crate::session::perf::long());
     let (name, id, client) = {
         let m = &listing[0];
-        let s = &m.sessions.as_ref().unwrap()[0];
+        let s = &m.sessions.as_deref().unwrap()[0];
         (
             m.server.machine.clone(),
             s.id.clone(),
@@ -1323,12 +1323,12 @@ fn listing_tick(cx: &mut App) -> Vec<Sample> {
         .map(|i| {
             for s in 0..STRESS_SESSIONS {
                 let m = &mut listing[s % 3];
-                let session = &mut m.sessions.as_mut().unwrap()[1 + s / 3];
+                let session = &mut m.sessions_mut().unwrap()[1 + s / 3];
                 session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
                 session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
             }
             if i % 12 == 0 {
-                let sessions = listing[i % 3].sessions.as_mut().unwrap();
+                let sessions = listing[i % 3].sessions_mut().unwrap();
                 let mut new = super::fixture::session(5000 + i);
                 new.updated = at(0);
                 sessions.push(new);
@@ -1350,7 +1350,7 @@ fn scale_machines(n: usize) -> Vec<MachineSessions> {
     let mut machines = machines_with(n);
     for m in &mut machines {
         let machine = m.server.machine.clone();
-        let sessions = m.sessions.as_mut().unwrap();
+        let sessions = m.sessions_mut().unwrap();
         for s in sessions.iter_mut() {
             let i = i64::from_str_radix(&s.id, 16).unwrap_or(0);
             s.created = Some(at((i * 7919) % 2000 + 1));
@@ -1381,7 +1381,7 @@ fn scale_listing(cx: &mut App, n: usize) -> Vec<Sample> {
         .map(|i| {
             for s in 0..STRESS_SESSIONS {
                 let m = &mut listing[s % 3];
-                let session = &mut m.sessions.as_mut().unwrap()[1 + s / 3];
+                let session = &mut m.sessions_mut().unwrap()[1 + s / 3];
                 session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
                 session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
             }
@@ -1422,7 +1422,7 @@ fn scale_tabs(cx: &mut App) -> Vec<Sample> {
             .map(|i| {
                 // the oldest sessions, at the end of each listing.
                 let m = &machines[i % machines.len()];
-                let sessions = m.sessions.as_ref().unwrap();
+                let sessions = m.sessions.as_deref().unwrap();
                 let s = &sessions[sessions.len() - 1 - i];
                 (
                     m.server.machine.clone(),

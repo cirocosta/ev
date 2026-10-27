@@ -368,7 +368,7 @@ impl Root {
             let m = machines.get(mi)?;
             Some((
                 m.server.machine.as_str(),
-                m.sessions.as_ref().ok()?.get(si)?,
+                m.sessions.as_deref().ok()?.get(si)?,
             ))
         };
         let body = match &row.side {
@@ -447,7 +447,7 @@ impl Root {
                 .children(
                     machines
                         .get(*mi)
-                        .and_then(|m| m.sessions.as_ref().err().cloned()),
+                        .and_then(|m| m.sessions.as_deref().err().cloned()),
                 )
                 .into_any_element(),
         };

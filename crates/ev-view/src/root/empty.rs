@@ -72,7 +72,7 @@ impl Root {
         let any = self.machines.as_ref().is_ok_and(|machines| {
             machines
                 .iter()
-                .any(|m| m.sessions.as_ref().is_ok_and(|s| !s.is_empty()))
+                .any(|m| m.sessions.as_deref().is_ok_and(|s| !s.is_empty()))
         });
         let (title, body) = if any {
             (
@@ -116,7 +116,7 @@ impl Root {
                 let details = machines
                     .iter()
                     .filter_map(|m| {
-                        let why = m.stale.as_ref().or_else(|| m.sessions.as_ref().err())?;
+                        let why = m.stale.as_ref().or_else(|| m.sessions.as_deref().err())?;
                         Some(format!("{}: {why}", m.server.machine))
                     })
                     .collect::<Vec<_>>()

@@ -629,14 +629,11 @@ mod tests {
             cx.update(|_, cx| {
                 root.update(cx, |root, cx| {
                     if mode != 0 {
-                        root.machines.as_mut().unwrap()[0]
-                            .sessions
-                            .as_mut()
-                            .unwrap()[0]
-                            .workspace = Some(ev_protocol::WorkspaceIntent {
-                            repository: "host/repo".into(),
-                            ..Default::default()
-                        });
+                        root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].workspace =
+                            Some(ev_protocol::WorkspaceIntent {
+                                repository: "host/repo".into(),
+                                ..Default::default()
+                            });
                     }
                     if mode == 2 {
                         root.placements.projects.clear();

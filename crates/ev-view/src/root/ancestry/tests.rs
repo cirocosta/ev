@@ -208,7 +208,7 @@ fn sessions_at(root: &Root, indent: f32) -> Vec<(String, u8)> {
                 depth,
                 ..
             } => Some((
-                machines[mi].sessions.as_ref().unwrap()[si].id.clone(),
+                machines[mi].sessions.as_deref().unwrap()[si].id.clone(),
                 depth,
             )),
             _ => None,
@@ -317,7 +317,7 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
                         hidden,
                         ..
                     } => Some((
-                        machines[mi].sessions.as_ref().unwrap()[si].id.clone(),
+                        machines[mi].sessions.as_deref().unwrap()[si].id.clone(),
                         hidden,
                     )),
                     _ => None,
@@ -396,7 +396,7 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
         let mut machines = fixture::listing([session("origin", None, None)].into_iter());
         let mut xps = machines[0].clone();
         xps.server.machine = "xps".into();
-        xps.sessions = Ok(vec![session("child", Some("origin"), None)]);
+        xps.sessions = Ok(vec![session("child", Some("origin"), None)].into());
         machines.push(xps);
         root.machines = Ok(machines);
         root.opened_machines.extend(["mac".into(), "xps".into()]);
@@ -425,8 +425,7 @@ fn replacing_the_listing_forgets_branches_no_longer_listed(cx: &mut TestAppConte
         root.unfolded.insert(("xps".into(), "elsewhere".into()));
         let mut machines = root.machines.clone();
         machines.as_mut().unwrap()[0]
-            .sessions
-            .as_mut()
+            .sessions_mut()
             .unwrap()
             .retain(|s| s.id != "agent");
         root.replace_listing(machines);
@@ -500,7 +499,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         });
         changes(root, &|root| {
             let mut machines = root.machines.clone();
-            machines.as_mut().unwrap()[0].sessions.as_mut().unwrap()[2].status = "approval".into();
+            machines.as_mut().unwrap()[0].sessions_mut().unwrap()[2].status = "approval".into();
             root.replace_listing(machines);
         });
         changes(root, &|root| {

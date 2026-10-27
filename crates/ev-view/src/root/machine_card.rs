@@ -25,7 +25,7 @@ impl Root {
     /// The card of machine `m`, beside its row.
     pub(super) fn machine_card(&self, m: &MachineSessions, cx: &mut Context<Self>) -> AnyElement {
         let name = m.server.machine.as_str();
-        let sessions = m.sessions.as_deref().unwrap_or_default();
+        let sessions = m.sessions.as_deref().map_or(&[][..], Vec::as_slice);
         let mine: Vec<Entry> = sessions.iter().map(|s| (name, s)).collect();
         let card = Self::card_panel("machine-card", cx)
             .child(heading(m))
@@ -97,7 +97,7 @@ fn heading(m: &MachineSessions) -> Div {
     let why = m
         .stale
         .clone()
-        .or_else(|| m.sessions.as_ref().err().cloned());
+        .or_else(|| m.sessions.as_deref().err().cloned());
     div()
         .flex()
         .flex_col()

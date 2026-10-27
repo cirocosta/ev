@@ -89,7 +89,7 @@ pub struct MachineView {
     error: Option<String>,
     history: History,
     pub(crate) commands: processes::Expanded,
-    sessions: Result<Vec<SessionInfo>, String>,
+    sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
     work_projects: Vec<ev_client::WorkProject>,
     session_page: usize,
     scroll: gpui::ScrollHandle,
@@ -111,7 +111,7 @@ impl EventEmitter<Reveal> for MachineView {}
 impl MachineView {
     pub fn new(
         server: &Server,
-        sessions: Result<Vec<SessionInfo>, String>,
+        sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
         refresh: Option<feed::Refresh>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -187,7 +187,7 @@ impl MachineView {
             error: None,
             history: History::default(),
             commands: processes::Expanded::default(),
-            sessions: Ok(Vec::new()),
+            sessions: Ok(std::sync::Arc::default()),
             work_projects: Vec::new(),
             session_page: 0,
             activity: None,
@@ -341,7 +341,7 @@ impl MachineView {
     }
 
     /// Takes the latest listing of the machine's sessions.
-    pub fn set_sessions(&mut self, sessions: Result<Vec<SessionInfo>, String>) {
+    pub fn set_sessions(&mut self, sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>) {
         if let Ok(sessions) = &sessions {
             self.session_page = self.session_page.min(last_session_page(sessions.len()));
         }
@@ -454,7 +454,7 @@ impl MachineView {
 
     fn metrics(&self, host: &Host) -> Div {
         // the listing also counts sessions the server has not loaded.
-        let tallied = self.sessions.as_deref().map_or(host.sessions, tally);
+        let tallied = self.sessions.as_deref().map_or(host.sessions, |s| tally(s));
         let cpus = if host.cpus == 1 { "CPU" } else { "CPUs" };
         let load = row("load").child(metric(
             format!("{:.1} of {} {cpus}", host.load1, host.cpus),
@@ -742,7 +742,7 @@ impl MachineView {
     /// Each project's name as the sidebar shows it: by the repository of a
     /// session there, else by its directory.
     fn names(&self, projects: &[Project]) -> Vec<String> {
-        let sessions = self.sessions.as_deref().unwrap_or_default();
+        let sessions = self.sessions.as_deref().map_or(&[][..], Vec::as_slice);
         projects
             .iter()
             .map(|p| {
@@ -1248,7 +1248,7 @@ mod tests {
         let (old, health) = async_channel::bounded(1);
         let (_reply, answer) = async_channel::bounded(1);
         view.update(cx, |view, cx| {
-            view.set_sessions(Ok(conversations(53)));
+            view.set_sessions(Ok(conversations(53).into()));
             view.session_page = 1;
             view.history.push(sample(Instant::now(), 2.));
             view.poll = feed::deliver(health, cx, MachineView::apply);

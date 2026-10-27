@@ -24,7 +24,7 @@ pub(crate) type Entry<'a> = (&'a str, &'a SessionInfo);
 pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
     let mut all: Vec<Entry> = machines
         .iter()
-        .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+        .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
         .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
         .collect();
     all.sort_by(newer);
@@ -60,7 +60,7 @@ pub(super) fn listed<'a>(
     machines
         .iter()
         .filter(|m| m.server.machine == *machine)
-        .filter_map(|m| m.sessions.as_ref().ok())
+        .filter_map(|m| m.sessions.as_deref().ok())
         .flatten()
         .find(|s| s.id == *id)
 }

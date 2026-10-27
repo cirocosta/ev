@@ -123,7 +123,7 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
     let mut remote = machines[0].clone();
     remote.server.machine = "remote".into();
     remote.server.local = false;
-    remote.sessions = Ok(vec![second]);
+    remote.sessions = Ok(vec![second].into());
     machines.push(remote);
 
     let (root, cx) = window(cx, machines, false);
@@ -1228,7 +1228,7 @@ fn sidebar_context_drops_stale_questions() {
                 let machines = root.machines.as_mut().unwrap();
                 let session = machines
                     .iter_mut()
-                    .flat_map(|machine| machine.sessions.as_mut().unwrap())
+                    .flat_map(|machine| machine.sessions_mut().unwrap())
                     .find(|session| session.id == key.1)
                     .unwrap();
                 if change == "removed" {
@@ -1455,18 +1455,12 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
                     root.select_tab(&key, cx);
                 }
                 1 => {
-                    root.machines.as_mut().unwrap()[0]
-                        .sessions
-                        .as_mut()
-                        .unwrap()[0]
-                        .title = "renamed conversation".into();
+                    root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].title =
+                        "renamed conversation".into();
                 }
                 2 => {
-                    root.machines.as_mut().unwrap()[0]
-                        .sessions
-                        .as_mut()
-                        .unwrap()[0]
-                        .status = ev_client::SESSION_RUNNING.into();
+                    root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].status =
+                        ev_client::SESSION_RUNNING.into();
                 }
                 _ => root.workbench.reorder(true),
             }
@@ -1931,7 +1925,7 @@ fn a_listing_of_the_same_sessions_only_updates_when_heard(cx: &mut TestAppContex
         assert_eq!(root.listing_changes, changes, "the same sessions relisted");
         assert_eq!(root.machines.as_ref().unwrap()[0].heard, Some(heard));
     });
-    again[0].sessions.as_mut().unwrap()[10].status = "running".into();
+    again[0].sessions_mut().unwrap()[10].status = "running".into();
     root.update(cx, |root, cx| root.take_listing(Ok(again), cx));
     root.read_with(cx, |root, _| {
         assert!(root.listing_changes > changes, "a changed session is taken");

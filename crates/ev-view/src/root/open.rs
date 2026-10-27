@@ -69,7 +69,7 @@ impl Root {
                     && wanted.machine.as_ref().is_none_or(|w| w == name)
             })
             .find_map(|m| {
-                let sessions = m.sessions.as_ref().ok()?;
+                let sessions = m.sessions.as_deref().ok()?;
                 let s = sessions.iter().find(|s| {
                     if wanted.local {
                         s.id == wanted.prefix
@@ -872,8 +872,7 @@ mod tests {
                 "remote match must not consume local intent"
             );
             root.machines.as_mut().unwrap()[1]
-                .sessions
-                .as_mut()
+                .sessions_mut()
                 .unwrap()
                 .push(exact.clone());
             root.open_requested(cx);

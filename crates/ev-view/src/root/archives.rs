@@ -16,7 +16,7 @@ impl Root {
             .flat_map(|machine| {
                 machine
                     .sessions
-                    .as_ref()
+                    .as_deref()
                     .ok()
                     .into_iter()
                     .flatten()

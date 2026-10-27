@@ -30,13 +30,22 @@ const ACTIVITY_WINDOW: &str = "1h";
 #[derive(Debug, Clone)]
 pub struct MachineSessions {
     pub server: Server,
-    pub sessions: Result<Vec<SessionInfo>, String>,
+    /// Shared with the feed: an unchanged listing is the same allocation.
+    pub sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
     pub work_projects: Result<Vec<ev_client::WorkProject>, String>,
     /// Why the machine missed the last listing, while `sessions` holds
     /// what it listed before, so its rows neither vanish nor move.
     pub stale: Option<String>,
     /// When the machine last answered a listing.
     pub heard: Option<Instant>,
+}
+
+impl MachineSessions {
+    /// The listed sessions to change in place: a copy of their own once
+    /// the feed shares them, so the feed's answer stays as the server gave.
+    pub fn sessions_mut(&mut self) -> Result<&mut Vec<SessionInfo>, &mut String> {
+        self.sessions.as_mut().map(std::sync::Arc::make_mut)
+    }
 }
 
 /// The shared listing and a handle that wakes its existing worker.
@@ -722,7 +731,7 @@ mod tests {
                 build: String::new(),
             },
             sessions: sessions
-                .map(|ids| ids.iter().map(info).collect())
+                .map(|ids| std::sync::Arc::new(ids.iter().map(info).collect()))
                 .map_err(String::from),
 
             work_projects: Ok(Vec::new()),
@@ -970,7 +979,7 @@ mod tests {
     fn a_machine_never_listed_shows_its_error() {
         let mut known = Vec::new();
         let out = remember(&mut known, vec![machine("xps", Err("refused"))]);
-        assert_eq!(out[0].sessions.as_ref().unwrap_err(), "refused");
+        assert_eq!(out[0].sessions.as_deref().unwrap_err(), "refused");
         assert!(known.is_empty());
     }
 }

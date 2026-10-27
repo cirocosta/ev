@@ -1094,18 +1094,12 @@ mod tests {
             root.update(cx, |root, cx| {
                 match change {
                     0 => {
-                        root.machines.as_mut().unwrap()[0]
-                            .sessions
-                            .as_mut()
-                            .unwrap()[1]
-                            .title = "new pane title".into();
+                        root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[1].title =
+                            "new pane title".into();
                     }
                     1 => {
-                        root.machines.as_mut().unwrap()[0]
-                            .sessions
-                            .as_mut()
-                            .unwrap()[1]
-                            .status = ev_client::SESSION_RUNNING.into();
+                        root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[1].status =
+                            ev_client::SESSION_RUNNING.into();
                     }
                     _ => root.select_tab(&key(6), cx),
                 }

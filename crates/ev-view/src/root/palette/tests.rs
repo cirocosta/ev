@@ -143,7 +143,7 @@ fn listing_refresh_changes_candidates_without_changing_enter_target(cx: &mut gpu
             let before = palette.read(cx).selected_identity();
             let mut listing =
                 super::super::fixture::listing((5..9).map(super::super::fixture::session));
-            listing[0].sessions.as_mut().unwrap()[0].title = "Renamed session".into();
+            listing[0].sessions_mut().unwrap()[0].title = "Renamed session".into();
             root.take_listing(Ok(listing), cx);
             assert_eq!(palette.read(cx).selected_identity(), before);
             assert!(

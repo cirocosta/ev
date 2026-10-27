@@ -321,14 +321,17 @@ impl ListedAt {
         let mut listing = rustc_hash::FxHasher::default();
         changes.hash(&mut listing);
         for m in machines {
-            let sessions = m.sessions.as_ref().map(|s| (s.as_ptr() as usize, s.len()));
+            let sessions = m
+                .sessions
+                .as_deref()
+                .map(|s| (s.as_ptr() as usize, s.len()));
             sessions.ok().hash(&mut listing);
         }
         let listing = listing.finish();
         if self.built != Some(listing) {
             self.at.clear();
             for (mi, m) in machines.iter().enumerate() {
-                for (si, s) in m.sessions.iter().flatten().enumerate() {
+                for (si, s) in m.sessions.as_deref().into_iter().flatten().enumerate() {
                     // the first listed copy answers, as a scan finds it.
                     self.at
                         .entry(key_hash(&m.server.machine, &s.id))
@@ -963,7 +966,7 @@ impl Root {
         if let Ok(machines) = &self.machines {
             for s in machines
                 .iter()
-                .filter_map(|m| m.sessions.as_ref().ok())
+                .filter_map(|m| m.sessions.as_deref().ok())
                 .flatten()
             {
                 s.id.hash(&mut hash);
@@ -988,7 +991,7 @@ impl Root {
             .get_or_insert_with(|| {
                 let titles = machines
                     .iter()
-                    .filter_map(|m| m.sessions.as_ref().ok())
+                    .filter_map(|m| m.sessions.as_deref().ok())
                     .flatten()
                     .map(|s| (s.id.clone(), s.display_title().to_string()));
                 Rc::new(titles.collect())
@@ -996,7 +999,7 @@ impl Root {
             .clone();
         let all: Vec<Entry> = machines
             .iter()
-            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_ref().ok()?)))
+            .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
             .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
             .collect();
         let local = machines
@@ -1037,7 +1040,7 @@ impl Root {
             .borrow_mut()
             .of(self.listing_changes, machines, key)?;
         let m = &machines[mi];
-        let s = &m.sessions.as_ref().ok()?[si];
+        let s = &m.sessions.as_deref().ok()?[si];
         if m.server.machine == key.0 && s.id == key.1 {
             Some(s)
         } else {
@@ -1055,7 +1058,7 @@ impl Root {
             .ok()?
             .iter_mut()
             .filter(|m| m.server.machine == *machine)
-            .filter_map(|m| m.sessions.as_mut().ok())
+            .filter_map(|m| m.sessions_mut().ok())
             .flatten()
             .find(|s| s.id == *id)
     }
