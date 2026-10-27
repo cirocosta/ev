@@ -418,6 +418,7 @@ impl Root {
             .iter()
             .map(|(machine, id)| (machine.as_str(), id.as_str()))
             .collect();
+        self.listing_changes += 1;
         if let Ok(machines) = &mut self.machines {
             for m in machines {
                 if let Ok(sessions) = &mut m.sessions {

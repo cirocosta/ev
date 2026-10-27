@@ -48,6 +48,8 @@ pub const CASES: &[Case] = &[
     Case::new("scale.10k.listing", 16_667, |cx| scale_listing(cx, 10_000)),
     Case::new("scale.50k.frame", 16_667, |cx| scale_frames(cx, 50_000)),
     Case::new("scale.50k.listing", 16_667, |cx| scale_listing(cx, 50_000)),
+    // a listing of idle machines: the same sessions heard again.
+    Case::new("scale.50k.relisting", 16_667, scale_relisting),
     // stress: 16 windows, each over a session of some 800 events, with
     // an answer streaming into the first; each frame applies a delta and
     // draws every window, as a change that every window shows would.
@@ -1380,6 +1382,24 @@ fn scale_listing(cx: &mut App, n: usize) -> Vec<Sample> {
                 session.updated = at(0) + chrono::Duration::seconds(i64::try_from(i).unwrap_or(0));
                 session.status = if i % 2 == 0 { "running" } else { "idle" }.into();
             }
+            let update = listing.clone();
+            let start = Timer::start();
+            root.update(cx, |root, cx| root.take_listing(Ok(update), cx));
+            bench::draw(cx, window);
+            start.stop()
+        })
+        .collect();
+    bench::close(cx, window);
+    frames
+}
+
+fn scale_relisting(cx: &mut App) -> Vec<Sample> {
+    let listing = scale_machines(50_000);
+    let root = root_with(cx, listing.clone(), true);
+    let window = bench::window(cx, |_, _| root.clone());
+    bench::draw(cx, window);
+    let frames = (0..STRESS_FRAMES / 4)
+        .map(|_| {
             let update = listing.clone();
             let start = Timer::start();
             root.update(cx, |root, cx| root.take_listing(Ok(update), cx));

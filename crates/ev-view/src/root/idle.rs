@@ -1916,3 +1916,32 @@ fn a_tab_out_of_sight_draws_nothing_as_it_streams(cx: &mut TestAppContext) {
         "the shown tab's events draw"
     );
 }
+
+#[gpui::test]
+fn a_listing_of_the_same_sessions_only_updates_when_heard(cx: &mut TestAppContext) {
+    let machines = listing((0..40).map(session));
+    let (root, cx) = window(cx, machines.clone(), false);
+    root.update(cx, |root, cx| root.take_listing(Ok(machines.clone()), cx));
+    let changes = root.read_with(cx, |root, _| root.listing_changes);
+    let mut again = machines.clone();
+    let heard = std::time::Instant::now();
+    again[0].heard = Some(heard);
+    root.update(cx, |root, cx| root.take_listing(Ok(again.clone()), cx));
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.listing_changes, changes, "the same sessions relisted");
+        assert_eq!(root.machines.as_ref().unwrap()[0].heard, Some(heard));
+    });
+    again[0].sessions.as_mut().unwrap()[10].status = "running".into();
+    root.update(cx, |root, cx| root.take_listing(Ok(again), cx));
+    root.read_with(cx, |root, _| {
+        assert!(root.listing_changes > changes, "a changed session is taken");
+        assert_eq!(
+            root.machines.as_ref().unwrap()[0]
+                .sessions
+                .as_ref()
+                .unwrap()[3]
+                .status,
+            "running"
+        );
+    });
+}

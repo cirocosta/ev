@@ -280,6 +280,23 @@ type Bound = (
     Vec<(gpui::EntityId, Option<gpui::EntityId>)>,
 );
 
+/// Whether `update` lists what `machines` do, as most listings of idle
+/// machines do: comparing costs a few milliseconds over tens of thousands
+/// of sessions, where taking a listing costs tens.
+fn relisted(machines: &[MachineSessions], update: &[MachineSessions]) -> bool {
+    machines.len() == update.len()
+        && machines.iter().zip(update).all(|(m, u)| {
+            m.server.machine == u.server.machine
+                && m.server.client.endpoint() == u.server.client.endpoint()
+                && m.server.local == u.server.local
+                && m.server.host == u.server.host
+                && m.server.build == u.server.build
+                && m.stale == u.stale
+                && m.work_projects == u.work_projects
+                && m.sessions == u.sessions
+        })
+}
+
 /// The listed sessions' titles by id, and a hash of the ids and titles
 /// they were built from.
 #[derive(Default)]
@@ -344,6 +361,20 @@ impl Root {
         update: Result<Vec<MachineSessions>, String>,
         cx: &mut Context<Self>,
     ) {
+        if let (Ok(machines), Ok(update)) = (&mut self.machines, &update)
+            && relisted(machines, update)
+        {
+            // the same sessions heard again: only when moves, which a
+            // machine's card and page show.
+            for (m, u) in machines.iter_mut().zip(update) {
+                m.heard = u.heard;
+            }
+            self.refresh_machine_page(cx);
+            if self.card.is_some() {
+                cx.notify();
+            }
+            return;
+        }
         if let Ok(machines) = &update {
             self.refresh_clients(machines, cx);
             if machines.iter().any(|m| m.sessions.is_ok()) {
