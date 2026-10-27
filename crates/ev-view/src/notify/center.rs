@@ -32,24 +32,37 @@ pub fn bell_bounds(sidebar: f32) -> Bounds<Pixels> {
 
 pub struct Bell {
     inbox: Entity<Inbox>,
+    /// What the bell shows: the unread count, as far as it counts, and
+    /// whether the center is open. Most signals change neither, and the
+    /// bell reads the inbox only as it changes, so they draw nothing.
+    shown: (usize, bool),
     _inbox: Subscription,
 }
 
 impl Bell {
     pub fn new(inbox: Entity<Inbox>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&inbox, |_, _, cx| cx.notify());
+        let observe = cx.observe(&inbox, |bell, inbox, cx| {
+            let shown = Self::shown(inbox.read(cx));
+            if shown != bell.shown {
+                bell.shown = shown;
+                cx.notify();
+            }
+        });
         Self {
+            shown: Self::shown(inbox.read(cx)),
             inbox,
             _inbox: observe,
         }
     }
+
+    fn shown(inbox: &Inbox) -> (usize, bool) {
+        (inbox.unread().min(10), inbox.open)
+    }
 }
 
 impl Render for Bell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let inbox = self.inbox.read(cx);
-        let unread = inbox.unread();
-        let open = inbox.open;
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (unread, open) = self.shown;
         let handle = self.inbox.clone();
         clickable("bell")
             .relative()
@@ -101,6 +114,8 @@ fn count(unread: usize) -> Div {
 
 pub struct Center {
     inbox: Entity<Inbox>,
+    /// Whether the center shows: while it does not, signals draw nothing.
+    open: bool,
     /// A long list's rows and the list that draws those in view.
     rows: Vec<Row>,
     list: ListState,
@@ -120,8 +135,15 @@ const WHOLE: usize = 12;
 
 impl Center {
     pub fn new(inbox: Entity<Inbox>, cx: &mut Context<Self>) -> Self {
-        let observe = cx.observe(&inbox, |_, _, cx| cx.notify());
+        let observe = cx.observe(&inbox, |center, inbox, cx| {
+            let open = inbox.read(cx).open;
+            if open || open != center.open {
+                center.open = open;
+                cx.notify();
+            }
+        });
         Self {
+            open: inbox.read(cx).open,
             inbox,
             rows: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -230,7 +252,7 @@ impl Center {
 impl Render for Center {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _trace = crate::perf::span(c"center");
-        if !self.inbox.read(cx).open {
+        if !self.open {
             return div().into_any_element();
         }
         let tall = (f32::from(window.viewport_size().height) - theme::BAR - 24.).max(240.);
