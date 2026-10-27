@@ -655,7 +655,11 @@ pub(super) fn window_keys(
     ) {
         let root = root.clone();
         cx.on_action(move |_: &A, cx| {
-            let _ = root.update(cx, run);
+            let _ = root.update(cx, |root, cx| {
+                if !root.recovery_open() {
+                    run(root, cx);
+                }
+            });
         });
     }
     use super::{
@@ -680,7 +684,10 @@ pub(super) fn window_keys(
         r.workbench.reorder(false);
         cx.notify();
     });
-    on::<super::RecoveryDrafts>(root, cx, Root::show_recovery_drafts);
+    let recovery_root = root.clone();
+    cx.on_action(move |_: &super::RecoveryDrafts, cx| {
+        let _ = recovery_root.update(cx, Root::show_recovery_drafts);
+    });
     on::<super::CloseColumn>(root, cx, |r, cx| {
         r.workbench.close_column();
         cx.notify();

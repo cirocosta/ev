@@ -109,7 +109,39 @@ impl Root {
         let frame = frame.when(!self.archive_review_visible(), |frame| {
             Self::session_actions(frame, cx)
         });
-        self.connection_actions(frame, cx)
+        let frame = self.connection_actions(frame, cx);
+        self.recovery_actions(frame, cx)
+    }
+
+    fn recovery_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        if !self.recovery_open() {
+            return frame;
+        }
+        macro_rules! capture {
+            ($frame:expr; $($action:ty),+ $(,)?) => {
+                $frame$(.capture_action(|_: &$action, _, cx| cx.stop_propagation()))+
+            };
+        }
+        let frame = frame.capture_key_down(cx.listener(Self::recovery_key));
+        capture!(frame;
+            crate::editor::Send, crate::editor::Queue, crate::editor::Interrupt,
+            crate::file_editor::Save, crate::settings::OpenSettings,
+            crate::layout::ToggleInspector, crate::layout::ToggleSidebar,
+            super::NewSession, super::NewDirectorySession, super::CloseTab,
+            super::ReopenClosedTab, super::NextTab, super::PreviousTab,
+            super::SelectTab1, super::SelectTab2, super::SelectTab3, super::SelectTab4,
+            super::SelectTab5, super::SelectTab6, super::SelectTab7, super::SelectTab8,
+            super::SelectLastTab, super::Back, super::Forward, super::Home, super::FocusComposer,
+            super::TogglePalette, super::OpenFilePicker, super::NextNeedingYou,
+            super::MoveBeside, super::MoveTabLeft, super::MoveTabRight,
+            super::MoveTabToNextColumn, super::MoveTabToPreviousColumn,
+            super::CloseColumn, super::CollapseAuxiliary, super::SwapCompanion,
+            super::PromoteSurface, super::WidenPane, super::NarrowPane,
+            super::FocusNextPane, super::FocusPreviousPane,
+            crate::session::ToggleChanges, crate::session::OpenExplorer,
+            crate::session::FindFeed, crate::voice::ToggleVoice,
+            crate::session::ToggleFilePreview,
+        )
     }
 
     fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -223,6 +255,7 @@ impl Root {
         }
         // a modal keeps focus until its explicit action or dismissal.
         self.open_wanted_palette(window, cx);
+        self.prepare_recovery(window, cx);
         if self.deletion.is_none()
             && !self.archive_review_visible()
             && !self.palette.is_open()
@@ -306,7 +339,7 @@ impl Root {
     /// Focuses the box a setup asked for, if its view still shows: a
     /// setup that finished out of sight takes no focus.
     pub(super) fn focus_pending_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.visible || self.persistence.loading() {
+        if self.settings.visible || self.persistence.loading() || self.recovery_open() {
             return;
         }
         let Some(target) = self.composer_focus.take() else {
