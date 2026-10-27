@@ -28,7 +28,9 @@ impl SessionView {
             return;
         }
         self.opening = Opening::Applied;
-        if !self.at_tail.get() || self.transcript.state.turn.is_some() || self.feed_search.is_some()
+        if self.scroll_intent_generation.get() != 0
+            || self.transcript.state.turn.is_some()
+            || self.feed_search.is_some()
         {
             return;
         }
@@ -66,17 +68,69 @@ impl SessionView {
         });
     }
 
-    /// Keeps the last row in view when it was.
-    pub(super) fn keep_tail(&self) {
-        if self.at_tail.get() && !self.search_follow.get() {
-            self.stream_anchor.set(None);
-            // past the end: the list clamps it to show the last rows, even
-            // before it has measured them.
-            self.list.scroll_to(ListOffset {
-                item_ix: self.rows.len(),
-                offset_in_item: px(0.),
+    /// New content makes the one-shot latest-position hint stale; never scroll.
+    pub(super) fn mark_latest_unseen(&self) {
+        self.at_tail.set(false);
+        self.latest_jump.set(None);
+    }
+
+    /// Only an explicit reader action reveals the end, once.
+    pub(super) fn jump_to_latest(&self) {
+        self.stream_anchor.set(None);
+        self.shift.set(None);
+        self.scroll_intent_generation
+            .set(self.scroll_intent_generation.get().wrapping_add(1));
+        self.list.scroll_to(ListOffset {
+            item_ix: self.rows.len(),
+            offset_in_item: px(0.),
+        });
+        self.latest_jump
+            .set(Some((self.scroll_intent_generation.get(), 4)));
+        self.at_tail.set(true);
+    }
+
+    /// Finish this gesture after lazy rows measure, never after new content or input.
+    pub(super) fn settle_latest_jump(&self, cx: &mut Context<Self>) {
+        let Some((generation, remaining)) = self.latest_jump.get() else {
+            return;
+        };
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.latest_jump.get() != Some((generation, remaining)) {
+                    return;
+                }
+                view.latest_jump.set(None);
+                if view.scroll_intent_generation.get() != generation {
+                    return;
+                }
+                let measuring = view.shift.take().is_some();
+                let bottom = view
+                    .rows
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|ix| view.list.bounds_for_item(ix));
+                if remaining == 4
+                    || measuring
+                    || bottom.is_none_or(|bounds| {
+                        bounds.bottom() + px(super::TRANSCRIPT_BOTTOM_PADDING)
+                            > view.list.viewport_bounds().bottom() + px(0.5)
+                    })
+                {
+                    // lazy height corrections need a few measured passes, not following.
+                    if remaining > 1 {
+                        view.latest_jump.set(Some((generation, remaining - 1)));
+                    } else {
+                        view.at_tail.set(false);
+                    }
+                    view.list.scroll_to(ListOffset {
+                        item_ix: view.rows.len(),
+                        offset_in_item: px(0.),
+                    });
+                    view.panes.redraw_transcript(cx);
+                }
             });
-        }
+        });
     }
 
     /// Lays the rows out again and has the list measure only those that
@@ -328,7 +382,7 @@ impl SessionView {
         });
         if let Some(ix) = row {
             self.splice(ix..ix + 1, &self.rows[ix..=ix]);
-            self.keep_tail();
+            self.mark_latest_unseen();
         }
         cx.notify();
     }
@@ -484,7 +538,7 @@ impl SessionView {
             .rows
             .get(top)
             .or_else(|| {
-                // keep_tail can point just past the end until the list is painted.
+                // an explicit jump can point just past the end until the list is painted.
                 (top == self.rows.len()).then(|| self.rows.last()).flatten()
             })?
             .0;
@@ -597,13 +651,14 @@ impl SessionView {
         } else {
             self.folds.open.extend(self.turn_entries());
         }
-        self.at_tail.set(false);
+        self.mark_latest_unseen();
         self.relayout(false);
         cx.notify();
     }
 
     /// Scrolls the transcript to an item, such as a clicked timeline bar.
     pub fn reveal(&mut self, key: (usize, usize), cx: &mut Context<Self>) {
+        self.mark_latest_unseen();
         if let Some(process) = self.transcript.shells.process(key)
             && process.origin != key
         {
@@ -679,7 +734,7 @@ impl SessionView {
     #[cfg(feature = "perf")]
     pub fn scroll_transcript(&mut self, by: Pixels, cx: &mut Context<Self>) {
         // scroll_by skips the wheel handler; benchmark readers leave the tail.
-        self.at_tail.set(false);
+        self.mark_latest_unseen();
         self.list.scroll_by(by);
         self.panes.redraw_transcript(cx);
     }

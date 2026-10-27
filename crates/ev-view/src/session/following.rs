@@ -391,7 +391,7 @@ impl SessionView {
             // text frames change only the streaming rows.
             if streamed {
                 self.restream();
-                self.keep_tail();
+                self.mark_latest_unseen();
                 self.panes.redraw_transcript(cx);
             }
             return;
@@ -453,7 +453,7 @@ impl SessionView {
         if only_activity {
             self.panes.redraw_chrome(cx);
         } else {
-            self.keep_tail();
+            self.mark_latest_unseen();
             cx.notify();
         }
     }
@@ -791,7 +791,7 @@ impl SessionView {
         }
         // a child's rows sit under its call: entries before it keep theirs.
         self.relayout_from(false, call.0);
-        self.keep_tail();
+        self.mark_latest_unseen();
         cx.notify();
     }
 
@@ -912,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_opens_completed_turns_and_follows_tail() {
+    fn replay_opens_completed_turns_without_following_tail() {
         let mut cx = gpui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -965,7 +965,7 @@ mod tests {
                     "replayed turn {entry} must lay out its contents"
                 );
             }
-            assert_eq!(view.list.logical_scroll_top().item_ix, view.rows.len());
+            assert_eq!(view.list.logical_scroll_top().item_ix, 0);
             view.fold_all(true, cx);
             apply(&mut view, cx, json!({"type":"live","live":{}}));
             assert!(
@@ -1082,68 +1082,56 @@ mod svg_reflow_tests {
     }
 
     #[gpui::test]
-    fn cold_svg_completion_keeps_fresh_session_at_tail(cx: &mut TestAppContext) {
+    fn cold_svg_completion_preserves_head_after_explicit_jump(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
-        draw(cx);
-        let before = view.read_with(cx, |view, _| {
-            assert!(view.at_tail.get());
-            view.list.logical_scroll_top()
-        });
-        cx.run_until_parked();
-        draw(cx);
-        let after = view.read_with(cx, |view, _| view.list.logical_scroll_top());
-        assert!(
-            after.item_ix > before.item_ix || after.offset_in_item > before.offset_in_item,
-            "SVG growth must advance the viewport to retain the tail: {before:?} -> {after:?}"
-        );
         view.update(cx, |view, cx| {
-            view.keep_tail();
-            cx.notify();
+            view.jump_to_latest();
+            view.panes.redraw_transcript(cx);
         });
         draw(cx);
-        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (anchored.item_ix, anchored.offset_in_item),
-            "completion must already match an explicit tail reveal"
-        );
-    }
-
-    #[gpui::test]
-    fn failed_svg_completion_keeps_fresh_session_at_tail(cx: &mut TestAppContext) {
-        let (view, cx) = session_with_source(cx, "<svg><script/></svg>");
-        draw(cx);
-        let before = view.read_with(cx, |view, cx| {
-            assert!(view.at_tail.get());
-            assert_eq!(crate::svg::revision(cx), 0);
-            view.list.logical_scroll_top()
-        });
+        let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
         cx.run_until_parked();
         draw(cx);
-        let after = view.read_with(cx, |view, cx| {
+        view.read_with(cx, |view, cx| {
             assert_eq!(crate::svg::revision(cx), 1);
-            view.list.logical_scroll_top()
+            assert!(!view.at_tail.get());
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
         });
-        assert_ne!(
-            (before.item_ix, before.offset_in_item),
-            (after.item_ix, after.offset_in_item),
-            "replacing the preparing placeholder with a failure must reflow the list"
-        );
-        view.update(cx, |view, cx| {
-            view.keep_tail();
-            cx.notify();
-        });
-        draw(cx);
-        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (anchored.item_ix, anchored.offset_in_item),
-            "failure completion must already match an explicit tail reveal"
-        );
+        assert!(cx.debug_bounds("jump-to-latest").is_some());
     }
 
     #[gpui::test]
-    fn successive_svg_completions_each_keep_tail(cx: &mut TestAppContext) {
+    fn failed_svg_completion_preserves_head(cx: &mut TestAppContext) {
+        let (view, cx) = session_with_source(cx, "<svg><script/></svg>");
+        view.update(cx, |view, cx| {
+            view.list.scroll_to(gpui::ListOffset::default());
+            view.panes.redraw_transcript(cx);
+        });
+        draw(cx);
+        view.update(cx, |view, cx| {
+            view.list.scroll_to(gpui::ListOffset::default());
+            view.panes.redraw_transcript(cx);
+        });
+        draw(cx);
+        let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, cx| {
+            assert_eq!(crate::svg::revision(cx), 1);
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn successive_svg_completions_preserve_head(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         draw(cx);
         cx.run_until_parked();
@@ -1175,10 +1163,11 @@ mod svg_reflow_tests {
             let entry = *view.turn_entries().last().unwrap();
             view.folds.full.insert(super::super::Key::top(entry, 0));
             view.relayout(false);
+            // reveal the cold second visual explicitly; updates never do so.
+            view.jump_to_latest();
         });
         draw(cx);
         let before = view.read_with(cx, |view, cx| {
-            assert!(view.at_tail.get());
             assert_eq!(crate::svg::revision(cx), 1);
             view.list.logical_scroll_top()
         });
@@ -1191,19 +1180,10 @@ mod svg_reflow_tests {
             assert_eq!(view.svg_revision.get(), 2);
             view.list.logical_scroll_top()
         });
-        assert!(
-            after.item_ix > before.item_ix || after.offset_in_item > before.offset_in_item,
-            "the second SVG completion must also advance the viewport: {before:?} -> {after:?}"
-        );
-        view.update(cx, |view, cx| {
-            view.keep_tail();
-            cx.notify();
-        });
-        draw(cx);
-        let anchored = view.read_with(cx, |view, _| view.list.logical_scroll_top());
         assert_eq!(
             (after.item_ix, after.offset_in_item),
-            (anchored.item_ix, anchored.offset_in_item)
+            (before.item_ix, before.offset_in_item),
+            "each completion preserves the reader's head"
         );
     }
 

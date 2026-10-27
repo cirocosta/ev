@@ -351,7 +351,7 @@ fn compaction_draws_in_the_reading_column_without_animation(cx: &mut gpui::TestA
 }
 
 #[test]
-fn compaction_preserves_the_readers_tail_follow_choice() {
+fn compaction_preserves_position_regardless_of_latest_hint() {
     for follow in [false, true] {
         with_session(|view, cx| {
             view.at_tail.set(follow);
@@ -362,18 +362,11 @@ fn compaction_preserves_the_readers_tail_follow_choice() {
             view.list.scroll_to(top);
             for activity in ["compacting", "responding"] {
                 status(view, cx, activity);
-                let expected = if follow {
-                    gpui::ListOffset {
-                        item_ix: view.rows.len(),
-                        offset_in_item: px(0.),
-                    }
-                } else {
-                    top
-                };
+                let expected = top;
                 let actual = view.list.logical_scroll_top();
                 assert_eq!(actual.item_ix, expected.item_ix);
                 assert_eq!(actual.offset_in_item, expected.offset_in_item);
-                assert_eq!(view.at_tail.get(), follow);
+                assert!(!view.at_tail.get());
             }
         });
     }

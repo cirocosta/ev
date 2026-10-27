@@ -137,9 +137,10 @@ pub struct SessionView {
     surface_height: Rc<Cell<Option<Pixels>>>,
     restore_anchor: Option<(local::LocalState, u64)>,
     opening: listing::Opening,
-    /// Whether explicit reader intent permits following new transcript content.
+    /// Latest-position hint for the UI only; never permission to follow content.
     at_tail: Rc<Cell<bool>>,
     scroll_intent_generation: Cell<u64>,
+    latest_jump: Cell<Option<(u64, u8)>>,
     feed_search: Option<search_ui::State>,
     feed_focus: gpui::FocusHandle,
     search_follow: Rc<Cell<bool>>,
@@ -408,7 +409,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
-        let at_tail = Rc::new(Cell::new(true));
+        let at_tail = Rc::new(Cell::new(false));
         let scroll_intent_generation = Cell::new(0);
         let search_follow = Rc::new(Cell::new(false));
         let stream_anchor = Rc::new(Cell::new(None));
@@ -440,6 +441,7 @@ impl SessionView {
             opening: listing::Opening::Pending,
             at_tail,
             scroll_intent_generation,
+            latest_jump: Cell::new(None),
             feed_search: None,
             feed_focus: cx.focus_handle(),
             search_follow,
