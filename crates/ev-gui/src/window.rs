@@ -55,6 +55,8 @@ use uuid::Uuid;
 
 mod input_frames;
 mod prompts;
+#[cfg(test)]
+mod tooltip_tests;
 
 use crate::util::atomic_incr_if_not_zero;
 pub use prompts::*;
