@@ -180,6 +180,11 @@ impl FilePreview {
         self.list.scroll_to(anchor);
     }
 
+    /// whether the ordinary document viewport, not a modal or child control, owns focus.
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub fn focus(&self, window: &mut Window, _: &App) {
         window.focus(&self.focus);
     }
