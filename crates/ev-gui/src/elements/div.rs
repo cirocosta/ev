@@ -1716,15 +1716,21 @@ impl Interactivity {
 
                 if let Some(element_state) = element_state.as_mut() {
                     if self.has_tooltip() {
-                        // the delayed tooltip tests this frame's owner, not its original geometry.
-                        element_state
-                            .tooltip_source_bounds
+                        let active = element_state
+                            .active_tooltip
                             .get_or_insert_with(Default::default)
-                            .set(
-                                (style.visibility != Visibility::Hidden
-                                    && style.display != Display::None)
-                                    .then(|| bounds.intersect(&window.content_mask().bounds)),
-                            );
+                            .clone();
+                        let pending = element_state
+                            .pending_mouse_down
+                            .get_or_insert_with(Default::default)
+                            .clone();
+                        element_state.tooltip_owner.get_or_insert_with(|| {
+                            Rc::new(TooltipOwnerState {
+                                committed: Cell::new(None),
+                                active,
+                                pending,
+                            })
+                        });
                     }
                     if let Some(clicked_state) = element_state.clicked_state.as_ref() {
                         let clicked_state = clicked_state.borrow();
@@ -1736,6 +1742,7 @@ impl Interactivity {
                         } else {
                             // If there is no longer a tooltip builder, remove the active tooltip.
                             element_state.active_tooltip.take();
+                            element_state.tooltip_owner.take();
                         }
                     }
                 }
@@ -1750,6 +1757,31 @@ impl Interactivity {
                                 None
                             };
 
+                            if self.has_tooltip() {
+                                if let Some(owner) = element_state
+                                    .as_ref()
+                                    .and_then(|state| state.tooltip_owner.as_ref())
+                                {
+                                    let snapshot = hitbox
+                                        .as_ref()
+                                        .filter(|_| {
+                                            style.visibility != Visibility::Hidden
+                                                && style.display != Display::None
+                                        })
+                                        .map(|hitbox| {
+                                            (
+                                                bounds.intersect(&window.content_mask().bounds),
+                                                hitbox.id,
+                                            )
+                                        });
+                                    window.next_frame.tooltip_requests.push(Some(
+                                        crate::TooltipRequest::Owner {
+                                            snapshot,
+                                            state: owner.clone(),
+                                        },
+                                    ));
+                                }
+                            }
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let result = f(&style, scroll_offset, hitbox, window, cx);
@@ -2380,20 +2412,13 @@ impl Interactivity {
                 let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
                     Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
                 });
-                // Use bounds instead of testing hitbox since this is called during prepaint.
                 let check_is_hovered_during_prepaint = Rc::new({
-                    let pending_mouse_down = pending_mouse_down.clone();
-                    let source_bounds = element_state
-                        .tooltip_source_bounds
+                    let owner = element_state
+                        .tooltip_owner
                         .as_ref()
-                        .expect("tooltip bounds are initialized during prepaint")
+                        .expect("tooltip owner is initialized during prepaint")
                         .clone();
-                    move |window: &Window| {
-                        pending_mouse_down.borrow().is_none()
-                            && source_bounds
-                                .get()
-                                .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
-                    }
+                    move |window: &Window| owner.is_hovered(window)
                 });
                 let check_is_hovered = Rc::new({
                     let hitbox = hitbox.clone();
@@ -2684,7 +2709,38 @@ pub struct InteractiveElementState {
     pub(crate) pending_mouse_down: Option<Rc<RefCell<Option<MouseDownEvent>>>>,
     pub(crate) scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
-    tooltip_source_bounds: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    tooltip_owner: Option<Rc<TooltipOwnerState>>,
+}
+
+// geometry and identity become authoritative only after retryable prepaint completes.
+pub(crate) struct TooltipOwnerState {
+    committed: Cell<Option<(Bounds<Pixels>, HitboxId)>>,
+    active: Rc<RefCell<Option<ActiveTooltip>>>,
+    pending: Rc<RefCell<Option<MouseDownEvent>>>,
+}
+
+impl TooltipOwnerState {
+    pub(crate) fn publish(&self, snapshot: Option<(Bounds<Pixels>, HitboxId)>) {
+        self.committed.set(snapshot);
+    }
+
+    fn is_hovered(&self, window: &Window) -> bool {
+        self.pending.borrow().is_none()
+            && self.committed.get().is_some_and(|(bounds, id)| {
+                bounds.contains(&window.mouse_position()) && id.is_hovered(window)
+            })
+    }
+
+    pub(crate) fn cancel_pending_if_not_hovered(&self, window: &Window) {
+        if !self.is_hovered(window)
+            && matches!(
+                *self.active.borrow(),
+                Some(ActiveTooltip::WaitingForShow { .. })
+            )
+        {
+            self.active.borrow_mut().take();
+        }
+    }
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.
@@ -2812,15 +2868,8 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
 /// Handles displaying tooltips when an element is hovered.
 ///
-/// The mouse hovering logic also relies on being called from window prepaint in order to handle the
-/// case where the element the tooltip is on is not rendered - in that case its mouse listeners are
-/// also not registered. During window prepaint, the hitbox information is not available, so
-/// `check_is_hovered_during_prepaint` is used which bases the check off of the absolute bounds of
-/// the element.
-///
-/// TODO: There's a minor bug due to the use of absolute bounds while checking during prepaint - it
-/// does not know if the hitbox is occluded. In the case where a tooltip gets displayed and then
-/// gets occluded after display, it will stick around until the mouse exits the hover bounds.
+/// Visibility is rechecked after owner snapshots and the pre-tooltip hit test are committed,
+/// even when no mouse event arrives or the owner is no longer rendered.
 fn handle_tooltip_mouse_move(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
