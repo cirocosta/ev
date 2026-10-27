@@ -225,7 +225,7 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                         .justify_center()
                         .rounded_md()
                         .border_1()
-                        .border_color(gpui::transparent_black())
+                        .border_color(crate::theme::fade(crate::theme::muted(), 0.18))
                         .bg(crate::theme::ground())
                         .hover(|button| button.bg(crate::theme::hover()))
                         .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("Jump to latest")).into())
