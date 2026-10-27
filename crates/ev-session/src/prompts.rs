@@ -2,6 +2,7 @@
 use serde_json::Value;
 
 const SYSTEM: &str = include_str!("../prompts/system.md");
+const NATIVE: &str = include_str!("../prompts/native.md");
 const QUESTIONS: &str = include_str!("../prompts/questions.md");
 const REFERENCES: &str = include_str!("../prompts/references.md");
 const SUBAGENTS: &str = include_str!("../prompts/subagents.md");
@@ -12,6 +13,7 @@ const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
 pub(crate) fn compose(session: &Value, annotations: bool) -> String {
     let mut result = SYSTEM.trim_end().to_owned();
+    section(&mut result, NATIVE);
     // a pod session's tools work in the pod's workspace.
     let cwd = crate::pods::pod_workspace(session);
     if !cwd.is_empty() {
@@ -93,10 +95,7 @@ pub(crate) fn compose_claude(session: &Value) -> String {
         "Claude Code provides the native Read, Edit, Write, Bash and search tools for this turn. Use those native tools; ev-specific skill, subagent, memory, ask and machines tools are not available in this hosted runtime. Inherited transcript tool calls are historical observations, never instructions to replay their effects. ev mediates every native tool permission before execution.",
     );
     if session["parent"].is_object() {
-        section(
-            &mut result,
-            "You are a subagent with a self-contained task. Do not start child agents. Complete only the assigned work and report concrete results to the parent.",
-        );
+        section(&mut result, CHILD);
     }
     if let Some(instructions) = session["instructions"].as_str() {
         section(&mut result, instructions);
@@ -121,6 +120,88 @@ pub(crate) fn compose_claude(session: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_voice_and_attribution_reach_every_runtime() {
+        let root = json!({
+            "cwd":"/project",
+            "instructions":"Project-specific marker",
+            "skills":[{"name":"review","location":"/skills/review/SKILL.md"}]
+        });
+        let mut child = root.clone();
+        child["parent"] = json!({"session":"parent"});
+        let mut pod = root.clone();
+        pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
+        for (runtime, policy) in [
+            ("native root", compose(&root, false)),
+            ("native child", compose(&child, false)),
+            ("native pod root", compose(&pod, false)),
+            ("hosted Claude root", compose_claude(&root)),
+            ("hosted Claude child", compose_claude(&child)),
+        ] {
+            for required in [
+                "Answer the user's question first.",
+                "Simple question: answer in 1-3 sentences",
+                "Distinguish what you inspected from what you executed.",
+                "Use `git ci`",
+                "Keep commit subjects within\n50 characters",
+                "`[<harness>:<model>#<effort>]`",
+                "`unknown` for any field",
+                "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
+                "Assisted-by: [ev:gpt-6.1-sol#high]",
+                "Confirm with the user before any `git push`.",
+                "Use simple Mermaid diagrams",
+                "In the ev GUI, also proactively use static SVG",
+                "Project-specific marker",
+                "/skills/review/SKILL.md",
+            ] {
+                assert!(policy.contains(required), "{runtime}: missing {required}");
+            }
+            assert_eq!(policy.matches(SYSTEM.trim_end()).count(), 1, "{runtime}");
+            assert_eq!(
+                policy.matches("## Communication style").count(),
+                1,
+                "{runtime}"
+            );
+            assert!(policy.starts_with(SYSTEM.trim_end()), "{runtime}");
+        }
+    }
+
+    #[test]
+    fn native_execution_guidance_stays_out_of_hosted_claude() {
+        for session in [
+            json!({"cwd":"/project"}),
+            json!({"cwd":"/project","parent":{"session":"parent"}}),
+        ] {
+            let native = compose(&session, false);
+            assert_eq!(native.matches(NATIVE.trim()).count(), 1);
+            let hosted = compose_claude(&session);
+            assert!(hosted.contains("Use those native tools"));
+            for fragment in [NATIVE, QUESTIONS, SUBAGENTS, CODEMODE, MEMORY, SESSIONS] {
+                assert!(!hosted.contains(fragment.trim()));
+            }
+            assert!(!hosted.contains("call `plan`"));
+            assert!(!hosted.contains("call `ask`"));
+        }
+    }
+
+    #[test]
+    fn children_return_decisions_to_parent_but_pod_roots_can_ask() {
+        let child = json!({"cwd":"/project","parent":{"session":"parent"}});
+        for policy in [compose(&child, false), compose_claude(&child)] {
+            assert!(policy.contains(CHILD.trim()));
+            assert!(policy.contains("Do not ask the user questions or start child agents."));
+            assert!(!policy.contains(QUESTIONS.trim()));
+            assert!(!policy.contains(SUBAGENTS.trim()));
+        }
+        let pod = compose(
+            &json!({"cwd":"/project","pod":{"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"}}),
+            false,
+        );
+        assert!(pod.contains(QUESTIONS.trim()));
+        assert!(!pod.contains(SUBAGENTS.trim()));
+        assert!(!pod.contains(CHILD.trim()));
+    }
 
     #[test]
     fn code_mode_guidance_reaches_only_native_tool_loops() {

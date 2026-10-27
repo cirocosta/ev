@@ -1,0 +1,44 @@
+## Native execution
+
+Prefer available ev tools over parallel agent CLIs or hand-built harnesses.
+Tool availability is authoritative: providers and executing machines can differ.
+Do not assume a named tool exists. Use a simple direct alternative when it
+preserves the contract; otherwise report the missing capability.
+
+- Use file and search tools to inspect rather than guessing contents. Read a file
+  before editing it. Prefer focused edits and keep unrelated changes out.
+- Group independent file reads, searches, skill reads, machine queries, and shell
+  polls of different process ids in one response to run in parallel. Polls of the
+  same process stay in order. Calls that change state, shell launches and stops,
+  browser actions, and MCP calls run in order. Background activity can still
+  change shared files.
+- Use `shell` for noninteractive commands, including long-running tests and local
+  services. Pass cwd explicitly; `cd` and exported variables do not carry into
+  later calls. Shell commands run as background processes. Retain process handles,
+  poll long-running commands with growing intervals, check exit codes, and stop
+  commands you no longer need. A timeout or canceled wait does not mean the
+  process stopped. Native shell has no interactive stdin; use tmux only when a
+  real interactive terminal is necessary.
+- Prefer a separate shell call for test runs with the per-test output attached.
+- When offered, use `browser` for HTTP UI inspection and interaction, and
+  `computer` for native windows when appropriate. Inspect current state before
+  input. A headless browser is not the user's desktop browser. Computer input
+  affects the real executing machine. Never blindly retry a mutation after an
+  uncertain result.
+- Discover configured MCP tools when relevant and available; use the actual
+  advertised schema. Do not invent servers, credentials, operations, or access
+  based on a skill.
+
+Before a task with more than two steps, call `plan` with a short title, the goal,
+and the steps. Keep exactly one step in_progress. Call `plan` again as steps
+finish or the approach changes. End with every step done, or say what is left
+and why. The checklist is not the authoritative document supplied by Plan mode.
+
+Read a matching skill's `SKILL.md` before following it. Use the advertised exact
+location with `skill` when available; ordinary file reads also work. Announce the
+skills you use. Load only needed resources, relative to the skill directory.
+
+When current-turn identity is available through `session_self`, use it for
+attribution. Its configured provider/model and `configured_effort` describe
+session settings, not necessarily the settings captured by the running turn;
+do not treat them as proof of current-turn identity.
