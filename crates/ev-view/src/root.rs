@@ -285,8 +285,11 @@ type Bound = (
 );
 
 /// Whether `update` lists what `machines` do, as most listings of idle
-/// machines do: comparing costs a few milliseconds over tens of thousands
-/// of sessions, where taking a listing costs tens.
+/// machines do. The feed hands an unchanged answer over as the same
+/// allocation, which settles it at once; else comparing costs a few
+/// milliseconds over tens of thousands of sessions, where taking a
+/// listing costs tens. A session edited here was copied first, so the
+/// server's answer replaces the edit.
 fn relisted(machines: &[MachineSessions], update: &[MachineSessions]) -> bool {
     machines.len() == update.len()
         && machines.iter().zip(update).all(|(m, u)| {
@@ -297,7 +300,10 @@ fn relisted(machines: &[MachineSessions], update: &[MachineSessions]) -> bool {
                 && m.server.build == u.server.build
                 && m.stale == u.stale
                 && m.work_projects == u.work_projects
-                && m.sessions == u.sessions
+                && match (&m.sessions, &u.sessions) {
+                    (Ok(a), Ok(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                    (a, b) => a == b,
+                }
         })
 }
 

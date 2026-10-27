@@ -1939,3 +1939,29 @@ fn a_listing_of_the_same_sessions_only_updates_when_heard(cx: &mut TestAppContex
         );
     });
 }
+
+#[gpui::test]
+fn the_servers_listing_replaces_an_edit_made_here(cx: &mut TestAppContext) {
+    let machines = listing((0..40).map(session));
+    let (root, cx) = window(cx, machines.clone(), false);
+    root.update(cx, |root, cx| root.take_listing(Ok(machines.clone()), cx));
+    let key = ("mac".to_string(), format!("{:032x}", 10));
+    root.update(cx, |root, _| {
+        // an archive the window shows before the server confirms it.
+        root.listed_mut(&key).unwrap().status = "closed".into();
+    });
+    // the server never took it: its unchanged answer comes back.
+    root.update(cx, |root, cx| root.take_listing(Ok(machines.clone()), cx));
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.listed(&key).unwrap().status, "idle");
+        let ours = root.machines.as_ref().unwrap()[0]
+            .sessions
+            .as_ref()
+            .unwrap();
+        let theirs = machines[0].sessions.as_ref().unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(ours, theirs),
+            "the window holds the server's answer"
+        );
+    });
+}
