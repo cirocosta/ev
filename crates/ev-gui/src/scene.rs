@@ -76,19 +76,25 @@ impl Primitives {
 
     /// Sorts each kind by order, as the batches need. Runs that are
     /// already in order, such as a sealed chunk's, cost about a pass.
-    fn sort(&mut self) {
+    fn sort(&mut self, scratch: &mut SortScratch) {
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
         // batches need only a draw order's sprites grouped by texture; the
         // tile id put each order's glyphs in a random order to sort.
-        sort_sprites(&mut self.monochrome_sprites, |sprite| {
-            (sprite.order, sprite.tile.texture_id.index)
-        });
-        sort_sprites(&mut self.polychrome_sprites, |sprite| {
-            (sprite.order, sprite.tile.texture_id.index)
-        });
+        sort_sprites(
+            &mut self.monochrome_sprites,
+            &mut scratch.monochrome_sprites,
+            &mut scratch.keys,
+            |sprite| (sprite.order, sprite.tile.texture_id.index),
+        );
+        sort_sprites(
+            &mut self.polychrome_sprites,
+            &mut scratch.polychrome_sprites,
+            &mut scratch.keys,
+            |sprite| (sprite.order, sprite.tile.texture_id.index),
+        );
         self.surfaces.sort_by_key(|surface| surface.order);
     }
 
@@ -120,10 +126,26 @@ impl Primitives {
     }
 }
 
+/// Buffers the sprite sort gathers through, kept across frames: a window
+/// full of text needs hundreds of kilobytes, which the allocator would
+/// map fresh, and the kernel zero, every frame.
+#[derive(Default)]
+pub(crate) struct SortScratch {
+    keys: Vec<(u64, u32)>,
+    monochrome_sprites: Vec<MonochromeSprite>,
+    polychrome_sprites: Vec<PolychromeSprite>,
+}
+
 /// Sorts `sprites` stably by `key`. A sprite is about 112 bytes, which a
 /// comparison sort moves many times over; sort compact keys instead and
-/// move each sprite once, or not at all when it is in order already.
-fn sort_sprites<T: Clone>(sprites: &mut Vec<T>, key: impl Fn(&T) -> (DrawOrder, u32)) {
+/// move each sprite once, into `spare`, or not at all when it is in order
+/// already.
+fn sort_sprites<T: Clone>(
+    sprites: &mut Vec<T>,
+    spare: &mut Vec<T>,
+    keys: &mut Vec<(u64, u32)>,
+    key: impl Fn(&T) -> (DrawOrder, u32),
+) {
     if sprites.is_sorted_by_key(&key) {
         return;
     }
@@ -134,20 +156,17 @@ fn sort_sprites<T: Clone>(sprites: &mut Vec<T>, key: impl Fn(&T) -> (DrawOrder, 
         sprites.sort_by_key(key);
         return;
     }
-    let mut keys: Vec<(u64, u32)> = sprites
-        .iter()
-        .zip(0_u32..)
-        .map(|(sprite, at)| {
-            let (order, texture) = key(sprite);
-            ((u64::from(order) << 32) | u64::from(texture), at)
-        })
-        .collect();
+    keys.clear();
+    keys.extend(sprites.iter().zip(0_u32..).map(|(sprite, at)| {
+        let (order, texture) = key(sprite);
+        ((u64::from(order) << 32) | u64::from(texture), at)
+    }));
     // the index breaks ties, so the unstable sort keeps paint order.
     keys.sort_unstable();
-    *sprites = keys
-        .iter()
-        .map(|&(_, at)| sprites[at as usize].clone())
-        .collect();
+    spare.clear();
+    spare.extend(keys.iter().map(|&(_, at)| sprites[at as usize].clone()));
+    std::mem::swap(sprites, spare);
+    spare.clear();
 }
 
 /// What a cached view painted, sealed: its primitives with draw orders
@@ -206,6 +225,7 @@ pub(crate) struct Scene {
     /// Buffers of chunks no frame holds anymore, for the next chunks.
     spare_primitives: Vec<Primitives>,
     spare_children: Vec<Vec<(Rc<SceneChunk>, DrawOrder)>>,
+    sort_scratch: SortScratch,
     pub(crate) shadows: Vec<Shadow>,
     pub(crate) quads: Vec<Quad>,
     pub(crate) paths: Vec<Path<ScaledPixels>>,
@@ -338,7 +358,7 @@ impl Scene {
             &mut recorder.primitives,
             self.spare_primitives.pop().unwrap_or_default(),
         );
-        primitives.sort();
+        primitives.sort(&mut self.sort_scratch);
         let chunk = Rc::new(SceneChunk {
             primitives,
             children: std::mem::replace(
@@ -405,7 +425,7 @@ impl Scene {
         for (chunk, base) in &self.root.children {
             flatten_into(&mut all, chunk, Some(*base), 0);
         }
-        all.sort();
+        all.sort(&mut self.sort_scratch);
         for (id, path) in all.paths.iter_mut().enumerate() {
             path.id = PathId(id);
         }
