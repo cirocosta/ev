@@ -15,6 +15,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    screen_mouse_position: Point<Pixels>,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
@@ -70,6 +71,7 @@ impl TestWindow {
     ) -> Self {
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            screen_mouse_position: params.bounds.origin,
             display,
             platform,
             handle,
@@ -104,6 +106,19 @@ impl TestWindow {
         drop(lock);
         callback(size, scale_factor);
         self.0.lock().resize_callback = Some(callback);
+    }
+
+    /// move the window without moving the screen pointer or sending mouse input.
+    #[cfg(test)]
+    pub(crate) fn simulate_move(&self, origin: Point<Pixels>) {
+        let mut lock = self.0.lock();
+        lock.bounds.origin = origin;
+        let Some(mut callback) = lock.moved_callback.take() else {
+            return;
+        };
+        drop(lock);
+        callback();
+        self.0.lock().moved_callback = Some(callback);
     }
 
     pub(crate) fn simulate_active_status_change(&self, active: bool) {
@@ -147,6 +162,17 @@ impl TestWindow {
 
     pub fn simulate_input(&mut self, event: PlatformInput) -> bool {
         let mut lock = self.0.lock();
+        let position = match &event {
+            PlatformInput::MouseMove(event) => Some(event.position),
+            PlatformInput::MouseDown(event) => Some(event.position),
+            PlatformInput::MouseUp(event) => Some(event.position),
+            PlatformInput::MouseExited(event) => Some(event.position),
+            PlatformInput::ScrollWheel(event) => Some(event.position),
+            _ => None,
+        };
+        if let Some(position) = position {
+            lock.screen_mouse_position = lock.bounds.origin + position;
+        }
         let Some(mut callback) = lock.input_callback.take() else {
             return false;
         };
@@ -192,7 +218,8 @@ impl PlatformWindow for TestWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        Point::default()
+        let lock = self.0.lock();
+        lock.screen_mouse_position - lock.bounds.origin
     }
 
     fn modifiers(&self) -> crate::Modifiers {

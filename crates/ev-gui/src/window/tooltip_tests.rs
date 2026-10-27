@@ -1,7 +1,7 @@
 use crate::{
-    self as gpui, AppContext as _, Context, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px,
+    self as gpui, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseExitEvent,
+    ParentElement as _, PlatformWindow as _, Render, StatefulInteractiveElement as _, Styled as _,
+    TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ struct Owner {
     hoverable: bool,
     hidden: bool,
     clip_width: f32,
+    wrap_on_resize: bool,
 }
 
 impl Default for Owner {
@@ -21,6 +22,7 @@ impl Default for Owner {
             hoverable: false,
             hidden: false,
             clip_width: 500.,
+            wrap_on_resize: false,
         }
     }
 }
@@ -34,7 +36,12 @@ impl Render for Tooltip {
 }
 
 impl Render for Owner {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let left = if self.wrap_on_resize && window.viewport_size().width < px(600.) {
+            200.
+        } else {
+            self.left
+        };
         div()
             .w(px(self.clip_width))
             .h_full()
@@ -43,7 +50,7 @@ impl Render for Owner {
                 let mut owner = div()
                     .id("owner")
                     .absolute()
-                    .left(px(self.left))
+                    .left(px(left))
                     .top(px(20.))
                     .w(px(100.))
                     .h(px(40.));
@@ -139,8 +146,13 @@ fn hoverable_tooltip_keeps_body_hover_and_hide_delay(cx: &mut TestAppContext) {
         ..Default::default()
     });
     show(cx);
-    let body = cx.update(|window, _| window.tooltip_bounds.as_ref().unwrap().bounds.center());
+    let body = cx.update(|window, _| {
+        let bounds = window.tooltip_bounds.as_ref().unwrap().bounds;
+        point(bounds.center().x, bounds.bottom() - px(1.))
+    });
+    assert!(body.y > px(60.), "body hover is outside the owner");
     cx.simulate_mouse_move(body, None, Default::default());
+    cx.update(|window, _| window.refresh());
     cx.simulate_vsync();
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
@@ -154,4 +166,68 @@ fn hoverable_tooltip_keeps_body_hover_and_hide_delay(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_vsync();
     assert!(!visible(cx), "hoverable tooltip hides after its delay");
+}
+
+#[gpui::test]
+fn tooltip_rechecks_stationary_screen_pointer_after_window_move(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Owner::default());
+    show(cx);
+    let handle = cx.update(|window, _| window.window_handle());
+    let platform_window = cx.test_window(handle);
+    let original = platform_window.bounds().origin;
+    platform_window.simulate_move(original + point(px(5.), px(0.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    assert!(visible(cx), "small move keeps the pointer within the owner");
+    platform_window.simulate_move(original + point(px(500.), px(0.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    assert_eq!(platform_window.mouse_position(), point(px(-460.), px(40.)));
+    assert!(
+        !visible(cx),
+        "moving away from the screen pointer hides the tooltip"
+    );
+}
+
+#[gpui::test]
+fn tooltip_mouse_exit_updates_position_and_draws_dismissal(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Owner::default());
+    show(cx);
+    let outside = point(px(-10.), px(40.));
+    cx.simulate_event(MouseExitEvent {
+        position: outside,
+        ..Default::default()
+    });
+    assert_eq!(cx.update(|window, _| window.mouse_position()), outside);
+    cx.simulate_vsync();
+    assert!(
+        !visible(cx),
+        "exit dismisses the tooltip without a mouse move"
+    );
+}
+
+#[gpui::test]
+fn tooltip_resize_keeps_current_hover_but_dismisses_reflowed_owner(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Owner {
+        wrap_on_resize: true,
+        ..Default::default()
+    });
+    cx.simulate_resize(crate::size(px(1120.), px(850.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    show(cx);
+    cx.simulate_resize(crate::size(px(1122.), px(850.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    assert!(
+        visible(cx),
+        "resize alone does not invalidate legitimate hover"
+    );
+    cx.simulate_resize(crate::size(px(420.), px(850.)));
+    cx.run_until_parked();
+    cx.simulate_vsync();
+    assert!(
+        !visible(cx),
+        "reflow moved the same owner away from the pointer"
+    );
 }
