@@ -7,7 +7,7 @@ use crate::style::{
 };
 use crate::{Engine, LayoutInput, LayoutOutput, NodeId, RunMode, SizingMode};
 
-struct FlexItem {
+pub(crate) struct FlexItem {
     node: NodeId,
     size: Size<Option<f32>>,
     min_size: Size<Option<f32>>,
@@ -44,7 +44,7 @@ impl FlexItem {
 }
 
 /// Items `start..end` of the container's items.
-struct FlexLine {
+pub(crate) struct FlexLine {
     start: usize,
     end: usize,
     cross_size: f32,
@@ -142,6 +142,23 @@ pub(crate) fn compute(engine: &mut Engine, node: NodeId, inputs: LayoutInput) ->
 }
 
 fn compute_preliminary(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -> LayoutOutput {
+    let items = engine.tree.scratch.flex_items.pop().unwrap_or_default();
+    let lines = engine.tree.scratch.flex_lines.pop().unwrap_or_default();
+    let (output, mut items, mut lines) = layout_items(engine, node, inputs, items, lines);
+    items.clear();
+    lines.clear();
+    engine.tree.scratch.flex_items.push(items);
+    engine.tree.scratch.flex_lines.push(lines);
+    output
+}
+
+fn layout_items(
+    engine: &mut Engine,
+    node: NodeId,
+    inputs: LayoutInput,
+    mut items: Vec<FlexItem>,
+    mut lines: Vec<FlexLine>,
+) -> (LayoutOutput, Vec<FlexItem>, Vec<FlexLine>) {
     let LayoutInput {
         known_dimensions,
         parent_size,
@@ -151,10 +168,10 @@ fn compute_preliminary(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -
     } = inputs;
 
     let mut constants = compute_constants(engine, node, known_dimensions, parent_size);
-    let mut items = generate_anonymous_flex_items(engine, node, &constants);
+    generate_anonymous_flex_items(engine, node, &constants, &mut items);
     let available_space = determine_available_space(known_dimensions, available_space, &constants);
     determine_flex_base_size(engine, &constants, available_space, &mut items);
-    let mut lines = collect_flex_lines(&constants, available_space, &items);
+    collect_flex_lines(&constants, available_space, &items, &mut lines);
 
     let row = constants.row;
     if let Some(inner_main_size) = constants.node_inner_size.main(row) {
@@ -207,7 +224,11 @@ fn compute_preliminary(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -
         determine_container_cross_size(&lines, known_dimensions, &mut constants);
 
     if run_mode == RunMode::ComputeSize {
-        return LayoutOutput::from_outer_size(constants.container_size);
+        return (
+            LayoutOutput::from_outer_size(constants.container_size),
+            items,
+            lines,
+        );
     }
 
     align_flex_lines_per_align_content(&mut lines, &constants, total_line_cross_size);
@@ -245,10 +266,11 @@ fn compute_preliminary(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -
             })
     });
 
-    LayoutOutput {
+    let output = LayoutOutput {
         first_baseline: first_vertical_baseline,
         ..LayoutOutput::from_outer_size(constants.container_size)
-    }
+    };
+    (output, items, lines)
 }
 
 fn compute_constants(
@@ -302,9 +324,10 @@ fn generate_anonymous_flex_items(
     engine: &Engine,
     node: NodeId,
     constants: &Constants,
-) -> Vec<FlexItem> {
+    items: &mut Vec<FlexItem>,
+) {
     let count = engine.child_count(node);
-    let mut items = Vec::with_capacity(count);
+    items.reserve(count);
     let inner = constants.node_inner_size;
     for i in 0..count {
         let child = engine.child(node, i);
@@ -353,7 +376,6 @@ fn generate_anonymous_flex_items(
             offset_cross: 0.,
         });
     }
-    items
 }
 
 fn determine_available_space(
@@ -511,7 +533,8 @@ fn collect_flex_lines(
     constants: &Constants,
     available_space: Size<AvailableSpace>,
     items: &[FlexItem],
-) -> Vec<FlexLine> {
+    lines: &mut Vec<FlexLine>,
+) {
     let line = |start, end| FlexLine {
         start,
         end,
@@ -519,7 +542,8 @@ fn collect_flex_lines(
         offset_cross: 0.,
     };
     if !constants.is_wrap {
-        return vec![line(0, items.len())];
+        lines.push(line(0, items.len()));
+        return;
     }
     let row = constants.row;
     let main_axis_available_space = match constants.max_size.main(row) {
@@ -533,10 +557,9 @@ fn collect_flex_lines(
         None => available_space.main(row),
     };
     match main_axis_available_space {
-        AvailableSpace::MaxContent => vec![line(0, items.len())],
-        AvailableSpace::MinContent => (0..items.len()).map(|i| line(i, i + 1)).collect(),
+        AvailableSpace::MaxContent => lines.push(line(0, items.len())),
+        AvailableSpace::MinContent => lines.extend((0..items.len()).map(|i| line(i, i + 1))),
         AvailableSpace::Definite(main_axis_available_space) => {
-            let mut lines = Vec::with_capacity(1);
             let gap = constants.gap.main(row);
             let mut start = 0;
             while start < items.len() {
@@ -553,7 +576,6 @@ fn collect_flex_lines(
                 lines.push(line(start, end));
                 start = end;
             }
-            lines
         }
     }
 }

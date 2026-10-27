@@ -81,6 +81,16 @@ pub struct LayoutTree {
     unrounded: Vec<Layout>,
     rounded: Vec<Layout>,
     caches: Vec<Cache>,
+    scratch: Scratch,
+}
+
+/// Buffers the algorithms work in, kept across frames. Containers nest, so
+/// each holds one buffer per level being laid out.
+#[derive(Default)]
+struct Scratch {
+    flex_items: Vec<Vec<flex::FlexItem>>,
+    flex_lines: Vec<Vec<flex::FlexLine>>,
+    block_items: Vec<Vec<block::BlockItem>>,
 }
 
 impl LayoutTree {

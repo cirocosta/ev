@@ -4,7 +4,7 @@ use crate::geom::{AvailableSpace, MaybeMath, Point, Rect, Size};
 use crate::style::{Dimension, Display, Position};
 use crate::{Engine, LayoutInput, LayoutOutput, MarginSet, NodeId, RunMode, SizingMode};
 
-struct BlockItem {
+pub(crate) struct BlockItem {
     node: NodeId,
     size: Size<Option<f32>>,
     min_size: Size<Option<f32>>,
@@ -81,6 +81,19 @@ pub(crate) fn compute(engine: &mut Engine, node: NodeId, inputs: LayoutInput) ->
 }
 
 fn compute_inner(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -> LayoutOutput {
+    let mut items = engine.tree.scratch.block_items.pop().unwrap_or_default();
+    let output = layout_items(engine, node, inputs, &mut items);
+    items.clear();
+    engine.tree.scratch.block_items.push(items);
+    output
+}
+
+fn layout_items(
+    engine: &mut Engine,
+    node: NodeId,
+    inputs: LayoutInput,
+    items: &mut Vec<BlockItem>,
+) -> LayoutOutput {
     let LayoutInput {
         known_dimensions,
         parent_size,
@@ -141,12 +154,12 @@ fn compute_inner(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -> Layo
         || matches!(size.height, Some(h) if h > 0.)
         || matches!(min_size.height, Some(h) if h > 0.);
 
-    let mut items = generate_item_list(engine, node, container_content_box_size);
+    generate_item_list(engine, node, container_content_box_size, items);
 
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
         let available_width = available_space.width.sub(content_box_inset.horizontal());
         let intrinsic_width =
-            determine_content_based_container_width(engine, &items, available_width)
+            determine_content_based_container_width(engine, items, available_width)
                 + content_box_inset.horizontal();
         intrinsic_width
             .clamp_opt(min_size.width, max_size.width)
@@ -168,7 +181,7 @@ fn compute_inner(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -> Layo
     let (intrinsic_outer_height, first_child_top_margin_set, last_child_bottom_margin_set) =
         perform_final_layout_on_in_flow_children(
             engine,
-            &mut items,
+            items,
             container_outer_width,
             content_box_inset,
             resolved_content_box_inset,
@@ -198,7 +211,7 @@ fn compute_inner(engine: &mut Engine, node: NodeId, inputs: LayoutInput) -> Layo
     };
     perform_absolute_layout_on_absolute_children(
         engine,
-        &items,
+        items,
         absolute_position_area,
         absolute_position_offset,
     );
@@ -245,9 +258,10 @@ fn generate_item_list(
     engine: &Engine,
     node: NodeId,
     node_inner_size: Size<Option<f32>>,
-) -> Vec<BlockItem> {
+    items: &mut Vec<BlockItem>,
+) {
     let count = engine.child_count(node);
-    let mut items = Vec::with_capacity(count);
+    items.reserve(count);
     for i in 0..count {
         let child = engine.child(node, i);
         let style = engine.style(child);
@@ -290,7 +304,6 @@ fn generate_item_list(
             can_be_collapsed_through: false,
         });
     }
-    items
 }
 
 fn determine_content_based_container_width(
