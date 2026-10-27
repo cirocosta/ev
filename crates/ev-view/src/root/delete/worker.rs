@@ -1,7 +1,9 @@
 //! Execute only the scope whose destructive effects the dialog disclosed.
+use super::super::Key;
 use super::super::archived;
 use super::super::listing::is_child;
 use super::{Confirmation, Failure, Outcome, Target};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) fn send_deletes(plan: &Confirmation) -> Outcome {
     let mut out = Outcome::default();
@@ -51,6 +53,26 @@ fn refresh(plan: &Confirmation, closed: bool) -> Result<Vec<Target>, Failure> {
 }
 
 pub(super) fn validate(plan: &Confirmation, fresh: &[Target], closed: bool) -> Result<(), Failure> {
+    // a group may hold thousands of targets among tens of thousands of
+    // sessions: index them once rather than search the listing for each.
+    let targets: FxHashSet<&Key> = plan.targets.iter().map(|t| &t.key).collect();
+    let mut at: FxHashMap<&Key, usize> = FxHashMap::default();
+    // the first session outside the plan that each id delegated, and the
+    // first live one that holds each id.
+    let mut delegated: FxHashMap<&str, usize> = FxHashMap::default();
+    let mut live: FxHashMap<&str, usize> = FxHashMap::default();
+    for (i, t) in fresh.iter().enumerate() {
+        at.entry(&t.key).or_insert(i);
+        if targets.contains(&t.key) {
+            continue;
+        }
+        if let Some(link) = &t.session.parent {
+            delegated.entry(link.session.as_str()).or_insert(i);
+        }
+        if !archived(&t.session) {
+            live.entry(t.session.id.as_str()).or_insert(i);
+        }
+    }
     for target in &plan.targets {
         if !plan
             .peers
@@ -62,10 +84,31 @@ pub(super) fn validate(plan: &Confirmation, fresh: &[Target], closed: bool) -> R
                 "Target machine is missing; refresh and confirm again",
             ));
         }
-        if let Some(now) = fresh.iter().find(|t| t.key == target.key) {
-            validate_binding(target, now, closed)?;
+        if let Some(&i) = at.get(&target.key) {
+            validate_binding(target, &fresh[i], closed)?;
         }
-        validate_relations(plan, fresh, target)?;
+        // whichever relation the listing shows first is the one to name.
+        let child = delegated.get(target.session.id.as_str()).copied();
+        let parent = target
+            .session
+            .parent
+            .as_ref()
+            .and_then(|link| live.get(link.session.as_str()).copied());
+        match (child, parent) {
+            (Some(c), p) if p.is_none_or(|p| c <= p) => {
+                return Err(failure(
+                    target,
+                    "A new subagent appeared; no sessions deleted. Refresh and confirm again",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(failure(
+                    target,
+                    "Archive the parent session before deleting its subagent",
+                ));
+            }
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -94,31 +137,6 @@ fn validate_binding(target: &Target, now: &Target, closed: bool) -> Result<(), F
             target,
             "Session remains open; no sessions deleted. Refresh and confirm again",
         ));
-    }
-    Ok(())
-}
-
-fn validate_relations(
-    plan: &Confirmation,
-    fresh: &[Target],
-    target: &Target,
-) -> Result<(), Failure> {
-    for other in fresh {
-        if plan.targets.iter().any(|t| t.key == other.key) {
-            continue;
-        }
-        if child(other, target) {
-            return Err(failure(
-                target,
-                "A new subagent appeared; no sessions deleted. Refresh and confirm again",
-            ));
-        }
-        if child(target, other) && !archived(&other.session) {
-            return Err(failure(
-                target,
-                "Archive the parent session before deleting its subagent",
-            ));
-        }
     }
     Ok(())
 }
@@ -301,6 +319,37 @@ mod tests {
             ],
         );
         assert_eq!(out.removed.len(), 1);
+    }
+
+    /// A group of thousands among tens of thousands of sessions checks in
+    /// one pass over the listing, not once per target and session.
+    #[test]
+    fn large_groups_validate_in_one_pass() {
+        let targets: Vec<Target> = (0..2_000)
+            .map(|i| target(&format!("t{i}"), (i > 0).then_some("t0"), "closed"))
+            .collect();
+        let mut fresh = targets.clone();
+        fresh.extend((0..40_000).map(|i| target(&format!("o{i}"), None, "idle")));
+        let mut p = plan(targets);
+        assert!(validate(&p, &fresh, true).is_ok());
+        // a live session outside the group that one of them delegated.
+        fresh.push(target("late", Some("t1999"), "idle"));
+        let err = validate(&p, &fresh, true).unwrap_err();
+        assert!(err.reason.contains("new subagent"), "{}", err.reason);
+        fresh.pop();
+        // a live parent outside the group, listed before the subagent.
+        p.targets[1999].session.parent = Some(ev_protocol::Parent {
+            session: "o7".into(),
+            machine: "a".into(),
+            call: "tool".into(),
+        });
+        let at = fresh.iter().position(|t| t.key.1 == "t1999").unwrap();
+        fresh[at]
+            .session
+            .parent
+            .clone_from(&p.targets[1999].session.parent);
+        let err = validate(&p, &fresh, true).unwrap_err();
+        assert!(err.reason.contains("Archive the parent"), "{}", err.reason);
     }
 
     #[test]
