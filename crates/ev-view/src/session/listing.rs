@@ -84,6 +84,10 @@ impl SessionView {
     /// Lays out the rows of the entries from `from` on, when nothing else
     /// changed the rows of those before it.
     pub(super) fn relayout_from(&mut self, reset: bool, from: usize) {
+        self.layout_from(reset, from, true);
+    }
+
+    fn layout_from(&mut self, reset: bool, from: usize, protect: bool) {
         let _trace = crate::perf::span(c"relayout");
         // new comments may land on the rows of any entry.
         let placed = self.reviewing.placed_for;
@@ -94,7 +98,7 @@ impl SessionView {
             from
         };
         let kept = self.rows.partition_point(|(row, _)| row_entry(*row) < from);
-        if !reset {
+        if !reset && protect {
             let visible = self
                 .rows
                 .get(self.list.logical_scroll_top().item_ix)
@@ -469,9 +473,113 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Folds every turn, or unfolds them all when all are folded.
-    pub(super) fn toggle_all(&mut self, cx: &mut Context<Self>) {
-        self.fold_all(!self.folds.open.is_empty(), cx);
+    /// the top viewport row owns the target, including rows inside a child.
+    pub(super) fn visible_turn(&self) -> Option<usize> {
+        let top = self.list.logical_scroll_top().item_ix;
+        let row = self
+            .rows
+            .get(top)
+            .or_else(|| {
+                // keep_tail can point just past the end until the list is painted.
+                (top == self.rows.len()).then(|| self.rows.last()).flatten()
+            })?
+            .0;
+        let entry = row_entry(row);
+        matches!(self.transcript.entries.get(entry), Some(Entry::Turn(_))).then_some(entry)
+    }
+
+    /// change group headers only, even in folded turns and loaded children.
+    pub(super) fn fold_groups(
+        &mut self,
+        target: Option<usize>,
+        collapse: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = collapse
+            .then(|| self.collapsing_group_anchor(target))
+            .flatten();
+        let keys = std::cell::RefCell::new(Vec::new());
+        let collect = |source: &ev_protocol::Transcript, call: Option<(usize, usize)>| {
+            for (entry, value) in source.entries.iter().enumerate() {
+                let key = Key {
+                    call,
+                    entry,
+                    item: 0,
+                };
+                if target.is_some_and(|target| key.row_entry() != target) {
+                    continue;
+                }
+                let Entry::Turn(turn) = value else { continue };
+                find_run_with(
+                    super::rows::RunContext {
+                        transcript: source,
+                        folds: &self.folds,
+                        key,
+                        originals: self.feed_search.is_some(),
+                    },
+                    turn,
+                    &self.tool_views,
+                    |(item, _)| {
+                        keys.borrow_mut().push(Key { item, ..key });
+                        false
+                    },
+                );
+            }
+        };
+        collect(&self.transcript, None);
+        for (&call, child) in &self.children {
+            collect(&child.transcript, Some(call));
+        }
+        for key in keys.into_inner() {
+            if collapse {
+                self.folds.runs.remove(&key);
+            } else {
+                self.folds.runs.insert(key);
+            }
+        }
+        self.at_tail.set(false);
+        // explicit group choices must not be undone by viewport protection.
+        self.layout_from(false, 0, false);
+        if let Some(anchor) = anchor
+            && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// a nested row disappears on collapse; keep its surviving group at the viewport.
+    fn collapsing_group_anchor(&self, target: Option<usize>) -> Option<Row> {
+        let row = self.rows.get(self.list.logical_scroll_top().item_ix)?.0;
+        let key = inspected_call(row)?;
+        if target.is_some_and(|entry| key.row_entry() != entry) {
+            return None;
+        }
+        let source = match key.call {
+            Some(call) => &self.children.get(&call)?.transcript,
+            None => &self.transcript,
+        };
+        let Entry::Turn(turn) = source.entries.get(key.entry)? else {
+            return None;
+        };
+        let (start, _) = find_run_with(
+            super::rows::RunContext {
+                transcript: source,
+                folds: &self.folds,
+                key,
+                originals: self.feed_search.is_some(),
+            },
+            turn,
+            &self.tool_views,
+            |(start, end)| start <= key.item && key.item < end,
+        )?;
+        Some(match key.call {
+            Some(call) => Row::Child(call, Step::Run(key.entry, start)),
+            None => Row::Run(key.entry, start),
+        })
     }
 
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
@@ -759,6 +867,170 @@ mod tests {
             view.apply(batch, cx);
             check(&mut view, cx);
             view
+        });
+    }
+
+    #[test]
+    fn visible_turn_handles_empty_non_turn_rows_and_pending_tail() {
+        with_fixture("shell", |view, _cx| {
+            view.rows.clear();
+            view.list.reset(0);
+            assert_eq!(view.visible_turn(), None);
+            view.transcript.entries = vec![view.transcript.entries[0].clone()];
+            let time = chrono::Utc::now().fixed_offset();
+            view.transcript
+                .entries
+                .push(Entry::Setup(Box::new(ev_protocol::Setup {
+                    start: time,
+                    end: None,
+                    repository: String::new(),
+                    base_ref: String::new(),
+                    path: String::new(),
+                    branch: String::new(),
+                    commit: String::new(),
+                    skills: vec![],
+                    instructions: String::new(),
+                    instruction_sources: vec![],
+                    failed: false,
+                    error: None,
+                })));
+            view.transcript
+                .entries
+                .push(Entry::Note(ev_protocol::Note::Discard {
+                    time,
+                    text: String::new(),
+                    reason: String::new(),
+                    input: String::new(),
+                }));
+            for row in [Row::Setup(1), Row::SetupDetails(1), Row::Note(2)] {
+                view.rows = vec![(row, 0)];
+                view.list.reset(1);
+                assert_eq!(view.visible_turn(), None);
+            }
+            view.rows = vec![(Row::Turn(0), 0), (Row::TurnEnd(0), 0)];
+            view.list.reset(2);
+            view.list.scroll_to(ListOffset {
+                item_ix: 2,
+                offset_in_item: px(0.),
+            });
+            assert_eq!(view.visible_turn(), Some(0));
+        });
+    }
+
+    #[test]
+    fn group_actions_preserve_turns_outputs_and_viewport_scope() {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            let turn = view.transcript.entries[0].clone();
+            view.transcript.entries = vec![turn; 3];
+            view.folds = Folds::default();
+            view.folds.open.extend([0, 1]);
+            view.folds.calls.insert(Key::top(0, 2));
+            view.rows.clear();
+            view.relayout(true);
+            let top = view
+                .rows
+                .iter()
+                .position(|(r, _)| *r == Row::Run(0, 1))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix: top,
+                offset_in_item: px(0.),
+            });
+            assert_eq!(view.visible_turn(), Some(0), "not the latest turn");
+            let open = view.folds.open.clone();
+            let calls = view.folds.calls.clone();
+            view.fold_groups(Some(0), false, cx);
+            assert!(view.folds.runs.contains(&Key::top(0, 1)));
+            assert!(!view.folds.runs.contains(&Key::top(1, 1)));
+            // inspect a nested row: explicit collapse must beat regrouping protection.
+            let nested = view
+                .rows
+                .iter()
+                .position(|(r, _)| *r == Row::Nested(0, 2))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix: nested,
+                offset_in_item: px(0.),
+            });
+            view.fold_groups(Some(0), true, cx);
+            assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+            view.relayout(false);
+            assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+            view.fold_groups(None, false, cx);
+            for entry in 0..3 {
+                assert!(view.folds.runs.contains(&Key::top(entry, 1)));
+            }
+            view.fold_groups(Some(1), true, cx);
+            assert!(view.folds.runs.contains(&Key::top(0, 1)));
+            assert!(!view.folds.runs.contains(&Key::top(1, 1)));
+            view.fold_groups(None, true, cx);
+            assert!(view.folds.runs.is_empty());
+            assert_eq!(view.folds.open, open);
+            assert_eq!(view.folds.calls, calls);
+            assert!(view.rows.iter().any(|(r, _)| matches!(r, Row::Item(0, 0))));
+            view.fold_all(true, cx);
+            assert!(view.folds.open.is_empty());
+            view.fold_all(false, cx);
+            assert_eq!(view.folds.open.len(), 3);
+        });
+    }
+
+    #[test]
+    fn collapsing_all_groups_keeps_the_later_group_in_view() {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            let turn = view.transcript.entries[0].clone();
+            view.transcript.entries = vec![turn; 3];
+            view.folds = Folds::default();
+            view.folds.open.extend(0..3);
+            view.fold_groups(None, false, cx);
+            let nested = view
+                .rows
+                .iter()
+                .position(|(r, _)| *r == Row::Nested(2, 2))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix: nested,
+                offset_in_item: px(3.),
+            });
+            view.fold_groups(None, true, cx);
+            assert_eq!(
+                view.rows[view.list.logical_scroll_top().item_ix].0,
+                Row::Run(2, 1)
+            );
+        });
+    }
+
+    #[test]
+    fn group_actions_include_loaded_children_in_the_owning_turn() {
+        with_fixture("shell", |view, cx| {
+            install_child(view, 5);
+            let child = Key::child((0, 1), 0, 1);
+            view.fold_groups(Some(1), false, cx);
+            assert!(!view.folds.runs.contains(&child));
+            view.fold_groups(Some(0), false, cx);
+            assert!(view.folds.runs.contains(&child));
+            let nested = view
+                .rows
+                .iter()
+                .position(|(r, _)| *r == Row::Child((0, 1), Step::Nested(0, 2)))
+                .unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix: nested,
+                offset_in_item: px(0.),
+            });
+            assert_eq!(view.visible_turn(), Some(0));
+            view.fold_groups(Some(0), true, cx);
+            assert_eq!(
+                view.rows[view.list.logical_scroll_top().item_ix].0,
+                Row::Child((0, 1), Step::Run(0, 1))
+            );
+            assert!(!view.folds.runs.contains(&child));
+            assert!(view.folds.open.contains(&0));
+            assert!(view.folds.calls.contains(&Key::top(0, 1)));
         });
     }
 
