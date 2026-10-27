@@ -242,7 +242,6 @@ impl SessionView {
         self.sending.push(input.clone());
         self.submitting = Some(revision);
         let attachment_keys: Vec<_> = self.attaching.pending.iter().map(|p| p.key).collect();
-        self.at_tail.set(true);
         let sent = input.clone();
         // a picked model or effort applies from this message on.
         let change = self.change();

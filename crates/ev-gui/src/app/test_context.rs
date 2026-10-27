@@ -839,6 +839,26 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    /// dispatch a burst before deferred work or repaint, as native wheel input can arrive.
+    pub fn simulate_events(&mut self, events: impl IntoIterator<Item = crate::PlatformInput>) {
+        self.simulate_events_with(events, |_, _, _| {});
+    }
+
+    /// Dispatch input and inspect state before deferred effects run.
+    pub fn simulate_events_with(
+        &mut self,
+        events: impl IntoIterator<Item = crate::PlatformInput>,
+        mut inspect: impl FnMut(usize, &mut Window, &mut App),
+    ) {
+        self.update(|window, cx| {
+            for (index, event) in events.into_iter().enumerate() {
+                window.dispatch_event(event, cx);
+                inspect(index, window, cx);
+            }
+        });
+        self.background_executor.run_until_parked();
+    }
+
     /// Simulates a vsync of a fixed-refresh display, which runs a frame
     /// while the window's clock runs. Returns whether a frame ran.
     pub fn simulate_vsync(&mut self) -> bool {

@@ -135,14 +135,15 @@ pub struct SessionView {
     presentation: pane::Presentation,
     surface_width: Rc<Cell<Option<Pixels>>>,
     surface_height: Rc<Cell<Option<Pixels>>>,
-    restore_anchor: Option<local::LocalState>,
+    restore_anchor: Option<(local::LocalState, u64)>,
     opening: listing::Opening,
-    /// Whether the last row is in view, so that new rows keep it there.
+    /// Whether explicit reader intent permits following new transcript content.
     at_tail: Rc<Cell<bool>>,
+    scroll_intent_generation: Cell<u64>,
     feed_search: Option<search_ui::State>,
     feed_focus: gpui::FocusHandle,
     search_follow: Rc<Cell<bool>>,
-    search_restore: Option<search_ui::Reading>,
+    search_restore: Option<(search_ui::Reading, u64)>,
     search_generation: u64,
     search_restore_epoch: u64,
     search_ranges: RefCell<search_drawing::Ranges>,
@@ -408,35 +409,9 @@ impl SessionView {
     ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(true));
+        let scroll_intent_generation = Cell::new(0);
         let search_follow = Rc::new(Cell::new(false));
         let stream_anchor = Rc::new(Cell::new(None));
-        let anchor = stream_anchor.clone();
-        let view = cx.weak_entity();
-        list.set_scroll_handler(move |_, _, cx| {
-            anchor.set(None);
-            // gpui holds the list's mutable borrow here. inspect the updated
-            // position after dispatch, not the event's old visible row range.
-            let view = view.clone();
-            cx.defer(move |cx| {
-                _ = view.update(cx, |view, cx| {
-                    if !view.search_follow.get() {
-                        let bottom = view
-                            .rows
-                            .len()
-                            .checked_sub(1)
-                            .and_then(|ix| view.list.bounds_for_item(ix));
-                        let following = view.rows.is_empty()
-                            || bottom.is_some_and(|bounds| {
-                                bounds.bottom() + px(TRANSCRIPT_BOTTOM_PADDING)
-                                    <= view.list.viewport_bounds().bottom() + px(0.5)
-                            });
-                        if view.at_tail.replace(following) != following {
-                            view.panes.redraw_transcript(cx);
-                        }
-                    }
-                });
-            });
-        });
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);
         let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
@@ -464,6 +439,7 @@ impl SessionView {
             restore_anchor: None,
             opening: listing::Opening::Pending,
             at_tail,
+            scroll_intent_generation,
             feed_search: None,
             feed_focus: cx.focus_handle(),
             search_follow,

@@ -65,17 +65,25 @@ impl SessionView {
     pub(crate) fn capture_local(&self, cx: &gpui::App) -> (LocalState, String) {
         let top = self.list.logical_scroll_top();
         let (attachments, interrupted_uploads) = self.attaching.capture();
-        let mut local = self.restore_anchor.clone().unwrap_or_else(|| LocalState {
-            row: top.item_ix,
-            offset: f32::from(top.offset_in_item),
-            tail: self.at_tail.get(),
-            folds: self.folds.clone(),
-            ..LocalState::default()
-        });
+        let mut local = self
+            .restore_anchor
+            .as_ref()
+            .filter(|(_, generation)| *generation == self.scroll_intent_generation.get())
+            .map_or_else(
+                || LocalState {
+                    row: top.item_ix,
+                    offset: f32::from(top.offset_in_item),
+                    tail: self.at_tail.get(),
+                    folds: self.folds.clone(),
+                    ..LocalState::default()
+                },
+                |(local, _)| local.clone(),
+            );
         if let Some(search) = &self.feed_search {
             local.row = search.original.top.item_ix;
             local.offset = f32::from(search.original.top.offset_in_item);
-            local.tail = search.original.tail;
+            local.tail = search.original.tail
+                && search.original.intent_generation == self.scroll_intent_generation.get();
             local.folds = search.original.folds.clone();
         }
         local.fork_attempts = self.forking.attempts();
@@ -105,7 +113,7 @@ impl SessionView {
             ));
         }
         self.opening = super::listing::Opening::Applied;
-        self.restore_anchor = Some(local);
+        self.restore_anchor = Some((local, self.scroll_intent_generation.get()));
         self.apply_restored_anchor(cx);
         cx.notify();
     }
@@ -114,9 +122,12 @@ impl SessionView {
         if !self.replayed {
             return;
         }
-        let Some(local) = self.restore_anchor.take() else {
+        let Some((local, generation)) = self.restore_anchor.take() else {
             return;
         };
+        if self.scroll_intent_generation.get() != generation {
+            return;
+        }
         let automatic = std::mem::take(&mut self.folds.auto_full);
         self.folds = local.folds;
         self.folds.auto_full.extend(automatic);
