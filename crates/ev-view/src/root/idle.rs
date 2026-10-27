@@ -1833,3 +1833,84 @@ fn palette_finds_and_opens_a_session(cx: &mut TestAppContext) {
         assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 6))));
     });
 }
+
+/// Events that `tx` sends, one at a time, and the frames the window
+/// asked for as they arrived.
+fn frames_for(
+    cx: &mut VisualTestContext,
+    tx: &async_channel::Sender<Followed>,
+    lines: &[String],
+) -> u64 {
+    let before = perf::counters().frames;
+    for line in lines {
+        let event = serde_json::from_str(line).unwrap();
+        tx.try_send(Followed::Signal(Signal::Event(Box::new(event))))
+            .unwrap();
+        cx.run_until_parked();
+        // a key event draws the window first if it is dirty.
+        cx.simulate_modifiers_change(Modifiers::default());
+    }
+    perf::counters().frames - before
+}
+
+#[gpui::test]
+fn a_tab_out_of_sight_draws_nothing_as_it_streams(cx: &mut TestAppContext) {
+    let quiet = (0..SESSIONS)
+        .map(session)
+        .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
+    let (root, cx) = window(cx, listing(quiet), true);
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/multiturn.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let lines: Vec<String> = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    let half = lines.len() / 2;
+    // two tabs, each replayed halfway: the first shows, the second not.
+    let mut senders = Vec::new();
+    root.update(cx, |root, cx| {
+        let client = root.machines.as_ref().unwrap()[0].server.client.clone();
+        for n in [5, 8] {
+            let (tx, rx) = async_channel::unbounded();
+            for line in &lines[..half] {
+                let event = serde_json::from_str(line).unwrap();
+                tx.try_send(Followed::Signal(Signal::Event(Box::new(event))))
+                    .unwrap();
+            }
+            senders.push(tx);
+            let key = ("mac".to_string(), format!("{n:032x}"));
+            let view = cx.new(|cx| {
+                SessionView::with_feed(
+                    key.0.clone(),
+                    key.1.clone(),
+                    client.clone(),
+                    root.clients.clone(),
+                    rx,
+                    cx,
+                )
+            });
+            root.tabs.push(key.clone());
+            root.workbench.ensure(&key);
+            root.retained.insert(key.clone(), view.clone());
+            if n == 5 {
+                root.selected = Some(key);
+                root.session = Some(view);
+            }
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(idle(cx), Counters::default());
+    assert_eq!(
+        frames_for(cx, &senders[1], &lines[half..]),
+        0,
+        "the hidden tab's events redrew the window"
+    );
+    assert!(
+        frames_for(cx, &senders[0], &lines[half..]) > 0,
+        "the shown tab's events draw"
+    );
+}

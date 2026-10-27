@@ -6,13 +6,7 @@ use gpui::{
 };
 impl Root {
     pub(super) fn workbench_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        self.bind_context_docks(cx);
-        let mounted = self.mounted_surfaces();
-        for view in self.retained.values() {
-            view.update(cx, |view, cx| {
-                view.set_full_surfaces(&mounted, cx);
-            });
-        }
+        self.bind_retained(cx);
         self.peer_tab_views
             .retain(|id, _| self.workbench.columns.iter().any(|column| column.id == *id));
         if self.workbench.columns.len() == 1 {
@@ -93,6 +87,36 @@ impl Root {
             )
             .on_drop(|_: &crate::inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .into_any_element()
+    }
+
+    /// Tells every retained view its dock and which surfaces are mounted,
+    /// when either changed since the last frame. A view the root touches
+    /// while it renders redraws the window whenever it changes, so the
+    /// views of tabs out of sight are left alone while nothing moved.
+    fn bind_retained(&mut self, cx: &mut Context<Self>) {
+        let mounted = self.mounted_surfaces();
+        let mut views: Vec<_> = self
+            .retained
+            .iter()
+            .map(|(key, view)| {
+                (
+                    view.entity_id(),
+                    self.dock_target(key).map(gpui::Entity::entity_id),
+                )
+            })
+            .collect();
+        views.sort_unstable();
+        let bound = (mounted, views);
+        if self.bound.as_ref() == Some(&bound) {
+            return;
+        }
+        self.bind_context_docks(cx);
+        for view in self.retained.values() {
+            view.update(cx, |view, cx| {
+                view.set_full_surfaces(&bound.0, cx);
+            });
+        }
+        self.bound = Some(bound);
     }
 
     fn mounted_surfaces(&self) -> std::rc::Rc<std::collections::HashSet<Key>> {

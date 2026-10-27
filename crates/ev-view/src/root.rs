@@ -191,6 +191,9 @@ pub struct Root {
     /// The conversation at the top of the sidebar when a listing replaced
     /// the one its rows address, for the next splice to find again.
     side_anchor: Option<sidebar::SideAnchor>,
+    /// What the retained views were last told while the root rendered:
+    /// the mounted surfaces, and each view with the one docked beside it.
+    bound: Option<Bound>,
     /// The titles of the listed sessions by id, for the open session's
     /// links: built once per listing that renames a session, not once
     /// per listing or per session opened.
@@ -259,6 +262,11 @@ pub struct Root {
     refresh: Option<crate::feed::Refresh>,
     _machines: Task<()>,
 }
+
+type Bound = (
+    Rc<std::collections::HashSet<Key>>,
+    Vec<(gpui::EntityId, Option<gpui::EntityId>)>,
+);
 
 /// The listed sessions' titles by id, and a hash of the ids and titles
 /// they were built from.
@@ -419,6 +427,7 @@ impl Root {
     }
 
     /// A window fed listings by `rx`, with `seen` as what it showed.
+    #[allow(clippy::too_many_lines)] // one initializer per field of the root.
     fn with_feed(
         open: Option<String>,
         rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
@@ -488,6 +497,7 @@ impl Root {
             archives: HashSet::new(),
             titles: Titles::default(),
             side_anchor: None,
+            bound: None,
             side: Vec::new(),
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             scroll_to: None,
