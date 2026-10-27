@@ -81,14 +81,14 @@ impl Primitives {
         self.quads.sort_by_key(|quad| quad.order);
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
-        // batches need only a draw order's sprites grouped by texture. a
-        // few textures leave long runs, which the stable sort finds and
-        // keeps in paint order; the tile id put each order's glyphs in
-        // a random order to sort.
-        self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.texture_id.index));
+        // batches need only a draw order's sprites grouped by texture; the
+        // tile id put each order's glyphs in a random order to sort.
+        sort_sprites(&mut self.monochrome_sprites, |sprite| {
+            (sprite.order, sprite.tile.texture_id.index)
+        });
+        sort_sprites(&mut self.polychrome_sprites, |sprite| {
+            (sprite.order, sprite.tile.texture_id.index)
+        });
         self.surfaces.sort_by_key(|surface| surface.order);
     }
 
@@ -118,6 +118,36 @@ impl Primitives {
         );
         raised(&mut self.surfaces, &other.surfaces, |p| p.order += base);
     }
+}
+
+/// Sorts `sprites` stably by `key`. A sprite is about 112 bytes, which a
+/// comparison sort moves many times over; sort compact keys instead and
+/// move each sprite once, or not at all when it is in order already.
+fn sort_sprites<T: Clone>(sprites: &mut Vec<T>, key: impl Fn(&T) -> (DrawOrder, u32)) {
+    if sprites.is_sorted_by_key(&key) {
+        return;
+    }
+    // the sprites come in a few sorted runs. merging them in place copies
+    // them through scratch space, cheap while they stay in cache; a
+    // window full of text (thousands, over 200 KB) gathers faster once.
+    if sprites.len() <= 2048 {
+        sprites.sort_by_key(key);
+        return;
+    }
+    let mut keys: Vec<(u64, u32)> = sprites
+        .iter()
+        .zip(0_u32..)
+        .map(|(sprite, at)| {
+            let (order, texture) = key(sprite);
+            ((u64::from(order) << 32) | u64::from(texture), at)
+        })
+        .collect();
+    // the index breaks ties, so the unstable sort keeps paint order.
+    keys.sort_unstable();
+    *sprites = keys
+        .iter()
+        .map(|&(_, at)| sprites[at as usize].clone())
+        .collect();
 }
 
 /// What a cached view painted, sealed: its primitives with draw orders
