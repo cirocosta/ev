@@ -84,6 +84,11 @@ fn takes(s: &SessionInfo, client: &Client) -> Option<&'static str> {
     (!s.controller.is_empty() && s.controller != client.id()).then(|| who(&s.controller))
 }
 
+pub(super) enum MenuMode {
+    Session,
+    Projects,
+}
+
 impl Root {
     /// The pointer entered or left a session's row: its card shows after
     /// a rest, or at once when another card already shows.
@@ -178,6 +183,7 @@ impl Root {
         self.card_context = None;
         self.card_context_subscription = None;
         self.armed = None;
+        self.menu_mode = MenuMode::Session;
         self.menu = Some((key, at));
         cx.notify();
     }
@@ -717,10 +723,11 @@ impl Root {
     pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, at) = self.menu.clone()?;
         let s = self.listed(&key)?;
+        if matches!(self.menu_mode, MenuMode::Projects) {
+            return Some(self.project_picker_menu(&key, at, cx));
+        }
         let items = self.menu_actions(&key, s);
-        let beside = key.clone();
-        let merge = key.clone();
-        let swap = key.clone();
+        let (beside, merge, swap) = (key.clone(), key.clone(), key.clone());
         let mounted = self.workbench.columns.iter().any(|c| c.tabs.contains(&key));
         let menu = div()
             .id("session-menu")
@@ -751,6 +758,10 @@ impl Root {
                     }
                 }
             }))
+            .children(
+                self.can_move_project(&key)
+                    .then(|| Self::move_project_item(cx)),
+            )
             .child(div().my_1().h(px(1.)).bg(theme::border()))
             .child(
                 menu_row("open-beside".into())
@@ -809,6 +820,137 @@ impl Root {
             .with_priority(2)
             .into_any_element(),
         )
+    }
+
+    fn move_project_item(cx: &mut Context<Self>) -> AnyElement {
+        menu_row("move-project".into())
+            .debug_selector(|| "session-menu-move-project".into())
+            .child("Move to project...")
+            .on_click(cx.listener(|root, _, _, cx| {
+                root.menu_mode = MenuMode::Projects;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn retry_project_move_item(&self, key: &Key, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let request = self.project_moves.get(key)?.clone();
+        let key = key.clone();
+        Some(
+            menu_row("retry-project-move".into())
+                .debug_selector(|| "retry-project-move".into())
+                .child("Retry previous move...")
+                .on_click(cx.listener(move |root, _, _, cx| {
+                    root.menu = None;
+                    // a late response may have already reconciled the rendered retry.
+                    if root.project_moves.get(&key) == Some(&request) {
+                        root.drop_project_session(
+                            &key,
+                            &super::sidebar::Group {
+                                machine: Some(key.0.clone()),
+                                key: format!(
+                                    "{}{}",
+                                    super::listing::PROJECT_PREFIX,
+                                    request.project_id
+                                ),
+                            },
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    fn project_picker_menu(
+        &self,
+        key: &Key,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let targets = self.move_project_targets(key);
+        let menu = div()
+            .id("project-picker")
+            .occlude()
+            .w(px(260.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|root, _, _, cx| {
+                root.menu = None;
+                cx.notify();
+            }))
+            .child(
+                menu_row("move-project-back".into())
+                    .child("Back")
+                    .on_click(cx.listener(|root, _, _, cx| {
+                        root.menu_mode = MenuMode::Session;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_color(theme::muted())
+                    .child("Move to project"),
+            )
+            .children(self.retry_project_move_item(key, cx))
+            .child(
+                div()
+                    .id("move-project-targets")
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .children(targets.is_empty().then(|| {
+                        div()
+                            .px_2()
+                            .py_1()
+                            .child("No available projects on this machine")
+                    }))
+                    .children(targets.into_iter().map(|project| {
+                        let key = key.clone();
+                        let id = project.id.clone();
+                        let selector = format!("move-project/{id}");
+                        menu_row(selector.clone())
+                            .debug_selector(move || selector.clone())
+                            .child(div().truncate().child(project.name.clone()))
+                            .on_click(cx.listener(move |root, _, _, cx| {
+                                root.menu = None;
+                                root.drop_project_session(
+                                    &key,
+                                    &super::sidebar::Group {
+                                        machine: Some(key.0.clone()),
+                                        key: format!("{}{id}", super::listing::PROJECT_PREFIX),
+                                    },
+                                    cx,
+                                );
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(
+                menu_row("move-project-dismiss".into())
+                    .child("Dismiss")
+                    .on_click(cx.listener(|root, _, _, cx| {
+                        root.menu = None;
+                        cx.notify();
+                    })),
+            );
+        deferred(
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(menu),
+        )
+        .with_priority(2)
+        .into_any_element()
     }
 
     fn menu_actions(

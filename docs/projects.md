@@ -46,7 +46,9 @@ The catalog persists in `$EV_STATE/project-catalog/catalog.json`.
 ## Move and archive a project
 
 Drag an open root normal conversation onto an organizational project on its
-executing machine to change grouping only. This does not change cwd, files,
+executing machine to change grouping only. Or right-click the conversation,
+choose **Move to project...**, and select an active project from that machine.
+Use **Back** to return to the session menu or **Dismiss** to close the picker. This does not change cwd, files,
 workspace ownership, instructions, memory identity, or provider resources.
 Children stay under their owner.
 

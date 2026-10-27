@@ -24,6 +24,36 @@ impl gpui::Render for Drag {
 }
 
 impl Root {
+    pub(super) fn can_move_project(&self, key: &super::Key) -> bool {
+        self.listed(key)
+            .is_some_and(|s| s.parent.is_none() && !super::archived(s))
+    }
+
+    pub(super) fn move_project_targets(&self, key: &super::Key) -> Vec<&ev_client::WorkProject> {
+        if !self.can_move_project(key) {
+            return Vec::new();
+        }
+        let Some(session) = self.listed(key) else {
+            return Vec::new();
+        };
+        self.machines
+            .as_ref()
+            .ok()
+            .and_then(|machines| machines.iter().find(|m| m.server.machine == key.0))
+            .and_then(|m| m.work_projects.as_ref().ok())
+            .into_iter()
+            .flatten()
+            .filter(|p| {
+                !p.archived
+                    && (session.project_id.as_ref() != Some(&p.id)
+                        || self
+                            .project_moves
+                            .get(key)
+                            .is_some_and(|r| r.project_id == p.id))
+            })
+            .collect()
+    }
+
     pub(super) fn drop_project_session(
         &mut self,
         key: &super::Key,
@@ -37,15 +67,19 @@ impl Root {
             return;
         };
         if group.machine.as_ref().is_some_and(|m| m != &key.0)
-            || session.parent.is_some()
-            || super::archived(session)
+            || !self.can_move_project(key)
+            || (self
+                .project_moves
+                .get(key)
+                .is_none_or(|r| r.project_id != id)
+                && !self.move_project_targets(key).iter().any(|p| p.id == id))
         {
             self.report("failed", "Could not move conversation", "Only a root normal conversation can move to an active project on its executing machine. Working directories and files never move.", cx);
             return;
         }
         let request = match self.project_moves.get(key) {
             Some(request) if request.project_id != id => {
-                self.report("failed", "Move response uncertain", "Drop on the previous target again to reconcile the exact request before choosing another project.", cx);
+                self.report("failed", "Move response uncertain", "Choose the previous target again to reconcile the exact request before choosing another project.", cx);
                 return;
             }
             Some(request) => request.clone(),
@@ -78,7 +112,7 @@ impl Root {
                     Err(error) => {
                         // definite refusals did not accept this request; transport errors retain its identity.
                         if matches!(error.code(), Some("invalid" | "conflict" | "not_controller" | "closed" | "not_found" | "forbidden")) { root.clear_project_move(&key, &retained); }
-                        root.report("failed", "Could not move conversation", format!("{error}. No local grouping override was applied. If the response was lost, drop on the same project to retry the exact request."), cx);
+                        root.report("failed", "Could not move conversation", format!("{error}. No local grouping override was applied. If the response was lost, choose the same project again to retry the exact request."), cx);
                     }
                 }
                 cx.notify();
@@ -258,6 +292,198 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["project_id"], project_id);
         assert_eq!(requests[0]["expected_revision"], 0);
+    }
+
+    fn open_move_picker(root: &gpui::Entity<Root>, cx: &mut gpui::VisualTestContext) {
+        let at = cx.debug_bounds(DRAG_SESSION).unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        draw_drag(cx);
+        assert!(root.read_with(cx, |root, _| root.menu.is_some()));
+        let at = cx
+            .debug_bounds("session-menu-move-project")
+            .unwrap()
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        draw_drag(cx);
+    }
+
+    #[gpui::test]
+    fn session_menu_moves_project_without_moving_files(cx: &mut TestAppContext) {
+        let project_id = "f".repeat(32);
+        let (client, requests) = super::super::archive_review::tests::stub(vec![(
+            200,
+            serde_json::json!({"request":{"request_id":"a".repeat(32),"expected_revision":0,"project_id":project_id},"revision":1,"current_revision":1,"current_project_id":project_id}),
+        )]);
+        let (root, cx) = drag_root(cx, Some(client), true);
+        open_move_picker(&root, cx);
+        let at = cx
+            .debug_bounds("move-project/ffffffffffffffffffffffffffffffff")
+            .unwrap()
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        draw_drag(cx);
+        root.read_with(cx, |root, _| {
+            let session = root.listed(&("mac".into(), format!("{:032x}", 5))).unwrap();
+            assert_eq!(session.project_id.as_deref(), Some(project_id.as_str()));
+            assert_eq!(session.cwd, "/Users/x/workspace/project-5");
+            assert!(root.menu.is_none());
+        });
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["project_id"], project_id);
+        assert_eq!(requests[0]["expected_revision"], 0);
+    }
+
+    #[gpui::test]
+    fn move_picker_filters_catalog_and_revalidates_stale_selection(cx: &mut TestAppContext) {
+        let (root, cx) = drag_root(cx, None, true);
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.update(cx, |root, _| {
+            let machines = root.machines.as_mut().unwrap();
+            let mut archived = machines[0].work_projects.as_ref().unwrap()[0].clone();
+            archived.id = "a".repeat(32);
+            archived.archived = true;
+            machines[0].work_projects.as_mut().unwrap().push(archived);
+            let mut foreign = machines[0].clone();
+            foreign.server.machine = "foreign".into();
+            foreign.work_projects.as_mut().unwrap()[0].id = "b".repeat(32);
+            machines.push(foreign);
+        });
+        open_move_picker(&root, cx);
+        assert!(
+            cx.debug_bounds("move-project/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("move-project/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+                .is_none()
+        );
+        let at = cx
+            .debug_bounds("move-project/ffffffffffffffffffffffffffffffff")
+            .unwrap()
+            .center();
+        // keep the rendered click handler, but invalidate its target before dispatch.
+        root.update(cx, |root, _| {
+            root.machines.as_mut().unwrap()[0]
+                .work_projects
+                .as_mut()
+                .unwrap()[0]
+                .archived = true;
+        });
+        cx.simulate_click(at, gpui::Modifiers::default());
+        draw_drag(cx);
+        root.update(cx, |root, cx| {
+            assert!(root.project_moves.is_empty());
+            assert_eq!(
+                root.listed(&key).unwrap().project_id,
+                Some(super::super::fixture::project_id(5))
+            );
+            for catalog in [Ok(Vec::new()), Err("catalog unavailable".into())] {
+                root.machines.as_mut().unwrap()[0].work_projects = catalog;
+                assert_eq!(
+                    root.move_project_targets(&key),
+                    [] as [&ev_client::WorkProject; 0]
+                );
+                root.drop_project_session(
+                    &key,
+                    &super::super::sidebar::Group::project(format!(
+                        "{}{}",
+                        super::super::listing::PROJECT_PREFIX,
+                        "f".repeat(32)
+                    )),
+                    cx,
+                );
+                assert!(root.project_moves.is_empty());
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn move_picker_requires_root_normal_session_and_excludes_current(cx: &mut TestAppContext) {
+        let (root, cx) = drag_root(cx, None, true);
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.update(cx, |root, _| {
+            root.listed_mut(&key).unwrap().project_id = Some("f".repeat(32));
+            assert_eq!(
+                root.move_project_targets(&key),
+                [] as [&ev_client::WorkProject; 0]
+            );
+            root.listed_mut(&key).unwrap().project_id = None;
+            root.listed_mut(&key).unwrap().general = true;
+            assert!(
+                root.can_move_project(&key),
+                "general sessions are normal conversations"
+            );
+            root.listed_mut(&key).unwrap().general = false;
+            root.listed_mut(&key).unwrap().status = "closed".into();
+            assert!(!root.can_move_project(&key));
+            root.listed_mut(&key).unwrap().status = "idle".into();
+            root.listed_mut(&key).unwrap().parent = Some(ev_protocol::Parent {
+                session: "owner".into(),
+                machine: "mac".into(),
+                call: "call".into(),
+            });
+            assert!(!root.can_move_project(&key));
+        });
+    }
+
+    #[gpui::test]
+    fn move_retry_keeps_exact_identity_and_refuses_switch(cx: &mut TestAppContext) {
+        let (client, requests) = super::super::archive_review::tests::stub(vec![
+            (500, serde_json::json!({})),
+            (500, serde_json::json!({})),
+        ]);
+        let (root, cx) = drag_root(cx, Some(client), true);
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let group = super::super::sidebar::Group::project(format!(
+            "{}{}",
+            super::super::listing::PROJECT_PREFIX,
+            "f".repeat(32)
+        ));
+        root.update(cx, |root, cx| root.drop_project_session(&key, &group, cx));
+        draw_drag(cx);
+        let request = root.read_with(cx, |root, _| root.project_moves[&key].clone());
+        root.update(cx, |root, cx| {
+            let mut other = root.machines.as_ref().unwrap()[0]
+                .work_projects
+                .as_ref()
+                .unwrap()[0]
+                .clone();
+            other.id = "a".repeat(32);
+            root.machines.as_mut().unwrap()[0]
+                .work_projects
+                .as_mut()
+                .unwrap()
+                .push(other);
+            root.drop_project_session(
+                &key,
+                &super::super::sidebar::Group::project(format!(
+                    "{}{}",
+                    super::super::listing::PROJECT_PREFIX,
+                    "a".repeat(32)
+                )),
+                cx,
+            );
+            assert_eq!(root.project_moves[&key], request);
+            root.listed_mut(&key).unwrap().project_id = Some("f".repeat(32));
+            assert_eq!(
+                root.move_project_targets(&key).len(),
+                2,
+                "current target remains available for exact retry"
+            );
+            root.machines.as_mut().unwrap()[0].work_projects = Ok(Vec::new());
+            assert_eq!(
+                root.move_project_targets(&key),
+                [] as [&ev_client::WorkProject; 0]
+            );
+            root.drop_project_session(&key, &group, cx);
+        });
+        draw_drag(cx);
+        let requests = requests.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+        assert_eq!(requests[1], serde_json::to_value(request).unwrap());
     }
 
     #[gpui::test]
