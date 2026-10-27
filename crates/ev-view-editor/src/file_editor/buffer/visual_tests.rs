@@ -282,3 +282,101 @@ fn moving_the_cursor_outside_vim_resets_the_block_column() {
     b.set_cursor(8);
     assert_eq!(b.visual_text().as_deref(), Some("abcd\nabcd"));
 }
+
+#[test]
+fn visual_case_converts_unicode_without_yanking_and_undoes_once() {
+    for (key, source, expected) in [
+        ("U", "ß i e\u{301}😀", "SS I E\u{301}😀"),
+        ("u", "ΟΣ İ", "ος i\u{307}"),
+    ] {
+        for mode in ["v", "V", "ctrl-v"] {
+            let mut b = Buffer::new(source.into());
+            b.command(mode);
+            b.command("$");
+            b.command(key);
+            assert_eq!(b.text(), expected);
+            assert_eq!(b.visual_mode(), None);
+            assert_eq!(b.take_yank(), None);
+            b.command("u");
+            assert_eq!(b.text(), source);
+            b.command("ctrl-r");
+            assert_eq!(b.text(), expected);
+        }
+    }
+}
+
+#[test]
+fn visual_s_matches_change_in_all_modes() {
+    for mode in ["v", "V", "ctrl-v"] {
+        let original = "abc\r\nx\r\n\r\nabc";
+        let mut b = Buffer::new(original.into());
+        b.command("l");
+        b.command(mode);
+        b.command("G");
+        b.command("s");
+        assert!(b.insert);
+        b.splice(b.cursor..b.cursor, "NEW");
+        b.cursor += 3;
+        b.escape();
+        let changed = b.text().to_owned();
+        assert_ne!(changed, original);
+        b.command("u");
+        assert_eq!(b.text(), original);
+        b.command("ctrl-r");
+        assert_eq!(b.text(), changed);
+        assert_eq!(
+            changed,
+            match mode {
+                "v" => "aNEWbc",
+                "V" => "NEW",
+                _ => "NEWc\r\nNEW\r\nNEW\r\nNEWc",
+            }
+        );
+    }
+}
+
+#[test]
+fn visual_case_block_skips_short_rows_and_noop_retains_redo() {
+    let mut b = Buffer::new("aB\nx\n\naß\n\tQ".into());
+    b.command("l");
+    b.command("ctrl-v");
+    b.command("G");
+    b.command("U");
+    assert_eq!(b.text(), "aB\nx\n\naSS\n\tQ");
+    b.command("u");
+    b.command("V");
+    b.command("u");
+    assert_eq!(b.text(), "ab\nx\n\naß\n\tQ");
+    b.command("u");
+    b.command("v");
+    b.command("u");
+    b.command("ctrl-r");
+    assert_eq!(b.text(), "ab\nx\n\naß\n\tQ");
+}
+
+#[test]
+fn visual_case_preserves_reversed_ranges_endings_and_replacement_prefix() {
+    for newline in ["\n", "\r\n"] {
+        let original = format!("Ab{newline}Cİ{newline}Z");
+        let mut b = Buffer::new(original.clone());
+        b.command("j");
+        b.command("$");
+        b.command("v");
+        b.command("g");
+        b.command("g");
+        b.command("u");
+        assert_eq!(b.text(), format!("ab{newline}ci\u{307}{newline}Z"));
+        assert_eq!(b.cursor, 0);
+        b.command("u");
+        assert_eq!(b.text(), original);
+    }
+    for replacement in ["U", "u", "s"] {
+        let mut b = Buffer::new("ab".into());
+        b.command("v");
+        b.command("l");
+        b.command("r");
+        b.command(replacement);
+        assert_eq!(b.text(), replacement.repeat(2));
+        assert!(!b.insert);
+    }
+}

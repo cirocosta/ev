@@ -200,3 +200,32 @@ fn linewise_delete_removes_a_final_empty_row(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("u");
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "one\r\n"));
 }
+
+#[gpui::test]
+fn visual_case_input_routes_once_without_clipboard_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ß AB\r\nİ".into(), 1, cx));
+    cx.update(|window, cx| {
+        window.focus(&editor.read(cx).focus);
+        cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
+    });
+    cx.simulate_keystrokes("v shift-u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "SS AB\r\nİ"));
+    cx.simulate_keystrokes("u");
+    cx.simulate_input("vU");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "SS AB\r\nİ"));
+    cx.simulate_keystrokes("shift-v u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "ss ab\r\nİ"));
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "sentinel"
+    );
+    cx.simulate_keystrokes("u u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "ß AB\r\nİ"));
+    cx.simulate_keystrokes("shift-v s");
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "new\r\nİ"));
+    cx.simulate_keystrokes("u");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "ß AB\r\nİ"));
+}
