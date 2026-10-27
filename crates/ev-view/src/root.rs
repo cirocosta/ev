@@ -197,6 +197,9 @@ pub struct Root {
     /// over tens of thousands of sessions building rows takes longer
     /// than a frame.
     side_built: Option<(u64, Option<Duration>)>,
+    /// Where each listed session is, built once per listing: the tab
+    /// strip looks every tab up on every frame.
+    listed_at: std::cell::RefCell<ListedAt>,
     /// The lists whose archived sessions or projects the reader asked
     /// to see.
     archives: HashSet<Archive>,
@@ -296,6 +299,53 @@ fn relisted(machines: &[MachineSessions], update: &[MachineSessions]) -> bool {
                 && m.work_projects == u.work_projects
                 && m.sessions == u.sessions
         })
+}
+
+/// Every listed session's machine and place by a hash of its key, and
+/// the listing it was built from.
+#[derive(Default)]
+struct ListedAt {
+    built: Option<u64>,
+    at: rustc_hash::FxHashMap<u64, (usize, usize)>,
+}
+
+impl ListedAt {
+    /// Where the session `key` may be: `None` when it is not listed.
+    fn of(
+        &mut self,
+        changes: u64,
+        machines: &[MachineSessions],
+        key: &Key,
+    ) -> Option<(usize, usize)> {
+        use std::hash::{Hash, Hasher};
+        let mut listing = rustc_hash::FxHasher::default();
+        changes.hash(&mut listing);
+        for m in machines {
+            let sessions = m.sessions.as_ref().map(|s| (s.as_ptr() as usize, s.len()));
+            sessions.ok().hash(&mut listing);
+        }
+        let listing = listing.finish();
+        if self.built != Some(listing) {
+            self.at.clear();
+            for (mi, m) in machines.iter().enumerate() {
+                for (si, s) in m.sessions.iter().flatten().enumerate() {
+                    // the first listed copy answers, as a scan finds it.
+                    self.at
+                        .entry(key_hash(&m.server.machine, &s.id))
+                        .or_insert((mi, si));
+                }
+            }
+            self.built = Some(listing);
+        }
+        self.at.get(&key_hash(&key.0, &key.1)).copied()
+    }
+}
+
+fn key_hash(machine: &str, id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = rustc_hash::FxHasher::default();
+    (machine, id).hash(&mut hash);
+    hash.finish()
 }
 
 /// The listed sessions' titles by id, and a hash of the ids and titles
@@ -545,6 +595,7 @@ impl Root {
             forests: std::cell::RefCell::default(),
             listing_changes: 0,
             side_built: None,
+            listed_at: std::cell::RefCell::default(),
             archives: HashSet::new(),
             titles: Titles::default(),
             side_anchor: None,
@@ -976,7 +1027,19 @@ impl Root {
 
     /// The listed session `key` names.
     fn listed(&self, key: &Key) -> Option<&SessionInfo> {
-        listing::listed(self.machines.as_ref().ok()?, key)
+        let machines = self.machines.as_ref().ok()?;
+        let (mi, si) = self
+            .listed_at
+            .borrow_mut()
+            .of(self.listing_changes, machines, key)?;
+        let m = &machines[mi];
+        let s = &m.sessions.as_ref().ok()?[si];
+        if m.server.machine == key.0 && s.id == key.1 {
+            Some(s)
+        } else {
+            // two keys of one hash, or a listing changed in place.
+            listing::listed(machines, key)
+        }
     }
 
     fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
