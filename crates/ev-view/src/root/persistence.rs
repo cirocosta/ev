@@ -196,6 +196,11 @@ impl Root {
     pub(super) fn rebind_workbench(&mut self, cx: &mut Context<Self>) {
         let keys = self.workbench.references();
         for key in keys {
+            // a bound tab needs nothing from a listing: binding it again
+            // refetches its services and redraws it every few seconds.
+            if self.session_events.contains_key(&key) {
+                continue;
+            }
             if let Some(client) = self.client_for(&key.0) {
                 self.ensure_tab(key, &client, cx);
             }

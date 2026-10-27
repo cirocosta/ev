@@ -1480,6 +1480,35 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
     }
 }
 
+/// A listing arrives every few seconds; one that changes nothing about
+/// the open conversation must leave it alone, or it refetches its
+/// services and draws its whole transcript again each time.
+#[gpui::test]
+fn listings_leave_a_bound_conversation_alone(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..7).map(session)), false);
+    root.update(cx, |root, cx| {
+        open_conversation(root, 5, cx);
+        // the first listing gives the conversation its machine's client.
+        root.take_listing(Ok(listing((5..7).map(session))), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
+    let view = root.read_with(cx, |root, _| root.session.clone().unwrap());
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _watch = cx.update(|_, cx| {
+        let notified = notified.clone();
+        cx.observe(&view, move |_, _| notified.set(notified.get() + 1))
+    });
+    for _ in 0..3 {
+        root.update(cx, |root, cx| {
+            root.take_listing(Ok(listing((5..7).map(session))), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+    assert_eq!(notified.get(), 0, "listings redrew the open conversation");
+}
+
 fn open_conversation(root: &mut Root, id: usize, cx: &mut Context<Root>) {
     let key: super::Key = ("mac".into(), format!("{id:032x}"));
     let (_, rx) = async_channel::unbounded();
