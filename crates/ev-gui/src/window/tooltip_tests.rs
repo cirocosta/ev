@@ -333,6 +333,50 @@ fn tooltip_cached_owner_deferred_occlusion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tooltip_cached_owner_rehover_waits_for_new_show_delay(cx: &mut TestAppContext) {
+    let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
+        owner: cx.new(|_| Owner::default()),
+        overlay: None,
+        away: false,
+        query: 0,
+    });
+    show(cx);
+    let owner = scene.read_with(cx, |scene, _| scene.owner.clone());
+    let builds = owner.read_with(cx, |owner, _| owner.builds.clone());
+    let renders = owner.read_with(cx, |owner, _| owner.renders.clone());
+    assert_eq!(builds.get(), 1);
+
+    cx.simulate_mouse_move(point(px(400.), px(400.)), None, Default::default());
+    draw(cx);
+    assert!(
+        !visible(cx),
+        "non-hoverable tooltip hides immediately on leave"
+    );
+    let count = renders.get();
+    cx.simulate_mouse_move(point(px(40.), px(40.)), None, Default::default());
+    cx.executor().advance_clock(Duration::from_millis(499));
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(renders.get(), count, "re-hover replays the cached owner");
+    assert_eq!(builds.get(), 1, "new builder still waits for 500 ms");
+    assert!(
+        !visible(cx),
+        "cached old tooltip must not paint during the new show delay"
+    );
+    draw(cx);
+    assert!(
+        !visible(cx),
+        "repeated cached draw must not resurrect the old tooltip"
+    );
+
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(builds.get(), 2, "new show delay builds a new tooltip");
+    assert!(visible(cx), "new tooltip appears at exactly 500 ms");
+}
+
+#[gpui::test]
 fn tooltip_pending_transient_occlusion_cancels_timer(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
