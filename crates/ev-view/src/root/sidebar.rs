@@ -624,8 +624,6 @@ pub(super) const MINOR_ROW_HEIGHT: f32 = 28.;
 /// How far a group's rows sit in from their header's text.
 pub(super) const INDENT: f32 = 16.;
 
-/// A row of the sidebar's list. The list draws only the rows in view, so
-/// a row holds what draws it, not elements.
 /// The conversation a reader had at the top of the sidebar, by machine and
 /// id, and the depth of its row.
 pub(super) struct SideAnchor {
@@ -634,6 +632,8 @@ pub(super) struct SideAnchor {
     id: String,
 }
 
+/// A row of the sidebar's list. The list draws only the rows in view, so
+/// a row holds what draws it, not elements.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SideRow {
     pub(super) indent: f32,

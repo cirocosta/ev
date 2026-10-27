@@ -123,7 +123,7 @@ pub struct Root {
     /// The client of every machine the last listing named, shared with
     /// the session view for the children of its subagents.
     clients: Clients,
-    selected: Option<(String, String)>,
+    selected: Option<Key>,
     session: Option<Entity<SessionView>>,
     retained: HashMap<Key, Entity<SessionView>>,
     /// A session to open once a machine lists it.
@@ -185,7 +185,7 @@ pub struct Root {
     /// start folded.
     opened: HashSet<Group>,
     /// Sessions whose subagents show under them, by machine and id.
-    unfolded: HashSet<(String, String)>,
+    unfolded: HashSet<Key>,
     /// The sidebar's forests, kept from frame to frame until the listing
     /// changes.
     forests: std::cell::RefCell<ancestry::Cache>,
@@ -277,7 +277,7 @@ pub struct Root {
 }
 
 type Bound = (
-    Rc<std::collections::HashSet<Key>>,
+    Rc<HashSet<Key>>,
     Vec<(gpui::EntityId, Option<gpui::EntityId>)>,
 );
 
@@ -325,7 +325,7 @@ impl Root {
         self.session.clone()
     }
 
-    /// A window fed listings by `rx`; a listing that is already in
+    /// A window fed listings by `feed`; a listing that is already in
     /// draws in the first frame.
     pub fn new(
         open: Option<OpenTarget>,
@@ -365,8 +365,8 @@ impl Root {
         if let (Ok(machines), Ok(update)) = (&mut self.machines, &update)
             && relisted(machines, update)
         {
-            // the same sessions heard again: only when moves, which a
-            // machine's card and page show.
+            // the same sessions heard again: only when each machine was
+            // heard moves, which its card and page show.
             for (m, u) in machines.iter_mut().zip(update) {
                 m.heard = u.heard;
             }
