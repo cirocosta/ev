@@ -15,40 +15,68 @@ use crate::theme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct FoldingMenu {
     pub(super) target: Option<usize>,
+    turn: Option<usize>,
+    visible: FoldState,
+    groups: FoldState,
+    turns: FoldState,
 }
 
-const FOLD_ACTIONS: &[(&str, &str, bool, bool, bool)] = &[
-    (
-        "groups-collapse-turn",
-        "Collapse groups in visible turn",
-        true,
-        true,
-        false,
-    ),
-    (
-        "groups-expand-turn",
-        "Expand groups in visible turn",
-        true,
-        false,
-        false,
-    ),
-    (
-        "groups-collapse-all",
-        "Collapse groups in all turns",
-        false,
-        true,
-        false,
-    ),
-    (
-        "groups-expand-all",
-        "Expand groups in all turns",
-        false,
-        false,
-        false,
-    ),
-    ("turns-collapse-all", "Fold all turns", false, true, true),
-    ("turns-expand-all", "Unfold all turns", false, false, true),
-];
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct FoldState {
+    total: usize,
+    open: usize,
+}
+
+impl FoldState {
+    fn add(&mut self, open: bool) {
+        self.total += 1;
+        self.open += usize::from(open);
+    }
+
+    fn collapse(&self) -> bool {
+        self.open > 0
+    }
+
+    fn mixed(&self) -> bool {
+        self.open > 0 && self.open < self.total
+    }
+
+    fn content(&self, scope: &'static str, label: String) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .child(
+                div()
+                    .debug_selector(move || format!("{scope}-fold-icon"))
+                    .flex_none()
+                    .child(crate::icons::icon(
+                        if self.collapse() {
+                            Icon::FoldVertical
+                        } else {
+                            Icon::UnfoldVertical
+                        },
+                        14.,
+                        theme::faint(),
+                    )),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("{scope}-fold-label"))
+                    .flex_1()
+                    .child(label),
+            )
+            .children(self.mixed().then(|| {
+                div()
+                    .debug_selector(move || format!("{scope}-fold-mixed"))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .child("Mixed")
+            }))
+    }
+}
 
 impl SessionView {
     /// Navigation and controls in a window `width` wide.
@@ -112,16 +140,14 @@ impl SessionView {
                             view.folding_menu = if view.folding_menu.is_some() {
                                 None
                             } else {
-                                Some(FoldingMenu {
-                                    target: view.visible_turn(),
-                                })
+                                Some(view.folding_menu_state(view.visible_turn()))
                             };
                             cx.notify();
                         })),
                     )
                     .children(
                         self.folding_menu
-                            .map(|menu| self.folding_menu(menu.target, fold_bounds, cx)),
+                            .map(|menu| Self::folding_menu(menu, fold_bounds, cx)),
                     ),
             )
             .child(
@@ -147,18 +173,49 @@ impl SessionView {
             )
     }
 
+    /// keep actions steady under the pointer until this menu is dismissed.
+    fn folding_menu_state(&self, target: Option<usize>) -> FoldingMenu {
+        let entries = self.turn_entries();
+        let turn = target.and_then(|entry| entries.iter().position(|e| *e == entry));
+        let mut visible = FoldState::default();
+        let mut groups = FoldState::default();
+        for key in self.group_keys(None) {
+            let open = self.folds.runs.contains(&key);
+            groups.add(open);
+            if Some(key.row_entry()) == target {
+                visible.add(open);
+            }
+        }
+        let mut turns = FoldState::default();
+        for entry in entries {
+            turns.add(self.folds.open.contains(&entry));
+        }
+        FoldingMenu {
+            target,
+            turn,
+            visible,
+            groups,
+            turns,
+        }
+    }
+
     fn folding_menu(
-        &self,
-        target: Option<usize>,
+        state: FoldingMenu,
         trigger: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let turn = target.and_then(|entry| self.turn_entries().iter().position(|e| *e == entry));
+        let FoldingMenu {
+            target,
+            turn,
+            visible,
+            groups,
+            turns,
+        } = state;
         let mut menu = div()
             .id("folding-menu")
             .debug_selector(|| "folding-menu".into())
             .occlude()
-            .w(gpui::px(270.))
+            .w(gpui::px(320.))
             .py_1()
             .rounded_md()
             .bg(theme::raised())
@@ -178,26 +235,40 @@ impl SessionView {
                         cx.notify();
                     }
                 }),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_color(theme::faint())
-                    .child(turn.map_or_else(
-                        || "No turn at viewport top".into(),
-                        |n| format!("Visible turn: {}", n + 1),
-                    )),
             );
-        for &(id, label, visible, collapse, turns) in FOLD_ACTIONS {
-            if id == "turns-collapse-all" {
+        for (scope, state, label) in [
+            (
+                "turn",
+                visible,
+                turn.map_or_else(
+                    || "groups in visible turn".into(),
+                    |n| format!("groups in Turn {}", n + 1),
+                ),
+            ),
+            ("groups", groups, "groups in all turns".into()),
+            ("turns", turns, "all turns".into()),
+        ] {
+            let collapse = state.collapse();
+            let action = if collapse { "Collapse" } else { "Expand" };
+            let id = match (scope, collapse) {
+                ("turn", true) => "groups-collapse-turn",
+                ("turn", false) => "groups-expand-turn",
+                ("groups", true) => "groups-collapse-all",
+                ("groups", false) => "groups-expand-all",
+                (_, true) => "turns-collapse-all",
+                (_, false) => "turns-expand-all",
+            };
+            if scope == "turns" {
                 menu = menu.child(div().my_1().h(gpui::px(1.)).bg(theme::border()));
             }
-            let enabled = !visible || target.is_some();
+            let enabled = state.total > 0;
             menu = menu.child(
                 div()
                     .id(id)
                     .debug_selector(move || id.into())
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_1()
                     .when(!enabled, |row| row.opacity(0.4))
@@ -206,18 +277,18 @@ impl SessionView {
                             .hover(|row| row.bg(theme::hover()))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.folding_menu = None;
-                                if turns {
+                                if scope == "turns" {
                                     view.fold_all(collapse, cx);
                                 } else {
                                     view.fold_groups(
-                                        if visible { target } else { None },
+                                        if scope == "turn" { target } else { None },
                                         collapse,
                                         cx,
                                     );
                                 }
                             }))
                     })
-                    .child(label),
+                    .child(state.content(scope, format!("{action} {label}"))),
             );
         }
         gpui::deferred(
@@ -518,11 +589,23 @@ mod tests {
 
     fn exercise_folding_menu(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
         let folding = cx.debug_bounds("fold-all").unwrap().center();
+        view.update(cx, |view, cx| view.fold_all(false, cx));
         let (before, target) =
             view.read_with(cx, |view, _| (view.folds.clone(), view.visible_turn()));
         cx.simulate_click(folding, gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("folding-menu").is_some());
+        for (collapse, expand) in [
+            ("groups-collapse-turn", "groups-expand-turn"),
+            ("groups-collapse-all", "groups-expand-all"),
+            ("turns-collapse-all", "turns-expand-all"),
+        ] {
+            assert_ne!(
+                cx.debug_bounds(collapse).is_some(),
+                cx.debug_bounds(expand).is_some()
+            );
+        }
+
         view.read_with(cx, |view, _| {
             assert_eq!(
                 view.folds, before,
@@ -530,6 +613,9 @@ mod tests {
             );
             assert_eq!(view.folding_menu.map(|menu| menu.target), Some(target));
         });
+        let empty_groups = cx.debug_bounds("groups-expand-all").unwrap().center();
+        cx.simulate_click(empty_groups, gpui::Modifiers::default());
+        assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
         cx.simulate_click(folding, gpui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.folding_menu.is_none()));
         cx.update(|window, cx| window.draw(cx).clear());
@@ -544,6 +630,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_click(folding, gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("turns-collapse-all").is_none());
         let expand = cx.debug_bounds("turns-expand-all").unwrap().center();
         cx.simulate_click(expand, gpui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.folds.open.contains(&0)));
@@ -558,6 +645,139 @@ mod tests {
             );
         });
         cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    fn exercise_mixed_and_empty_menu(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+        // a narrow header must leave the label, icon and partial-state badge readable.
+        let saved = view.update(cx, |view, cx| {
+            let saved = (view.transcript.clone(), view.folds.clone());
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            let turn = view.transcript.entries[0].clone();
+            if let ev_protocol::Entry::Turn(first) = &mut view.transcript.entries[0]
+                && let ev_protocol::Entry::Turn(second) = &turn
+            {
+                first.items.extend(second.items.clone());
+            }
+            view.transcript.entries.push(turn);
+            view.folds.runs.clear();
+            let keys = view.group_keys(Some(0));
+            assert_eq!(keys.len(), 2);
+            view.folds.runs.insert(keys[0]);
+            view.folds.open.clear();
+            view.folds.open.extend([0, 999]); // stale choices do not affect state.
+            view.folding_menu = Some(view.folding_menu_state(Some(0)));
+            cx.notify();
+            saved
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_mixed_menu_bounds(cx);
+        view.update(cx, |view, cx| view.fold_groups(None, false, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(
+            cx.debug_bounds("groups-fold-mixed").is_some(),
+            "open menu keeps its snapshot"
+        );
+        let collapse = cx.debug_bounds("groups-collapse-all").unwrap().center();
+        cx.simulate_click(collapse, gpui::Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.folding_menu.is_none());
+            assert!(
+                view.group_keys(None)
+                    .iter()
+                    .all(|key| !view.folds.runs.contains(key))
+            );
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let folding = cx.debug_bounds("fold-all").unwrap().center();
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("groups-expand-all").is_some());
+        assert!(cx.debug_bounds("groups-collapse-all").is_none());
+        let expand = cx.debug_bounds("groups-expand-all").unwrap().center();
+        cx.simulate_click(expand, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("groups-collapse-all").is_some());
+        assert!(cx.debug_bounds("groups-expand-all").is_none());
+        assert!(cx.debug_bounds("groups-fold-mixed").is_none());
+
+        view.update(cx, |view, cx| {
+            view.transcript.entries.clear();
+            view.folding_menu = Some(view.folding_menu_state(None));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        for id in [
+            "groups-expand-turn",
+            "groups-expand-all",
+            "turns-expand-all",
+        ] {
+            let empty = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(empty, gpui::Modifiers::default());
+            assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
+        }
+        view.update(cx, |view, cx| {
+            (view.transcript, view.folds) = saved;
+            view.folding_menu = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    fn assert_mixed_menu_bounds(cx: &mut gpui::VisualTestContext) {
+        for (id, icon, label, mixed) in [
+            (
+                "groups-collapse-turn",
+                "turn-fold-icon",
+                "turn-fold-label",
+                "turn-fold-mixed",
+            ),
+            (
+                "groups-collapse-all",
+                "groups-fold-icon",
+                "groups-fold-label",
+                "groups-fold-mixed",
+            ),
+            (
+                "turns-collapse-all",
+                "turns-fold-icon",
+                "turns-fold-label",
+                "turns-fold-mixed",
+            ),
+        ] {
+            let row = cx.debug_bounds(id).unwrap();
+            let icon = cx.debug_bounds(icon).unwrap();
+            let label = cx.debug_bounds(label).unwrap();
+            let mixed = cx.debug_bounds(mixed).unwrap();
+            assert!(row.contains(&icon.origin));
+            assert!(icon.right() <= label.left());
+            assert!(label.right() <= mixed.left());
+            assert!(mixed.right() <= row.right());
+            assert!(
+                label.size.height <= px(24.),
+                "label must remain single-line"
+            );
+        }
+    }
+
+    #[test]
+    fn fold_state_chooses_collapse_for_mixed_scopes() {
+        let mut state = FoldState::default();
+        assert_eq!(state.total, 0);
+        assert!(!state.collapse());
+        assert!(!state.mixed());
+        state.add(false);
+        assert!(!state.collapse());
+        assert!(!state.mixed());
+        state.add(true);
+        assert!(state.collapse());
+        assert!(state.mixed());
+        let mut expanded = FoldState::default();
+        expanded.add(true);
+        assert!(expanded.collapse());
+        assert!(!expanded.mixed());
     }
 
     #[gpui::test]
@@ -643,6 +863,7 @@ mod tests {
                 right = bounds.right();
             }
             exercise_folding_menu(&view, cx);
+            exercise_mixed_and_empty_menu(&view, cx);
             let timeline = cx.debug_bounds("timeline-toggle").unwrap().center();
             for expected in [true, false] {
                 cx.simulate_click(timeline, gpui::Modifiers::default());
