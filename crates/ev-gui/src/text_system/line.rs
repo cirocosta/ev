@@ -440,6 +440,14 @@ fn paint_line_background(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
+    // most text has no background: skip the glyph walk and the layer,
+    // which takes a draw-order search like any primitive.
+    if decoration_runs
+        .iter()
+        .all(|run| run.background_color.is_none())
+    {
+        return Ok(());
+    }
     let line_bounds = Bounds::new(
         origin,
         size(
