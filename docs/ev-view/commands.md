@@ -151,8 +151,8 @@ Pane and tab placement (see [workspace.md](workspace.md)), also configurable
 | Cmd-S | Save, in the file preview |
 | Cmd-Enter / Cmd-W | Save and close / close, in the draft editor |
 
-Both bracket pairs exist because macOS folds Shift into the punctuation
-before dispatching (comment in `fixed_bindings`). `Home` has no key.
+Next/Previous Tab traverse panes left to right and wrap at workspace ends; numbered tabs stay local.
+Both bracket pairs handle macOS Shift-folded punctuation (`fixed_bindings`). `Home` has no key.
 
 ## Customizing shortcuts
 

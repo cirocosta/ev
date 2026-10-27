@@ -648,6 +648,104 @@ mod tests {
     }
 
     #[gpui::test]
+    fn command_brackets_cross_panes_in_visual_tab_order(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let keys: Vec<super::super::Key> = (5..9)
+            .map(|id| ("mac".into(), format!("{id:032x}")))
+            .collect();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                (5..9).map(super::super::fixture::session),
+            ));
+            for key in &keys {
+                root.select_tab(key, cx);
+            }
+            root.workbench.beside(&keys[1]);
+            let right = root.workbench.columns[1].id;
+            root.workbench.place_in_column(&keys[3], right);
+            root.select_tab(&keys[0], cx);
+            root
+        });
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.run_until_parked();
+        let membership = root.read_with(cx, |root, _| {
+            root.workbench
+                .columns
+                .iter()
+                .map(|column| column.tabs.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            membership,
+            [
+                vec![keys[0].clone(), keys[2].clone()],
+                vec![keys[1].clone(), keys[3].clone()]
+            ]
+        );
+        for composer in [false, true] {
+            for (key, indices) in [
+                ("cmd-shift-]", [2, 1, 3, 0]),
+                ("cmd-shift-[", [3, 1, 2, 0]),
+                ("cmd-}", [2, 1, 3, 0]),
+                ("cmd-{", [3, 1, 2, 0]),
+            ] {
+                for index in indices {
+                    cx.update(|window, cx| {
+                        let root = root.read(cx);
+                        if composer {
+                            root.session
+                                .as_ref()
+                                .unwrap()
+                                .read(cx)
+                                .focus_box(window, cx);
+                        } else {
+                            window.focus(&root.focus);
+                        }
+                    });
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    cx.update(|window, cx| {
+                        window.draw(cx).clear();
+                        let root = root.read(cx);
+                        assert!(
+                            root.session
+                                .as_ref()
+                                .unwrap()
+                                .read(cx)
+                                .box_focused(window, cx)
+                        );
+                    });
+                    root.read_with(cx, |root, _| {
+                        assert_eq!(root.selected.as_ref(), Some(&keys[index]), "{key}");
+                        assert_eq!(root.workbench.focused.as_ref(), Some(&keys[index]));
+                        let column = root
+                            .workbench
+                            .columns
+                            .iter()
+                            .find(|column| column.tabs.contains(&keys[index]))
+                            .unwrap();
+                        assert_eq!(column.active.as_ref(), Some(&keys[index]));
+                        assert_eq!(
+                            root.workbench
+                                .columns
+                                .iter()
+                                .map(|column| column.tabs.clone())
+                                .collect::<Vec<_>>(),
+                            membership
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
     fn files_shortcut_dispatches_from_root_focus(cx: &mut gpui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {

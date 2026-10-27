@@ -471,10 +471,15 @@ impl Root {
     }
 
     pub(super) fn cycle_tab(&mut self, backwards: bool, cx: &mut Context<Self>) {
-        if self.tabs.is_empty() {
+        let tabs: Vec<_> = self
+            .workbench
+            .columns
+            .iter()
+            .flat_map(|column| column.tabs.iter().cloned())
+            .collect();
+        if tabs.is_empty() {
             return;
         }
-        let tabs = self.workbench.local_tabs();
         let current = self
             .selected
             .as_ref()
