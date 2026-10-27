@@ -418,7 +418,7 @@ fn document_prose_has_a_reading_measure_and_responsive_gutters(cx: &mut TestAppC
         assert_eq!(f32::from(prose.size.width), measure, "pane {width}");
         assert_eq!(heading.left(), prose.left());
         assert_eq!(f32::from(prose.left()), (width - measure) / 2.);
-        assert_eq!(f32::from(heading.top()), 48.);
+        assert_eq!(f32::from(heading.top()), document::TOP);
     }
 }
 

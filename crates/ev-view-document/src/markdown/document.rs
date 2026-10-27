@@ -4,13 +4,13 @@ use gpui::{FontWeight, ParentElement, Styled, div, px};
 use super::{Block, Diagrams};
 use crate::theme;
 
-pub const TEXT: f32 = 18.;
-pub const LINE_HEIGHT: f32 = 1.65;
+pub const TEXT: f32 = 14.;
+pub const LINE_HEIGHT: f32 = 1.5;
 pub const MEASURE: f32 = 680.;
 pub const TECHNICAL_MEASURE: f32 = 960.;
 pub const GUTTER: f32 = 24.;
-pub const TOP: f32 = 48.;
-pub const BOTTOM: f32 = 72.;
+pub const TOP: f32 = 24.;
+pub const BOTTOM: f32 = 40.;
 const SERIF: &str = "IBM Plex Serif";
 
 pub fn measure(block: &Block) -> f32 {
@@ -32,11 +32,11 @@ pub fn space_before(block: &Block, previous: Option<&Block>) -> f32 {
         return TOP;
     };
     match (previous, block) {
-        (Block::Heading(..), _) => 16.,
-        (_, Block::Heading(1 | 2, _)) => 40.,
-        (_, Block::Heading(..)) => 32.,
-        (_, Block::Rule) | (Block::Rule, _) => 28.,
-        _ => 20.,
+        (Block::Heading(..), _) => 10.,
+        (_, Block::Heading(1 | 2, _)) => 24.,
+        (_, Block::Heading(..)) => 20.,
+        (_, Block::Rule) | (Block::Rule, _) => 18.,
+        _ => 12.,
     }
 }
 
@@ -56,12 +56,12 @@ pub(super) fn heading(level: u8, inline: &super::Inline, diagrams: &Diagrams) ->
 
 fn heading_size(level: u8) -> f32 {
     match level {
-        1 => 38.,
-        2 => 29.,
-        3 => 24.,
-        4 => 21.,
-        5 => 18.,
-        _ => 16.,
+        1 => 24.,
+        2 => 20.,
+        3 => 17.,
+        4 => 15.,
+        5 => 14.,
+        _ => 13.,
     }
 }
 
@@ -70,10 +70,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preview_type_stays_close_to_application_scale() {
+        const {
+            assert!(TEXT <= theme::TEXT + 1.);
+            assert!(LINE_HEIGHT <= 1.5);
+            assert!(TOP <= 24.);
+        }
+        assert!(heading_size(1) < TEXT * 2.);
+    }
+
+    #[test]
     fn headings_have_six_distinct_levels() {
         let sizes: Vec<_> = (1..=6).map(heading_size).collect();
         assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
-        assert!(sizes[0] > TEXT * 2.);
+        assert!(sizes[0] > TEXT * 1.5);
     }
 
     #[test]
