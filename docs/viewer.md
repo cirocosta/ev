@@ -188,9 +188,11 @@ the server's [provider configuration](providers.md).
 
 See [Compact activity and long replies](viewer-feed.md) for command groups, timings, bounded replies, session results, and **Latest**.
 
-The folding icon in the toolbar opens explicit collapse and expand actions for
-command groups in the visible turn or across all turns, plus folding and unfolding
-entire turns. The menu identifies the visible turn: the turn owning the top
+The folding icon in the toolbar offers three state-aware actions for
+tool groups in the visible turn, groups across all turns, and entire turns.
+Each row offers Collapse if anything is open, or Expand if everything is collapsed;
+a quiet Mixed label marks partial states. Empty scopes are disabled. Actions stay
+steady while open; reopening refreshes them. The visible turn owns the top
 transcript row in the viewport when the menu opens, not necessarily the latest
 turn. Group actions leave turn visibility and individual tool outputs unchanged.
 

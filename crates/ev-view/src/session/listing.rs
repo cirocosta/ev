@@ -498,6 +498,29 @@ impl SessionView {
         let anchor = collapse
             .then(|| self.collapsing_group_anchor(target))
             .flatten();
+        for key in self.group_keys(target) {
+            if collapse {
+                self.folds.runs.remove(&key);
+            } else {
+                self.folds.runs.insert(key);
+            }
+        }
+        self.at_tail.set(false);
+        // explicit group choices must not be undone by viewport protection.
+        self.layout_from(false, 0, false);
+        if let Some(anchor) = anchor
+            && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
+    /// enumerate actual headers, not saved keys that may outlive regrouping.
+    pub(super) fn group_keys(&self, target: Option<usize>) -> Vec<Key> {
         let keys = std::cell::RefCell::new(Vec::new());
         let collect = |source: &ev_protocol::Transcript, call: Option<(usize, usize)>| {
             for (entry, value) in source.entries.iter().enumerate() {
@@ -530,25 +553,7 @@ impl SessionView {
         for (&call, child) in &self.children {
             collect(&child.transcript, Some(call));
         }
-        for key in keys.into_inner() {
-            if collapse {
-                self.folds.runs.remove(&key);
-            } else {
-                self.folds.runs.insert(key);
-            }
-        }
-        self.at_tail.set(false);
-        // explicit group choices must not be undone by viewport protection.
-        self.layout_from(false, 0, false);
-        if let Some(anchor) = anchor
-            && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
-        {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-        }
-        cx.notify();
+        keys.into_inner()
     }
 
     /// a nested row disappears on collapse; keep its surviving group at the viewport.
@@ -914,6 +919,29 @@ mod tests {
                 offset_in_item: px(0.),
             });
             assert_eq!(view.visible_turn(), Some(0));
+        });
+    }
+
+    #[test]
+    fn group_keys_ignore_stale_choices_and_empty_scopes() {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+            view.folds = Folds::default();
+            view.folds.runs.insert(Key::top(99, 99));
+            let keys = view.group_keys(None);
+            assert_eq!(keys.len(), 1);
+            assert!(keys.iter().all(|key| !view.folds.runs.contains(key)));
+            assert_eq!(view.group_keys(Some(99)), []);
+            view.fold_groups(None, false, cx);
+            assert!(
+                view.group_keys(None)
+                    .iter()
+                    .all(|key| view.folds.runs.contains(key))
+            );
+            view.transcript.entries.clear();
+            assert_eq!(view.group_keys(None), []);
+            assert_eq!(view.turn_entries(), [] as [usize; 0]);
         });
     }
 
