@@ -773,3 +773,34 @@ fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     assert_eq!(bounds.size.height, px(60.));
     assert!(bounds.size.width <= px(markdown::document::MEASURE));
 }
+
+#[gpui::test]
+fn html_table_refits_and_copies_native_cells_in_order(cx: &mut TestAppContext) {
+    let source = "# Synthetic\n\n<table><thead><tr><th>Profile</th><th>Source</th></tr></thead><tbody><tr><td><pre><code>{\n  &quot;é&quot;: <strong>bold value</strong>\n}</code></pre></td><td>recipe<br>attribute</td></tr></tbody></table>";
+    let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
+    for width in [1200., 600., 1000.] {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let table = cx.debug_bounds("table").unwrap();
+        assert!((f32::from(table.size.width) - (width - 48.).min(960.)).abs() < 3.);
+    }
+    let first = cx.debug_bounds("preview-block-0").unwrap();
+    let last = cx.debug_bounds("table").unwrap();
+    cx.simulate_mouse_down(
+        first.origin + point(px(0.5), px(15.)),
+        gpui::MouseButton::Left,
+        Modifiers::default(),
+    );
+    let end = point(last.right(), last.bottom() + px(4.));
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("Synthetic\n\nProfile\tSource\n{\n  \"é\": bold value\n}\trecipe\nattribute")
+    );
+}
