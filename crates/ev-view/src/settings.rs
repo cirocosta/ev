@@ -140,6 +140,11 @@ impl Settings {
         Self::build(true, window, cx)
     }
     fn build(embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::unloaded(embedded, window, cx);
+        this.load(cx);
+        this
+    }
+    fn unloaded(embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             embedded,
             workers: Vec::new(),
@@ -172,7 +177,6 @@ impl Settings {
                 weak.update(cx, Settings::allow_close).unwrap_or(true)
             });
         }
-        this.load(cx);
         this
     }
     pub fn set_machines(&mut self, machines: Vec<ev_client::Server>, cx: &mut Context<Self>) {
@@ -392,13 +396,34 @@ impl Settings {
         }
         cx.notify();
     }
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == Tab::Shortcuts
+    #[cfg(test)]
+    pub(crate) fn test_embedded(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::unloaded(true, window, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_shortcuts(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::shortcuts::Shortcuts> {
+        self.switch_tab(Tab::Shortcuts, window, cx);
+        self.shortcuts.clone()
+    }
+
+    pub(crate) fn capture_recorded_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.tab == Tab::Shortcuts
             && self
                 .shortcuts
                 .update(cx, |p, cx| p.capture_recorded_key(event, cx))
-        {
-            cx.stop_propagation();
+    }
+
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capture_recorded_key(event, cx) {
             return;
         }
         let key = event.keystroke.key.as_str();

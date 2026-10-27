@@ -3,7 +3,7 @@ pub mod hints;
 mod model;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::editor::Editor;
 use gpui::{
