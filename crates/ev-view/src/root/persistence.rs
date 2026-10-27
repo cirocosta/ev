@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 #[cfg(test)]
+#[path = "recovery_layout_tests.rs"]
+mod recovery_layout_tests;
+#[cfg(test)]
 #[path = "recovery_lifecycle_tests.rs"]
 mod recovery_lifecycle_tests;
 
@@ -447,41 +450,18 @@ impl Root {
         cx.stop_propagation();
     }
 
-    pub(super) fn recovery_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn recovery_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
         if !self.persistence.recovery_open {
             return None;
         }
-        let rows = self.recovery_file_rows(cx);
-        let mut local: Vec<Key> = self
-            .persistence
-            .pending
-            .iter()
-            .filter(|(_, (_, text))| !text.is_empty())
-            .map(|(key, _)| key.clone())
-            .collect();
-        local.extend(self.persistence.conflicts.keys().cloned());
-        local.extend(
-            self.retained
-                .iter()
-                .filter(|(key, view)| {
-                    !self.workbench.visible(key) && view.read(cx).has_local_work(cx)
-                })
-                .map(|(key, _)| key.clone()),
-        );
-        local.sort();
-        local.dedup();
-        let local_rows = local.into_iter().map(|key| {
-            let recover = key.clone();
-            let selector = format!("recover-local-{}", key.1);
-            div()
-                .id(crate::cards::hashed("recover-local", &key))
-                .debug_selector(move || selector.clone())
-                .py_2()
-                .cursor_pointer()
-                .child(format!("Recover unsent draft: {} on {}", key.1, key.0))
-                .on_click(cx.listener(move |root, _, _, cx| root.recover_saved_draft(&recover, cx)))
-        });
+        let width = (window.viewport_size().width - px(32.)).clamp(px(0.), px(720.));
+        let rows = self.recovery_file_rows((width - px(32.)).max(px(0.)), cx);
+        let local_rows = self.recovery_local_rows(cx);
         Some(
             div()
                 .id("recovery-drafts")
@@ -506,18 +486,38 @@ impl Root {
                 .bg(gpui::hsla(0., 0., 0., 0.3))
                 .child(
                     div()
-                        .w(px(720.))
-                        .max_h(px(500.))
+                        .w(width)
+                        .max_h((window.viewport_size().height - px(32.)).clamp(px(0.), px(500.)))
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
                         .p_4()
                         .bg(crate::theme::panel())
                         .text_color(crate::theme::text())
                         .rounded_lg()
-                        .child(div().text_lg().child("Recovery drafts"))
-                        .children(rows)
-                        .children(local_rows)
+                        .child(
+                            div()
+                                .debug_selector(|| "recovery-title".into())
+                                .flex_none()
+                                .text_lg()
+                                .child("Recovery drafts"),
+                        )
+                        .child(
+                            div()
+                                .id("recovery-body")
+                                .debug_selector(|| "recovery-body".into())
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .overflow_y_scroll()
+                                .children(rows)
+                                .children(local_rows),
+                        )
                         .child(
                             div()
                                 .id("close-recovery")
+                                .debug_selector(|| "close-recovery".into())
+                                .flex_none()
                                 .cursor_pointer()
                                 .child("Close")
                                 .on_click(
@@ -529,7 +529,55 @@ impl Root {
         )
     }
 
-    fn recovery_file_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn recovery_local_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use gpui::{ParentElement, Styled, div, prelude::*};
+        let mut local: Vec<Key> = self
+            .persistence
+            .pending
+            .iter()
+            .filter(|(_, (_, text))| !text.is_empty())
+            .map(|(key, _)| key.clone())
+            .collect();
+        local.extend(self.persistence.conflicts.keys().cloned());
+        local.extend(
+            self.retained
+                .iter()
+                .filter(|(key, view)| {
+                    !self.workbench.visible(key) && view.read(cx).has_local_work(cx)
+                })
+                .map(|(key, _)| key.clone()),
+        );
+        local.sort();
+        local.dedup();
+        local
+            .into_iter()
+            .map(|key| {
+                let recover = key.clone();
+                let selector = format!("recover-local-{}", key.1);
+                div()
+                    .id(crate::cards::hashed("recover-local", &key))
+                    .debug_selector(move || selector.clone())
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_normal()
+                    .py_2()
+                    .cursor_pointer()
+                    .child(format!("Recover unsent draft: {} on {}", key.1, key.0))
+                    .on_click(
+                        cx.listener(move |root, _, _, cx| root.recover_saved_draft(&recover, cx)),
+                    )
+            })
+            .map(gpui::IntoElement::into_any_element)
+            .collect()
+    }
+
+    fn recovery_file_rows(
+        &self,
+        width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         use gpui::{ParentElement, Styled, div, prelude::*};
         self.persistence
             .recoveries
@@ -537,8 +585,20 @@ impl Root {
             .map(|path| {
                 let recover = path.clone();
                 let discard = path.clone();
+                let recover_selector = format!(
+                    "recover-file-{}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+                let discard_selector = format!(
+                    "discard-file-{}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
                 div()
                     .flex()
+                    .flex_none()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .gap_3()
                     .py_2()
                     .child(
@@ -552,6 +612,10 @@ impl Root {
                     .child(
                         div()
                             .id(crate::cards::hashed("recover-draft", path))
+                            .debug_selector(move || recover_selector.clone())
+                            .flex_none()
+                            .max_w(width)
+                            .whitespace_normal()
                             .cursor_pointer()
                             .child("Recover into composer")
                             .on_click(cx.listener(move |root, _, _, cx| {
@@ -561,6 +625,10 @@ impl Root {
                     .child(
                         div()
                             .id(crate::cards::hashed("discard-recovery", path))
+                            .debug_selector(move || discard_selector.clone())
+                            .flex_none()
+                            .max_w(width)
+                            .whitespace_normal()
                             .cursor_pointer()
                             .child(
                                 if self.persistence.discard_recovery.as_ref() == Some(path) {
