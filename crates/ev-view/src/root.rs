@@ -218,8 +218,9 @@ pub struct Root {
     /// What this viewer last showed of each session, for unread marks.
     seen: Seen,
     /// What the sidebar found that the empty pane shows, from the last
-    /// time the sidebar drew; the pane takes it.
-    facts: std::cell::RefCell<Option<Facts>>,
+    /// time it built its rows, with the hash of what it read then: the
+    /// pane shows it while that holds, rather than read every session.
+    facts: std::cell::RefCell<Option<(u64, Facts)>>,
     /// The project header under the pointer: the only one with a
     /// memory button.
     header_hover: Option<Group>,

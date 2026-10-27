@@ -169,7 +169,7 @@ impl Root {
     /// A hash of everything [`Self::side_rows`] reads: the listing, by its
     /// changes and where its sessions live, and the reader's folds, which
     /// stay few, so hashing them each frame costs little.
-    fn side_inputs(&self) -> u64 {
+    pub(super) fn side_inputs(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         // sets hash in no order: each member mixes alone, then they add.
         fn set<T: Hash>(set: impl ExactSizeIterator<Item = T>) -> u64 {
@@ -372,10 +372,11 @@ impl Root {
         let mut all = entries(machines);
         let needing = self.needing(&all);
         // the empty pane draws after the sidebar and says the same.
-        *self.facts.borrow_mut() = Some(Facts {
+        let facts = Facts {
             waiting: needing,
             start: self.start_of(&all),
-        });
+        };
+        *self.facts.borrow_mut() = Some((self.side_inputs(), facts));
         super::listing::sort_created(&mut all);
         let open = !self.projects_folded;
         out.push(SideRow::new(0., Side::Projects { open, needing }));

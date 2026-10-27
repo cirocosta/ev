@@ -45,8 +45,12 @@ impl Root {
     }
 
     pub(super) fn empty_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // consume cached facts even when recovery replaces the creation actions.
-        let facts = self.facts.borrow_mut().take();
+        let facts = self
+            .facts
+            .borrow()
+            .as_ref()
+            .filter(|(inputs, _)| *inputs == self.side_inputs())
+            .map(|(_, facts)| facts.clone());
         if let Some((title, body, detail)) = self.server_recovery() {
             let recovery = div()
                 .debug_selector(|| "empty-recovery".into())
@@ -228,6 +232,7 @@ impl Root {
 }
 
 /// What the empty pane says of the listed sessions.
+#[derive(Clone)]
 pub(super) struct Facts {
     pub(super) waiting: usize,
     pub(super) start: Option<(String, String, String)>,
