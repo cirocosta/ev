@@ -408,11 +408,11 @@ fn visual_substitute_and_case_stay_in_draft_until_save(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("shift-v u");
     assert_eq!(text(&owner, cx), "ONE\r\ntwo");
     draft(&owner, cx).read_with(cx, |v, cx| {
-        assert_eq!(v.editor.read(cx).text(), "one\r\ntwo")
+        assert_eq!(v.editor.read(cx).text(), "one\r\ntwo");
     });
     cx.simulate_input("VU");
     draft(&owner, cx).read_with(cx, |v, cx| {
-        assert_eq!(v.editor.read(cx).text(), "ONE\r\ntwo")
+        assert_eq!(v.editor.read(cx).text(), "ONE\r\ntwo");
     });
     cx.simulate_keystrokes("shift-v s");
     cx.simulate_input("new");
@@ -420,5 +420,31 @@ fn visual_substitute_and_case_stay_in_draft_until_save(cx: &mut TestAppContext) 
     assert_eq!(text(&owner, cx), "ONE\r\ntwo");
     cx.simulate_keystrokes("cmd-s");
     assert_eq!(text(&owner, cx), "new\r\ntwo");
+    assert_eq!(submissions.get(), 0);
+}
+
+#[gpui::test]
+fn visual_reflow_changes_only_draft_until_save_and_undoes(cx: &mut TestAppContext) {
+    let original = format!("{}\r\nb c", "a".repeat(78));
+    let expected = format!("{} b\r\nc", "a".repeat(78));
+    let (owner, cx) = setup(cx, &original);
+    let submissions = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let count = submissions.clone();
+        let source = owner.read(cx).source.clone();
+        cx.subscribe(&source, move |_, event, _| {
+            if matches!(event, EditorEvent::Send | EditorEvent::Queue) {
+                count.set(count.get() + 1);
+            }
+        })
+        .detach();
+    });
+    cx.simulate_keystrokes("ctrl-v j g q");
+    draft(&owner, cx).read_with(cx, |v, cx| assert_eq!(v.editor.read(cx).text(), expected));
+    assert_eq!(text(&owner, cx), original);
+    cx.simulate_keystrokes("u");
+    draft(&owner, cx).read_with(cx, |v, cx| assert_eq!(v.editor.read(cx).text(), original));
+    cx.simulate_keystrokes("ctrl-r cmd-s");
+    assert_eq!(text(&owner, cx), expected);
     assert_eq!(submissions.get(), 0);
 }
