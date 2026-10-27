@@ -237,7 +237,7 @@ impl Factory {
                 captured
                     .models
                     .first()
-                    .map_or("gpt-6.1-sol", String::as_str)
+                    .map_or("gpt-6.1-terra", String::as_str)
             } else {
                 model
             };
