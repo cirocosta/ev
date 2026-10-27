@@ -344,6 +344,23 @@ pub struct Slot(usize);
 pub struct Selection(Rc<RefCell<Frame>>, Option<Rc<Search>>);
 
 impl Selection {
+    /// a laid-out text position for pointer-driven tests, without changing focus.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn position_for_test(&self, leaf: usize, byte: usize) -> Option<Point<Pixels>> {
+        let frame = self.0.borrow();
+        let layout = &frame.texts.get(leaf)?.layout;
+        Some(layout.position_for_index(byte)? + point(px(0.), layout.line_height() * 0.5))
+    }
+
+    /// whether this scope's own selection handle owns keyboard focus.
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.0
+            .borrow()
+            .state
+            .as_ref()
+            .is_some_and(|state| state.borrow().focus.is_focused(window))
+    }
+
     pub fn searching(&self) -> bool {
         self.1.is_some()
     }
@@ -1543,6 +1560,27 @@ mod tests {
         cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("sentinel".into()));
+    }
+
+    #[gpui::test]
+    fn focus_query_is_false_before_scope_initialization(cx: &mut TestAppContext) {
+        let (_, cx) = fixture(cx);
+        let scope = scope_as("uninitialized".into(), |_| div().into_any_element());
+        cx.update(|window, _| assert!(!scope.selection.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn focus_query_tracks_exact_owner_not_selection_range(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        cx.update(|window, _| assert!(!selected.is_focused(window)));
+        drag(cx, at(&selected, 0, 0), at(&selected, 0, 5));
+        cx.update(|window, _| assert!(selected.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(selected.copied(), "");
+        cx.update(|window, _| assert!(selected.is_focused(window)));
+        cx.update(|window, cx| window.focus(&view.read(cx).focus));
+        cx.update(|window, _| assert!(!selected.is_focused(window)));
     }
 
     #[gpui::test]

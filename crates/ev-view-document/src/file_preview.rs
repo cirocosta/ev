@@ -29,6 +29,7 @@ pub struct FilePreview {
     status: Option<String>,
     list: ListState,
     focus: FocusHandle,
+    selection: Option<selection::Selection>,
     modal_focus: FocusHandle,
     expanded: Option<u64>,
     width: Option<f32>,
@@ -85,6 +86,7 @@ impl FilePreview {
             status: Some("Preparing preview...".into()),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             focus: cx.focus_handle(),
+            selection: None,
             modal_focus: cx.focus_handle(),
             expanded: None,
             width: None,
@@ -182,7 +184,12 @@ impl FilePreview {
 
     /// whether the ordinary document viewport, not a modal or child control, owns focus.
     pub fn is_focused(&self, window: &Window) -> bool {
-        self.focus.is_focused(window)
+        self.expanded.is_none()
+            && (self.focus.is_focused(window)
+                || self
+                    .selection
+                    .as_ref()
+                    .is_some_and(|selection| selection.is_focused(window)))
     }
 
     pub fn focus(&self, window: &mut Window, _: &App) {
@@ -200,7 +207,8 @@ impl Render for FilePreview {
         diagrams.expand = Some(self.expand.clone());
         let me = cx.entity().downgrade();
         let state = self.list.clone();
-        let body = selection::scope(move |selection| {
+        let body = selection::scope(|selection| {
+            self.selection = Some(selection.clone());
             let diagrams = diagrams.selectable(selection);
             list(state, move |index, _, cx| {
                 me.update(cx, |preview, _| {

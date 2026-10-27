@@ -1,7 +1,9 @@
 use super::*;
 use std::io::{BufRead, Read, Write};
 
-const DRAFT: &str = "# café\n\nunsaved 世界\n\n```mermaid\nflowchart LR\nA --> B\n```\n";
+const SENTINEL: &str =
+    "Last paragraph; this sentinel must remain reachable after the diagram modal closes.";
+const DRAFT: &str = "# café β\n\nunsaved 世界\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nLast paragraph; this sentinel must remain reachable after the diagram modal closes.\n";
 
 // observe the real HTTP boundary, including no-op dispatch, without hanging on accept.
 fn save_server(
@@ -158,7 +160,40 @@ fn setup(cx: &mut gpui::TestAppContext, client: Client) -> Entity<SessionView> {
     view
 }
 
+fn select_sentinel(cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear());
+    let bounds = cx.debug_bounds("preview-block-3").unwrap();
+    cx.simulate_mouse_down(
+        bounds.origin + gpui::point(gpui::px(0.5), gpui::px(15.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    let end = gpui::point(bounds.right(), bounds.bottom() + gpui::px(4.));
+    cx.simulate_mouse_move(
+        end,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(SENTINEL),
+    );
+}
+
 fn dispatch_save(cx: &mut gpui::TestAppContext, preview: bool, conflict: bool) {
+    dispatch_save_selected(cx, preview, conflict, false);
+}
+
+fn dispatch_save_selected(
+    cx: &mut gpui::TestAppContext,
+    preview: bool,
+    conflict: bool,
+    selected: bool,
+) {
     let (client, stop, worker) = save_server(conflict);
     let view = setup(cx, client);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -168,6 +203,9 @@ fn dispatch_save(cx: &mut gpui::TestAppContext, preview: bool, conflict: bool) {
         cx.simulate_keystrokes("cmd-shift-v");
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.files.preview));
+    }
+    if selected {
+        select_sentinel(cx);
     }
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
@@ -219,6 +257,16 @@ fn preview_command_s_conflict_keeps_draft(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn selected_preview_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+    dispatch_save_selected(cx, true, false, true);
+}
+
+#[gpui::test]
+fn selected_preview_command_s_conflict_keeps_draft(cx: &mut gpui::TestAppContext) {
+    dispatch_save_selected(cx, true, true, true);
+}
+
+#[gpui::test]
 fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppContext) {
     let (client, stop, worker) = save_server(false);
     let view = setup(cx, client);
@@ -228,6 +276,7 @@ fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppC
     cx.simulate_keystrokes("cmd-shift-v");
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
+    select_sentinel(cx);
     let diagram = cx.debug_bounds("preview-block-2").unwrap();
     cx.simulate_click(
         diagram.origin + gpui::point(gpui::px(100.), gpui::px(60.)),
@@ -317,9 +366,21 @@ struct OverlayInput {
 impl gpui::Render for OverlayInput {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .relative()
             .size_full()
             .child(self.session.clone())
             .child(self.input.clone())
+            .child(
+                div()
+                    .absolute()
+                    .top(gpui::px(100.))
+                    .right_0()
+                    .w(gpui::px(200.))
+                    .h(gpui::px(60.))
+                    .id("foreign-selection")
+                    .debug_selector(|| "foreign-selection".into())
+                    .child(crate::selection::plain("foreign text")),
+            )
     }
 }
 
@@ -336,6 +397,42 @@ fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::Tes
     cx.run_until_parked();
     cx.update(|window, cx| view.read(cx).focus_open_file(window, cx));
     cx.simulate_keystrokes("cmd-shift-v");
+    cx.run_until_parked();
+    select_sentinel(cx);
+    cx.update(|window, cx| window.draw(cx).clear());
+    let foreign = cx.debug_bounds("foreign-selection").unwrap();
+    cx.simulate_mouse_down(
+        foreign.origin + gpui::point(gpui::px(0.5), gpui::px(10.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::default(),
+    );
+    let end = gpui::point(foreign.right(), foreign.top() + gpui::px(10.));
+    cx.simulate_mouse_move(
+        end,
+        Some(gpui::MouseButton::Left),
+        gpui::Modifiers::default(),
+    );
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("foreign text")
+    );
+    cx.update(|window, cx| {
+        assert!(
+            !view
+                .read(cx)
+                .files
+                .rendered
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .is_focused(window)
+        );
+    });
+    cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
     cx.simulate_input("local query");
