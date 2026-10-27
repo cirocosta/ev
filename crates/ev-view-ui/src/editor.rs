@@ -302,6 +302,27 @@ impl Editor {
         &self.text
     }
 
+    /// the revision and text retained by the last actual paint, not a new shape.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn last_painted_text(&self) -> Option<(u64, String)> {
+        self.shaped.as_ref().map(|shaped| {
+            (
+                shaped.revision,
+                shaped
+                    .lines
+                    .iter()
+                    .map(|(_, _, line)| line.text.as_ref())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn text_revision(&self) -> u64 {
+        self.revision
+    }
+
     /// Lets the arrows and Tab move through suggestions, or the text.
     pub fn set_suggesting(&mut self, on: bool) {
         self.suggesting = on;
