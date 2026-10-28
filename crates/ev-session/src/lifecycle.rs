@@ -737,7 +737,7 @@ impl Manager {
                 .filter(|workspace| workspace["ready"].as_bool() == Some(true))
                 .ok_or_else(|| SessionError::unavailable("managed workspace is not ready"))?;
             return self
-                .provisioner()?
+                .verifier()?
                 .verify(&intent, text(workspace, "recipe_key"))
                 .map_err(store_error);
         }
@@ -758,7 +758,7 @@ impl Manager {
                     "managed discovery does not match its recorded owner",
                 ));
             }
-            self.provisioner()?
+            self.verifier()?
                 .verify(
                     &intent,
                     owner
@@ -780,6 +780,12 @@ impl Manager {
 
     pub(crate) fn provisioner(&self) -> Result<Provisioner> {
         Provisioner::new(self.state_directory()?.join("managed")).map_err(store_error)
+    }
+
+    /// The managed root for verification; unlike [`Self::provisioner`] it
+    /// creates and syncs nothing, so each tool call can afford it.
+    fn verifier(&self) -> Result<Provisioner> {
+        Provisioner::existing(self.state_directory()?.join("managed")).map_err(store_error)
     }
 
     pub(crate) fn state_directory(&self) -> Result<&Path> {

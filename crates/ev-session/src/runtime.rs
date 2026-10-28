@@ -934,7 +934,6 @@ impl Session {
                 continue;
             }
             let call = &calls[first];
-            self.verify_workspace()?;
             if call.name == ev_tools::codemode::TOOL {
                 self.codemode(tools, call, offered, settings, cancel)?;
                 first += 1;

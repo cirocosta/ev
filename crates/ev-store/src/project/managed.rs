@@ -73,6 +73,16 @@ impl Provisioner {
         }
         Ok(Self { root })
     }
+    /// The provisioner of a root [`Self::new`] prepared, for checks such
+    /// as [`Self::verify`]: it creates and syncs nothing.
+    pub fn existing(root: impl AsRef<Path>) -> Result<Self> {
+        if !root.as_ref().is_absolute() {
+            return Err(invalid("managed state root must be absolute"));
+        }
+        let root = stdfs::canonicalize(root)?;
+        fs::check_private_dir(&root)?;
+        Ok(Self { root })
+    }
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -1100,4 +1110,92 @@ async fn run_git_bytes(
     }
     result?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn git(path: &Path, args: &[&str], input: Option<&[u8]>) -> String {
+        let mut child = std::process::Command::new("git")
+            .current_dir(path)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.unwrap_or_default())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().into()
+    }
+
+    #[tokio::test]
+    async fn verifying_an_existing_workspace_syncs_nothing() {
+        let private = || {
+            tempfile::Builder::new()
+                .permissions(stdfs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        };
+        let (source, state) = (private(), private());
+        git(source.path(), &["init", "-b", "main"], None);
+        let blob = git(
+            source.path(),
+            &["hash-object", "-w", "--stdin"],
+            Some(b"hi\n"),
+        );
+        let tree = format!("100644 blob {blob}\tREADME\n");
+        let tree = git(source.path(), &["mktree"], Some(tree.as_bytes()));
+        let commit = git(
+            source.path(),
+            &["commit-tree", &tree, "-m", "fixture"],
+            None,
+        );
+        git(
+            source.path(),
+            &["update-ref", "refs/heads/main", &commit],
+            None,
+        );
+        let provisioner = Provisioner::new(state.path()).unwrap();
+        let definition = Definition {
+            repository: source.path().to_str().unwrap().into(),
+            base_branch: "main".into(),
+        };
+        let intent = provisioner
+            .intent(&"a".repeat(32), "ev", &definition, &"b".repeat(64), None)
+            .unwrap();
+        let cancellation = CancellationToken::new();
+        let commit = provisioner.select(&intent, &cancellation).await.unwrap();
+        let recipe = recipe_key(&intent, &commit);
+        provisioner
+            .checkout(&intent, &commit, &recipe, &cancellation)
+            .await
+            .unwrap();
+        let synced = || fs::SYNCED.with(std::cell::RefCell::take);
+        synced();
+        Provisioner::new(state.path()).unwrap();
+        assert!(!synced().is_empty(), "preparing a root syncs it");
+        let existing = Provisioner::existing(state.path()).unwrap();
+        existing.verify(&intent, &recipe).unwrap();
+        let mut wrong = intent.clone();
+        wrong.id = "c".repeat(32);
+        assert!(existing.verify(&wrong, &recipe).is_err());
+        assert_eq!(synced(), [] as [PathBuf; 0]);
+        assert!(Provisioner::existing(state.path().join("missing")).is_err());
+    }
 }

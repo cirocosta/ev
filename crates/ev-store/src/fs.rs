@@ -17,6 +17,11 @@ use std::{
 pub fn private_dir(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true).mode(0o700).create(path)?;
+    check_private_dir(path)
+}
+
+/// Checks that `path` is a private directory of this user, creating nothing.
+pub fn check_private_dir(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir()
         || metadata.mode() & 0o077 != 0
@@ -90,7 +95,7 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
 #[cfg(test)]
 thread_local! {
     /// The paths this thread synced, in order.
-    static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const {
+    pub(crate) static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const {
         std::cell::RefCell::new(Vec::new())
     };
 }
