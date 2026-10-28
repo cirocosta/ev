@@ -74,13 +74,16 @@ impl Provisioner {
         Ok(Self { root })
     }
     /// The provisioner of a root [`Self::new`] prepared, for checks such
-    /// as [`Self::verify`]: it creates and syncs nothing.
+    /// as [`Self::verify`], under the same root policy. Opening it creates
+    /// and syncs nothing, though `verify` and the workspace operations
+    /// still create a missing `workspaces` directory.
     pub fn existing(root: impl AsRef<Path>) -> Result<Self> {
         if !root.as_ref().is_absolute() {
             return Err(invalid("managed state root must be absolute"));
         }
+        // as `new` does, check the root as named, so a symlink is refused.
+        fs::check_private_dir(root.as_ref())?;
         let root = stdfs::canonicalize(root)?;
-        fs::check_private_dir(&root)?;
         Ok(Self { root })
     }
     pub fn root(&self) -> &Path {
@@ -1197,5 +1200,22 @@ mod tests {
         assert!(existing.verify(&wrong, &recipe).is_err());
         assert_eq!(synced(), [] as [PathBuf; 0]);
         assert!(Provisioner::existing(state.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_symlinked_root_is_refused_when_opened_as_when_prepared() {
+        let base = tempfile::Builder::new()
+            .permissions(stdfs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let (root, link) = (base.path().join("root"), base.path().join("link"));
+        Provisioner::new(&root).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(Provisioner::new(&link).is_err());
+        assert!(Provisioner::existing(&link).is_err());
+        assert_eq!(
+            Provisioner::existing(&root).unwrap().root(),
+            stdfs::canonicalize(&root).unwrap()
+        );
     }
 }
