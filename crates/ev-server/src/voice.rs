@@ -22,7 +22,8 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::{App, api::ServerError};
+use crate::routes::{Call, Pending, Reply};
+use crate::{App, api::ServerError, api::json_response};
 
 pub(crate) struct Service {
     providers: Arc<ev_provider::config::Store>,
@@ -543,7 +544,27 @@ fn context_from_replay(replay: &[Value], machine: &str) -> Result<String, Error>
     Ok(state.voice_handoff(machine))
 }
 
-pub(crate) fn events(app: App, voice: &Service) -> Response {
+/// The server's voice service, started on first use.
+fn service(app: &App) -> &Service {
+    app.voice.get_or_init(|| Service::new(app))
+}
+#[allow(clippy::unnecessary_wraps)] // every route handler has this type
+pub(crate) fn state(call: &Call) -> Reply {
+    Ok(json_response(json!(service(&call.app).state())))
+}
+pub(crate) fn control(call: Call) -> Pending {
+    Box::pin(async move {
+        let control: Control = call.decode(&["action", "machine", "session"])?;
+        let voice = service(&call.app);
+        Ok(json_response(json!(
+            voice.control(&call.client, control).await?
+        )))
+    })
+}
+pub(crate) fn events(call: Call) -> Pending {
+    Box::pin(async move { Ok(follow(call.app.clone(), service(&call.app))) })
+}
+fn follow(app: App, voice: &Service) -> Response {
     let (state, mut subscriber) = voice.subscribe();
     let (sender, receiver) =
         tokio::sync::mpsc::channel::<Result<Bytes, std::convert::Infallible>>(8);

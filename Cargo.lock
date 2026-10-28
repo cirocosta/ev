@@ -2354,6 +2354,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "mimalloc",
+ "percent-encoding",
  "rustix 1.1.5",
  "serde",
  "serde_json",

@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use axum::{http::Method, response::Response};
-use ev_protocol::{Answer, Decision, Input, Reply};
+use axum::response::Response;
+use ev_protocol::{Answer, Decision, Input};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{
-    App,
-    api::{ServerError, decode, json_response},
-};
+use crate::App;
+use crate::api::{ServerError, json_response};
+use crate::routes::{Call, Pending, Reply};
 
 pub(crate) struct Queue {
     dirty: Mutex<BTreeSet<String>>,
@@ -189,7 +188,10 @@ fn proposals(app: &App) -> Result<(), ServerError> {
     )?;
     Ok(())
 }
-pub(crate) async fn events(app: App) -> Result<Response, ServerError> {
+pub(crate) fn events(call: Call) -> Pending {
+    Box::pin(follow(call.app))
+}
+async fn follow(app: App) -> Result<Response, ServerError> {
     let center = app.notifications.clone();
     let mut subscription = tokio::task::spawn_blocking(move || center.subscribe())
         .await
@@ -205,93 +207,89 @@ pub(crate) async fn events(app: App) -> Result<Response, ServerError> {
         || json!({"type":"ping"}),
     ))
 }
-pub(crate) fn dispatch(
-    app: &App,
-    method: &Method,
-    path: &[&str],
-    client: &str,
-    body: &[u8],
-) -> Result<Response, ServerError> {
-    match (method.as_str(), path) {
-        ("GET", ["v1", "notifications"]) => Ok(json_response(json!(app.notifications.list()?))),
-        ("POST", ["v1", "notifications", "read"]) => {
-            let request: Read = decode(body, &["ids", "all"])?;
-            app.notifications.mark_read(&request.ids, request.all)?;
-            Ok(json_response(json!({})))
-        }
-        ("POST", ["v1", "notifications", "dismiss"]) => {
-            let request: Dismiss = decode(body, &["id"])?;
+pub(crate) fn list(call: &Call) -> Reply {
+    Ok(json_response(json!(call.app.notifications.list()?)))
+}
+pub(crate) fn read(call: &Call) -> Reply {
+    let request: Read = call.decode(&["ids", "all"])?;
+    call.app
+        .notifications
+        .mark_read(&request.ids, request.all)?;
+    Ok(json_response(json!({})))
+}
+pub(crate) fn dismiss(call: &Call) -> Reply {
+    let request: Dismiss = call.decode(&["id"])?;
+    call.app.notifications.dismiss(&request.id)?;
+    Ok(json_response(json!({})))
+}
+/// Runs a notification's action: its own effects, or a command on the
+/// session it is about.
+pub(crate) fn act(call: &Call) -> Reply {
+    let app = &call.app;
+    let request: Act = call.decode(&["id", "action", "claim"])?;
+    let notification = app
+        .notifications
+        .get(&request.id)?
+        .ok_or_else(|| ServerError::not_found("no such notification"))?;
+    let action = notification
+        .actions
+        .iter()
+        .find(|a| a.id == request.action)
+        .ok_or_else(|| ServerError::invalid("the notification offers no such action"))?;
+    match action.effect.as_str() {
+        "dismiss" => {
             app.notifications.dismiss(&request.id)?;
-            Ok(json_response(json!({})))
+            return Ok(json_response(json!({})));
         }
-        ("POST", ["v1", "notifications", "act"]) => {
-            let request: Act = decode(body, &["id", "action", "claim"])?;
-            let notification = app
-                .notifications
-                .get(&request.id)?
-                .ok_or_else(|| ServerError::not_found("no such notification"))?;
-            let action = notification
-                .actions
-                .iter()
-                .find(|a| a.id == request.action)
-                .ok_or_else(|| ServerError::invalid("the notification offers no such action"))?;
-            match action.effect.as_str() {
-                "dismiss" => {
-                    app.notifications.dismiss(&request.id)?;
-                    return Ok(json_response(json!({})));
-                }
-                "open" => {
-                    app.notifications.mark_read(&[request.id], false)?;
-                    return Ok(json_response(json!({})));
-                }
-                _ => {}
-            }
-            let session = app.sessions.get(&notification.target.session)?;
-            if request.claim {
-                session.claim(client)?;
-            }
-            match action.effect.as_str() {
-                "approve" | "deny" => session.decide(
-                    client,
-                    Decision {
-                        approval: action.approval.clone(),
-                        approved: action.effect == "approve",
-                        ..Decision::default()
-                    },
-                )?,
-                "answer" => session.answer(
-                    client,
-                    Answer {
-                        question: action.question.clone(),
-                        answers: vec![Reply {
-                            options: vec![action.option],
-                            ..Reply::default()
-                        }],
-                        ..Answer::default()
-                    },
-                )?,
-                "steer" | "retry" => session.submit(
-                    client,
-                    Input {
-                        id: ev_session::new_id(),
-                        text: action.text.clone(),
-                        mode: "queue".into(),
-                        ..Input::default()
-                    },
-                )?,
-                "resume_goal" => session.goal(client, json!({"action":"resume"}))?,
-                "clear_goal" => session.goal(client, json!({"action":"clear"}))?,
-                _ => {
-                    return Err(ServerError::invalid(
-                        "the action has an effect this server does not run",
-                    ));
-                }
-            }
-            app.notifications.resolve(&request.id, &action.done())?;
-            Ok(json_response(json!({})))
+        "open" => {
+            app.notifications.mark_read(&[request.id], false)?;
+            return Ok(json_response(json!({})));
         }
-        _ => Err(ServerError::not_found("unknown notification route")),
+        _ => {}
     }
+    let session = app.sessions.get(&notification.target.session)?;
+    if request.claim {
+        session.claim(&call.client)?;
+    }
+    match action.effect.as_str() {
+        "approve" | "deny" => session.decide(
+            &call.client,
+            Decision {
+                approval: action.approval.clone(),
+                approved: action.effect == "approve",
+                ..Decision::default()
+            },
+        )?,
+        "answer" => session.answer(
+            &call.client,
+            Answer {
+                question: action.question.clone(),
+                answers: vec![ev_protocol::Reply {
+                    options: vec![action.option],
+                    ..ev_protocol::Reply::default()
+                }],
+                ..Answer::default()
+            },
+        )?,
+        "steer" | "retry" => session.submit(
+            &call.client,
+            Input {
+                id: ev_session::new_id(),
+                text: action.text.clone(),
+                mode: "queue".into(),
+                ..Input::default()
+            },
+        )?,
+        "resume_goal" => session.goal(&call.client, json!({"action":"resume"}))?,
+        "clear_goal" => session.goal(&call.client, json!({"action":"clear"}))?,
+        _ => {
+            return Err(ServerError::invalid(
+                "the action has an effect this server does not run",
+            ));
+        }
+    }
+    app.notifications.resolve(&request.id, &action.done())?;
+    Ok(json_response(json!({})))
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

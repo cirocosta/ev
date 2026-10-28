@@ -1,9 +1,11 @@
 //! Volume routes: inspection, removal, and tar streams that carry a volume
 //! from one server to another.
-use crate::{App, api::ServerError, api::json_response};
+use crate::App;
+use crate::api::{ServerError, done, json_response};
+use crate::routes::{Call, Pending, Reply};
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::{self, Write};
 use tokio_stream::wrappers::ReceiverStream;
 
@@ -24,8 +26,9 @@ pub(crate) fn describe(volume: &ev_store::volume::Volume) -> ev_protocol::Volume
     }
 }
 
-pub(crate) fn list(app: &App) -> Result<Response, ServerError> {
-    let volumes = app
+pub(crate) fn list(call: &Call) -> Reply {
+    let volumes = call
+        .app
         .sessions
         .list_volumes()?
         .iter()
@@ -34,9 +37,23 @@ pub(crate) fn list(app: &App) -> Result<Response, ServerError> {
     Ok(json_response(json!({ "volumes": volumes })))
 }
 
+pub(crate) fn describe_one(call: &Call) -> Reply {
+    Ok(json_response(json!(describe(
+        &call.app.sessions.get_volume(call.param(0))?
+    ))))
+}
+pub(crate) fn destroy(call: &Call) -> Reply {
+    call.app.sessions.destroy_volume(call.param(0))?;
+    Ok(done())
+}
+
+pub(crate) fn export(call: Call) -> Pending {
+    let handle = call.param(0).to_owned();
+    Box::pin(export_tar(call.app, handle))
+}
 /// Stream a volume as tar. Errors after the first byte abort the response,
 /// so a reader sees a failed body rather than a short archive.
-pub(crate) async fn export(app: App, handle: String) -> Result<Response, ServerError> {
+async fn export_tar(app: App, handle: String) -> Result<Response, ServerError> {
     let manager = app.sessions.clone();
     let checked = handle.clone();
     tokio::task::spawn_blocking(move || manager.exportable(&checked))
@@ -72,10 +89,15 @@ const UPLOAD_LIMIT: u64 = 16 << 30;
 /// How long an upload may send nothing before it fails.
 const UPLOAD_IDLE: std::time::Duration = std::time::Duration::from_mins(1);
 
+pub(crate) fn upload(mut call: Call) -> Pending {
+    let handle = call.param(0).to_owned();
+    let body = call.stream.take().unwrap_or_default();
+    Box::pin(upload_tar(call.app, handle, body))
+}
 /// Create volume `handle` from the tar stream in the request body, as a
 /// client sends its checkout to a server that cannot see it. Uploading a
 /// handle that is already live returns it, so a retried upload is a no-op.
-pub(crate) async fn upload(app: App, handle: String, body: Body) -> Result<Response, ServerError> {
+async fn upload_tar(app: App, handle: String, body: Body) -> Result<Response, ServerError> {
     use tokio_stream::StreamExt as _;
     ev_store::volume::check_handle(&handle)
         .map_err(|error| ServerError::invalid(error.to_string()))?;
@@ -108,13 +130,14 @@ pub(crate) async fn upload(app: App, handle: String, body: Body) -> Result<Respo
 /// server straight into this one's store under the same handle and labels.
 /// It reaches the other machine with this server's credentials, so only the
 /// local owner may ask.
-pub(crate) fn pull(app: App, body: &[u8]) -> Result<Response, ServerError> {
+pub(crate) fn pull(call: &Call) -> Reply {
     #[derive(serde::Deserialize)]
     struct Pull {
         machine: String,
         volume: String,
     }
-    let request: Pull = crate::api::decode(body, &["machine", "volume"])?;
+    let app = call.app.clone();
+    let request: Pull = call.decode(&["machine", "volume"])?;
     ev_store::volume::check_handle(&request.volume)
         .map_err(|error| ServerError::invalid(error.to_string()))?;
     let targets = app.targets.clone();
@@ -192,5 +215,80 @@ impl Write for Chunks {
         self.sender
             .blocking_send(Ok(chunk))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the reader went away"))
+    }
+}
+
+/// Creates a session from volume inputs, streaming its preparation.
+pub(crate) fn create_session(call: &Call) -> Reply {
+    let app = &call.app;
+    let mut request: Value =
+        call.decode(&["id", "project_id", "inputs", "settings", "env", "pod"])?;
+    // a network caller must not read server directories, whether named
+    // as one or as a local Git repository; the session admits its pool.
+    if !app.trusted
+        && request["inputs"]
+            .as_array()
+            .is_some_and(|inputs| inputs.iter().any(reads_server_files))
+    {
+        return Err(ServerError::forbidden(
+            "directory and local repository inputs are only for the server's own machine",
+        ));
+    }
+    let environment = request_environment(app, &mut request)?;
+    Ok(crate::stream::volumes(app.clone(), request, environment))
+}
+
+/// Whether a volume input copies the server's own files: a directory, or
+/// a Git repository at a local path.
+fn reads_server_files(input: &Value) -> bool {
+    input.get("directory").is_some()
+        || input["repository"].as_str().is_some_and(|repository| {
+            std::path::Path::new(repository).is_absolute()
+                || repository
+                    .get(..7)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+        })
+}
+
+/// A trusted caller may supply the session environment; others get the
+/// server's.
+fn request_environment(app: &App, request: &mut Value) -> Result<Vec<String>, ServerError> {
+    let supplied = request
+        .as_object_mut()
+        .and_then(|object| object.remove("env"));
+    match supplied {
+        Some(env) if app.trusted => serde_json::from_value(env)
+            .map_err(|_| ServerError::invalid("env must be an array of strings")),
+        _ => Ok(std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_volume_sessions_take_the_servers_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let mut app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        let supplied = || json!({"env":["EV_SUPPLIED=1"]});
+        let mut request = supplied();
+        assert_eq!(
+            request_environment(&app, &mut request).unwrap(),
+            ["EV_SUPPLIED=1"]
+        );
+        assert!(request.get("env").is_none());
+        app.trusted = false;
+        let mut request = supplied();
+        let environment = request_environment(&app, &mut request).unwrap();
+        assert!(!environment.contains(&"EV_SUPPLIED=1".to_owned()));
+        assert!(request.get("env").is_none());
+        app.sessions.shutdown().unwrap();
     }
 }

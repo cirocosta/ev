@@ -1,0 +1,444 @@
+//! The API's routes: one table of method, path, access, body, and handler.
+//! A request is matched before its body is read, so an unknown route, a
+//! wrong method, or a refused caller costs no body and no blocking hop.
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::LazyLock;
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use serde::de::DeserializeOwned;
+
+use crate::App;
+use crate::api::{ServerError, decode};
+
+/// Who may call a route. A network caller is admitted by the listener but
+/// still untrusted; `local` routes answer it 403.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Access {
+    /// Requires a nonempty `X-Ev-Client`.
+    pub client: bool,
+    /// Requires the trusted Unix socket.
+    pub local: bool,
+}
+/// Bootstrap routes stay callable by any build, which may send no client.
+pub(crate) const OPEN: Access = Access {
+    client: false,
+    local: false,
+};
+pub(crate) const CLIENT: Access = Access {
+    client: true,
+    local: false,
+};
+pub(crate) const LOCAL: Access = Access {
+    client: true,
+    local: true,
+};
+
+/// How much of a request body the route reads before its handler runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Limit {
+    /// The body is never read.
+    Empty,
+    /// The body is buffered up to this many bytes; more is 413.
+    Read(usize),
+    /// The handler streams the body itself.
+    Stream,
+}
+/// The default cap of a JSON body.
+pub(crate) const JSON: Limit = Limit::Read(2 << 20);
+
+pub(crate) type Reply = Result<Response, ServerError>;
+pub(crate) type Pending = Pin<Box<dyn Future<Output = Reply> + Send>>;
+
+pub(crate) enum Handler {
+    /// Runs on the blocking pool: it may take locks and touch files.
+    Blocking(fn(&Call) -> Reply),
+    /// Runs on the runtime: streams and work that awaits.
+    Async(fn(Call) -> Pending),
+}
+
+pub(crate) struct Route {
+    pub method: Method,
+    /// `/`-separated literals; `{}` is a parameter.
+    pub path: &'static str,
+    pub access: Access,
+    /// Answers 404 while memory is off.
+    pub memory: bool,
+    pub body: Limit,
+    pub handler: Handler,
+}
+
+/// One request, as its handler sees it.
+pub(crate) struct Call {
+    pub app: App,
+    /// Percent-decoded path parameters, in order.
+    pub params: Vec<String>,
+    pub query: HashMap<String, String>,
+    pub headers: HeaderMap,
+    pub client: String,
+    pub body: Bytes,
+    /// The unread body of a [`Limit::Stream`] route.
+    pub stream: Option<Body>,
+}
+impl Call {
+    pub fn param(&self, index: usize) -> &str {
+        &self.params[index]
+    }
+    pub fn query(&self, key: &str) -> &str {
+        self.query.get(key).map_or("", String::as_str)
+    }
+    /// Decodes the body as a JSON object with only `fields`.
+    pub fn decode<T: DeserializeOwned>(&self, fields: &[&str]) -> Result<T, ServerError> {
+        decode(&self.body, fields)
+    }
+}
+
+fn route(
+    method: Method,
+    path: &'static str,
+    access: Access,
+    body: Limit,
+    handler: Handler,
+) -> Route {
+    Route {
+        method,
+        path,
+        access,
+        memory: false,
+        body,
+        handler,
+    }
+}
+fn memory(route: Route) -> Route {
+    Route {
+        memory: true,
+        ..route
+    }
+}
+
+/// The routes, first match wins: a literal segment must precede a
+/// parameter at the same position, which `literals_precede_parameters`
+/// checks. One route per line keeps the table auditable.
+#[rustfmt::skip]
+fn table() -> Vec<Route> {
+    use Handler::{Async, Blocking};
+    use Limit::{Empty, Read, Stream};
+    use Method as M;
+    use crate::{api, mcp, notifications, peers, sessions, stores, voice, volumes};
+    let file = Read((6 << 20) + (64 << 10));
+    vec![
+        route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
+        route(M::POST, "/v1/shutdown", Access { client: false, local: true }, JSON, Blocking(api::shutdown)),
+        route(M::GET, "/v1/models", CLIENT, Empty, Blocking(api::models)),
+        route(M::GET, "/v1/provider-metrics", CLIENT, Empty, Blocking(api::provider_metrics)),
+        route(M::GET, "/v1/provider-settings", CLIENT, Empty, Blocking(api::provider_settings)),
+        route(M::PUT, "/v1/provider-settings", LOCAL, JSON, Blocking(api::save_provider_settings)),
+        route(M::PUT, "/v1/provider-defaults", CLIENT, JSON, Blocking(api::save_provider_defaults)),
+        route(M::POST, "/v1/provider-settings/{}/key", LOCAL, JSON, Blocking(api::set_provider_key)),
+        route(M::DELETE, "/v1/provider-settings/{}/key", LOCAL, JSON, Blocking(api::log_out_provider)),
+        route(M::GET, "/v1/machine", CLIENT, Empty, Blocking(api::machine)),
+        route(M::GET, "/v1/machines", LOCAL, Empty, Blocking(api::machines)),
+        route(M::GET, "/v1/compute", LOCAL, Empty, Blocking(api::compute)),
+        route(M::GET, "/v1/activity", CLIENT, Empty, Blocking(api::activity)),
+        route(M::GET, "/v1/ssh/aliases", LOCAL, Empty, Blocking(api::ssh_aliases)),
+        route(M::POST, "/v1/ssh/operations", LOCAL, JSON, Blocking(api::begin_ssh)),
+        route(M::GET, "/v1/ssh/operations/{}", LOCAL, Empty, Blocking(api::ssh_operation)),
+        route(M::DELETE, "/v1/ssh/operations/{}", LOCAL, Empty, Blocking(api::cancel_ssh)),
+        // sessions
+        route(M::GET, "/v1/sessions", CLIENT, Empty, Blocking(sessions::list)),
+        route(M::POST, "/v1/sessions", CLIENT, JSON, Blocking(sessions::create)),
+        route(M::GET, "/v1/sessions/{}/events", CLIENT, Empty, Async(sessions::events)),
+        route(M::POST, "/v1/sessions/{}/claim", CLIENT, JSON, Blocking(sessions::claim)),
+        route(M::POST, "/v1/sessions/{}/input", CLIENT, JSON, Blocking(sessions::submit)),
+        route(M::POST, "/v1/sessions/{}/discard", CLIENT, JSON, Blocking(sessions::discard)),
+        route(M::POST, "/v1/sessions/{}/interrupt", CLIENT, JSON, Blocking(sessions::interrupt)),
+        route(M::POST, "/v1/sessions/{}/decide", CLIENT, JSON, Blocking(sessions::decide)),
+        route(M::POST, "/v1/sessions/{}/answer", CLIENT, JSON, Blocking(sessions::answer)),
+        route(M::POST, "/v1/sessions/{}/settings", CLIENT, JSON, Blocking(sessions::configure)),
+        route(M::POST, "/v1/sessions/{}/meta", CLIENT, JSON, Blocking(sessions::meta)),
+        route(M::POST, "/v1/sessions/{}/goal", CLIENT, JSON, Blocking(sessions::goal)),
+        route(M::POST, "/v1/sessions/{}/planning", CLIENT, JSON, Blocking(sessions::planning)),
+        route(M::POST, "/v1/sessions/{}/voice", CLIENT, JSON, Blocking(sessions::voice)),
+        route(M::POST, "/v1/sessions/{}/project-association", CLIENT, JSON, Blocking(sessions::associate_project)),
+        route(M::POST, "/v1/sessions/{}/close", CLIENT, JSON, Blocking(sessions::close)),
+        route(M::POST, "/v1/sessions/{}/archive-cleanup", CLIENT, JSON, Blocking(sessions::confirm_archive_cleanup)),
+        route(M::POST, "/v1/sessions/{}/delete", CLIENT, JSON, Blocking(sessions::delete)),
+        route(M::POST, "/v1/sessions/{}/fork", CLIENT, JSON, Blocking(sessions::fork)),
+        route(M::POST, "/v1/sessions/{}/side-question", CLIENT, JSON, Blocking(sessions::side_question)),
+        route(M::POST, "/v1/sessions/{}/label", CLIENT, JSON, Blocking(sessions::label)),
+        route(M::GET, "/v1/sessions/{}/verdicts", CLIENT, Empty, Blocking(sessions::verdicts)),
+        route(M::GET, "/v1/sessions/{}/changes", CLIENT, Empty, Blocking(sessions::changes)),
+        route(M::GET, "/v1/sessions/{}/file", CLIENT, Empty, Blocking(sessions::read_file)),
+        route(M::POST, "/v1/sessions/{}/file", CLIENT, file, Blocking(sessions::save_file)),
+        route(M::GET, "/v1/sessions/{}/files", CLIENT, Empty, Blocking(sessions::list_files)),
+        route(M::GET, "/v1/sessions/{}/files/status", CLIENT, Empty, Blocking(sessions::file_status)),
+        route(M::GET, "/v1/sessions/{}/files/all", CLIENT, Empty, Blocking(sessions::all_files)),
+        route(M::GET, "/v1/sessions/{}/image", CLIENT, Empty, Blocking(sessions::image)),
+        route(M::POST, "/v1/sessions/{}/blobs", CLIENT, Read(ev_session::MAX_BLOB), Blocking(sessions::put_blob)),
+        route(M::GET, "/v1/sessions/{}/blobs/{}", CLIENT, Empty, Blocking(sessions::blob)),
+        route(M::GET, "/v1/sessions/{}/skill/file", CLIENT, Empty, Blocking(sessions::read_skill_file)),
+        route(M::POST, "/v1/sessions/{}/skill/file", CLIENT, file, Blocking(sessions::save_skill_file)),
+        route(M::GET, "/v1/sessions/{}/skill/files", CLIENT, Empty, Blocking(sessions::list_skill_files)),
+        route(M::GET, "/v1/sessions/{}/skill/files/status", CLIENT, Empty, Blocking(sessions::skill_file_status)),
+        route(M::GET, "/v1/sessions/{}/skill/image", CLIENT, Empty, Blocking(sessions::skill_image)),
+        // projects and memory
+        route(M::GET, "/v1/project-catalog", CLIENT, Empty, Blocking(stores::list_projects)),
+        route(M::GET, "/v1/project-catalog/{}", CLIENT, Empty, Blocking(stores::project)),
+        route(M::PUT, "/v1/project-catalog/{}", CLIENT, JSON, Blocking(stores::put_project)),
+        route(M::DELETE, "/v1/project-catalog/{}", CLIENT, JSON, Blocking(stores::remove_project)),
+        memory(route(M::GET, "/v1/memory", CLIENT, Empty, Blocking(stores::facts))),
+        memory(route(M::GET, "/v1/memory/watch", CLIENT, Empty, Async(stores::watch))),
+        memory(route(M::POST, "/v1/memory/facts", CLIENT, JSON, Blocking(stores::add_fact))),
+        memory(route(M::POST, "/v1/memory/facts/{}", CLIENT, JSON, Blocking(stores::change_fact))),
+        memory(route(M::GET, "/v1/memory/facts/{}/history", CLIENT, Empty, Blocking(stores::fact_history))),
+        memory(route(M::GET, "/v1/memory/proposals", CLIENT, Empty, Blocking(stores::proposals))),
+        memory(route(M::POST, "/v1/memory/proposals/{}", CLIENT, JSON, Blocking(stores::decide_proposal))),
+        memory(route(M::GET, "/v1/memory/digest", CLIENT, Empty, Blocking(stores::digest))),
+        memory(route(M::GET, "/v1/memory/versions", CLIENT, Empty, Blocking(stores::versions))),
+        // peers
+        route(M::GET, "/v1/peers", CLIENT, Empty, Blocking(peers::list)),
+        route(M::GET, "/v1/peers/{}", CLIENT, Empty, Blocking(peers::page)),
+        route(M::POST, "/v1/peers/{}/mail", CLIENT, JSON, Blocking(peers::mail)),
+        // volumes
+        route(M::GET, "/v1/volumes", CLIENT, Empty, Blocking(volumes::list)),
+        route(M::POST, "/v1/volumes/pull", LOCAL, JSON, Blocking(volumes::pull)),
+        route(M::GET, "/v1/volumes/{}", CLIENT, Empty, Blocking(volumes::describe_one)),
+        route(M::PUT, "/v1/volumes/{}", CLIENT, Stream, Async(volumes::upload)),
+        route(M::DELETE, "/v1/volumes/{}", CLIENT, Empty, Blocking(volumes::destroy)),
+        route(M::GET, "/v1/volumes/{}/stream", CLIENT, Empty, Async(volumes::export)),
+        route(M::POST, "/v1/volume-sessions", CLIENT, Read(64 << 10), Blocking(volumes::create_session)),
+        // notifications and voice
+        route(M::GET, "/v1/notifications", CLIENT, Empty, Blocking(notifications::list)),
+        route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
+        route(M::POST, "/v1/notifications/read", CLIENT, JSON, Blocking(notifications::read)),
+        route(M::POST, "/v1/notifications/dismiss", CLIENT, JSON, Blocking(notifications::dismiss)),
+        route(M::POST, "/v1/notifications/act", CLIENT, JSON, Blocking(notifications::act)),
+        route(M::GET, "/v1/voice", LOCAL, Empty, Blocking(voice::state)),
+        route(M::POST, "/v1/voice", LOCAL, JSON, Async(voice::control)),
+        route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),
+        // MCP
+        route(M::GET, "/v1/mcp", CLIENT, Empty, Blocking(mcp::servers)),
+        route(M::POST, "/v1/mcp", LOCAL, JSON, Blocking(mcp::mutate)),
+        route(M::GET, "/v1/mcp/{}", LOCAL, Empty, Blocking(mcp::server)),
+    ]
+}
+
+/// A route's path split into literals and parameters, done once.
+struct Compiled {
+    segments: Box<[Option<&'static str>]>,
+    route: Route,
+}
+static ROUTES: LazyLock<Vec<Compiled>> = LazyLock::new(|| {
+    table()
+        .into_iter()
+        .map(|route| Compiled {
+            segments: split(route.path)
+                .map(|segment| (segment != "{}").then_some(segment))
+                .collect(),
+            route,
+        })
+        .collect()
+});
+
+fn split(path: &str) -> std::str::Split<'_, char> {
+    path.trim_matches('/').split('/')
+}
+
+/// The most segments a route has.
+const MAX_SEGMENTS: usize = 8;
+
+/// The route `method` and `path` name, with its decoded parameters.
+pub(crate) fn find(
+    method: &Method,
+    path: &str,
+) -> Result<(&'static Route, Vec<String>), ServerError> {
+    // split once onto the stack; every candidate compares slices.
+    let mut storage = [""; MAX_SEGMENTS];
+    let mut count = 0;
+    for segment in split(path) {
+        let Some(slot) = storage.get_mut(count) else {
+            return Err(ServerError::not_found("unknown API route"));
+        };
+        *slot = segment;
+        count += 1;
+    }
+    let segments = &storage[..count];
+    let mut allowed: Vec<&str> = Vec::new();
+    for compiled in ROUTES.iter() {
+        if compiled.segments.len() != count
+            || !segments
+                .iter()
+                .zip(&compiled.segments)
+                .all(|(segment, literal)| literal.is_none_or(|literal| literal == *segment))
+        {
+            continue;
+        }
+        if compiled.route.method != *method {
+            allowed.push(compiled.route.method.as_str());
+            continue;
+        }
+        let params = segments
+            .iter()
+            .zip(&compiled.segments)
+            .filter(|(_, literal)| literal.is_none())
+            .map(|(segment, _)| parameter(segment))
+            .collect::<Result<_, _>>()?;
+        return Ok((&compiled.route, params));
+    }
+    if allowed.is_empty() {
+        return Err(ServerError::not_found("unknown API route"));
+    }
+    Err(ServerError::method_not_allowed(&allowed))
+}
+
+fn parameter(segment: &str) -> Result<String, ServerError> {
+    let decoded = percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .map_err(|_| ServerError::invalid("path parameters must be UTF-8"))?;
+    if decoded.is_empty() || decoded.contains('\0') {
+        return Err(ServerError::invalid("invalid path parameter"));
+    }
+    Ok(match decoded {
+        Cow::Borrowed(segment) => segment.to_owned(),
+        Cow::Owned(segment) => segment,
+    })
+}
+
+/// Refuses a caller the route does not admit.
+pub(crate) fn admit(app: &App, route: &Route, client: &str) -> Result<(), ServerError> {
+    if route.access.client && client.is_empty() {
+        return Err(ServerError::invalid("missing client header"));
+    }
+    if route.access.local && !app.trusted {
+        return Err(ServerError::forbidden(
+            "perform this operation on the executing machine",
+        ));
+    }
+    if route.memory && !app.memory_enabled {
+        return Err(ServerError::not_found("memory is off on this server"));
+    }
+    Ok(())
+}
+
+/// Reads the body the route takes: none, a capped buffer, or the stream.
+pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Body>), ServerError> {
+    let limit = match route.body {
+        Limit::Empty => return Ok((Bytes::new(), None)),
+        Limit::Stream => return Ok((Bytes::new(), Some(body))),
+        Limit::Read(limit) => limit,
+    };
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        axum::body::to_bytes(body, limit),
+    )
+    .await
+    .map_err(|_| {
+        ServerError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "invalid",
+            "request body timed out",
+        )
+    })?
+    .map_err(|_| {
+        ServerError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid",
+            "request body exceeds its size limit",
+        )
+    })?;
+    Ok((bytes, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literals_precede_parameters() {
+        // a parameter route listed before a literal one of the same shape
+        // would shadow it.
+        for (index, earlier) in ROUTES.iter().enumerate() {
+            for later in &ROUTES[index + 1..] {
+                if earlier.route.method != later.route.method
+                    || earlier.segments.len() != later.segments.len()
+                {
+                    continue;
+                }
+                let shadows = earlier
+                    .segments
+                    .iter()
+                    .zip(&later.segments)
+                    .all(|(a, b)| a.is_none() || a == b);
+                assert!(
+                    !shadows,
+                    "{} {} shadows {}",
+                    earlier.route.method, earlier.route.path, later.route.path
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn routes_fit_the_segment_bound() {
+        for compiled in ROUTES.iter() {
+            assert!(
+                compiled.segments.len() <= MAX_SEGMENTS,
+                "{}",
+                compiled.route.path
+            );
+        }
+    }
+
+    #[test]
+    fn every_route_finds_itself() {
+        for compiled in ROUTES.iter() {
+            let path = compiled.route.path.replace("{}", "p");
+            let (route, params) = find(&compiled.route.method, &path).unwrap();
+            assert_eq!(route.path, compiled.route.path);
+            assert!(params.iter().all(|p| p == "p"), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_known_path_with_another_method_is_not_allowed() {
+        let Err(error) = find(&Method::PATCH, "/v1/sessions") else {
+            panic!("PATCH /v1/sessions matched");
+        };
+        assert_eq!(error.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(error.allow.as_deref(), Some("GET, POST"));
+        let Err(error) = find(&Method::GET, "/v1/nothing") else {
+            panic!("an unknown route matched");
+        };
+        assert_eq!(error.status, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn literals_win_over_parameters_and_parameters_decode() {
+        let (route, params) = find(&Method::POST, "/v1/volumes/pull").unwrap();
+        assert_eq!((route.path, params.len()), ("/v1/volumes/pull", 0));
+        let (route, params) = find(&Method::GET, "/v1/volumes/a%2Fb%20c").unwrap();
+        assert_eq!(route.path, "/v1/volumes/{}");
+        assert_eq!(params, ["a/b c"]);
+        // a trailing slash names the same route, as it always has.
+        assert!(find(&Method::GET, "/v1/sessions/").is_ok());
+        for bad in ["/v1/volumes/%FF", "/v1/volumes/a%00"] {
+            let Err(error) = find(&Method::GET, bad) else {
+                panic!("{bad} matched");
+            };
+            assert_eq!(error.status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+
+    #[test]
+    fn bootstrap_routes_admit_any_build() {
+        // `ev stop` of any version reads info and asks for shutdown.
+        let (info, _) = find(&Method::GET, "/v1/info").unwrap();
+        let (shutdown, _) = find(&Method::POST, "/v1/shutdown").unwrap();
+        assert!(!info.access.client && !info.access.local);
+        assert!(!shutdown.access.client && shutdown.access.local);
+    }
+}
