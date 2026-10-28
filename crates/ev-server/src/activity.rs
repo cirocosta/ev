@@ -1,5 +1,6 @@
 //! Activity spans derived from session journals. Each journal is tracked
 //! once and then only through its new records; the spans are a cache.
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::fs::File;
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use ev_protocol::Time;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::api::ServerError;
@@ -155,7 +157,7 @@ fn refresh(
         .iter()
         .rposition(|byte| *byte == b'\n')
         .map_or(0, |end| end + 1);
-    records(&bytes[..complete], |event| entry.tracker.feed(&event));
+    records(&bytes[..complete], |record| entry.tracker.feed(&record));
     entry.offset += complete as u64;
     entry.listed = listed;
     entry.quiet = entry.tracker.quiet();
@@ -164,20 +166,97 @@ fn refresh(
 /// Pass each record of whole `lines` to `each`, skipping a line that is
 /// not one. One decoder over valid text keeps its scratch space from
 /// record to record, as the journal's own scan does.
-fn records(lines: &[u8], mut each: impl FnMut(Value)) {
+fn records(lines: &[u8], mut each: impl FnMut(Record<'_>)) {
     let mut start = 0;
     if let Ok(text) = std::str::from_utf8(lines) {
-        let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Value>();
-        while let Some(Ok(event)) = stream.next() {
-            each(event);
+        let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Record>();
+        while let Some(Ok(record)) = stream.next() {
+            each(record);
         }
         start = stream.byte_offset();
     }
     for line in lines[start..].split(|byte| *byte == b'\n') {
-        if let Ok(event) = serde_json::from_slice(line) {
-            each(event);
+        if let Ok(record) = serde_json::from_slice(line) {
+            each(record);
         }
     }
+}
+/// What [`Tracker::feed`] reads of a journal record. Decoding skips the
+/// rest, such as message texts and tool results, without building it;
+/// a record that is not an event with a time is skipped whole.
+#[derive(Deserialize)]
+struct Record<'a> {
+    #[serde(deserialize_with = "time")]
+    time: Time,
+    #[serde(rename = "type", borrow, default)]
+    kind: Cow<'a, str>,
+    #[serde(borrow, default)]
+    message: Option<Message<'a>>,
+    #[serde(borrow, default)]
+    approval: Option<Approval<'a>>,
+    #[serde(borrow, default)]
+    decision: Option<Ended<'a>>,
+    #[serde(borrow, default)]
+    answer: Option<Ended<'a>>,
+}
+#[derive(Deserialize)]
+struct Message<'a> {
+    #[serde(borrow, default)]
+    role: Cow<'a, str>,
+    #[serde(default)]
+    failed: bool,
+    /// Whether the text says the server restarted; only that is read.
+    #[serde(rename = "text", default, deserialize_with = "restarted")]
+    restarted: bool,
+    #[serde(borrow, default)]
+    tool_call_id: Cow<'a, str>,
+    #[serde(borrow, default)]
+    tool_calls: Vec<Call<'a>>,
+}
+#[derive(Deserialize)]
+struct Call<'a> {
+    #[serde(borrow, default)]
+    id: Cow<'a, str>,
+    #[serde(borrow, default)]
+    name: Cow<'a, str>,
+}
+#[derive(Deserialize)]
+struct Approval<'a> {
+    #[serde(borrow, default)]
+    tool: Cow<'a, str>,
+}
+/// A decision or answer, which recovery records give a reason.
+#[derive(Deserialize)]
+struct Ended<'a> {
+    #[serde(borrow, default)]
+    reason: Cow<'a, str>,
+}
+fn time<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Time, D::Error> {
+    struct Visitor;
+    impl serde::de::Visitor<'_> for Visitor {
+        type Value = Time;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an RFC 3339 time")
+        }
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Time, E> {
+            text.parse().map_err(E::custom)
+        }
+    }
+    deserializer.deserialize_str(Visitor)
+}
+fn restarted<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    struct Visitor;
+    impl serde::de::Visitor<'_> for Visitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a message text")
+        }
+        // a borrowed or unescaped text is only looked at, never kept.
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<bool, E> {
+            Ok(text.starts_with("the server restarted"))
+        }
+    }
+    deserializer.deserialize_str(Visitor)
 }
 #[cfg(test)]
 fn track(file: File) -> Result<Vec<Span>, ServerError> {
@@ -190,11 +269,14 @@ fn track(file: File) -> Result<Vec<Span>, ServerError> {
         .collect();
     Ok(track_events(events?))
 }
+/// The spans of decoded `events`, skipping one that is not a record.
 #[cfg(test)]
 fn track_events(events: impl IntoIterator<Item = impl std::borrow::Borrow<Value>>) -> Vec<Span> {
     let mut tracker = Tracker::default();
     for event in events {
-        tracker.feed(event.borrow());
+        if let Ok(record) = Record::deserialize(event.borrow()) {
+            tracker.feed(&record);
+        }
     }
     tracker.spans
 }
@@ -218,19 +300,14 @@ impl Tracker {
         }
         Some(latest)
     }
-    #[allow(clippy::too_many_lines)] // one ordered event state machine
-    fn feed(&mut self, event: &Value) {
-        let Some(time) = event
-            .get("time")
-            .and_then(Value::as_str)
-            .and_then(|time| time.parse::<Time>().ok())
-        else {
-            return;
-        };
-        let kind = text(event, "type");
+    fn feed(&mut self, record: &Record) {
+        let time = record.time;
+        let kind = &*record.kind;
         let recovery = kind == "message"
-            && event["message"]["failed"].as_bool().unwrap_or(false)
-            && text(&event["message"], "text").starts_with("the server restarted");
+            && record
+                .message
+                .as_ref()
+                .is_some_and(|message| message.failed && message.restarted);
         let spans = &mut self.spans;
         match kind {
             "observation" => return,
@@ -243,37 +320,37 @@ impl Tracker {
                     name: String::new(),
                 });
             }
-            "message" => {
-                let message = &event["message"];
-                if text(message, "role") == "tool" {
+            "message" => match &record.message {
+                Some(message) if message.role == "tool" => {
                     self.restarted |= recovery;
-                    if let Some(index) = self.calls.remove(text(message, "tool_call_id")) {
+                    if let Some(index) = self.calls.remove(&*message.tool_call_id) {
                         spans[index].end = Some(time);
                     }
-                } else {
-                    for call in message
-                        .get("tool_calls")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        self.calls.insert(text(call, "id").into(), spans.len());
+                }
+                Some(message) => {
+                    for call in &message.tool_calls {
+                        self.calls.insert(call.id.clone().into_owned(), spans.len());
                         spans.push(Span {
                             kind: "tool",
                             start: time,
                             end: None,
-                            name: text(call, "name").into(),
+                            name: call.name.clone().into_owned(),
                         });
                     }
                 }
-            }
+                None => {}
+            },
             "approval" => {
                 self.approval = Some(spans.len());
                 spans.push(Span {
                     kind: "approval",
                     start: time,
                     end: None,
-                    name: text(&event["approval"], "tool").into(),
+                    name: record
+                        .approval
+                        .as_ref()
+                        .map(|approval| approval.tool.clone().into_owned())
+                        .unwrap_or_default(),
                 });
             }
             "decision" => {
@@ -300,18 +377,19 @@ impl Tracker {
             }
             _ => {}
         }
+        let ended = match kind {
+            "decision" => record.decision.as_ref(),
+            "answer" => record.answer.as_ref(),
+            _ => None,
+        };
+        let reason = ended.map_or("", |ended| &*ended.reason);
         let recovery_record = recovery
-            || (kind == "decision"
-                && text(&event["decision"], "reason") == "the turn ended before a decision")
-            || (kind == "answer"
-                && text(&event["answer"], "reason") == "the turn ended before an answer");
+            || (kind == "decision" && reason == "the turn ended before a decision")
+            || (kind == "answer" && reason == "the turn ended before an answer");
         if !recovery_record {
             self.last = Some(time);
         }
     }
-}
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 pub(crate) fn since(value: &str, now: Time) -> Result<Time, ServerError> {
@@ -400,13 +478,62 @@ mod tests {
     }
     #[test]
     fn records_skip_a_line_that_is_not_one() {
-        for lines in [
-            &b"{\"a\":1}\nnot json\n{\"a\":2}\n"[..],
-            b"{\"a\":1}\n\xff\n{\"a\":2}\n",
+        let (a, b) = (
+            r#"{"type":"a","time":"2026-01-01T00:00:00Z"}"#,
+            r#"{"type":"b","time":"2026-01-01T00:00:01Z"}"#,
+        );
+        for bad in [
+            &b"not json"[..],
+            b"\xff",
+            br#"{"type":"c"}"#,
+            b"{\"time\":1}",
         ] {
+            let mut lines = format!("{a}\n").into_bytes();
+            lines.extend_from_slice(bad);
+            lines.extend_from_slice(format!("\n{b}\n").as_bytes());
             let mut seen = Vec::new();
-            records(lines, |event| seen.push(event["a"].clone()));
-            assert_eq!(seen, [1, 2]);
+            records(&lines, |record| seen.push(record.kind.into_owned()));
+            assert_eq!(seen, ["a", "b"]);
+        }
+    }
+    /// The spans of a journal's bytes, as `refresh` decodes them.
+    fn decoded(bytes: &[u8]) -> Vec<Value> {
+        let mut tracker = Tracker::default();
+        records(bytes, |record| tracker.feed(&record));
+        values(&tracker.spans)
+    }
+    /// Journals decode to the spans of their records decoded as values.
+    #[test]
+    fn journals_track_as_their_values_do() {
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../ev-protocol/tests/fixtures");
+        let mut journals = Vec::new();
+        for entry in std::fs::read_dir(fixtures).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                journals.push(std::fs::read(&path).unwrap());
+            }
+        }
+        assert!(journals.len() > 10, "the protocol fixtures moved");
+        // the generated journals the activity bench tracks.
+        #[cfg(feature = "perf")]
+        {
+            use ev_session::perf;
+            let records = perf::journal(&perf::id(1), "/tmp", 250, perf::Mix::Real);
+            let bytes = perf::encode(&records);
+            let spans = decoded(&bytes);
+            assert_eq!(spans.len(), 116);
+            assert!(spans.iter().all(|span| span["end"].is_string()));
+            journals.push(bytes);
+        }
+        for bytes in journals {
+            let events: Vec<Value> = bytes
+                .split(|byte| *byte == b'\n')
+                .filter_map(|line| serde_json::from_slice(line).ok())
+                .collect();
+            assert_eq!(decoded(&bytes), values(&track_events(&events)));
         }
     }
     fn values(spans: &[Span]) -> Vec<Value> {
