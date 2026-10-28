@@ -25,7 +25,7 @@ and [ev-protocol](../crates/ev-protocol/src/lib.rs).
 | `POST /decide` | decide approval `{approval, approved, reason}` |
 | `POST /answer` | answer question `{question, answers, reason}` |
 | `POST /settings` | change `{provider, model, effort}` |
-| `POST /meta` | change `{title, description, client, if_title}` |
+| `POST /meta` | change `{title, description, if_title}`; body `client` is accepted but ignored in favor of the header |
 | `POST /project-association` | change `{request_id, expected_revision, project_id}` |
 | `POST /close` | archive; optional body `{keep_workspace, force, review}` |
 | `POST /archive-cleanup` | confirm archive cleanup; body `{}` |
@@ -92,11 +92,11 @@ rules; do not blindly retry an uncertain mutation.
 | Method and path | Access | Purpose |
 | --- | --- | --- |
 | `GET /volumes`, `GET /volumes/{handle}` | authenticated | list or describe volumes |
-| `POST /volumes/pull` | client, local | initiate a pull |
+| `POST /volumes/pull` | client, local | copy `{machine, volume}`; returns a preparation stream |
 | `DELETE /volumes/{handle}` | client | destroy a volume |
 | `GET /volumes/{handle}/stream` | client | export a tar stream |
 | `PUT /volumes/{handle}` | client | stream an upload |
-| `POST /volume-sessions` | client | create a volume-backed session |
+| `POST /volume-sessions` | client | create a volume-backed session; returns a preparation stream |
 | `GET /voice`, `POST /voice`, `GET /voice/events` | client, local | voice state, control, and event stream |
 | `GET /mcp` | authenticated | list usable MCP servers; `cwd` selects workspace; `connect=1` probes locally |
 | `GET /mcp/{name}`, `POST /mcp` | local | inspect or modify MCP configuration |
@@ -104,6 +104,12 @@ rules; do not blindly retry an uncertain mutation.
 | `POST /notifications/read` | client | mark `{ids, all}` read |
 | `POST /notifications/dismiss` | client | dismiss `{id}` |
 | `POST /notifications/act` | client | invoke `{id, action, claim}` |
+
+`POST /volume-sessions` accepts `{id, project_id, inputs, settings, env, pod}`.
+Network callers cannot use inputs that read server directories or local Git
+repositories. See the [request type and defaults](../crates/ev-session/src/volumes.rs)
+and [request admission](../crates/ev-server/src/api.rs) for nested types and
+restrictions.
 
 See [volumes.rs](../crates/ev-server/src/volumes.rs),
 [voice.rs](../crates/ev-server/src/voice.rs),
