@@ -125,6 +125,24 @@ fn loading_and_unloading_move_the_generation() {
 }
 
 #[test]
+fn unloaded_sessions_list_no_shells_rather_than_none() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let id = text(&session.info(), "id").to_owned();
+    assert_eq!(manager.list().unwrap()[0]["shells"], 0);
+    drop(session);
+    wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
+    assert_eq!(manager.list().unwrap()[0]["shells"], 0);
+    assert_eq!(manager.describe(&id).unwrap()["shells"], 0);
+    // a manager that only folds the journal.
+    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
+    assert_eq!(observer.describe_folded(&id).unwrap()["shells"], 0);
+    observer.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
     let script = Script::new(vec![]);
     let (root, manager, first) = fixture(&script);

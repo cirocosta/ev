@@ -1135,8 +1135,8 @@ impl Session {
         info["shells"] = json!(shells);
         info
     }
-    /// The summary of `info` without `shells`, reused while its version
-    /// stands.
+    /// The summary of `info` without its running `shells`, reused while
+    /// its version stands.
     fn summary(&self) -> Value {
         let current = self.summary_version.load(Ordering::Acquire);
         if let Some((version, summary)) = &*lock(&self.summary)
@@ -2282,6 +2282,8 @@ fn summarize(
     object.insert("created".into(), json!(state.created));
     object.insert("controller".into(), json!(controller));
     object.insert("watchers".into(), json!(watchers));
+    // only a loaded session runs shells; `info` counts its own.
+    object.insert("shells".into(), json!(0));
     object.insert("source_seq".into(), json!(state.view.source_seq()));
     object.insert("last_seq".into(), json!(state.last_seq));
     object.insert("turn".into(), json!(state.turn.as_deref().unwrap_or("")));
