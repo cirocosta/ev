@@ -191,12 +191,12 @@ mod tests {
             let mut state = ev_protocol::authority::AuthoritativeState::default();
             // listings fold keeping lines; the summary must not tell.
             let mut lined = ev_protocol::authority::AuthoritativeState::default();
-            crate::journal::Journal::fold(&path, |event, line| {
+            crate::journal::Journal::fold(&path, |text, line| {
                 lined
-                    .apply_line(&event, &line)
+                    .apply_text(text, &line)
                     .map_err(|e| crate::SessionError::invalid(e.to_string()))?;
                 state
-                    .apply(&event)
+                    .apply(&serde_json::from_str(text).unwrap())
                     .map_err(|e| crate::SessionError::invalid(e.to_string()))
             })
             .unwrap();

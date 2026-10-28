@@ -629,15 +629,10 @@ impl Background {
         ev_store::fs::private_dir(&directory).map_err(store_error)?;
         let id = ev_protocol::companion_id(root);
         let path = directory.join(format!("{id}.jsonl"));
-        let mut state = AuthoritativeState::default();
-        let journal = if path.exists() {
-            Journal::open_with(&path, |event, line| {
-                state
-                    .apply_line(&event, line)
-                    .map_err(|e| SessionError::invalid(e.to_string()))
-            })?
+        let (journal, state) = if path.exists() {
+            crate::open_journal(&path)?
         } else {
-            Journal::create(&path)?
+            (Journal::create(&path)?, AuthoritativeState::default())
         };
         let mut companion = Companion {
             journal,

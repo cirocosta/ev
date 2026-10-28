@@ -643,9 +643,9 @@ impl Manager {
         let mut state = AuthoritativeState::default();
         // retained records keep their lines, as a load's do, rather than
         // copies of the decoded messages.
-        Journal::fold(&self.path(id), |event, line| {
+        Journal::fold(&self.path(id), |text, line| {
             state
-                .apply_line(&event, &line)
+                .apply_text(text, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))
         })?;
         if text(&state.session, "id") != id
@@ -2033,8 +2033,6 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
     Ok(state)
 }
 
-/// Open the journal at `path` and fold its records into a new authority,
-/// which keeps message records as the journal's lines.
 /// Whether a client may claim the session.
 fn claimable(owner: &Inner) -> bool {
     // a closed pod session whose workspace has not come back is claimed
@@ -2051,11 +2049,14 @@ fn claimable(owner: &Inner) -> bool {
     !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
 }
 
+/// Open the journal at `path` and fold its records into a new authority,
+/// which keeps message records as the journal's lines. Each record folds
+/// from its line's text, which most records need not decode as a value.
 fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
     let mut state = AuthoritativeState::default();
-    let journal = Journal::open_with(path, |event, line| {
+    let journal = Journal::open_with_lines(path, |text, line| {
         state
-            .apply_line(&event, line)
+            .apply_text(text, line)
             .map_err(|e| SessionError::invalid(e.to_string()))
     })?;
     Ok((journal, state))

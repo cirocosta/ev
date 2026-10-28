@@ -162,9 +162,9 @@ fn bench_server_session_load() {
         let samples = perf::repeat(1, 5, budget, || {
             let timer = Timer::start();
             let mut state = AuthoritativeState::default();
-            Journal::fold(&path, |event, line| {
+            Journal::fold(&path, |text, line| {
                 state
-                    .apply_line(&event, &line)
+                    .apply_text(text, &line)
                     .map_err(|e| SessionError::invalid(e.to_string()))
             })
             .unwrap();

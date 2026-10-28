@@ -153,9 +153,9 @@ impl Manager {
         }
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
-        Journal::fold(&path, |event, line| {
+        Journal::fold(&path, |text, line| {
             state
-                .apply_line(&event, &line)
+                .apply_text(text, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))?;
             lines.push(line);
             Ok(())

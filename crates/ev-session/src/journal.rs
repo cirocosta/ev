@@ -236,10 +236,10 @@ impl Journal {
     pub(crate) fn open_reader(path: &Path) -> Result<File> {
         open_bounded(path)
     }
-    /// Pass each record of a journal and its line to `each` without
-    /// retaining them.
-    pub fn fold(path: &Path, each: impl FnMut(Value, Bytes) -> Result<()>) -> Result<()> {
-        scan(&open_bounded(path)?, each).map(|_| ())
+    /// Pass each record of a journal, as its line's text checked to be one
+    /// JSON value, and its line to `each` without retaining them.
+    pub fn fold(path: &Path, each: impl FnMut(&str, Bytes) -> Result<()>) -> Result<()> {
+        scan_text(&open_bounded(path)?, each).map(|_| ())
     }
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_lines(path, |_, _| Ok(()))
