@@ -106,6 +106,34 @@ fn a_repeated_goal_set_starts_one_goal() {
 }
 
 #[test]
+fn a_goal_retry_compares_the_original_objective_and_budget() {
+    let (root, manager, session) = goal_fixture();
+    let set = json!({"action":"set","id":new_id(),"objective":"Run the check","budget":2});
+    session.goal("client", set.clone()).unwrap();
+    let mut other = set.clone();
+    other["budget"] = json!(3);
+    assert_eq!(
+        session.goal("client", other).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    session
+        .goal(
+            "client",
+            json!({"action":"edit","objective":"Run the next check","budget":4}),
+        )
+        .unwrap();
+    session.goal("client", set.clone()).unwrap();
+    assert_eq!(kinds(&session.events(), "goal"), 2);
+    assert_eq!(session.info()["goal"]["objective"], "Run the next check");
+    session.goal("client", json!({"action":"clear"})).unwrap();
+    session.goal("client", set).unwrap();
+    assert_eq!(session.info()["goal"]["status"], "cleared");
+    assert_eq!(kinds(&session.events(), "goal"), 3);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn repeated_goal_pauses_and_clears_record_once() {
     let (root, manager, session) = goal_fixture();
     let set = json!({"action":"set","id":new_id(),"objective":"Run the check"});
