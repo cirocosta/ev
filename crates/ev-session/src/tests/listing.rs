@@ -150,15 +150,83 @@ fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
         .iter()
         .map(|id| observer.describe_folded(id).unwrap())
         .collect();
-    let mixed: Vec<_> = mixed.into_iter().map(Result::unwrap).collect();
+    let mixed: Vec<_> = mixed
+        .into_iter()
+        .map(|m| Arc::unwrap_or_clone(m.unwrap()))
+        .collect();
     assert_eq!(mixed, folds);
-    let cold: Vec<_> = cold.into_iter().map(Result::unwrap).collect();
+    let cold: Vec<_> = cold
+        .into_iter()
+        .map(|c| Arc::unwrap_or_clone(c.unwrap()))
+        .collect();
     let changed: Vec<_> = (0..ids.len()).filter(|&n| cold[n] != mixed[n]).collect();
     let later: Vec<_> = (0..ids.len())
         .filter(|&n| mixed[n]["turn"] == "later")
         .collect();
     assert_eq!(changed, later);
     assert_eq!(later.len(), 2);
+    observer.shutdown().unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn listings_share_the_summaries_that_did_not_change() {
+    let script = Script::new(vec![]);
+    let (root, manager, first) = fixture(&script);
+    let settings = Settings {
+        provider: "test".into(),
+        model: "test-model".into(),
+        permissions: "full-access".into(),
+        ..Settings::default()
+    };
+    let second = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            Vec::new(),
+            settings,
+            None,
+        )
+        .unwrap();
+    let by_id = |list: Vec<Arc<Value>>| -> HashMap<String, Arc<Value>> {
+        list.into_iter()
+            .map(|s| (text(&s, "id").to_owned(), s))
+            .collect()
+    };
+    let (a, b) = (
+        text(&first.info(), "id").to_owned(),
+        text(&second.info(), "id").to_owned(),
+    );
+    let before = by_id(manager.list_shared().unwrap());
+    let again = by_id(manager.list_shared().unwrap());
+    assert!(
+        Arc::ptr_eq(&before[&a], &again[&a]),
+        "an unchanged loaded session"
+    );
+    {
+        let mut owner = lock(&first.inner);
+        first
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"later"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let after = by_id(manager.list_shared().unwrap());
+    assert!(!Arc::ptr_eq(&again[&a], &after[&a]), "a changed session");
+    assert_eq!(after[&a]["turn"], "later");
+    assert!(Arc::ptr_eq(&again[&b], &after[&b]), "the other session");
+    // a session another manager keeps unloaded.
+    let observer = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let kept = by_id(observer.list_shared().unwrap());
+    assert!(Arc::ptr_eq(
+        &kept[&b],
+        &by_id(observer.list_shared().unwrap())[&b]
+    ));
     observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

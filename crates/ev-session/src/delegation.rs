@@ -29,7 +29,7 @@ pub(crate) struct ManagerLink {
     operations: Weak<crate::operations::Operations>,
     stopped: Weak<AtomicBool>,
     peeks: Weak<Mutex<crate::summaries::Peeks>>,
-    listing: Weak<Mutex<()>>,
+    listing: Weak<Mutex<crate::Shared>>,
     stamped: Weak<Mutex<crate::Stamped>>,
     compute: Weak<crate::pods::Listing>,
     environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,

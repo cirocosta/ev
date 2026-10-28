@@ -142,8 +142,9 @@ pub struct Manager {
     peeks: Arc<Mutex<summaries::Peeks>>,
     /// One listing at a time fills `peeks`; a concurrent one, such as the
     /// background tick at startup, then reads them instead of decoding the
-    /// same journals again.
-    listing: Arc<Mutex<()>>,
+    /// same journals again. It holds the summaries the last listing
+    /// shared, which the next shares again while their sources stand.
+    listing: Arc<Mutex<Shared>>,
     /// When a listing last read the metadata of every journal it kept a
     /// summary for, and the sessions loaded since, whose journals this
     /// manager may have written. Until the next pass, the other kept
@@ -563,16 +564,37 @@ impl Manager {
     /// is now. `None` when only a fold can tell, without reading the
     /// journal's metadata when nothing is kept for it.
     fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
-        self.describe_kept_as(id, false)
+        let summary = self.describe_kept_as(id, false, None)?;
+        Some(summary.map(Arc::unwrap_or_clone))
     }
     /// [`Self::describe_kept`], taking the kept summary as it stands when
-    /// `trusted`, without reading the journal's metadata.
-    fn describe_kept_as(&self, id: &str, trusted: bool) -> Option<Result<Value>> {
+    /// `trusted`, without reading the journal's metadata, and sharing the
+    /// summary `shared` holds while what it was made from stands.
+    fn describe_kept_as(
+        &self,
+        id: &str,
+        trusted: bool,
+        mut shared: Option<&mut Shared>,
+    ) -> Option<Result<Arc<Value>>> {
         if let Err(error) = validate_id(id) {
             return Some(Err(error));
         }
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
-            return Some(Ok(session.info()));
+            // read before the summary: a change between them re-describes
+            // the session next time rather than going unseen.
+            let source = Source::Loaded {
+                session: Arc::as_ptr(&session) as usize,
+                version: session.summary_version.load(Ordering::Acquire),
+                shells: session.shells().iter().filter(|s| s.running).count(),
+            };
+            if let Some(summary) = shared.as_mut().and_then(|s| s.get(id, &source)) {
+                return Some(Ok(summary));
+            }
+            let summary = Arc::new(session.info());
+            if let Some(shared) = shared {
+                shared.put(id, source, &summary);
+            }
+            return Some(Ok(summary));
         }
         if !lock(&self.peeks).map.contains_key(id) {
             return None;
@@ -585,13 +607,27 @@ impl Manager {
                 Err(error) => return Some(Err(error)),
             }
         };
-        let mut summary = lock(&self.peeks)
+        // the viewers following it without keeping it loaded.
+        let watchers = self.dormancy.watchers(id);
+        let peeks = lock(&self.peeks);
+        let (kept, summary) = peeks
             .map
             .get(id)
-            .filter(|(previous, _)| stamp.as_ref().is_none_or(|stamp| previous == stamp))
-            .map(|(_, summary)| summary.clone())?;
-        // the viewers following it without keeping it loaded.
-        summary["watchers"] = json!(self.dormancy.watchers(id));
+            .filter(|(previous, _)| stamp.as_ref().is_none_or(|stamp| previous == stamp))?;
+        let source = Source::Kept {
+            stamp: kept.clone(),
+            watchers: watchers as u64,
+        };
+        if let Some(summary) = shared.as_mut().and_then(|s| s.get(id, &source)) {
+            return Some(Ok(summary));
+        }
+        let mut summary = summary.clone();
+        drop(peeks);
+        summary["watchers"] = json!(watchers);
+        let summary = Arc::new(summary);
+        if let Some(shared) = shared {
+            shared.put(id, source, &summary);
+        }
         Some(Ok(summary))
     }
     /// Fold the journal of `id` into its summary, and keep it.
@@ -626,6 +662,15 @@ impl Manager {
         Journal::snapshot(&self.path(id))
     }
     pub fn list(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .list_shared()?
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect())
+    }
+    /// The listing as `list` gives it, with each summary shared: one that
+    /// did not change since the last listing is the same allocation.
+    pub fn list_shared(&self) -> Result<Vec<Arc<Value>>> {
         let mut list = Vec::new();
         for described in self.describe_journals()?.1 {
             match described {
@@ -639,9 +684,9 @@ impl Manager {
     }
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
-    fn describe_journals(&self) -> Result<(Vec<String>, Vec<Result<Value>>)> {
+    fn describe_journals(&self) -> Result<(Vec<String>, Described)> {
         let ids = self.journal_ids()?;
-        let listing = lock(&self.listing);
+        let mut listing = lock(&self.listing);
         let started = Instant::now();
         let mut stamped = lock(&self.stamped);
         let trusted = stamped.at.is_some_and(|at| at.elapsed() < RESTAMP_EVERY);
@@ -652,7 +697,7 @@ impl Manager {
             HashSet::new()
         };
         drop(stamped);
-        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id));
+        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id), &mut listing);
         let mut stamped = lock(&self.stamped);
         if trusted {
             stamped.loaded.extend(loaded);
@@ -685,11 +730,17 @@ impl Manager {
     /// decodes the whole journal and is CPU bound (1000 cold journals:
     /// 242 ms on one thread, 84 on 4, 61 on 8). A warm listing starts no
     /// threads, and a cold one reads no metadata before its workers do.
-    fn describe_all(&self, ids: &[String], trusted: impl Fn(&str) -> bool) -> Vec<Result<Value>> {
+    fn describe_all(
+        &self,
+        ids: &[String],
+        trusted: impl Fn(&str) -> bool,
+        shared: &mut Shared,
+    ) -> Vec<Result<Arc<Value>>> {
+        shared.pass += 1;
         let mut described = Vec::with_capacity(ids.len());
         let mut cold = Vec::new();
         for (index, id) in ids.iter().enumerate() {
-            let kept = self.describe_kept_as(id, trusted(id));
+            let kept = self.describe_kept_as(id, trusted(id), Some(shared));
             if kept.is_none() {
                 cold.push(index);
             }
@@ -703,7 +754,7 @@ impl Manager {
         let fold = || {
             let mut folded = Vec::new();
             while let Some(&index) = cold.get(next.fetch_add(1, Ordering::Relaxed)) {
-                folded.push((index, self.describe(&ids[index])));
+                folded.push((index, self.describe(&ids[index]).map(Arc::new)));
             }
             folded
         };
@@ -716,9 +767,24 @@ impl Manager {
             }
             folded
         });
+        let peeks = lock(&self.peeks);
         for (index, result) in folded {
+            // a fold kept its summary: share it as a kept one from now on.
+            if let Ok(summary) = &result
+                && let Some((stamp, _)) = peeks.map.get(&ids[index])
+            {
+                let source = Source::Kept {
+                    stamp: stamp.clone(),
+                    watchers: summary["watchers"].as_u64().unwrap_or(0),
+                };
+                shared.put(&ids[index], source, summary);
+            }
             described[index] = Some(result);
         }
+        drop(peeks);
+        // a journal gone from the directory leaves no summary behind.
+        let pass = shared.pass;
+        shared.summaries.retain(|_, (seen, _, _)| *seen == pass);
         described
             .into_iter()
             .map(|result| result.expect("every journal described"))
@@ -1927,6 +1993,51 @@ fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
             .map_err(|e| SessionError::invalid(e.to_string()))
     })?;
     Ok((journal, state))
+}
+
+/// What a shared summary was made from: a loaded session at a version
+/// with some shells running, or a kept summary of a journal as stamped,
+/// with some viewers watching it.
+#[derive(PartialEq, Eq)]
+enum Source {
+    Loaded {
+        session: usize,
+        version: u64,
+        shells: usize,
+    },
+    Kept {
+        stamp: String,
+        watchers: u64,
+    },
+}
+
+/// Each journal's shared summary, in the order of its id, or why not.
+type Described = Vec<Result<Arc<Value>>>;
+
+/// The summaries the last listing shared, by session id, each with the
+/// pass that last listed it and what it was made from.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pass: u64,
+    summaries: HashMap<String, (u64, Source, Arc<Value>)>,
+}
+
+impl Shared {
+    /// The summary of `id` while `source` stands, noted as listed now.
+    fn get(&mut self, id: &str, source: &Source) -> Option<Arc<Value>> {
+        let pass = self.pass;
+        let (seen, kept, summary) = self.summaries.get_mut(id)?;
+        if kept != source {
+            return None;
+        }
+        *seen = pass;
+        Some(summary.clone())
+    }
+
+    fn put(&mut self, id: &str, source: Source, summary: &Arc<Value>) {
+        self.summaries
+            .insert(id.to_owned(), (self.pass, source, summary.clone()));
+    }
 }
 
 /// How long kept summaries stand without a `stat` of their journals.
