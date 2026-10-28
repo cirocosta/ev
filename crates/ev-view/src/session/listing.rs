@@ -142,10 +142,14 @@ impl SessionView {
     /// Lays out the rows of the entries from `from` on, when nothing else
     /// changed the rows of those before it.
     pub(super) fn relayout_from(&mut self, reset: bool, from: usize) {
-        self.layout_from(reset, from, true);
+        self.layout_from(reset, from, true, false);
     }
 
-    fn layout_from(&mut self, reset: bool, from: usize, protect: bool) {
+    pub(super) fn relayout_after_events(&mut self, reset: bool, from: usize) {
+        self.layout_from(reset, from, true, true);
+    }
+
+    fn layout_from(&mut self, reset: bool, from: usize, protect: bool, passive: bool) {
         let _trace = crate::perf::span(c"relayout");
         // new comments may land on the rows of any entry.
         let placed = self.reviewing.placed_for;
@@ -228,7 +232,7 @@ impl SessionView {
             if prefix + suffix != old.len() || old.len() != rows.len() {
                 let count = rows.len() - prefix - suffix;
                 let range = kept + prefix..kept + old.len() - suffix;
-                self.splice(range, &rows[prefix..prefix + count]);
+                self.splice_rows(range, &rows[prefix..prefix + count], passive);
             }
         }
         self.rows.truncate(kept);
@@ -255,6 +259,14 @@ impl SessionView {
     /// rows, whose text only grew or became its message, stays where they
     /// were.
     pub(super) fn splice(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
+        self.splice_rows(range, new, false);
+    }
+
+    pub(super) fn splice_after_events(&self, range: std::ops::Range<usize>, new: &[(Row, u64)]) {
+        self.splice_rows(range, new, true);
+    }
+
+    fn splice_rows(&self, range: std::ops::Range<usize>, new: &[(Row, u64)], passive: bool) {
         let top = self.list.logical_scroll_top();
         let keep = match self.rows.get(top.item_ix) {
             _ if !range.contains(&top.item_ix) => None,
@@ -273,6 +285,67 @@ impl SessionView {
                 }),
             None => None,
         };
+        if passive
+            && !self.at_tail.get()
+            && self.feed_search.is_none()
+            && self.latest_jump.get().is_none()
+        {
+            let mapped = |ix: usize| {
+                if ix < range.start {
+                    Some(ix)
+                } else if ix >= range.end {
+                    Some(ix - range.len() + new.len())
+                } else {
+                    new.iter()
+                        .position(|row| Some(row) == self.rows.get(ix))
+                        .map(|at| range.start + at)
+                }
+            };
+            let pending = self.list.scroll_anchor_item();
+            let anchor = if let Some(ix) = pending {
+                mapped(ix).map(|at| (ix, at))
+            } else if range.end > top.item_ix {
+                let viewport = self.list.viewport_bounds();
+                let mut changed_terminal = false;
+                let mut anchor = None;
+                let mut replacement = new.iter().enumerate();
+                for ix in top.item_ix.max(range.start)..self.rows.len() {
+                    let Some(bounds) = self.list.bounds_for_item(ix) else {
+                        break;
+                    };
+                    if bounds.top() >= viewport.bottom() {
+                        break;
+                    }
+                    let row = self.rows[ix].0;
+                    let terminal = matches!(row, Row::Item(e, i) | Row::Nested(e, i)
+                        if self.transcript.shells.process((e, i)).is_some_and(|p| p.origin == (e, i)));
+                    changed_terminal |= terminal && range.contains(&ix);
+                    if changed_terminal && !terminal && bounds.top() >= viewport.top() {
+                        let at = if ix < range.end {
+                            // candidates follow transcript order; never rescan a large batch.
+                            let Some((at, updated)) = replacement.find(|(_, (r, _))| *r == row)
+                            else {
+                                break;
+                            };
+                            (updated == &self.rows[ix]).then_some(range.start + at)
+                        } else {
+                            mapped(ix)
+                        };
+                        if let Some(at) = at {
+                            anchor = Some((ix, at));
+                        }
+                    }
+                }
+                anchor
+            } else {
+                None
+            };
+            if let Some((old, new_ix)) = anchor {
+                self.list
+                    .splice_preserving_item_top(range, new.len(), old, new_ix, keep);
+                return;
+            }
+        }
         self.list.splice(range, new.len());
         if let Some(top) = keep {
             self.list.scroll_to(top);
@@ -565,7 +638,7 @@ impl SessionView {
         }
         self.at_tail.set(false);
         // explicit group choices must not be undone by viewport protection.
-        self.layout_from(false, 0, false);
+        self.layout_from(false, 0, false, false);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
         {

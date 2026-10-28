@@ -117,7 +117,7 @@ impl SessionView {
             let new = self.terminal_shape(row);
             if old != new {
                 let updated = (row, shape ^ old ^ new);
-                self.splice(ix..ix + 1, &[updated]);
+                self.splice_after_events(ix..ix + 1, &[updated]);
                 self.rows[ix] = updated;
             }
         }

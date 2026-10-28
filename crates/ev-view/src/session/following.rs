@@ -434,7 +434,7 @@ impl SessionView {
         } else {
             from
         };
-        self.relayout_from(reset, from);
+        self.relayout_after_events(reset, from);
         for &entry in terminal_entries {
             if entry < from && !reset {
                 self.refresh_terminal_entry(entry);
