@@ -45,9 +45,18 @@ pub const CASES: &[Case] = &[
     // changed (as hovering a row does), and a 5 s listing in which 64
     // sessions changed.
     Case::new("scale.10k.frame", 16_667, |cx| scale_frames(cx, 10_000)),
-    Case::new("scale.10k.listing", 16_667, |cx| scale_listing(cx, 10_000)),
+    Case::new("scale.10k.listing", 16_667, |cx| {
+        scale_listing(cx, 10_000, true)
+    }),
     Case::new("scale.50k.frame", 16_667, |cx| scale_frames(cx, 50_000)),
-    Case::new("scale.50k.listing", 16_667, |cx| scale_listing(cx, 50_000)),
+    Case::new("scale.50k.listing", 16_667, |cx| {
+        scale_listing(cx, 50_000, true)
+    }),
+    // the same with every branch folded, as a reader who unfolds a few
+    // keeps them.
+    Case::new("scale.50k.folded_listing", 16_667, |cx| {
+        scale_listing(cx, 50_000, false)
+    }),
     // the 50k root frame with 12 tabs open: the tab strip names and
     // marks each tab from the listing.
     Case::new("scale.50k.tabs", 16_667, scale_tabs),
@@ -1390,9 +1399,9 @@ fn scale_frames(cx: &mut App, n: usize) -> Vec<Sample> {
     frames(cx, window, |_, _| {})
 }
 
-fn scale_listing(cx: &mut App, n: usize) -> Vec<Sample> {
+fn scale_listing(cx: &mut App, n: usize, unfolded: bool) -> Vec<Sample> {
     let mut listing = scale_machines(n);
-    let root = root_with(cx, listing.clone(), true);
+    let root = root_with(cx, listing.clone(), unfolded);
     let window = bench::window(cx, |_, _| root.clone());
     bench::draw(cx, window);
     let frames = (0..STRESS_FRAMES / 4)
