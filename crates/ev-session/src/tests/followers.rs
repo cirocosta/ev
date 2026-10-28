@@ -545,45 +545,6 @@ fn a_child_approval_is_forwarded_then_withdrawn() {
 }
 
 #[test]
-fn a_parent_appends_while_a_child_holds_its_lock() {
-    let f = Fixture::new();
-    let parent = f.idle_parent("quick", 0);
-    let child = bound_child(&f, &parent);
-    let id = text(&child.info(), "id").to_owned();
-    wait_for_approval(&child, Some("approve-1"));
-    // the child holds its lock, as it does while it syncs a record.
-    let held = lock(&child.inner);
-    let observer = thread::spawn({
-        let (parent, child, id) = (parent.clone(), child.clone(), id.clone());
-        move || parent.reconcile_child_approval(&child, &id, None)
-    });
-    thread::sleep(Duration::from_millis(50));
-    let (sender, appended) = std::sync::mpsc::channel();
-    let writer = thread::spawn({
-        let parent = parent.clone();
-        move || {
-            let title = MetaChange {
-                title: Some("still writable".into()),
-                ..MetaChange::default()
-            };
-            sender.send(parent.set_meta("client", title)).unwrap();
-        }
-    });
-    let result = appended.recv_timeout(Duration::from_secs(2));
-    drop(held);
-    observer.join().unwrap();
-    writer.join().unwrap();
-    result
-        .expect("the parent's append waited for the child's lock")
-        .unwrap();
-    assert_eq!(
-        text(lock(&parent.inner).state.approval.as_ref().unwrap(), "id"),
-        "approve-1"
-    );
-    f.close();
-}
-
-#[test]
 fn a_relaunch_after_a_restart_does_not_duplicate_the_child() {
     let f = Fixture::new();
     let parent = f.parent("gate:relaunch", 1);

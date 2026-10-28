@@ -357,8 +357,12 @@ impl Session {
         id: &str,
         task_turn: Option<&str>,
     ) {
-        // the child's lock alone: it may be syncing a record, and the
-        // parent's writes and launches should not queue behind it.
+        // read the child under the parent's lock: unlocked, a decision
+        // forwarded meanwhile would let a stale approval be raised again.
+        let mut owner = lock(&self.inner);
+        if owner.forwarding || owner.stopping {
+            return;
+        }
         let approval = {
             let source = lock(&child.inner);
             source
@@ -367,7 +371,7 @@ impl Session {
                 .clone()
                 .filter(|_| source.state.turn.as_deref() == task_turn)
         };
-        self.reconcile_approval(id, approval);
+        self.reconcile_approval_locked(&mut owner, id, approval);
     }
     pub(crate) fn forward_decision(&self, child: &str, decision: Decision) -> Result<()> {
         self.manager()?.get(child)?.decide("parent", decision)
@@ -570,6 +574,9 @@ impl Session {
         if owner.forwarding || owner.stopping {
             return;
         }
+        self.reconcile_approval_locked(&mut owner, id, approval);
+    }
+    fn reconcile_approval_locked(&self, owner: &mut Inner, id: &str, approval: Option<Value>) {
         let current = owner
             .state
             .approval
@@ -583,19 +590,13 @@ impl Session {
                 .as_ref()
                 .is_none_or(|a| text(a, "id") != text(&current, "id"))
         {
-            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
+            let _=self.append(owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
         }
         if owner.state.approval.is_none()
             && let Some(mut approval) = approval
         {
             approval["delegation"] = json!(id);
-            let _ = self.append(
-                &mut owner,
-                "approval",
-                "approval",
-                approval,
-                AppendClass::Normal,
-            );
+            let _ = self.append(owner, "approval", "approval", approval, AppendClass::Normal);
         }
     }
 }
