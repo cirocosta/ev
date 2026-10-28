@@ -1366,7 +1366,7 @@ fn question_spec() -> ToolSpec {
 }
 
 fn memory_spec() -> ToolSpec {
-    ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Level defaults to session; update/forget must match the fact's level and current scope. Text has at most 300 characters after whitespace normalization; use at most 5 single-word tags of 32 characters each. Search existing facts first; update duplicates, forget disproven facts. Search returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"default":"session"},"id":{"type":"string"},"text":{"type":"string","maxLength":300,"description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"tags":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":32,"pattern":"^\\S+$"}}},"required":["action"]})}
+    ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Level defaults to session; update/forget must match the fact's level and current scope. Text has at most 300 characters after whitespace normalization; use at most 5 tags, each one word of at most 32 characters after trimming and lowercasing. Search existing facts first; update duplicates, forget disproven facts. Search returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"default":"session"},"id":{"type":"string"},"text":{"type":"string","description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"tags":{"type":"array","maxItems":5,"items":{"type":"string","description":"Trimmed and lowercased before validation; each normalized tag is one word of at most 32 characters."}}},"required":["action"]})}
 }
 
 struct ToolTurn(Arc<ev_tools::ToolSet>);
@@ -1807,15 +1807,28 @@ mod compaction_tests {
     #[test]
     fn memory_schema_advertises_scope_and_limits() {
         let spec = memory_spec();
-        assert_eq!(spec.parameters["properties"]["text"]["maxLength"], 300);
-        assert_eq!(spec.parameters["properties"]["tags"]["maxItems"], 5);
-        assert_eq!(
-            spec.parameters["properties"]["tags"]["items"]["maxLength"],
-            32
-        );
-        assert_eq!(spec.parameters["properties"]["level"]["default"], "session");
+        let properties = &spec.parameters["properties"];
+        assert!(properties["text"].get("maxLength").is_none());
+        assert_eq!(properties["tags"]["maxItems"], 5);
+        assert!(properties["tags"]["items"].get("maxLength").is_none());
+        assert!(properties["tags"]["items"].get("pattern").is_none());
+        assert_eq!(properties["level"]["default"], "session");
         assert!(spec.description.contains("direct-only"));
         assert!(spec.description.contains("match the fact's level"));
+        for text in [format!("{}a", " ".repeat(301)), "界".repeat(300)] {
+            assert!(ev_store::memory::check_text(&text).is_ok());
+        }
+        assert!(ev_store::memory::check_text(&"界".repeat(301)).is_err());
+        assert_eq!(
+            ev_store::memory::normalize_tags(&[
+                format!("{}Docs{}", " ".repeat(40), " ".repeat(40)),
+                " ".into(),
+                "DOCS".into(),
+            ])
+            .unwrap(),
+            ["docs"]
+        );
+        assert!(ev_store::memory::normalize_tags(&["t".repeat(33)]).is_err());
     }
 
     #[test]
