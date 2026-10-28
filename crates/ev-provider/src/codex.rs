@@ -25,6 +25,9 @@ pub(crate) const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// request carries the whole conversation, often hundreds of kilobytes
 /// of text that compresses about fourfold.
 const COMPRESS_FROM: usize = 32 << 10;
+/// Bodies at least this large compress on zstd's worker threads, which
+/// still write one standard frame.
+const COMPRESS_PARALLEL_FROM: usize = 4 << 20;
 /// Cleared for the rest of the process once the endpoint refuses a
 /// compressed body, which is then sent again as it is.
 static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -298,7 +301,15 @@ pub fn compress(json: &[u8]) -> Result<Option<Vec<u8>>, Error> {
     }
     // level 1 compresses a 15 MiB body in 9 ms instead of 11-14 ms at
     // level 3, for 1.5% more bytes; a reused context saved nothing.
-    zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io)
+    if json.len() < COMPRESS_PARALLEL_FROM {
+        return zstd::bulk::compress(json, 1).map(Some).map_err(Error::Io);
+    }
+    // a large body otherwise holds a tokio worker for over 10 ms.
+    let mut compressor = zstd::bulk::Compressor::new(1).map_err(Error::Io)?;
+    compressor
+        .set_parameter(zstd::stream::raw::CParameter::NbWorkers(4))
+        .map_err(Error::Io)?;
+    compressor.compress(json).map(Some).map_err(Error::Io)
 }
 /// The body without its input, which goes where `input` is null.
 fn envelope(model: &str, effort: &str, request: &Request) -> Result<Value, Error> {
@@ -772,6 +783,33 @@ fn usage(value: &Value) -> Usage {
 mod tests {
     use super::*;
     use crate::{Attachment, Replay};
+    #[test]
+    fn compressed_bodies_are_one_frame_that_decodes_to_the_body() {
+        assert_eq!(compress(&vec![b' '; COMPRESS_FROM - 1]).unwrap(), None);
+        let line =
+            |n: usize| format!("{{\"type\":\"message\",\"text\":\"line {n} of the body\"}},");
+        for size in [
+            COMPRESS_FROM,
+            COMPRESS_PARALLEL_FROM - 1,
+            3 * COMPRESS_PARALLEL_FROM,
+        ] {
+            let mut json = Vec::with_capacity(size);
+            let mut n = 0;
+            while json.len() < size {
+                json.extend_from_slice(line(n).as_bytes());
+                n += 1;
+            }
+            json.truncate(size);
+            let compressed = compress(&json).unwrap().unwrap();
+            assert!(compressed.len() < json.len() / 4, "{size}");
+            assert_eq!(
+                zstd::zstd_safe::find_frame_compressed_size(&compressed),
+                Ok(compressed.len()),
+                "{size}"
+            );
+            assert_eq!(zstd::decode_all(&compressed[..]).unwrap(), json, "{size}");
+        }
+    }
 
     /// What a fresh build sends: the encoding of `body`.
     fn fresh(request: &Request, compact: bool) -> Vec<u8> {
