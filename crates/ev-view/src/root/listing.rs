@@ -27,8 +27,38 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
         .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
         .flat_map(|(machine, sessions)| sessions.iter().map(move |s| (machine, s)))
         .collect();
-    all.sort_by(newer);
+    sort_newest(&mut all, |s| Some(s.updated), newer);
     all
+}
+
+/// Sorts `all` as `order` does, which orders newest `time` first: by
+/// the times taken out beside each entry, reaching into the sessions
+/// only where two tie, as reaching into two scattered sessions on every
+/// comparison costs most of a sort of thousands. Stable, as `order`
+/// alone would sort.
+fn sort_newest(
+    all: &mut [Entry],
+    time: impl Fn(&SessionInfo) -> Option<ev_protocol::Time>,
+    order: impl Fn(&Entry, &Entry) -> std::cmp::Ordering,
+) {
+    let mut times: Vec<(i64, u32, usize)> = all
+        .iter()
+        .enumerate()
+        .map(|(i, (_, s))| {
+            // a missing time sorts last, after every real one.
+            let (secs, nanos) = time(s).map_or((i64::MIN, 0), |t| {
+                (t.timestamp(), t.timestamp_subsec_nanos())
+            });
+            (secs, nanos, i)
+        })
+        .collect();
+    times.sort_by(|&(a, an, ai), &(b, bn, bi)| {
+        (b, bn)
+            .cmp(&(a, an))
+            .then_with(|| order(&all[ai], &all[bi]))
+    });
+    let sorted: Vec<Entry> = times.iter().map(|&(_, _, i)| all[i]).collect();
+    all.copy_from_slice(&sorted);
 }
 
 /// The order of [`entries`]: most recently updated first. Ties break by
@@ -45,7 +75,7 @@ pub(super) fn newer((am, a): &Entry, (bm, b): &Entry) -> std::cmp::Ordering {
 /// Older servers omit creation time; those entries keep a stable machine/id order.
 /// The sort is stable, so duplicate listings keep one order in every caller.
 pub(super) fn sort_created(all: &mut [Entry]) {
-    all.sort_by(created_first);
+    sort_newest(all, |s| s.created, created_first);
 }
 
 /// The order of [`sort_created`]: newest created first, ties by machine
@@ -374,6 +404,41 @@ mod tests {
             jev: None,
             goal: None,
         }
+    }
+
+    /// Whether `a` and `b` list the same sessions, by identity, in order.
+    fn same(a: &[Entry], b: &[Entry]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x.0 == y.0 && std::ptr::eq(x.1, y.1))
+    }
+
+    #[test]
+    fn sorting_by_times_orders_as_the_comparators_do() {
+        let base = chrono::Utc::now().fixed_offset();
+        // few times, so most tie, some missing, and repeated keys.
+        let sessions: Vec<SessionInfo> = (0..400_i64)
+            .map(|i| {
+                let mut s = session(&format!("{:x}", (i * 7) % 61), "/w", "", None);
+                s.updated = base + chrono::Duration::nanoseconds((i * 13) % 7);
+                s.created = ((i * 5) % 9 != 0).then(|| base - chrono::Duration::seconds(i % 4));
+                s
+            })
+            .collect();
+        let all: Vec<Entry> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (["mac", "xps", "air"][i % 3], s))
+            .collect();
+        let mut by_times = all.clone();
+        sort_newest(&mut by_times, |s| Some(s.updated), newer);
+        let mut by_order = all.clone();
+        by_order.sort_by(newer);
+        assert!(same(&by_times, &by_order));
+        sort_created(&mut by_times);
+        by_order.sort_by(created_first);
+        assert!(same(&by_times, &by_order));
     }
 
     #[test]
