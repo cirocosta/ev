@@ -87,7 +87,17 @@ pub fn read(path: &Path, max: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The paths this thread synced, in order.
+    static SYNCED: std::cell::RefCell<Vec<std::path::PathBuf>> = const {
+        std::cell::RefCell::new(Vec::new())
+    };
+}
+
 pub fn sync(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    SYNCED.with(|synced| synced.borrow_mut().push(path.to_owned()));
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(
@@ -131,11 +141,25 @@ pub fn append(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let mut file = open_file(path, OpenMode::ReadWriteCreate)?;
     let boundary = file.seek(SeekFrom::End(0))?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let written = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        // a file this append may have created is lost in a crash until its
+        // directory entry is durable too.
+        if boundary == 0 {
+            let parent = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            sync(parent)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = written {
         // roll back uncertain bytes before another append can be admitted.
         file.set_len(boundary)?;
         file.sync_all()?;
-        return Err(error.into());
+        return Err(error);
     }
     Ok(())
 }
@@ -256,5 +280,18 @@ mod tests {
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o775)).unwrap();
         let error = private_dir(root.path()).unwrap_err().to_string();
         assert!(error.contains(&*root.path().to_string_lossy()), "{error}");
+    }
+
+    #[test]
+    fn an_append_that_creates_its_file_syncs_the_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("log.jsonl");
+        let synced = || SYNCED.with(std::cell::RefCell::take);
+        synced();
+        append(&path, b"one\n").unwrap();
+        assert_eq!(synced(), [root.path()]);
+        append(&path, b"two\n").unwrap();
+        assert_eq!(synced(), [] as [&Path; 0]);
+        assert_eq!(fs::read(&path).unwrap(), b"one\ntwo\n");
     }
 }
