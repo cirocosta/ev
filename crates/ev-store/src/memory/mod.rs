@@ -163,6 +163,8 @@ struct Inner {
     watchers: HashMap<u64, SyncSender<Version>>,
     next_watcher: u64,
     proposals: Vec<Proposal>,
+    /// Bumped when a proposal is added or decided.
+    proposed: u64,
     failed: bool,
 }
 pub struct Watcher {

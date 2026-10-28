@@ -50,7 +50,12 @@ impl Store {
         proposal.status = "open".into();
         self.append_proposal(&proposal)?;
         inner.proposals.push(proposal.clone());
+        inner.proposed += 1;
         Ok((proposal, true))
+    }
+    /// Moves whenever the open proposals may have changed.
+    pub fn proposals_version(&self) -> Result<u64> {
+        Ok(self.lock()?.proposed)
     }
     pub fn proposals(&self) -> Result<Vec<Proposal>> {
         Ok(self
@@ -84,6 +89,7 @@ impl Store {
         proposal.by = by.into();
         self.append_proposal(&proposal)?;
         inner.proposals[index] = proposal.clone();
+        inner.proposed += 1;
         Ok(proposal)
     }
     fn append_proposal(&self, proposal: &Proposal) -> Result<()> {

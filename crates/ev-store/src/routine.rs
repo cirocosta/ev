@@ -5,7 +5,8 @@ use ev_protocol::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
@@ -45,18 +46,40 @@ impl Store {
             .map_err(|_| invalid("routine store owner failed"))
     }
     fn path(&self, routine: &str, target: &str) -> Result<PathBuf> {
-        for component in [routine, target] {
-            if component.is_empty()
-                || component == "."
-                || component == ".."
-                || !component
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            {
-                return Err(invalid("invalid routine result path"));
-            }
+        if !component(routine) || !component(target) {
+            return Err(invalid("invalid routine result path"));
         }
         Ok(self.directory.join(routine).join(format!("{target}.json")))
+    }
+    /// Note the `targets` with no result of `routine` from one listing of
+    /// its directory, rather than an open of each in `get`: most sessions
+    /// have none. Results present are still read by `get`.
+    pub fn prime<'a>(
+        &self,
+        routine: &str,
+        targets: impl IntoIterator<Item = &'a str>,
+    ) -> Result<()> {
+        if !component(routine) {
+            return Err(invalid("invalid routine result path"));
+        }
+        // under the lock: `put` writes under it, so none lands unseen.
+        let mut inner = self.lock()?;
+        let present: HashSet<OsString> = match std::fs::read_dir(self.directory.join(routine)) {
+            Ok(entries) => entries
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<std::io::Result<_>>()?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
+            Err(error) => return Err(error.into()),
+        };
+        for target in targets {
+            if component(target) && !present.contains(&OsString::from(format!("{target}.json"))) {
+                inner
+                    .cache
+                    .entry((routine.to_owned(), target.to_owned()))
+                    .or_insert(None);
+            }
+        }
+        Ok(())
     }
     pub fn get(&self, routine: &str, target: &str) -> Result<Option<RunResult>> {
         let path = self.path(routine, target)?;
@@ -96,4 +119,12 @@ impl Store {
     pub fn version(&self) -> Result<u64> {
         Ok(self.lock()?.version)
     }
+}
+fn component(component: &str) -> bool {
+    !component.is_empty()
+        && component != "."
+        && component != ".."
+        && component
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }

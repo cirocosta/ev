@@ -206,15 +206,22 @@ impl Center {
             owner: Arc::downgrade(&self.inner),
         })
     }
+    /// The version of the notifications; any change moves it.
+    pub fn version(&self) -> Result<u64> {
+        Ok(self.lock()?.file.version)
+    }
     pub fn set(&self, slot: &str, next: Option<Notification>) -> Result<()> {
         let mut inner = self.lock()?;
+        self.set_locked(&mut inner, slot, next)
+    }
+    fn set_locked(&self, inner: &mut Inner, slot: &str, next: Option<Notification>) -> Result<()> {
         // most refreshes change nothing; copy the file only for a change.
         let Some(change) = resolve(&inner.file, slot, next, Utc::now().fixed_offset()) else {
             return Ok(());
         };
         let mut saved = inner.file.clone();
         let frame = apply(&mut saved, slot, change);
-        self.commit(&mut inner, saved, vec![frame])
+        self.commit(inner, saved, vec![frame])
     }
     pub fn mark_read(&self, ids: &[String], all: bool) -> Result<()> {
         let mut inner = self.lock()?;
@@ -339,9 +346,11 @@ impl Center {
             return Err(invalid("session notification needs an id"));
         }
         let slot = format!("session/{id}");
-        let previous = self.get(&slot)?;
-        let next = from_session(session, verdict, previous.as_ref());
-        self.set(&slot, next)
+        // one lock, reading the previous notification in place.
+        let mut inner = self.lock()?;
+        let previous = inner.file.notifications.iter().find(|n| n.id == slot);
+        let next = from_session(session, verdict, previous);
+        self.set_locked(&mut inner, &slot, next)
     }
     pub fn proposals(&self, count: usize, newest: &str, words: &str, target: Target) -> Result<()> {
         if count == 0 {

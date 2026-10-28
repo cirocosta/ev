@@ -74,21 +74,16 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
         else {
             return;
         };
-        let mut children = Children::default();
-        if let Ok(sessions) = app.sessions.list() {
-            for info in &sessions {
-                children.remember(info);
-            }
-            for info in sessions {
-                let _ = refresh(&app, &info);
-            }
-        }
+        let mut children = refresh_all(&app);
+        let mut tick = Tick::default();
         loop {
-            for id in app.notice_queue.take() {
+            let dirty = app.notice_queue.take();
+            let enabled = !dirty.is_empty() && decisions(&app);
+            for id in dirty {
                 match app.sessions.describe(&id) {
                     Ok(info) => {
                         children.remember(&info);
-                        if let Err(error) = refresh(&app, &info) {
+                        if let Err(error) = refresh(&app, &info, enabled) {
                             eprintln!("ev: notifications: {error}");
                         }
                         for child in children.of(&id) {
@@ -104,7 +99,7 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
                     Err(error) => eprintln!("ev: notifications: {error}"),
                 }
             }
-            let _ = proposals(&app);
+            let _ = tick.proposals(&app);
             if *app.shutdown.borrow() {
                 return;
             }
@@ -115,13 +110,35 @@ pub(crate) fn start(app: App) -> tokio::task::JoinHandle<()> {
         }
     })
 }
-fn refresh(app: &App, info: &Value) -> Result<(), ServerError> {
+/// Refresh the notifications of every session, as at startup, and the
+/// index of their children.
+pub(crate) fn refresh_all(app: &App) -> Children {
+    let mut children = Children::default();
+    if let Ok(sessions) = app.sessions.list() {
+        for info in &sessions {
+            children.remember(info);
+        }
+        // one listing of the results, rather than an open per session:
+        // most sessions have none.
+        let _ = app
+            .results
+            .prime("jev", sessions.iter().map(|info| text(info, "id")));
+        let enabled = decisions(app);
+        for info in sessions {
+            let _ = refresh(app, &info, enabled);
+        }
+    }
+    children
+}
+/// Whether decisions are enabled; read once per batch of refreshes.
+fn decisions(app: &App) -> bool {
+    app.providers
+        .effective()
+        .is_ok_and(|config| config.defaults.decisions.enabled)
+}
+fn refresh(app: &App, info: &Value, enabled: bool) -> Result<(), ServerError> {
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
     let result = app.results.get("jev", id).ok().flatten();
-    let enabled = app
-        .providers
-        .effective()
-        .is_ok_and(|config| config.defaults.decisions.enabled);
     let verdict = crate::listing::verdict(
         info,
         result.as_ref(),
@@ -138,6 +155,28 @@ fn refresh(app: &App, info: &Value) -> Result<(), ServerError> {
         }),
     )?;
     subagent(app, info)
+}
+/// The memory proposals and notification versions the last proposals
+/// refresh read: the refresh depends on nothing else, so it is skipped
+/// until one of them moves.
+#[derive(Default)]
+pub(crate) struct Tick {
+    seen: Option<(u64, u64)>,
+}
+impl Tick {
+    pub(crate) fn proposals(&mut self, app: &App) -> Result<(), ServerError> {
+        // read before the refresh: a change after it runs it again.
+        let seen = (
+            app.memory.proposals_version()?,
+            app.notifications.version()?,
+        );
+        if self.seen == Some(seen) {
+            return Ok(());
+        }
+        proposals(app)?;
+        self.seen = Some(seen);
+        Ok(())
+    }
 }
 fn proposals(app: &App) -> Result<(), ServerError> {
     let proposals = app.memory.proposals()?;
@@ -273,7 +312,7 @@ struct Act {
 }
 
 #[derive(Default)]
-struct Children {
+pub(crate) struct Children {
     parents: BTreeMap<String, String>,
     children: BTreeMap<String, BTreeSet<String>>,
 }
@@ -575,6 +614,62 @@ mod tests {
         assert_eq!(recovered.title, "air is back online");
         assert!(!recovered.read);
         assert_eq!(recovered.created, offline.created);
+    }
+    #[tokio::test]
+    async fn proposal_ticks_follow_proposals_and_dismissals() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(
+            root.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let app = crate::make_app(config, String::new(), shutdown).unwrap();
+        let propose = |fact: &str| {
+            app.memory
+                .propose(ev_store::memory::Proposal {
+                    kind: "forget".into(),
+                    fact: fact.into(),
+                    text: "a fact to forget".into(),
+                    ..Default::default()
+                })
+                .unwrap()
+                .0
+        };
+        let title = || {
+            app.notifications
+                .get("memory/proposals")
+                .unwrap()
+                .map(|n| n.title)
+        };
+        let mut tick = Tick::default();
+        tick.proposals(&app).unwrap();
+        assert_eq!(title(), None);
+        let first = propose("m0000000001");
+        tick.proposals(&app).unwrap();
+        assert_eq!(title().as_deref(), Some("1 memory proposal"));
+        let version = app.notifications.version().unwrap();
+        tick.proposals(&app).unwrap();
+        tick.proposals(&app).unwrap();
+        assert_eq!(app.notifications.version().unwrap(), version);
+        app.notifications.dismiss("memory/proposals").unwrap();
+        tick.proposals(&app).unwrap();
+        assert_eq!(title(), None);
+        propose("m0000000002");
+        tick.proposals(&app).unwrap();
+        assert_eq!(title().as_deref(), Some("2 memory proposals"));
+        app.memory.decide(&first.id, false, "test").unwrap();
+        tick.proposals(&app).unwrap();
+        assert_eq!(title().as_deref(), Some("1 memory proposal"));
+        // a removal the tick did not make is put back, as before.
+        app.notifications.set("memory/proposals", None).unwrap();
+        tick.proposals(&app).unwrap();
+        assert_eq!(title().as_deref(), Some("1 memory proposal"));
     }
     #[test]
     fn child_index_follows_source_links_and_releases_deleted_entries() {

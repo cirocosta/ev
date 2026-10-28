@@ -111,6 +111,32 @@ fn routine_results_are_durable_and_reject_path_escape() {
         "test"
     );
 }
+#[test]
+fn primed_routine_results_match_reading_each() {
+    let directory = private_temp().unwrap();
+    let result = |target: &str| RunResult {
+        routine: "jev".into(),
+        target: target.into(),
+        marker: "m1".into(),
+        time: Utc::now().fixed_offset(),
+        data: json!({"verdict":"verified"}),
+        error: String::new(),
+    };
+    let store = Store::new(directory.path());
+    // no directory yet: every target has none.
+    store.prime("jev", ["a", "b"]).unwrap();
+    assert!(store.get("jev", "a").unwrap().is_none());
+    store.put(result("b")).unwrap();
+    assert_eq!(store.get("jev", "b").unwrap().unwrap().marker, "m1");
+    let reopened = Store::new(directory.path());
+    reopened.prime("jev", ["a", "b", "c", "../x"]).unwrap();
+    assert!(reopened.get("jev", "a").unwrap().is_none());
+    assert_eq!(reopened.get("jev", "b").unwrap().unwrap().marker, "m1");
+    assert!(reopened.get("jev", "../x").is_err());
+    reopened.put(result("c")).unwrap();
+    assert_eq!(reopened.get("jev", "c").unwrap().unwrap().marker, "m1");
+    assert!(reopened.prime("..", ["a"]).is_err());
+}
 fn notification(state: &str) -> Notification {
     Notification {
         state: state.into(),
