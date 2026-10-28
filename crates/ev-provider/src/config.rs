@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 pub use ev_protocol::providers::{Assignment, Config, Connection, Defaults};
@@ -83,11 +83,19 @@ impl Store {
                 remember(&path, stamp, &config, &revision);
                 Ok((config, revision))
             }
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                Self::parse(&serde_json::to_vec(&seed())?)
-            }
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Self::seeded(),
             Err(e) => Err(e),
         }
+    }
+    /// The built-in settings and their revision; `seed` is pure, so they
+    /// are serialized, checked, and hashed once per process.
+    fn seeded() -> Result<(Config, String), Error> {
+        static SEEDED: OnceLock<(Config, String)> = OnceLock::new();
+        if let Some(seeded) = SEEDED.get() {
+            return Ok(seeded.clone());
+        }
+        let parsed = Self::parse(&serde_json::to_vec(&seed())?)?;
+        Ok(SEEDED.get_or_init(|| parsed).clone())
     }
     fn parse(bytes: &[u8]) -> Result<(Config, String), Error> {
         let config: Config = serde_json::from_slice(bytes).map_err(|_| {
@@ -906,6 +914,34 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(store.config().unwrap().1, seed_rev);
         assert!(store.connection("custom").is_err());
+    }
+    #[test]
+    fn absent_settings_stay_the_same_until_the_file_appears() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let (first, revision) = store.config().unwrap();
+        assert_eq!(store.config().unwrap(), (first.clone(), revision.clone()));
+        assert_eq!(store.effective().unwrap(), store.effective().unwrap());
+        assert_eq!(store.effective().unwrap(), first);
+        assert_eq!(
+            revision,
+            format!("{:x}", Sha256::digest(serde_json::to_vec(&seed()).unwrap()))
+        );
+        // a file created afterwards is noticed on the next call.
+        let mut config = first.clone();
+        config.defaults.work.model = "gpt-6.1-sol".into();
+        replace(
+            &temp.0.join("providers.json"),
+            &serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let (created, created_revision) = store.config().unwrap();
+        assert_eq!(created, config);
+        assert_ne!(created_revision, revision);
+        assert_eq!(
+            store.effective().unwrap().defaults.work.model,
+            "gpt-6.1-sol"
+        );
     }
     #[test]
     fn private_files_and_symlinks_are_rejected() {
