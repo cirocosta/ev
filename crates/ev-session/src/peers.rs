@@ -295,7 +295,8 @@ impl Manager {
         }
         admissible(&state)?;
         self.dormancy.step(id, "mail folded");
-        let event = json!({"seq":state.last_seq+1,"time":now(),"type":"mail","mail":mail});
+        let event =
+            json!({"seq":state.last_seq+1,"time":now(),"type":ev_protocol::TYPE_MAIL,"mail":mail});
         state
             .validate_event(&event)
             .map_err(|e| SessionError::invalid(e.to_string()))?;
@@ -319,7 +320,9 @@ impl Manager {
         // viewers of the unloaded session attach again and read it.
         self.signal_changed(id);
         if let Some(callback) = &self.config.changed {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(id, "mail")));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                callback(id, ev_protocol::TYPE_MAIL);
+            }));
         }
         Ok(MailReceipt {
             id: mail.id.clone(),
@@ -344,7 +347,13 @@ impl Session {
         }
         admissible(&owner.state)?;
         // no turn starts here: mail waits for a boundary of independent work.
-        self.append(&mut owner, "mail", "mail", json!(mail), AppendClass::Normal)?;
+        self.append(
+            &mut owner,
+            ev_protocol::TYPE_MAIL,
+            "mail",
+            json!(mail),
+            AppendClass::Normal,
+        )?;
         Ok(MailReceipt {
             id: mail.id.clone(),
             duplicate: false,

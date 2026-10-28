@@ -1076,12 +1076,12 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "goal"
                 | "voice"
                 | "delegation"
-                | "mail"
-                | "mail.sent"
+                | ev_protocol::TYPE_MAIL
+                | ev_protocol::TYPE_MAIL_SENT
                 | "workspace_base"
                 | "workspace_ready"
                 | "workspace_error"
-                | "pod.restart"
+                | ev_protocol::TYPE_POD_RESTART
                 | "close"
                 | "delete"
         ) {

@@ -886,7 +886,7 @@ impl Manager {
         let mut owner = lock(&session.inner);
         session.append(
             &mut owner,
-            "pod.restart",
+            ev_protocol::TYPE_POD_RESTART,
             "pod_restart",
             json!({"uid": uid}),
             AppendClass::Normal,
@@ -1100,7 +1100,7 @@ pub(crate) fn recorded_uid(journal: &crate::Journal) -> Option<String> {
         .map(|line| crate::journal::decode(line))
         .find_map(|record| match text(&record, "type") {
             "workspace_ready" => Some(text(&record["workspace_ready"], "pod_uid").to_owned()),
-            "pod.restart" => Some(text(&record["pod_restart"], "uid").to_owned()),
+            ev_protocol::TYPE_POD_RESTART => Some(text(&record["pod_restart"], "uid").to_owned()),
             _ => None,
         })
         .filter(|uid| !uid.is_empty())
