@@ -115,6 +115,9 @@ fn check_metadata(metadata: &Metadata) -> Result<()> {
     Ok(())
 }
 fn io_error(error: rustix::io::Errno) -> SessionError {
+    if error == rustix::io::Errno::NOENT {
+        return SessionError::new(ErrorCode::NotFound, "no such file or directory");
+    }
     std::io::Error::from_raw_os_error(error.raw_os_error()).into()
 }
 

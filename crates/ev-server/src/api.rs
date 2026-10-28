@@ -51,6 +51,9 @@ impl fmt::Display for ServerError {
 impl std::error::Error for ServerError {}
 impl From<std::io::Error> for ServerError {
     fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Self::not_found("no such file or directory");
+        }
         Self::internal(e.to_string())
     }
 }
@@ -2336,6 +2339,24 @@ mod tests {
             let response = request(app.clone(), method, &path, "").await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
             assert_eq!(value(response).await["code"], "not_found");
+        }
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn missing_files_and_blobs_are_not_found() {
+        let (root, app) = fixture(true);
+        let id = "f".repeat(32);
+        let create = json!({"id":id,"cwd":root.path()}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        let path = format!("/v1/sessions/{id}");
+        for route in [
+            "files?path=missing".to_owned(),
+            "file?path=missing".to_owned(),
+            format!("blobs/{}", "0".repeat(64)),
+        ] {
+            let response = request(app.clone(), "GET", &format!("{path}/{route}"), "").await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+            assert_eq!(value(response).await["code"], "not_found", "{route}");
         }
         app.sessions.shutdown().unwrap();
     }

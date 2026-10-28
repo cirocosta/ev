@@ -66,8 +66,8 @@ Unix socket) gzip 200 JSON or NDJSON responses of 1400 bytes or more.
 | 503 | `unavailable` | a dependency is unavailable, such as provider settings |
 
 Unknown routes and methods return 404; `HEAD` and `OPTIONS` are not
-served. Filesystem failures surface as 500 or 503; do not rely on a
-specific status for them. Mappings: `ServerError` in [api.rs](../crates/ev-server/src/api.rs).
+served. A missing file returns 404; other filesystem failures surface as
+500 or 503, so do not rely on a specific status for them. Mappings: `ServerError` in [api.rs](../crates/ev-server/src/api.rs).
 
 **Control.** Each session has at most one controller, a client ID. Actions
 marked **ctl** return 409 `not_controller` when another client controls the

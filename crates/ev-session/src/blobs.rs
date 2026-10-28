@@ -1,4 +1,6 @@
-use crate::{Input, PathBuf, Result, Session, SessionError, Value, fs, json, lock, new_id, text};
+use crate::{
+    ErrorCode, Input, PathBuf, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
+};
 use sha2::{Digest as _, Sha256};
 use std::io::{Read, Write};
 
@@ -76,7 +78,13 @@ impl Session {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let mut file = options.open(path)?;
+        let mut file = options.open(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                SessionError::new(ErrorCode::NotFound, "no such attachment")
+            } else {
+                error.into()
+            }
+        })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.len() > MAX_BLOB as u64 {
             return Err(SessionError::invalid(
