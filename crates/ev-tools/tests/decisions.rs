@@ -138,3 +138,72 @@ fn evidence_validation_precedes_service_access() {
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
+
+struct GateHost {
+    tools: ToolSet,
+    probes: usize,
+}
+impl ev_tools::codemode::Host for GateHost {
+    fn call(&mut self, name: &str, arguments: &str) -> Result<ev_tools::codemode::Reply, String> {
+        if name == "probe" {
+            self.probes += 1;
+            return Ok(ev_tools::codemode::Reply::default());
+        }
+        let (result, data) = self.tools.execute_structured(
+            &call(name, serde_json::from_str(arguments).unwrap()),
+            &AtomicBool::new(false),
+        );
+        if result.failed {
+            return Err(result.text);
+        }
+        Ok(ev_tools::codemode::Reply {
+            text: result.text,
+            data,
+        })
+    }
+}
+
+#[test]
+fn codemode_decision_gate_requires_valid_positive_evidence() {
+    for (label, confidence, invalid, unavailable, expected_probe) in [
+        ("passing", 0.9, false, false, 1),
+        ("passing", 0.79, false, false, 0),
+        ("failing", 0.99, false, false, 0),
+        ("unknown", 1.0, false, false, 0),
+        ("passing", 0.99, true, false, 0),
+        ("passing", 0.99, false, true, 0),
+    ] {
+        let tools = ToolSet::new(std::env::temp_dir(), BTreeMap::new()).with_extension(Arc::new(
+            DecisionTools::new(Arc::new(move |request, _| {
+                if unavailable {
+                    return Err(ev_tools::ToolError("fixture service unavailable".into()));
+                }
+                let mut response = answer(request);
+                let judgment = response.answers.get_mut("route").unwrap();
+                judgment.choice = label.into();
+                judgment.confidence = Some(confidence);
+                judgment.probabilities = ["passing", "failing", "unknown"]
+                    .into_iter()
+                    .map(|key| (key.into(), if key == label { 1.0 } else { 0.0 }))
+                    .collect();
+                if invalid {
+                    judgment.probabilities.clear();
+                }
+                Ok(response)
+            })),
+        ));
+        let mut host = GateHost { tools, probes: 0 };
+        let program = ev_tools::codemode::Program::compile(
+            include_str!("fixtures/decision-gate.lisp"),
+            &ev_tools::codemode::Limits::default(),
+        )
+        .unwrap();
+        let result = program.run(&mut host, &AtomicBool::new(false));
+        assert_eq!(
+            result.is_err(),
+            invalid || unavailable,
+            "{label} {confidence}"
+        );
+        assert_eq!(host.probes, expected_probe, "{label} {confidence}");
+    }
+}
