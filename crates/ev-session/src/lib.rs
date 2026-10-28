@@ -2071,7 +2071,6 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
     Ok(state)
 }
 
-/// Whether a client may claim the session.
 /// A retry of the input recorded at `seq` succeeds without a second turn;
 /// reusing its id for other content is a conflict.
 fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
@@ -2080,29 +2079,12 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         .and_then(|index| owner.journal.records(index).next())
         .unwrap_or_default();
     let recorded = &recorded["input"];
-    let references = |attachments: &Value| -> Vec<String> {
-        attachments
-            .as_array()
-            .map(|list| {
-                list.iter()
-                    .map(|a| text(a, "reference").to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let submitted: Vec<&str> = input
-        .attachments
-        .iter()
-        .map(|a| a.reference.as_str())
-        .collect();
     if text(recorded, "id") != input.id {
         // an input the journal holds elsewhere, as one a goal queued.
         return Ok(());
     }
-    if text(recorded, "text") != input.text
-        || text(recorded, "mode") != input.mode
-        || references(&recorded["attachments"]) != submitted
-    {
+    let recorded: Input = serde_json::from_value(recorded.clone())?;
+    if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",
         ));
@@ -2110,6 +2092,7 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     Ok(())
 }
 
+/// Whether a client may claim the session.
 fn claimable(owner: &Inner) -> bool {
     // a closed pod session whose workspace has not come back is claimed
     // to close it again; nothing else runs in it. closing left it
