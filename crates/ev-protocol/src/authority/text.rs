@@ -63,7 +63,7 @@ fn decode(text: &str) -> Option<(Event, Option<MessageFields<'_>>)> {
         let (event, message) = super::message::decode(text)?;
         return Some((event, Some(message)));
     }
-    if super::reads_raw(&kind) {
+    if !super::EVENT_ONLY.contains(&&*kind) {
         return None;
     }
     let event = serde_json::from_str(text).ok().filter(decodes_alike)?;
@@ -174,7 +174,9 @@ fn decodes_alike(e: &Event) -> bool {
         && goal.as_ref().is_none_or(|goal| goal.verdict.is_none())
 }
 
-/// The payloads [`decodes_alike`] takes hold no floats.
+/// The payloads [`decodes_alike`] takes hold no floats. A `Value` in one
+/// would pass as `Eq`, and decodes alike: with `arbitrary_precision` it
+/// keeps a number's text, where only a typed float parses it.
 #[allow(dead_code)] // never called; it only has to compile.
 fn float_free() {
     fn eq<T: Eq>() {}
@@ -298,6 +300,7 @@ fn string_end(bytes: &[u8], mut at: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::EVENT_ONLY;
     use super::*;
     use serde_json::json;
     use std::collections::BTreeMap;
@@ -325,6 +328,32 @@ mod tests {
         assert_eq!(from_text, from_value, "{text}");
         assert_eq!(format!("{by_text:?}"), format!("{state:?}"), "{text}");
         fast && from_value.is_ok()
+    }
+
+    /// Fold `text`, a record of a kind in [`EVENT_ONLY`], into copies of
+    /// `state` with its JSON and with null for it: the results and states
+    /// must match, as they do only when nothing reads the JSON. Returns
+    /// whether it was admitted.
+    fn fold_without_json(state: &AuthoritativeState, text: &str) -> bool {
+        let Ok(raw) = serde_json::from_str::<Value>(text) else {
+            return false;
+        };
+        let kind = super::super::text(&raw, "type");
+        let Ok(event) = Event::deserialize(&raw) else {
+            return false;
+        };
+        if !EVENT_ONLY.contains(&kind) {
+            return false;
+        }
+        let fold = |state: &mut AuthoritativeState, raw: &Value| {
+            let prepared = state.prepare_event(raw, event.clone(), None)?;
+            state.apply_prepared(prepared).map_err(|e| e.message)
+        };
+        let (mut with, mut without) = (state.clone(), state.clone());
+        let result = fold(&mut with, &raw);
+        assert_eq!(result, fold(&mut without, &Value::Null), "{text}");
+        assert_eq!(format!("{with:?}"), format!("{without:?}"), "{text}");
+        result.is_ok()
     }
 
     /// Records a fold at `state` may meet next, of the kinds that decode
@@ -371,11 +400,6 @@ mod tests {
                 json!({"companion": crate::companion_id(session), "exchange": format!("x{seq}"),
                     "base": base, "through": state.view.source_seq(),
                     "label": {"title": "t", "state": "working"}, "milestones": []}),
-            ),
-            record(
-                "delegation",
-                "delegation",
-                json!({"action": "start", "child": "c"}),
             ),
             record("close", "", Value::Null),
             record("discard", "discard", json!({"input": "in1", "reason": "r"})),
@@ -429,8 +453,21 @@ mod tests {
             "null".into(),
             "{}".into(),
         ];
+        probes.extend(delegations(session).map(|d| record("delegation", "delegation", d)));
         probes.extend(prompts(&head, &turn));
         probes
+    }
+
+    /// Delegation changes of session `session`: a start refused and one
+    /// admitted, and a pause.
+    fn delegations(session: &str) -> [Value; 3] {
+        let child = crate::child_id(session, "call_d");
+        [
+            json!({"action": "start", "child": "c"}),
+            json!({"action": "start", "child": child, "call": "call_d", "task": "t",
+                "permissions": "ask", "status": crate::DELEGATION_STARTING}),
+            json!({"action": "pause", "child": "c"}),
+        ]
     }
 
     /// Prompts of `turn` whose tool specifications are written as
@@ -514,6 +551,8 @@ mod tests {
     fn text_and_values_fold_alike() {
         let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let mut admitted = BTreeMap::<String, usize>::new();
+        // the event-only kinds admitted without their JSON.
+        let mut bare = BTreeMap::<String, usize>::new();
         for entry in std::fs::read_dir(directory).unwrap() {
             let path = entry.unwrap().path();
             if path.extension().is_none_or(|e| e != "jsonl") {
@@ -529,6 +568,10 @@ mod tests {
                         let kind = serde_json::from_str::<Value>(&probe).unwrap()["type"].clone();
                         if apply_both(&mut state.clone(), &probe) {
                             *admitted.entry(kind.to_string()).or_default() += 1;
+                        }
+                        if fold_without_json(&state, &probe) {
+                            let kind = kind.as_str().unwrap_or_default().to_owned();
+                            *bare.entry(kind).or_default() += 1;
                         }
                     }
                     // an audit of a goal set before it, its verdict's floats
@@ -547,10 +590,14 @@ mod tests {
                         }
                     }
                 }
-                if !super::super::reads_raw(&kind) {
+                if EVENT_ONLY.contains(&kind.as_str()) {
                     for text in mutations(&record) {
                         apply_both(&mut state.clone(), &text);
+                        fold_without_json(&state, &text);
                     }
+                }
+                if fold_without_json(&state, line) {
+                    *bare.entry(kind.clone()).or_default() += 1;
                 }
                 if apply_both(&mut state, line) {
                     *admitted.entry(format!("{kind} fixture")).or_default() += 1;
@@ -565,7 +612,6 @@ mod tests {
             "\"goal\"",
             "\"observation\"",
             "\"close\"",
-            "\"future\"",
             "\"turn.start\"",
             "\"input\"",
             "input fixture",
@@ -576,6 +622,9 @@ mod tests {
             "close fixture",
         ] {
             assert!(admitted.contains_key(kind), "{kind}: {admitted:?}");
+        }
+        for kind in EVENT_ONLY {
+            assert!(bare.contains_key(*kind), "{kind}: {bare:?}");
         }
     }
 

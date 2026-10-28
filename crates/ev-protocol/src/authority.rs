@@ -1323,40 +1323,24 @@ impl AuthoritativeState {
     }
 }
 
-/// Whether admitting or retaining a record of `kind` reads its JSON
-/// rather than only its `Event`: every kind `validate`, `retain`, and
-/// `apply_prepared` read `raw` for, which keep in step with this.
-fn reads_raw(kind: &str) -> bool {
-    matches!(
-        kind,
-        "session"
-            | "settings"
-            | "workspace_base"
-            | "workspace_ready"
-            | "workspace_error"
-            | "message"
-            | "file.edit"
-            | "codemode.call"
-            | "codemode.result"
-            | "compact"
-            | "compact.attempt"
-            | "turn.end"
-            | "memory"
-            | "voice"
-            | "diagram.repair"
-            | "archive"
-            | "archive.review"
-            | "delete"
-            | "companion.exchange"
-            | "companion.boundary"
-            | "bug.report"
-            | "pod.restart"
-            | "mail"
-            | "mail.sent"
-            | "approval"
-            | "question"
-    )
-}
+/// The kinds whose records `validate`, `retain` and `apply_prepared`
+/// read only as their `Event`, never their JSON, so they fold from text
+/// without it. Any other kind folds from its `Value`, which is right
+/// whatever reads it; a test folds each of these without its JSON.
+const EVENT_ONLY: &[&str] = &[
+    "input",
+    "turn.start",
+    "prompt",
+    "observation",
+    "delegation",
+    "discard",
+    "decision",
+    "answer",
+    "close",
+    "planning",
+    "goal",
+    "meta",
+];
 
 fn payload<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
     v.get(key)
