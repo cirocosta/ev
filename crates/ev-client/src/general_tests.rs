@@ -155,7 +155,7 @@ fn general_creation_retry_accepts_effective_project_after_move() {
 
 #[test]
 fn session_commands_use_their_resource_routes() {
-    let (client, task) = server(vec!["{}".into(); 12]);
+    let (client, task) = server(vec!["{}".into(); 7]);
     let s = "s";
     client
         .configure(
@@ -190,18 +190,6 @@ fn session_commands_use_their_resource_routes() {
         reason: String::new(),
     };
     client.answer(s, &answer).unwrap();
-    let goal = |action: &str| ev_protocol::GoalChange {
-        action: action.into(),
-        objective: if action == "set" {
-            "o".into()
-        } else {
-            String::new()
-        },
-        ..ev_protocol::GoalChange::default()
-    };
-    for action in ["set", "edit", "pause", "resume", "clear"] {
-        client.goal(s, &goal(action)).unwrap();
-    }
     client
         .act(&crate::Act {
             id: "session/s".into(),
@@ -225,11 +213,6 @@ fn session_commands_use_their_resource_routes() {
             "PATCH /v1/sessions/s/meta",
             "PUT /v1/sessions/s/approvals/a%2F1",
             "PUT /v1/sessions/s/questions/q",
-            "PUT /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "PATCH /v1/sessions/s/goal",
-            "DELETE /v1/sessions/s/goal",
             "POST /v1/notifications/session%2Fs/act",
             "PATCH /v1/voice",
             "POST /v1/sessions/s/inputs",
@@ -240,15 +223,53 @@ fn session_commands_use_their_resource_routes() {
         requests[3].1,
         serde_json::json!({"answers":[{"text":"small"}]})
     );
-    // a set without an id gets one, so a retry starts no second goal.
-    assert_eq!(requests[4].1["objective"], "o");
-    let id = requests[4].1["id"].as_str().unwrap();
-    assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(requests[6].1, serde_json::json!({"paused":true}));
-    assert_eq!(requests[7].1, serde_json::json!({"paused":false}));
     assert_eq!(
-        requests[9].1,
+        requests[4].1,
         serde_json::json!({"state":"failed","action":"retry","key":"k"})
     );
-    assert_eq!(requests[10].1, serde_json::json!({"muted":true}));
+    assert_eq!(requests[5].1, serde_json::json!({"muted":true}));
+}
+
+#[test]
+fn goal_changes_map_onto_the_goal_resource() {
+    let (client, task) = server(vec!["{}".into(); 5]);
+    let goal = |action: &str| ev_protocol::GoalChange {
+        id: if action == "set" {
+            "g".repeat(32)
+        } else {
+            String::new()
+        },
+        action: action.into(),
+        objective: if action == "set" {
+            "o".into()
+        } else {
+            String::new()
+        },
+        ..ev_protocol::GoalChange::default()
+    };
+    for action in ["set", "edit", "pause", "resume", "clear"] {
+        client.goal("s", &goal(action)).unwrap();
+    }
+    let requests = task.join().unwrap();
+    let heads: Vec<_> = requests
+        .iter()
+        .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "PUT /v1/sessions/s/goal",
+            "PATCH /v1/sessions/s/goal",
+            "PATCH /v1/sessions/s/goal",
+            "PATCH /v1/sessions/s/goal",
+            "DELETE /v1/sessions/s/goal",
+        ]
+    );
+    // the caller's id goes as it is, so a resent set starts no second goal.
+    assert_eq!(
+        requests[0].1,
+        serde_json::json!({"id":"g".repeat(32),"objective":"o"})
+    );
+    assert_eq!(requests[2].1, serde_json::json!({"paused":true}));
+    assert_eq!(requests[3].1, serde_json::json!({"paused":false}));
 }

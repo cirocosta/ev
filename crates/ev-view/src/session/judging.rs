@@ -84,7 +84,9 @@ impl SessionView {
                     ..ev_protocol::GoalChange::default()
                 }
             }
+            // chosen once, so sending this set again starts no second goal.
             _ => ev_protocol::GoalChange {
+                id: ev_client::new_input_id(),
                 action: GOAL_SET.into(),
                 objective: value.trim().to_string(),
                 ..ev_protocol::GoalChange::default()

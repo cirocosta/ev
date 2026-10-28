@@ -924,10 +924,12 @@ impl Client {
     }
 
     /// Sets, edits, pauses, resumes, or clears the session's goal. A set
-    /// without an id gets one, so sending it again starts no second goal.
+    /// with an id the caller chose once is safe to send again; without one,
+    /// the server picks it.
     pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
         #[derive(Serialize)]
         struct Set<'a> {
+            #[serde(skip_serializing_if = "str::is_empty")]
             id: &'a str,
             objective: &'a str,
             #[serde(skip_serializing_if = "is_zero")]
@@ -944,13 +946,8 @@ impl Client {
         let (objective, budget) = (change.objective.as_str(), change.budget);
         match change.action.as_str() {
             "set" => {
-                let id = if change.id.is_empty() {
-                    new_input_id()
-                } else {
-                    change.id.clone()
-                };
                 let set = Set {
-                    id: &id,
+                    id: &change.id,
                     objective,
                     budget,
                 };
