@@ -613,8 +613,11 @@ fn scan_lines(
                 ends.push(end as u64);
                 start = end;
             }
-            // a damaged last record is torn, as one without its newline is.
-            Err(_) if end == bytes.len() => break,
+            // a line and its newline are written together, so a whole last
+            // line is torn only when a lost page left NUL bytes in it.
+            Err(_) if end == bytes.len() && memchr::memchr(0, &bytes[start..end]).is_some() => {
+                break;
+            }
             Err(_) if unsynced_hole(bytes, start, end, last) => break,
             Err(error) => {
                 return Err(SessionError::invalid(format!(
@@ -1126,6 +1129,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"seq\":1}\n");
         std::fs::write(&path, b"{\"seq\":1}\ninvalid\n{\"seq\":3}\n").unwrap();
         assert!(Journal::open(&path).is_err());
+        // one write puts a line and its newline down together, so a whole
+        // last line that does not decode is damage, not a torn write.
+        for damaged in [&b"{\"seq\":1}\n{\"seq\":2,]\n"[..], b"invalid\n"] {
+            std::fs::write(&path, damaged).unwrap();
+            let error = Journal::open(&path).err().expect("damage is an error");
+            assert_eq!(error.code, ErrorCode::Invalid);
+            assert_eq!(std::fs::read(&path).unwrap(), damaged);
+        }
+        // a lost page reads as NUL bytes, even in the first record.
+        std::fs::write(&path, b"{\"seq\":1\0\0\n").unwrap();
+        assert_eq!(Journal::open(&path).unwrap().len(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
