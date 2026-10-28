@@ -410,6 +410,8 @@ mod tests {
             Output {
                 updates,
                 wake,
+                // a unit struct off macOS, where cues are silent.
+                #[allow(clippy::default_constructed_unit_structs)]
                 cues: Arc::new(Mutex::new(crate::sound::Dictation::default())),
             },
             woken,

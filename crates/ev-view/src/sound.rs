@@ -554,6 +554,7 @@ impl Dictation {
     pub fn new(_: &gpui::App) -> Self {
         Self
     }
+    #[allow(clippy::unused_self)] // the macOS cue player's signature
     pub fn recording(&mut self, _: bool) {}
 }
 
