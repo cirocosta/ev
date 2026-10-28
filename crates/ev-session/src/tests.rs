@@ -379,6 +379,36 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn subscribe_replays_retained_lines_without_reading_the_journal() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let title = MetaChange {
+        title: Some("retained".into()),
+        ..MetaChange::default()
+    };
+    session.set_meta("client", title).unwrap();
+    let path = manager.path(text(&session.info(), "id"));
+    let journal = fs::read(&path).unwrap();
+    let first = journal.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    // bytes changed under the session show whether replay reads the file.
+    let blank: Vec<u8> = journal
+        .iter()
+        .map(|byte| if *byte == b'\n' { b'\n' } else { b' ' })
+        .collect();
+    fs::write(&path, &blank).unwrap();
+    assert_eq!(session.subscribe(0, "").unwrap().replay, journal);
+    assert_eq!(session.subscribe(1, "").unwrap().replay, journal[first..]);
+    let lines = memchr::memchr_iter(b'\n', &journal).count() as u64;
+    let end = session.subscribe(lines, "").unwrap();
+    assert_eq!(end.replay, b"");
+    assert_eq!(end.next, lines);
+    let error = session.subscribe(lines + 1, "").err().unwrap();
+    assert_eq!(error.code, ErrorCode::Cursor);
+    drop(end);
+    fs::write(&path, &journal).unwrap();
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let first = session.subscribe(0, "").unwrap();

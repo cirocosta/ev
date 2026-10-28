@@ -46,7 +46,6 @@ impl EncodedRecord<'_> {
 trait Storage: Write + Send {
     fn truncate(&mut self, size: u64) -> std::io::Result<()>;
     fn sync(&mut self) -> std::io::Result<()>;
-    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>>;
     fn unlock(&mut self) -> std::io::Result<()> {
         Ok(())
     }
@@ -61,13 +60,6 @@ impl Storage for File {
         #[cfg(feature = "perf")]
         crate::perf::counters::record_sync();
         sync(self)
-    }
-    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
-        use std::os::unix::fs::FileExt as _;
-        let length = usize::try_from(end - start).map_err(std::io::Error::other)?;
-        let mut bytes = vec![0; length];
-        self.read_exact_at(&mut bytes, start)?;
-        Ok(bytes)
     }
     fn unlock(&mut self) -> std::io::Result<()> {
         File::unlock(self)
@@ -91,9 +83,6 @@ impl Storage for Detached {
     fn sync(&mut self) -> std::io::Result<()> {
         Err(detached())
     }
-    fn read_range(&self, _: u64, _: u64) -> std::io::Result<Vec<u8>> {
-        Err(detached())
-    }
 }
 fn detached() -> std::io::Error {
     std::io::Error::other("the session journal was closed when the session unloaded")
@@ -106,8 +95,8 @@ pub(crate) struct Journal {
     /// authority's retained messages and with subscribers. The lines of
     /// one load share its buffer.
     lines: Vec<Bytes>,
-    /// The file offset where each record ends, so replay can copy the
-    /// journaled bytes instead of cloning and encoding records again.
+    /// The file offset where each record ends, so viewers of the unloaded
+    /// journal can read on from a record.
     ends: Vec<u64>,
     /// The records of an uncertain write, one or a group, in order.
     pending: Option<Vec<Bytes>>,
@@ -455,12 +444,6 @@ impl Journal {
             .filter(move |line| finder.find(line).is_some())
             .map(|line| decode(line))
     }
-    /// The journaled lines of the records from index `after` on, byte for
-    /// byte as they were written.
-    pub fn replay_bytes(&self, after: usize) -> Result<Vec<u8>> {
-        let start = after.checked_sub(1).map_or(0, |index| self.ends[index]);
-        Ok(self.storage.read_range(start, self.size)?)
-    }
     /// Release the writer lock and close the file, so another owner may
     /// open the journal; later writes and reads fail.
     pub fn detach(&mut self) {
@@ -741,10 +724,6 @@ mod tests {
                 Ok(())
             }
         }
-        fn read_range(&self, start: u64, end: u64) -> io::Result<Vec<u8>> {
-            let bytes = self.bytes.lock().unwrap();
-            Ok(bytes[usize::try_from(start).unwrap()..usize::try_from(end).unwrap()].to_vec())
-        }
     }
     fn memory_journal(size: u64, storage: FaultFile) -> Journal {
         Journal {
@@ -932,8 +911,8 @@ mod tests {
                 .unwrap();
             assert_eq!(*calls.lock().unwrap(), ["write", "sync"]);
             assert_eq!(journal.len(), 4);
-            assert_eq!(journal.replay_bytes(1).unwrap(), whole);
-            assert_eq!(journal.replay_bytes(3).unwrap(), lines[2]);
+            assert_eq!(journal.lines()[1..].concat(), whole);
+            assert_eq!(journal.lines()[3], lines[2]);
             assert_eq!(
                 journal.ends()[1..],
                 [

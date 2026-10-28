@@ -1209,9 +1209,11 @@ impl Session {
                 "the session log is shorter than the client's; attach again",
             ));
         }
-        let replay = owner
-            .journal
-            .replay_bytes(usize::try_from(after).expect("validated replay cursor"))?;
+        // the retained lines share their buffers; joining them waits until
+        // the lock is released.
+        let replay = owner.journal.lines()
+            [usize::try_from(after).expect("validated replay cursor")..]
+            .to_vec();
         if !claim.is_empty() {
             claim.clone_into(&mut owner.controller);
             self.broadcast(
@@ -1229,9 +1231,11 @@ impl Session {
             "live",
             json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":owner.partial}),
         );
+        let next = owner.journal.len() as u64;
+        drop(owner);
         Ok(Subscription {
-            replay,
-            next: owner.journal.len() as u64,
+            replay: replay.concat(),
+            next,
             live,
             receiver,
             id,

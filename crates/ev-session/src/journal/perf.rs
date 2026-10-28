@@ -22,9 +22,6 @@ impl Storage for Unsynced {
     fn sync(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
-        self.0.read_range(start, end)
-    }
 }
 
 type SyncFn = fn(&File) -> std::io::Result<()>;
@@ -46,9 +43,6 @@ impl Storage for Synced {
     fn sync(&mut self) -> std::io::Result<()> {
         (self.1)(&self.0)
     }
-    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
-        self.0.read_range(start, end)
-    }
 }
 
 /// Memory storage: encode, capacity checks, and bookkeeping only.
@@ -69,11 +63,6 @@ impl Storage for Memory {
     }
     fn sync(&mut self) -> std::io::Result<()> {
         Ok(())
-    }
-    fn read_range(&self, start: u64, end: u64) -> std::io::Result<Vec<u8>> {
-        let range =
-            usize::try_from(start).expect("bounded")..usize::try_from(end).expect("bounded");
-        Ok(self.0[range].to_vec())
     }
 }
 
