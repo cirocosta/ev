@@ -166,9 +166,9 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
         publish_failure(worker, published, &Error(error.to_string()));
         return;
     }
-    let mut delay = Duration::from_secs(1);
+    let mut delay = None;
     while !cancel.load(Ordering::Acquire) {
-        match Tunnel::connect_in(
+        let connected = match Tunnel::connect_in(
             worker,
             Arc::clone(&directory),
             cancel,
@@ -205,14 +205,27 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
                 if !cancel.load(Ordering::Acquire) {
                     publish_failure(worker, published, &Error("SSH exited".into()));
                 }
+                true
             }
             Err(error) if !cancel.load(Ordering::Acquire) => {
                 publish_failure(worker, published, &error);
+                false
             }
-            Err(_) => {}
-        }
-        pause(cancel, delay);
-        delay = (delay * 2).min(Duration::from_secs(30));
+            Err(_) => false,
+        };
+        let wait = next_delay(connected, delay);
+        pause(cancel, wait);
+        delay = Some(wait);
+    }
+}
+
+/// The pause before reconnecting, given whether the last attempt connected
+/// and the pause before it: failures in a row double it up to 30 s, and a
+/// tunnel that came up starts over.
+fn next_delay(connected: bool, previous: Option<Duration>) -> Duration {
+    match previous {
+        Some(previous) if !connected => (previous * 2).min(Duration::from_secs(30)),
+        _ => Duration::from_secs(1),
     }
 }
 
@@ -277,6 +290,20 @@ mod tests {
         let start = Instant::now();
         pool.close();
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn backoff_doubles_on_failures_and_restarts_after_a_connection() {
+        let mut delay = None;
+        let mut waits = Vec::new();
+        for connected in [
+            false, false, false, true, false, false, false, false, false, false,
+        ] {
+            let wait = next_delay(connected, delay);
+            waits.push(wait.as_secs());
+            delay = Some(wait);
+        }
+        assert_eq!(waits, [1, 2, 4, 1, 2, 4, 8, 16, 30, 30]);
     }
 
     type FileForTest = std::fs::File;
