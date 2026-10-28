@@ -645,6 +645,12 @@ impl Session {
             .unwrap_or_default()
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
+        // a recorded tool is the text of its value, as the journal wrote it;
+        // encode the tools before taking the lock.
+        let tools = json!(request.tools);
+        let texts: Vec<String> = tools.as_array().map_or_else(Vec::new, |tools| {
+            tools.iter().map(Value::to_string).collect()
+        });
         let mut owner = lock(&self.inner);
         let turn = owner
             .state
@@ -656,15 +662,12 @@ impl Session {
                 && previous.instructions == request.instructions
                 && previous.scope == scope
         });
-        let tools = json!(request.tools);
-        // a recorded tool is the text of its value, as the journal wrote it.
         if previous.is_some_and(|previous| {
-            tools.as_array().is_some_and(|tools| {
-                tools.len() == previous.tools.len()
-                    && tools.iter().zip(&previous.tools).all(|(tool, recorded)| {
-                        serde_json::to_string(tool).is_ok_and(|text| text == recorded.get())
-                    })
-            })
+            texts.len() == previous.tools.len()
+                && texts
+                    .iter()
+                    .zip(&previous.tools)
+                    .all(|(text, recorded)| text == recorded.get())
         }) {
             return Ok(());
         }
