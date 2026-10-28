@@ -1996,8 +1996,8 @@ mod tests {
             ..ev_store::notify::Action::default()
         };
         let key = "f".repeat(32);
-        // the server kept the action, then stopped before running it; the
-        // notification moved on meanwhile.
+        // the server kept the action, then stopped before running it; by
+        // the retry, the notification is gone.
         app.notifications
             .pend(
                 &key,

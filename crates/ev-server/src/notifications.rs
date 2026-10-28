@@ -307,7 +307,8 @@ pub(crate) fn act(call: &Call) -> Reply {
     Ok(done())
 }
 /// Runs a kept action's command on its session, then records it done.
-/// Each command is safe to run again with the same key.
+/// Each command is safe to run again: decisions and answers by their
+/// journal records, inputs and resume prompts by the key as their id.
 fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
     let session = call.app.sessions.get(&acted.session)?;
     if request.claim {
