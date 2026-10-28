@@ -87,7 +87,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-cmd-left", SelectLineStart, c),
         KeyBinding::new("shift-cmd-right", SelectLineEnd, c),
         KeyBinding::new("cmd-a", SelectAll, c),
-        KeyBinding::new("shift-enter", Newline, Some("Editor && !Composer")),
+        KeyBinding::new("shift-enter", Newline, Some("Editor && !Composer && !Find")),
+        KeyBinding::new("shift-enter", Queue, Some("Editor && Find")),
         KeyBinding::new("enter", Send, Some("Editor && !Composer")),
         KeyBinding::new("cmd-enter", Queue, Some("Editor && !Composer")),
         KeyBinding::new("escape", Interrupt, Some("Editor && !Composer")),
@@ -210,6 +211,17 @@ impl Editor {
             pasted: None,
             dictation: None,
         }
+    }
+
+    /// Whether an input method has provisional text in this editor.
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// binds shift-enter to the previous match in a Find input.
+    pub fn find_input(mut self) -> Self {
+        self.key_context = "Editor Find";
+        self
     }
 
     /// uses the customizable composer commands instead of legacy submit keys.
@@ -1390,10 +1402,20 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_line_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::newline))
-            .on_action(cx.listener(|_, _: &Send, _, cx| cx.emit(EditorEvent::Send)))
-            .on_action(cx.listener(|_, _: &Queue, _, cx| cx.emit(EditorEvent::Queue)))
-            .on_action(cx.listener(|_, _: &Interrupt, _, cx| {
-                cx.emit(EditorEvent::Interrupt);
+            .on_action(cx.listener(|editor, _: &Send, _, cx| {
+                if !editor.is_composing() {
+                    cx.emit(EditorEvent::Send);
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &Queue, _, cx| {
+                if !editor.is_composing() {
+                    cx.emit(EditorEvent::Queue);
+                }
+            }))
+            .on_action(cx.listener(|editor, _: &Interrupt, _, cx| {
+                if !editor.is_composing() {
+                    cx.emit(EditorEvent::Interrupt);
+                }
             }))
             .on_action(cx.listener(|_, _: &Complete, _, cx| {
                 cx.emit(EditorEvent::Complete);

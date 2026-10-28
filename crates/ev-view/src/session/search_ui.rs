@@ -413,6 +413,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.find_file(window, cx) {
+            return;
+        }
         let focused = self.feed_focus.contains_focused(window, cx)
             || (self.commenting()
                 && self

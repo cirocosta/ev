@@ -29,8 +29,8 @@ const ROW_LIMIT: usize = 16_384;
 
 pub(super) struct Explorer {
     pub files: bool,
-    origin: Option<super::files::Target>,
-    generation: u64,
+    pub(super) origin: Option<super::files::Target>,
+    pub(super) generation: u64,
     in_flight: usize,
     expanded: HashSet<String>,
     cache: HashMap<String, Result<DirectoryListing, String>>,
@@ -41,8 +41,9 @@ pub(super) struct Explorer {
     status_queue: VecDeque<String>,
     statuses_in_flight: usize,
     selected: Option<String>,
-    notice: Option<String>,
-    focus: FocusHandle,
+    pub(super) notice: Option<String>,
+    pub(super) menu: Option<super::entry_actions::Menu>,
+    pub(super) focus: FocusHandle,
     scroll: UniformListScrollHandle,
     /// Bumped by every change to what the rows show.
     version: u64,
@@ -233,6 +234,7 @@ impl Explorer {
             statuses_in_flight: 0,
             selected: None,
             notice: None,
+            menu: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             version: 0,
@@ -338,6 +340,7 @@ impl Explorer {
     // keeps the old rows on screen until each folder's reload lands, so a
     // refresh does not blank the tree; reloads follow `expanded`.
     fn refresh(&mut self) {
+        self.menu = None;
         self.generation += 1;
         self.changed();
         self.stale = self.cache.keys().cloned().collect();
@@ -610,6 +613,18 @@ impl SessionView {
         }
     }
 
+    pub(super) fn activate_explorer_entry(&mut self, path: &str, cx: &mut Context<Self>) {
+        let row = self
+            .exploring
+            .shown_rows()
+            .iter()
+            .find(|row| !row.feedback && row.path == path)
+            .cloned();
+        if let Some(row) = row {
+            self.explorer_activate(row, cx);
+        }
+    }
+
     fn explorer_activate(&mut self, row: Row, cx: &mut Context<Self>) {
         self.exploring.selected = Some(row.selection());
         if row.feedback {
@@ -635,6 +650,10 @@ impl SessionView {
     }
 
     fn explorer_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.dismiss_entry_actions(cx) {
+            cx.stop_propagation();
+            return;
+        }
         let rows = self.exploring.shown_rows();
         if rows.is_empty() {
             return;
@@ -949,6 +968,8 @@ fn explorer_row(
     view: &Entity<SessionView>,
 ) -> impl IntoElement + use<> {
     let click = row.clone();
+    let context = row.clone();
+    let menu_view = view.clone();
     let hint = if row.feedback {
         row.name.clone()
     } else {
@@ -980,7 +1001,26 @@ fn explorer_row(
         .border_color(theme::panel())
         .when(keyboard, |s| s.border_color(theme::faint()))
         .when(selected, |s| s.bg(theme::selected()))
-        .on_click(move |_, window, cx| {
+        .when(!row.feedback, |button| {
+            button.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                menu_view.update(cx, |v, cx| {
+                    v.exploring.focus.focus(window);
+                    v.show_entry_menu(
+                        context.path.clone(),
+                        context.directory,
+                        context.open,
+                        event.position,
+                        cx,
+                    );
+                });
+            })
+        })
+        .on_click(move |event, window, cx| {
+            if !event.standard_click() {
+                return;
+            }
             view.update(cx, |v, cx| {
                 v.exploring.focus.focus(window);
                 v.explorer_activate(click.clone(), cx);
@@ -1026,7 +1066,7 @@ fn explorer_row(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ev_protocol::FileEntry;
     use gpui::{TestAppContext, VisualTestContext};
@@ -1132,7 +1172,9 @@ mod tests {
         }
     }
 
-    fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+    pub(crate) fn session(
+        cx: &mut TestAppContext,
+    ) -> (Entity<SessionView>, &mut VisualTestContext) {
         cx.add_window_view(|_, cx| {
             let (tx, rx) = async_channel::unbounded();
             std::mem::forget(tx);
@@ -1148,6 +1190,71 @@ mod tests {
                 cx,
             )
         })
+    }
+
+    #[gpui::test]
+    fn entry_menu_right_click_does_not_open_and_dismisses(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        view.update(cx, |v, cx| {
+            v.exploring.files = true;
+            v.exploring.cache.insert(
+                String::new(),
+                Ok(listing(&[("folder", true), ("note.txt", false)])),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("explorer-row-0").unwrap();
+        cx.simulate_mouse_down(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-menu").is_some());
+        view.read_with(cx, |v, cx| {
+            assert!(!v.exploring.expanded.contains("folder"));
+            assert!(v.file_tab(cx).is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-menu").is_none());
+        cx.simulate_mouse_down(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        let open = cx.debug_bounds("entry-open").unwrap();
+        cx.simulate_click(open.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.exploring.expanded.contains("folder")));
+        // open a fresh menu and dismiss it outside, without activating its row.
+        cx.simulate_mouse_down(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            row.center(),
+            gpui::MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        let header = cx.debug_bounds("inspector-tab-Details").unwrap();
+        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("entry-menu").is_none());
     }
 
     #[gpui::test]

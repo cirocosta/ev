@@ -41,6 +41,57 @@ fn normal_space_hides_highlights_but_preserves_repeat_search(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn persistent_find_input_navigates_and_returns_to_document(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("hit hit hit".into(), 1, cx));
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.open_find(window, cx)));
+    cx.simulate_input("hit");
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 4));
+    cx.simulate_keystrokes("enter");
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 8));
+    cx.simulate_keystrokes("shift-enter");
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 4));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(editor.read(cx).focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContext) {
+    let text = format!("hit\n{}hit", "line\n".repeat(200));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
+    editor.update(cx, |e, cx| {
+        e.first_line = 50;
+        e.offset = px(7.);
+        e.horizontal = 3;
+        e.horizontal_rest = px(2.);
+        e.reveal_pending = false;
+        e.set_find_state(
+            crate::find::State {
+                query: "hit".into(),
+                visible: true,
+            },
+            cx,
+        );
+    });
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.cursor(), 0);
+        assert_eq!(
+            (e.first_line, e.offset, e.horizontal, e.horizontal_rest),
+            (50, px(7.), 3, px(2.))
+        );
+        assert_eq!(e.search.ranges.len(), 2);
+    });
+}
+
+#[gpui::test]
 fn native_search_batch_preserves_document_and_steps(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -244,11 +295,32 @@ fn native_search_ime_query_and_prompt_keep_footer_geometry(cx: &mut TestAppConte
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
     let before = editor.read_with(cx, |editor, _| editor.shaped.as_ref().unwrap().bounds);
     cx.simulate_keystrokes("/");
+    cx.update(|window, cx| window.draw(cx).clear());
     let input = editor.read_with(cx, |editor, _| editor.search.prompt.clone().unwrap());
     cx.update(|window, cx| {
         input.update(cx, |input, cx| {
             input.replace_and_mark_text_in_range(None, "😀", Some(2..2), window, cx);
             assert_eq!(input.marked_text_range(window, cx), Some(0..2));
+        });
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        assert!(input.read(cx).focus_handle(cx).is_focused(window));
+    });
+    cx.simulate_keystrokes("enter");
+    editor.read_with(cx, |e, _| {
+        assert!(e.search.prompt.is_some(), "enter during composition");
+    });
+    cx.simulate_keystrokes("escape");
+    editor.read_with(cx, |e, cx| {
+        assert!(
+            e.search.prompt.is_some(),
+            "composition must retain the prompt"
+        );
+        assert!(input.read(cx).is_composing());
+    });
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
             input.replace_text_in_range(None, "😀", window, cx);
         });
     });

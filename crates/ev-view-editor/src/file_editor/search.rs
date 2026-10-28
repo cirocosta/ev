@@ -120,6 +120,9 @@ pub(super) enum Focus {
 #[derive(Default)]
 pub(super) struct Search {
     pub prompt: Option<Entity<Editor>>,
+    pub bar: Option<Entity<crate::find::Bar>>,
+    pub bar_open: bool,
+    bar_subscription: Option<Subscription>,
     subscriptions: Vec<Subscription>,
     origin: Option<Origin>,
     committed: String,
@@ -166,6 +169,99 @@ impl Search {
 }
 
 impl FileEditor {
+    pub fn find_state(&self) -> crate::find::State {
+        crate::find::State {
+            query: self.search.query.clone(),
+            visible: self.search.bar_open || self.search.prompt.is_some(),
+        }
+    }
+
+    /// Install a mode transfer without borrowing its active match or reveal intent.
+    pub fn set_find_state(&mut self, state: crate::find::State, cx: &mut Context<Self>) {
+        self.search.prompt = None;
+        self.search.subscriptions.clear();
+        self.search.origin = None;
+        self.search.focus = None;
+        self.search.query = state.query.clone();
+        self.search.committed = state.query;
+        self.search.bar_open = state.visible;
+        self.search.visible = state.visible;
+        self.search.jump = None;
+        self.ensure_find_bar(cx);
+        let query = self.search.query.clone();
+        self.search
+            .bar
+            .as_ref()
+            .unwrap()
+            .update(cx, |bar, cx| bar.set_query(&query, cx));
+        self.request_search(cx);
+    }
+
+    pub fn find_is_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.is_focused(window)
+            || self
+                .search
+                .prompt
+                .as_ref()
+                .is_some_and(|input| input.focus_handle(cx).is_focused(window))
+            || self
+                .search
+                .bar
+                .as_ref()
+                .is_some_and(|bar| bar.read(cx).is_focused(window, cx))
+    }
+
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = &self.search.prompt {
+            window.focus(&prompt.focus_handle(cx));
+            return;
+        }
+        self.ensure_find_bar(cx);
+        self.search.bar_open = true;
+        self.search.visible = true;
+        self.search.bar.as_ref().unwrap().read(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn ensure_find_bar(&mut self, cx: &mut Context<Self>) {
+        if self.search.bar.is_some() {
+            return;
+        }
+        let bar = cx.new(|cx| crate::find::Bar::new("SOURCE", &self.search.query, cx));
+        self.search.bar_subscription = Some(cx.subscribe(&bar, |editor, _, event, cx| {
+            use crate::find::Event;
+            match event {
+                Event::Query(query) if *query != editor.search.query => {
+                    editor.search.query.clone_from(query);
+                    editor.search.committed.clone_from(query);
+                    editor.search.jump = Some((editor.cursor(), false));
+                    editor.request_search(cx);
+                }
+                Event::Next | Event::Previous => {
+                    if editor.search.ready {
+                        editor.step_search(matches!(event, Event::Previous), cx);
+                    } else {
+                        editor.search.jump =
+                            Some((editor.cursor(), matches!(event, Event::Previous)));
+                    }
+                }
+                Event::Document => {
+                    editor.search.focus = Some(Focus::Document);
+                    cx.notify();
+                }
+                Event::Close => {
+                    editor.search.bar_open = false;
+                    editor.search.visible = false;
+                    editor.search.jump = None;
+                    editor.search.focus = Some(Focus::Document);
+                    cx.notify();
+                }
+                Event::Query(_) => {}
+            }
+        }));
+        self.search.bar = Some(bar);
+    }
+
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.search.focus.take() {
             Some(Focus::Prompt) => {
@@ -241,6 +337,7 @@ impl FileEditor {
                 _ => {}
             }),
         ];
+        self.search.bar_open = false;
         self.search.prompt = Some(input);
         self.search.query.clear();
         self.search.invalidate();
@@ -270,7 +367,7 @@ impl FileEditor {
         self.request_search(cx);
     }
 
-    fn finish_search(&mut self, cancel: bool, cx: &mut Context<Self>) {
+    pub(super) fn finish_search(&mut self, cancel: bool, cx: &mut Context<Self>) {
         if self.search.prompt.is_none() {
             return;
         }
@@ -291,6 +388,14 @@ impl FileEditor {
                 self.request_search(cx);
             }
             self.search.committed = self.search.query.clone();
+            self.search.bar_open = true;
+            self.ensure_find_bar(cx);
+            let query = self.search.query.clone();
+            self.search
+                .bar
+                .as_ref()
+                .unwrap()
+                .update(cx, |bar, cx| bar.set_query(&query, cx));
         }
         cx.notify();
     }

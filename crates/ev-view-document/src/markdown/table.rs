@@ -11,9 +11,10 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement, Rgba, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StrikethroughStyle, Styled, StyledText, TextAlign, TextRun, TextSystem, div, px,
+    AnyElement, Bounds, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, Rgba, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, TextAlign, TextRun,
+    TextSystem, div, point, px,
 };
 use pulldown_cmark::Alignment;
 
@@ -565,7 +566,14 @@ pub(super) fn render(
     widths: &Widths,
     selection: Option<&crate::selection::Selection>,
     preview_width: Option<f32>,
+    preview_namespace: Option<u64>,
 ) -> AnyElement {
+    let key = preview_namespace
+        .zip(selection.and_then(crate::selection::Selection::next_refill_index))
+        .map_or_else(
+            || widths.key(head, rows),
+            |(namespace, leaf)| preview_key(namespace, leaf),
+        );
     let (head_text, cell_text, row_pad) = typography(preview_width.is_some());
     let columns = match preview_width {
         Some(room) => widths.columns_at(head, rows, room),
@@ -616,7 +624,6 @@ pub(super) fn render(
                 ),
         )
     };
-    let key = widths.key(head, rows);
     let mut scroller = div()
         .id(ElementId::NamedInteger("table".into(), key))
         .debug_selector(|| "table-viewport".into())
@@ -646,6 +653,44 @@ pub(super) fn render(
                 ),
         )
         .into_any_element()
+}
+
+/// A preview's table instance is identified by its first display leaf.
+pub(crate) fn preview_key(namespace: u64, leaf: usize) -> u64 {
+    let mut hash = DefaultHasher::new();
+    ("preview-table", namespace, leaf).hash(&mut hash);
+    hash.finish()
+}
+
+/// Scrolls the table drawn under `key` sideways just enough to show
+/// `target`; whether it moved. A table not drawn yet has nothing to move.
+pub(crate) fn reveal(key: u64, target: Bounds<Pixels>) -> bool {
+    let Some(handle) = SCROLLS.with(|s| s.borrow().handles.get(&key).map(|(h, _)| h.clone()))
+    else {
+        return false;
+    };
+    let view = handle.bounds();
+    let offset = handle.offset();
+    let pad = px(BLEED);
+    let shift = if target.right() > view.right() - pad {
+        target.right() - (view.right() - pad)
+    } else if target.left() < view.left() + pad {
+        target.left() - (view.left() + pad)
+    } else {
+        return false;
+    };
+    // a hit wider than the viewport shows its start.
+    let shift = if target.size.width > view.size.width - pad * 2. {
+        target.left() - (view.left() + pad)
+    } else {
+        shift
+    };
+    let x = (offset.x - shift).clamp(-handle.max_offset().width, px(0.));
+    if x == offset.x {
+        return false;
+    }
+    handle.set_offset(point(x, offset.y));
+    true
 }
 
 /// Tables that keep how far they are scrolled sideways; past this many,

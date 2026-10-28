@@ -712,6 +712,7 @@ impl SessionView {
             })
             .on_drop(|_: &inspector::Resizing, _, cx| crate::layout::Panes::save(cx))
             .children(preview)
+            .children(self.entry_overlay(window, cx))
             .children(self.prompt_overlay(window, &view))
             .children(self.diagram_overlay(window, cx))
             .child(
@@ -767,6 +768,7 @@ mod dictating;
 #[cfg(test)]
 mod draft_tests;
 mod drawing;
+mod entry_actions;
 pub(crate) mod exploring;
 mod files;
 pub(crate) use files::FileTab;
