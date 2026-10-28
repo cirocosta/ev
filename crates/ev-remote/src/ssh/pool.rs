@@ -183,24 +183,10 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
                 };
                 server.answered(tunnel.info());
                 publish(published, server);
-                while !cancel.load(Ordering::Acquire) && tunnel.running() {
-                    match super::tunnel::probe(tunnel.socket()) {
-                        Ok(info) => {
-                            let mut server = Server {
-                                name: format!("ssh:{}", worker.name),
-                                unix: tunnel.socket().to_string_lossy().into_owned(),
-                                online: true,
-                                ..Server::default()
-                            };
-                            server.answered(&info);
-                            publish(published, server);
-                        }
-                        Err(_) => {
-                            publish(published,Server { name:format!("ssh:{}",worker.name),diagnostic:"waiting for compatible remote ev; check its socket and version".into(),..Server::default() });
-                        }
-                    }
-                    pause(cancel, Duration::from_millis(300));
-                }
+                let socket = tunnel.socket().to_owned();
+                watch(&worker.name, &socket, cancel, published, || {
+                    tunnel.running()
+                });
                 drop(tunnel);
                 if !cancel.load(Ordering::Acquire) {
                     publish_failure(worker, published, &Error("SSH exited".into()));
@@ -216,6 +202,48 @@ fn worker_loop(worker: &Worker, cancel: &AtomicBool, published: &Mutex<Published
         let wait = next_delay(connected, delay);
         pause(cancel, wait);
         delay = Some(wait);
+    }
+}
+
+/// Republish a connected worker's state until its tunnel ends. The SSH
+/// process is checked often since that is cheap and notices most drops;
+/// the remote server only every few seconds, sooner while it is failing.
+fn watch(
+    name: &str,
+    socket: &std::path::Path,
+    cancel: &AtomicBool,
+    published: &Mutex<Published>,
+    mut running: impl FnMut() -> bool,
+) {
+    // connecting just probed the remote.
+    let mut next = Instant::now() + Duration::from_secs(5);
+    while !cancel.load(Ordering::Acquire) && running() {
+        if Instant::now() < next {
+            pause(cancel, Duration::from_millis(300));
+            continue;
+        }
+        if let Ok(info) = super::tunnel::probe(socket) {
+            let mut server = Server {
+                name: format!("ssh:{name}"),
+                unix: socket.to_string_lossy().into_owned(),
+                online: true,
+                ..Server::default()
+            };
+            server.answered(&info);
+            publish(published, server);
+            next = Instant::now() + Duration::from_secs(5);
+        } else {
+            publish(
+                published,
+                Server {
+                    name: format!("ssh:{name}"),
+                    diagnostic: "waiting for compatible remote ev; check its socket and version"
+                        .into(),
+                    ..Server::default()
+                },
+            );
+            next = Instant::now() + Duration::from_secs(1);
+        }
     }
 }
 
@@ -304,6 +332,52 @@ mod tests {
             delay = Some(wait);
         }
         assert_eq!(waits, [1, 2, 4, 1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_healthy_tunnel_is_probed_every_few_seconds() {
+        use std::io::{BufRead as _, BufReader};
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().unwrap();
+        let socket = temp.path().join("s");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&probes);
+        thread::spawn(move || {
+            for connection in listener.incoming() {
+                let mut connection = connection.unwrap();
+                let mut reader = BufReader::new(connection.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                    line.clear();
+                }
+                count.fetch_add(1, Ordering::Relaxed);
+                let body = serde_json::json!({"api": ev_protocol::API}).to_string();
+                let _ = write!(
+                    connection,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            stop.store(true, Ordering::Release);
+        });
+        let published = Mutex::new(Published::default());
+        let mut checks = 0;
+        watch("fixture", &socket, &cancel, &published, || {
+            checks += 1;
+            true
+        });
+        stopper.join().unwrap();
+        // the tunnel process is still checked often; the remote is not.
+        assert!(checks >= 5, "{checks} tunnel checks");
+        let probes = probes.load(Ordering::Relaxed);
+        assert!(probes <= 1, "{probes} probes in 3 s");
     }
 
     type FileForTest = std::fs::File;
