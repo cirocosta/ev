@@ -99,7 +99,7 @@ impl Manager {
             // the journal again; a poisoned lock may hold a half-applied
             // change, so a listing folds the journal instead.
             if let Some(metadata) = metadata.as_ref().filter(|_| !poisoned) {
-                let summary = crate::summarize(&owner.state, "", 0, "", false);
+                let summary = Arc::new(crate::summarize(&owner.state, "", 0, "", false));
                 let mut peeks = lock(&self.peeks);
                 peeks
                     .map

@@ -248,6 +248,8 @@ fn listings_share_the_summaries_that_did_not_change() {
         &kept[&b],
         &by_id(observer.list_shared().unwrap())[&b]
     ));
+    // with no watchers, the listing shares the summary it keeps.
+    assert!(Arc::ptr_eq(&kept[&b], &lock(&observer.peeks).map[&b].1));
     observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

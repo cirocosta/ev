@@ -2,21 +2,23 @@
 //! summary is tied to the journal stamp it was folded from, so a journal
 //! that changed is described again; the file names the summary format
 //! that wrote it, since another format may summarize differently.
-use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 const FILE: &str = ".summaries.json";
 /// A larger file is ignored rather than read.
 const MAX_BYTES: u64 = 64 << 20;
 
 /// Summaries by session id, each with the stamp of the journal it came
-/// from.
+/// from. Listings share them while they stand.
 #[derive(Default)]
 pub(crate) struct Peeks {
-    pub map: HashMap<String, (String, Value)>,
+    pub map: HashMap<String, (String, Arc<Value>)>,
     /// A summary was added since the file was last written.
     pub changed: bool,
 }
@@ -31,21 +33,23 @@ pub(crate) const VERSION: u64 = 3;
 /// none, they are unreadable, or another format wrote them.
 pub(crate) fn load(directory: &Path) -> Peeks {
     let path = directory.join(FILE);
-    let read = || -> Option<HashMap<String, (String, Value)>> {
+    let read = || -> Option<HashMap<String, (String, Arc<Value>)>> {
         if fs::symlink_metadata(&path).ok()?.len() > MAX_BYTES {
             return None;
         }
-        let saved: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         if saved["version"].as_u64() != Some(VERSION) {
             return None;
         }
-        let summaries = saved["summaries"].as_object()?;
+        let Value::Object(summaries) = saved["summaries"].take() else {
+            return None;
+        };
         Some(
             summaries
-                .iter()
-                .filter_map(|(id, entry)| {
-                    let stamp = entry["stamp"].as_str()?;
-                    Some((id.clone(), (stamp.to_owned(), entry["summary"].clone())))
+                .into_iter()
+                .filter_map(|(id, mut entry)| {
+                    let stamp = entry["stamp"].as_str()?.to_owned();
+                    Some((id, (stamp, Arc::new(entry["summary"].take()))))
                 })
                 .collect(),
         )
@@ -56,6 +60,19 @@ pub(crate) fn load(directory: &Path) -> Peeks {
     }
 }
 
+/// The file as a `Value` of the summaries encodes it, without copying
+/// them into one: fields in its key order.
+#[derive(Serialize)]
+struct Saved<'a> {
+    summaries: BTreeMap<&'a str, Entry<'a>>,
+    version: u64,
+}
+#[derive(Serialize)]
+struct Entry<'a> {
+    stamp: &'a str,
+    summary: &'a Value,
+}
+
 /// Writes the summaries of `ids` when one was added since the last write.
 /// The file is a cache: a write that fails or is lost only costs folding
 /// those journals again, so it is replaced without a sync.
@@ -64,14 +81,18 @@ pub(crate) fn save(directory: &Path, peeks: &mut Peeks, ids: &[String]) {
         return;
     }
     peeks.changed = false;
-    let summaries: Map<String, Value> = ids
+    let summaries = ids
         .iter()
         .filter_map(|id| {
             let (stamp, summary) = peeks.map.get(id)?;
-            Some((id.clone(), json!({"stamp": stamp, "summary": summary})))
+            Some((id.as_str(), Entry { stamp, summary }))
         })
         .collect();
-    let Ok(bytes) = serde_json::to_vec(&json!({"version": VERSION, "summaries": summaries})) else {
+    let saved = Saved {
+        summaries,
+        version: VERSION,
+    };
+    let Ok(bytes) = serde_json::to_vec(&saved) else {
         return;
     };
     let temporary = directory.join(format!("{FILE}.{}", std::process::id()));
@@ -94,6 +115,7 @@ pub(crate) fn save(directory: &Path, peeks: &mut Peeks, ids: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Map, json};
 
     #[test]
     fn summaries_load_only_for_the_format_that_saved_them() {
@@ -103,17 +125,34 @@ mod tests {
         let mut peeks = Peeks::default();
         peeks.map.insert(
             "a".into(),
-            ("1:2:3".into(), json!({"id":"a","title":"kept"})),
+            ("1:2:3".into(), Arc::new(json!({"id":"a","title":"kept"}))),
         );
-        peeks.map.insert("gone".into(), ("4".into(), json!({})));
+        peeks
+            .map
+            .insert("gone".into(), ("4".into(), Arc::new(json!({}))));
+        peeks.map.insert(
+            "b".into(),
+            ("5".into(), Arc::new(json!({"id":"b","n":1.50,"z":[]}))),
+        );
         peeks.changed = true;
-        save(directory, &mut peeks, &["a".into()]);
+        save(directory, &mut peeks, &["b".into(), "a".into()]);
         assert!(!peeks.changed);
+        // the bytes a value of the summaries encodes to.
+        let saved = fs::read(directory.join(FILE)).unwrap();
+        let summaries: Map<String, Value> = ["a", "b"]
+            .into_iter()
+            .map(|id| {
+                let (stamp, summary) = &peeks.map[id];
+                (id.into(), json!({"stamp": stamp, "summary": **summary}))
+            })
+            .collect();
+        let value = json!({"version": VERSION, "summaries": summaries});
+        assert_eq!(saved, serde_json::to_vec(&value).unwrap());
         let loaded = load(directory);
-        assert_eq!(loaded.map.len(), 1);
+        assert_eq!(loaded.map.len(), 2);
         assert_eq!(
             loaded.map["a"],
-            ("1:2:3".into(), json!({"id":"a","title":"kept"}))
+            ("1:2:3".into(), Arc::new(json!({"id":"a","title":"kept"})))
         );
         assert!(!loaded.changed);
         let path = directory.join(FILE);

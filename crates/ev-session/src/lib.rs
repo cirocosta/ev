@@ -622,10 +622,9 @@ impl Manager {
         if let Some(summary) = shared.as_mut().and_then(|s| s.get(id, &source)) {
             return Some(Ok(summary));
         }
-        let mut summary = summary.clone();
+        let summary = summary.clone();
         drop(peeks);
-        summary["watchers"] = json!(watchers);
-        let summary = Arc::new(summary);
+        let summary = watched(summary, watchers);
         if let Some(shared) = shared {
             shared.put(id, source, &summary);
         }
@@ -633,10 +632,11 @@ impl Manager {
     }
     /// Fold the journal of `id` into its summary, and keep it.
     fn describe_folded(&self, id: &str) -> Result<Value> {
-        self.fold_summary(id).map(|(_, summary)| summary)
+        self.fold_summary(id)
+            .map(|(_, summary)| Arc::unwrap_or_clone(summary))
     }
     /// [`Self::describe_folded`], with the stamp of the journal it folded.
-    fn fold_summary(&self, id: &str) -> Result<(String, Value)> {
+    fn fold_summary(&self, id: &str) -> Result<(String, Arc<Value>)> {
         let stamp = journal_stamp(&self.path(id))?;
         let mut state = AuthoritativeState::default();
         // retained records keep their lines, as a load's do, rather than
@@ -652,15 +652,14 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let mut summary = summarize(&state, "", 0, "", false);
+        let summary = Arc::new(summarize(&state, "", 0, "", false));
         let mut peeks = lock(&self.peeks);
         peeks
             .map
             .insert(id.to_owned(), (stamp.clone(), summary.clone()));
         peeks.changed = true;
         drop(peeks);
-        summary["watchers"] = json!(self.dormancy.watchers(id));
-        Ok((stamp, summary))
+        Ok((stamp, watched(summary, self.dormancy.watchers(id))))
     }
     /// A session's durable records.
     pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
@@ -825,7 +824,7 @@ impl Manager {
             stamp,
             watchers: summary["watchers"].as_u64().unwrap_or(0),
         };
-        Ok((Some(source), Arc::new(summary)))
+        Ok((Some(source), summary))
     }
     /// Keep the listing summary of loaded session `id` for when it is
     /// not loaded: `state` is folded from the journal as it is now, so
@@ -835,7 +834,7 @@ impl Manager {
         let Ok(metadata) = fs::symlink_metadata(self.path(id)) else {
             return;
         };
-        let summary = summarize(state, "", 0, "", false);
+        let summary = Arc::new(summarize(state, "", 0, "", false));
         let mut peeks = lock(&self.peeks);
         peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
         peeks.changed = true;
@@ -2123,6 +2122,15 @@ impl Shared {
         self.summaries
             .insert(id.to_owned(), (self.pass, source, summary.clone()));
     }
+}
+
+/// A kept `summary` showing `watchers`: still shared unless that changes
+/// it, as kept summaries show none.
+fn watched(mut summary: Arc<Value>, watchers: usize) -> Arc<Value> {
+    if summary.get("watchers").and_then(Value::as_u64) != Some(watchers as u64) {
+        Arc::make_mut(&mut summary)["watchers"] = json!(watchers);
+    }
+    summary
 }
 
 /// How long kept summaries stand without a `stat` of their journals.
