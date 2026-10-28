@@ -22,7 +22,7 @@ use tokio::sync::broadcast;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::routes::{Call, Pending, Reply};
+use crate::routes::{Call, Pending};
 use crate::{App, api::ServerError, api::json_response};
 
 pub(crate) struct Service {
@@ -548,9 +548,8 @@ fn context_from_replay(replay: &[Value], machine: &str) -> Result<String, Error>
 fn service(app: &App) -> &Service {
     app.voice.get_or_init(|| Service::new(app))
 }
-#[allow(clippy::unnecessary_wraps)] // every route handler has this type
-pub(crate) fn state(call: &Call) -> Reply {
-    Ok(json_response(json!(service(&call.app).state())))
+pub(crate) fn state(call: Call) -> Pending {
+    Box::pin(async move { Ok(json_response(json!(service(&call.app).state()))) })
 }
 /// Starts or stops the voice, or mutes or unmutes it: one per request.
 pub(crate) fn control(call: Call) -> Pending {

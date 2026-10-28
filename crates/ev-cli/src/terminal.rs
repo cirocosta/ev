@@ -1327,7 +1327,12 @@ impl<'a> Ui<'a> {
                 "off" | "stop" => local.voice_action(&ev_client::VoiceAction::Stop)?,
                 "mute" => local.voice_action(&ev_client::VoiceAction::Mute)?,
                 "unmute" => local.voice_action(&ev_client::VoiceAction::Unmute)?,
-                _ => local.voice_action(&ev_client::VoiceAction::Start { machine, session })?,
+                "start" => {
+                    local.voice_action(&ev_client::VoiceAction::Start { machine, session })?
+                }
+                other => {
+                    return Err(Error::Usage(format!("unknown voice action {other:?}")));
+                }
             };
             let _ = sender.send(Envelope {
                 generation,
