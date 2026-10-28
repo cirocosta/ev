@@ -1343,6 +1343,14 @@ impl Session {
     pub fn discard(&self, client: &str, input_id: &str) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
+        // delivered or already discarded input makes a retry succeed.
+        if !owner.state.queue().iter().any(|input| input.id == input_id) {
+            if owner.state.seen(input_id) {
+                return Ok(());
+            }
+            // the recorded http contract's message.
+            return Err(SessionError::invalid("no such input"));
+        }
         self.append(
             &mut owner,
             "discard",

@@ -409,6 +409,24 @@ fn subscribe_replays_retained_lines_without_reading_the_journal() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn discarding_delivered_input_succeeds_without_a_record() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let delivered = input("hello");
+    session.submit("client", delivered.clone()).unwrap();
+    done(&session);
+    let before = session.events();
+    // a retry after delivery, or of a discard, changes nothing.
+    session.discard("client", &delivered.id).unwrap();
+    session.discard("client", &delivered.id).unwrap();
+    assert_eq!(session.events(), before);
+    let error = session.discard("client", &new_id()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert!(!error.message.contains("event"), "{}", error.message);
+    assert_eq!(session.events(), before);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let first = session.subscribe(0, "").unwrap();
