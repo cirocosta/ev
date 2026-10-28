@@ -179,7 +179,7 @@ fn decorate(
 pub(crate) fn sessions(app: &App, enabled: bool) -> Result<(Vec<Value>, Instant), ServerError> {
     let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();
-    let mut infos = app.sessions.list()?;
+    let mut infos = app.sessions.list_fresh()?;
     let mut until = started + MAX_AGE;
     if let Some(due) = app.repositories.decorate(&mut infos) {
         until = until.min(due);
