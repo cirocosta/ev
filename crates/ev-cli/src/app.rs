@@ -587,7 +587,7 @@ impl App {
         }
         let (client, session, prompt) = if command == "resume" {
             if !terminal_available() {
-                return Err(Error::Usage("ev resume needs a terminal".into()));
+                return Err(Error::Message("resume needs a terminal".into()));
             }
             if args.words.len() > 1 {
                 return Err(Error::Usage("resume accepts at most one session ID".into()));
@@ -602,8 +602,8 @@ impl App {
                 prompt = stdin_prompt()?;
             }
             if !terminal_available() && prompt.trim().is_empty() {
-                return Err(Error::Usage(
-                    "ev needs a terminal or a prompt; use ev ask in scripts".into(),
+                return Err(Error::Message(
+                    "a terminal or a prompt is required; use ev ask in scripts".into(),
                 ));
             }
             let client = self.connect(args.get("remote"))?;
@@ -612,7 +612,7 @@ impl App {
         };
         if !terminal_available() {
             if prompt.trim().is_empty() {
-                return Err(Error::Usage(
+                return Err(Error::Message(
                     "interactive sessions require a terminal or a prompt".into(),
                 ));
             }

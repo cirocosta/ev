@@ -118,6 +118,27 @@ fn closed_stdout_ends_output_quietly() {
     }
 }
 
+#[test]
+fn missing_terminal_is_a_plain_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["resume", "x"][..], "ev: resume needs a terminal\n"),
+        (
+            &[],
+            "ev: a terminal or a prompt is required; use ev ask in scripts\n",
+        ),
+    ] {
+        let output = command(dir.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
     fixture_provider_turns(root, answer, 1)
 }
