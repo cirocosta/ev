@@ -735,8 +735,13 @@ impl Manager {
             stamped.at = Some(started);
         }
         drop(stamped);
-        summaries::save(&self.config.directory, &mut self.peeks(), &ids);
+        let snapshot = summaries::snapshot(&mut self.peeks(), &ids);
         drop(listing);
+        // written unlocked: an unload takes the summaries under the map
+        // and its session's locks.
+        if let Some(snapshot) = snapshot {
+            snapshot.write(&self.config.directory);
+        }
         Ok((ids, described))
     }
     /// The ids of the directory's journals, in order.
@@ -892,10 +897,14 @@ impl Manager {
                 Err(error) => failure = Some(error),
             }
         }
-        let mut peeks = self.peeks();
-        let ids: Vec<_> = peeks.map.keys().cloned().collect();
-        summaries::save(&self.config.directory, &mut peeks, &ids);
-        drop(peeks);
+        let snapshot = {
+            let mut peeks = self.peeks();
+            let ids: Vec<_> = peeks.map.keys().cloned().collect();
+            summaries::snapshot(&mut peeks, &ids)
+        };
+        if let Some(snapshot) = snapshot {
+            snapshot.write(&self.config.directory);
+        }
         if let Some(error) = failure {
             Err(error)
         } else {

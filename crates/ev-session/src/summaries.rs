@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const FILE: &str = ".summaries.json";
 /// A larger file is ignored rather than read.
@@ -19,10 +19,13 @@ const MAX_BYTES: u64 = 64 << 20;
 #[derive(Default)]
 pub(crate) struct Peeks {
     pub map: HashMap<String, (String, Arc<Value>)>,
-    /// A summary was added since the file was last written.
+    /// A summary was added since the last snapshot to write.
     pub changed: bool,
     /// The file is not read yet; the first user reads it.
     pub pending: bool,
+    /// Snapshots taken to write, and the number of the last written.
+    pub snapshots: u64,
+    pub written: Arc<Mutex<u64>>,
 }
 
 /// The format of the summaries this build writes. Bump it whenever
@@ -58,8 +61,7 @@ pub(crate) fn load(directory: &Path) -> Peeks {
     };
     Peeks {
         map: read().unwrap_or_default(),
-        changed: false,
-        pending: false,
+        ..Peeks::default()
     }
 }
 
@@ -76,42 +78,73 @@ struct Entry<'a> {
     summary: &'a Value,
 }
 
-/// Writes the summaries of `ids` when one was added since the last write.
-/// The file is a cache: a write that fails or is lost only costs folding
-/// those journals again, so it is replaced without a sync.
-pub(crate) fn save(directory: &Path, peeks: &mut Peeks, ids: &[String]) {
+/// The summaries of some ids, to write once their locks are released.
+pub(crate) struct Snapshot {
+    summaries: Vec<(String, String, Arc<Value>)>,
+    number: u64,
+    pub written: Arc<Mutex<u64>>,
+}
+
+/// The summaries of `ids` to write, when one was added since the last
+/// snapshot.
+pub(crate) fn snapshot(peeks: &mut Peeks, ids: &[String]) -> Option<Snapshot> {
     if !peeks.changed {
-        return;
+        return None;
     }
     peeks.changed = false;
+    peeks.snapshots += 1;
     let summaries = ids
         .iter()
         .filter_map(|id| {
             let (stamp, summary) = peeks.map.get(id)?;
-            Some((id.as_str(), Entry { stamp, summary }))
+            Some((id.clone(), stamp.clone(), summary.clone()))
         })
         .collect();
-    let saved = Saved {
+    Some(Snapshot {
         summaries,
-        version: VERSION,
-    };
-    let Ok(bytes) = serde_json::to_vec(&saved) else {
-        return;
-    };
-    let temporary = directory.join(format!("{FILE}.{}", std::process::id()));
-    let written = (|| {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        fs::rename(&temporary, directory.join(FILE))
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        number: peeks.snapshots,
+        written: peeks.written.clone(),
+    })
+}
+
+impl Snapshot {
+    /// Write the summaries, unless a later snapshot is written already.
+    /// The file is a cache: a write that fails or is lost only costs
+    /// folding those journals again, so it is replaced without a sync.
+    pub(crate) fn write(self, directory: &Path) {
+        let saved = Saved {
+            summaries: self
+                .summaries
+                .iter()
+                .map(|(id, stamp, summary)| (id.as_str(), Entry { stamp, summary }))
+                .collect(),
+            version: VERSION,
+        };
+        let Ok(bytes) = serde_json::to_vec(&saved) else {
+            return;
+        };
+        // writers that took their snapshots in turn may get here out of
+        // order; one at a time, since they share the temporary file.
+        let mut written = crate::lock(&self.written);
+        if *written > self.number {
+            return;
+        }
+        *written = self.number;
+        let temporary = directory.join(format!("{FILE}.{}", std::process::id()));
+        let result = (|| {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.write_all(&bytes)?;
+            fs::rename(&temporary, directory.join(FILE))
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
     }
 }
 
@@ -138,8 +171,16 @@ mod tests {
             ("5".into(), Arc::new(json!({"id":"b","n":1.50,"z":[]}))),
         );
         peeks.changed = true;
-        save(directory, &mut peeks, &["b".into(), "a".into()]);
+        let older = snapshot(&mut peeks, &["b".into()]).unwrap();
         assert!(!peeks.changed);
+        assert!(snapshot(&mut peeks, &["a".into()]).is_none());
+        peeks.changed = true;
+        snapshot(&mut peeks, &["b".into(), "a".into()])
+            .unwrap()
+            .write(directory);
+        // an older snapshot that gets to its write later does not replace
+        // the newer file.
+        older.write(directory);
         // what a value of the summaries holds; key order may differ, as
         // serde_json's preserve_order feature decides it for values.
         let saved: Value =

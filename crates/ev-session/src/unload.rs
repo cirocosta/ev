@@ -26,14 +26,23 @@ impl Manager {
     /// Unload the loaded sessions idle for at least `idle`; returns the
     /// ids it unloaded.
     pub fn unload_idle(&self, idle: Duration) -> Vec<String> {
-        // a busy or recent session is skipped without reserving its id.
-        let candidates: Vec<String> = lock(&self.sessions)
+        // only the map's reference: no caller of `get` uses these. Weak,
+        // so the check below leaves that count as the unload finds it.
+        let loaded: Vec<_> = lock(&self.sessions)
             .iter()
+            .filter(|(_, session)| Arc::strong_count(session) == 1)
+            .map(|(id, session)| (id.clone(), Arc::downgrade(session)))
+            .collect();
+        // a busy or recent session is skipped without reserving its id;
+        // checked outside the map's lock, which every `get` takes.
+        let candidates: Vec<String> = loaded
+            .into_iter()
             .filter(|(_, session)| {
-                Arc::strong_count(session) == 1
-                    && try_lock(session).is_some_and(|(owner, _)| session.idle(&owner, idle))
+                session.upgrade().is_some_and(|session| {
+                    try_lock(&session).is_some_and(|(owner, _)| session.idle(&owner, idle))
+                })
             })
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| id)
             .collect();
         candidates
             .into_iter()
