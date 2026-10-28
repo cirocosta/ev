@@ -30,6 +30,273 @@ fn mode(path: &Path) -> u32 {
     stdfs::symlink_metadata(path).unwrap().mode() & 0o7777
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_copies_clone_plain_files_and_preserve_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let probe = dir.path().join("probe");
+    stdfs::write(&source, vec![b'x'; 1024 * 1024]).unwrap();
+    let original = stdfs::read(&source).unwrap();
+    let from = File::open(&source).unwrap();
+    if rustix::fs::fclonefileat(
+        &from,
+        rustix::fs::CWD,
+        &probe,
+        rustix::fs::CloneFlags::NOOWNERCOPY,
+    )
+    .is_err()
+    {
+        eprintln!("skipping clone assertion: filesystem does not support cloning");
+        return;
+    }
+    let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    from.set_modified(past).unwrap();
+    for mode in [0o444, 0o755, 0o4755] {
+        stdfs::set_permissions(&source, stdfs::Permissions::from_mode(mode)).unwrap();
+        let destination = dir.path().join(format!("copy-{mode}"));
+        let mut copier = Copier::default();
+        copier.file(&source, &destination).unwrap();
+        assert_eq!(copier.result(), Copy::Reflink);
+        let metadata = stdfs::metadata(&destination).unwrap();
+        assert_eq!(metadata.mode() & 0o7777, mode);
+        assert_eq!(metadata.modified().unwrap(), past);
+        assert_ne!(metadata.ino(), from.metadata().unwrap().ino());
+        assert_eq!(stdfs::read(&destination).unwrap(), original);
+        stdfs::set_permissions(&destination, stdfs::Permissions::from_mode(0o600)).unwrap();
+        stdfs::write(&destination, "changed").unwrap();
+        assert_eq!(stdfs::read(&source).unwrap(), original);
+    }
+    let mut mixed = Copier::default();
+    mixed.file(&source, &dir.path().join("large")).unwrap();
+    assert_eq!(mixed.result(), Copy::Reflink);
+    let small = dir.path().join("small");
+    stdfs::write(&small, "small").unwrap();
+    mixed.file(&small, &dir.path().join("small-copy")).unwrap();
+    assert_eq!(mixed.result(), Copy::Copy);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_clone_errors_fall_back_without_losing_data_or_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let data = vec![9; 1024 * 1024];
+    stdfs::write(&source, &data).unwrap();
+    stdfs::set_permissions(&source, stdfs::Permissions::from_mode(0o444)).unwrap();
+    let modified = stdfs::metadata(&source).unwrap().modified().unwrap();
+    for (index, error) in [rustix::io::Errno::XDEV, rustix::io::Errno::NOTSUP]
+        .into_iter()
+        .enumerate()
+    {
+        let mut copier = Copier {
+            clone_error: Some(error),
+            ..Default::default()
+        };
+        let destination = dir.path().join(index.to_string());
+        copier.file(&source, &destination).unwrap();
+        assert_eq!(copier.result(), Copy::Copy);
+        assert_eq!(stdfs::read(&destination).unwrap(), data);
+        assert_eq!(mode(&destination), 0o444);
+        assert_eq!(
+            stdfs::metadata(&destination).unwrap().modified().unwrap(),
+            modified
+        );
+    }
+}
+
+#[test]
+fn file_copies_refuse_existing_destinations_and_source_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    stdfs::write(&source, vec![b'x'; 1024 * 1024]).unwrap();
+    stdfs::write(&destination, "keep").unwrap();
+    assert!(Copier::default().file(&source, &destination).is_err());
+    assert_eq!(stdfs::read_to_string(&destination).unwrap(), "keep");
+    let dangling = dir.path().join("dangling");
+    symlink("missing", &dangling).unwrap();
+    assert!(Copier::default().file(&source, &dangling).is_err());
+    assert_eq!(stdfs::read_link(&dangling).unwrap(), Path::new("missing"));
+    let source_link = dir.path().join("source-link");
+    symlink(&source, &source_link).unwrap();
+    let absent = dir.path().join("absent");
+    assert!(Copier::default().file(&source_link, &absent).is_err());
+    assert!(!absent.exists());
+    assert!(Copier::default().file(dir.path(), &absent).is_err());
+    assert!(!absent.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_files_with_extended_attributes_use_byte_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    stdfs::write(&source, vec![b'x'; 1024 * 1024]).unwrap();
+    let from = File::open(&source).unwrap();
+    rustix::fs::fsetxattr(
+        &from,
+        "com.ev.copy-test",
+        b"not copied",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
+    let destination = dir.path().join("destination");
+    let mut copier = Copier::default();
+    copier.file(&source, &destination).unwrap();
+    assert_eq!(copier.result(), Copy::Copy);
+    assert_eq!(
+        stdfs::read(&source).unwrap(),
+        stdfs::read(&destination).unwrap()
+    );
+    let to = File::open(&destination).unwrap();
+    assert!(rustix::fs::fgetxattr(&to, "com.ev.copy-test", &mut [0; 32][..]).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_files_with_flags_use_byte_copy() {
+    use std::os::macos::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    stdfs::write(&source, vec![b'x'; 1024 * 1024]).unwrap();
+    assert!(
+        std::process::Command::new("/usr/bin/chflags")
+            .arg("hidden")
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_ne!(stdfs::metadata(&source).unwrap().st_flags(), 0);
+    let destination = dir.path().join("destination");
+    let mut copier = Copier::default();
+    copier.file(&source, &destination).unwrap();
+    assert_eq!(copier.result(), Copy::Copy);
+    assert_eq!(stdfs::metadata(&destination).unwrap().st_flags(), 0);
+    assert_eq!(
+        stdfs::read(&source).unwrap(),
+        stdfs::read(&destination).unwrap()
+    );
+}
+
+#[test]
+fn parallel_copy_failure_and_cancellation_join_before_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    stdfs::create_dir(&source).unwrap();
+    for n in 0..128 {
+        stdfs::write(source.join(n.to_string()), "data").unwrap();
+    }
+    let destination = dir.path().join("destination");
+    let block = |path: &Path| {
+        stdfs::write(destination.join(path.file_name().unwrap()), "keep").unwrap();
+        false
+    };
+    let error = Copier::default()
+        .tree_with_workers(&source, &destination, &block, &|| false, 2)
+        .unwrap_err();
+    assert!(matches!(error, Error::Io(ref cause) if cause.kind() == io::ErrorKind::AlreadyExists));
+    remove_tree(&destination).unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let cancel = || calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 8;
+    assert!(matches!(
+        Copier::default().tree_with_workers(&source, &destination, &|_| false, &cancel, 2),
+        Err(Error::Cancelled)
+    ));
+    remove_tree(&destination).unwrap();
+    Copier::default()
+        .tree_with_workers(&source, &destination, &|_| false, &|| false, 2)
+        .unwrap();
+    assert_eq!(stdfs::read_dir(&destination).unwrap().count(), 128);
+}
+
+#[test]
+fn parallel_directory_modes_finish_after_file_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    stdfs::create_dir_all(source.join("nested")).unwrap();
+    stdfs::write(source.join("nested/file"), "data").unwrap();
+    stdfs::set_permissions(&source, stdfs::Permissions::from_mode(0o2750)).unwrap();
+    stdfs::set_permissions(source.join("nested"), stdfs::Permissions::from_mode(0o2555)).unwrap();
+    let producer = std::thread::current().id();
+    let check = || {
+        if std::thread::current().id() != producer {
+            assert_eq!(mode(&destination) & 0o2000, 0);
+        }
+        false
+    };
+    Copier::default()
+        .tree_with_workers(&source, &destination, &|_| false, &check, 2)
+        .unwrap();
+    assert_eq!(mode(&destination), mode(&source) | 0o700);
+    assert_eq!(
+        mode(&destination.join("nested")),
+        mode(&source.join("nested")) | 0o700
+    );
+    assert_eq!(
+        stdfs::read_to_string(destination.join("nested/file")).unwrap(),
+        "data"
+    );
+}
+
+#[test]
+fn partial_worker_spawn_failure_joins_and_allows_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    stdfs::create_dir(&source).unwrap();
+    stdfs::write(source.join("file"), "kept").unwrap();
+    let mut copier = Copier {
+        fail_spawn_after: Some(1),
+        ..Default::default()
+    };
+    let error = copier
+        .tree_with_workers(&source, &destination, &|_| false, &|| false, 4)
+        .unwrap_err();
+    assert!(error.to_string().contains("thread spawn failure"));
+    remove_tree(&destination).unwrap();
+    copier.fail_spawn_after = None;
+    copier
+        .tree_with_workers(&source, &destination, &|_| false, &|| false, 4)
+        .unwrap();
+    assert_eq!(
+        stdfs::read_to_string(destination.join("file")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn parallel_worker_panics_disconnect_and_join_without_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    stdfs::create_dir(&source).unwrap();
+    for n in 0..32 {
+        stdfs::write(source.join(n.to_string()), "data").unwrap();
+    }
+    let producer = std::thread::current().id();
+    let cancelled = || {
+        assert_eq!(
+            std::thread::current().id(),
+            producer,
+            "injected worker panic"
+        );
+        false
+    };
+    let error = Copier::default()
+        .tree_with_workers(
+            &source,
+            &dir.path().join("destination"),
+            &|_| false,
+            &cancelled,
+            2,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("worker panicked"), "{error}");
+}
+
 #[test]
 fn creation_is_idempotent_for_the_same_spec_only() {
     let (_dir, volumes) = store();

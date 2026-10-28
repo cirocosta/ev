@@ -92,12 +92,19 @@ const UPLOAD_IDLE: std::time::Duration = std::time::Duration::from_mins(1);
 pub(crate) fn upload(mut call: Call) -> Pending {
     let handle = call.param(0).to_owned();
     let body = call.stream.take().unwrap_or_default();
-    Box::pin(upload_tar(call.app, handle, body))
+    // read-ahead did not improve readiness consistently in loopback trials.
+    // the same handler accepts benchmark candidates without a public knob.
+    Box::pin(upload_tar(call.app, handle, body, 0))
 }
 /// Create volume `handle` from the tar stream in the request body, as a
 /// client sends its checkout to a server that cannot see it. Uploading a
 /// handle that is already live returns it, so a retried upload is a no-op.
-async fn upload_tar(app: App, handle: String, body: Body) -> Result<Response, ServerError> {
+async fn upload_tar(
+    app: App,
+    handle: String,
+    body: Body,
+    buffer_capacity: usize,
+) -> Result<Response, ServerError> {
     use tokio_stream::StreamExt as _;
     ev_store::volume::check_handle(&handle)
         .map_err(|error| ServerError::invalid(error.to_string()))?;
@@ -116,8 +123,13 @@ async fn upload_tar(app: App, handle: String, body: Body) -> Result<Response, Se
     let reader = tokio_util::io::StreamReader::new(Box::pin(stream));
     let manager = app.sessions.clone();
     let volume = tokio::task::spawn_blocking(move || {
-        let archive =
-            ev_store::volume::Bounded::new(tokio_util::io::SyncIoBridge::new(reader), UPLOAD_LIMIT);
+        let archive = ev_store::volume::Bounded::new(
+            io::BufReader::with_capacity(
+                buffer_capacity,
+                tokio_util::io::SyncIoBridge::new(reader),
+            ),
+            UPLOAD_LIMIT,
+        );
         let labels = std::collections::BTreeMap::from([("origin".into(), "upload".into())]);
         manager.upload_volume(&handle, labels, archive)
     })
@@ -182,7 +194,7 @@ impl<R: io::Read> io::Read for Cancellable<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
             return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
+                io::ErrorKind::ConnectionAborted,
                 "the copy was cancelled",
             ));
         }
@@ -197,11 +209,12 @@ struct Chunks {
 
 impl Write for Chunks {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.buffer.extend_from_slice(data);
-        if self.buffer.len() >= CHUNK {
+        let count = data.len().min(CHUNK - self.buffer.len());
+        self.buffer.extend_from_slice(&data[..count]);
+        if self.buffer.len() == CHUNK {
             self.flush()?;
         }
-        Ok(data.len())
+        Ok(count)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -268,8 +281,97 @@ fn request_environment(app: &App, request: &mut Value) -> Result<Vec<String>, Se
 }
 
 #[cfg(test)]
+mod perf;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn archive_chunks_have_a_hard_byte_bound() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+        let mut out = Chunks {
+            sender,
+            buffer: Vec::with_capacity(CHUNK),
+        };
+        let payload = vec![7; CHUNK * 2 + 17];
+        out.write_all(&payload).unwrap();
+        out.flush().unwrap();
+        drop(out);
+        let mut assembled = Vec::new();
+        while let Some(chunk) = receiver.blocking_recv() {
+            let chunk = chunk.unwrap();
+            assert!(chunk.len() <= CHUNK);
+            assembled.extend_from_slice(&chunk);
+        }
+        assert_eq!(assembled, payload);
+    }
+
+    #[test]
+    fn cancelled_volume_reads_are_terminal_not_retryable_interrupts() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        cancel.cancel();
+        let mut reader = Cancellable {
+            inner: &b"archive"[..],
+            cancel,
+        };
+        let error = io::Read::read(&mut reader, &mut [0; 1]).unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::Interrupted);
+        let root = tempfile::tempdir().unwrap();
+        let volumes = ev_store::volume::Volumes::open(root.path().join("volumes")).unwrap();
+        let spec = ev_store::volume::Spec {
+            handle: ev_store::volume::Volumes::new_handle().unwrap(),
+            labels: BTreeMap::new(),
+        };
+        assert!(volumes.import(&spec, reader).is_err());
+        assert!(volumes.get(&spec.handle).unwrap().is_none());
+        assert!(volumes.create(&spec).is_ok());
+    }
+
+    #[test]
+    fn cancellation_after_partial_extraction_drops_staging_and_releases_handle() {
+        struct StopAfter {
+            inner: io::Cursor<Vec<u8>>,
+            cancel: tokio_util::sync::CancellationToken,
+        }
+        impl io::Read for StopAfter {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let end = buffer.len().min(128);
+                let count = io::Read::read(&mut self.inner, &mut buffer[..end])?;
+                if self.inner.position() >= 1024 {
+                    self.cancel.cancel();
+                }
+                Ok(count)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("file"), vec![1; 32 << 10]).unwrap();
+        let mut archive = Vec::new();
+        ev_store::volume::export_dir(&source, &BTreeSet::new(), &mut archive).unwrap();
+        let volumes = ev_store::volume::Volumes::open(root.path().join("volumes")).unwrap();
+        let spec = ev_store::volume::Spec {
+            handle: ev_store::volume::Volumes::new_handle().unwrap(),
+            labels: BTreeMap::new(),
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let reader = Cancellable {
+            inner: StopAfter {
+                inner: io::Cursor::new(archive.clone()),
+                cancel: cancel.clone(),
+            },
+            cancel,
+        };
+        assert!(volumes.import(&spec, reader).is_err());
+        assert!(volumes.get(&spec.handle).unwrap().is_none());
+        let volume = volumes.import(&spec, archive.as_slice()).unwrap();
+        assert_eq!(
+            std::fs::read(volume.path.join("file")).unwrap().len(),
+            32 << 10
+        );
+    }
 
     #[test]
     fn network_volume_sessions_take_the_servers_environment() {

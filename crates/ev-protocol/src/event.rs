@@ -1787,8 +1787,9 @@ pub struct PodRequest {
     pub on: BTreeMap<String, String>,
 }
 
-/// One input, copied to `name` below the session volume (`.` for its root):
-/// a Git repository at an explicit branch and optional commit, a directory of
+/// One input, copied to a named directory below the session volume. Recorded
+/// historical inputs may use `.` for the root; new requests must use names.
+/// Inputs contain a Git repository at an explicit branch and optional commit, a directory of
 /// a volume, or a directory on the server. The server pins Git inputs to their
 /// resolved commit before recording the session. Inputs are creation-time copies,
 /// never live attachments.
@@ -1872,8 +1873,9 @@ impl VolumeInput {
     }
 }
 
-/// Whether `name` can name an input: `.` alone, or one path segment that
-/// tools can type without quoting.
+/// Whether `name` can name a recorded input: historical `.` alone, or one
+/// path segment that tools can type without quoting. New admission passes
+/// `sole = false` so even a single input occupies a named subdirectory.
 pub fn valid_input_name(name: &str, sole: bool) -> bool {
     (name == "." && sole)
         || (!name.is_empty()

@@ -482,7 +482,7 @@ impl Manager {
         let home = canonical(&self.config.user_home);
         let refuse = |what: String| {
             Err(SessionError::invalid(format!(
-                "copying {} would take {what}; run from a project directory or name one with --input .=dir:PATH",
+                "copying {} would take {what}; run from a project directory or name one with --input checkout=dir:PATH",
                 path.display()
             )))
         };

@@ -204,11 +204,11 @@ impl Manager {
     ) -> Result<Vec<VolumeInput>> {
         let mut names = std::collections::HashSet::new();
         for request in requests {
-            if !valid_input_name(&request.name, requests.len() == 1)
-                || !names.insert(request.name.as_str())
-            {
+            // recorded root inputs still replay and retry, but new inputs
+            // always leave the outer workspace owned by the session.
+            if !valid_input_name(&request.name, false) || !names.insert(request.name.as_str()) {
                 return Err(SessionError::invalid(
-                    "input names are unique letters, digits, dots, underscores or dashes, or . for a sole input",
+                    "inputs need unique named subdirectories: 1-64 ASCII letters, digits, dots, underscores or dashes, starting with a letter or digit",
                 ));
             }
             if request.repository.is_empty() {
