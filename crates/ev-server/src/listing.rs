@@ -95,12 +95,13 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
     // the tag sums the entries' hashes: kept up per entry, with no pass
     // over the whole body.
     let mut tag = 0u64;
+    let origins = app.repositories.origins();
     for info in &infos {
         let id = info["id"].as_str().unwrap_or_default();
-        let repo = app.repositories.origin(info);
+        let repo = origins.of(info);
         let reused = kept.entries.remove_entry(id).filter(|(_, entry)| {
             Arc::ptr_eq(&entry.summary, info)
-                && entry.repo == repo
+                && entry.repo.as_deref() == repo
                 && entry.results == key.results
                 && entry.decisions == decisions
                 && entry.lapses.is_none_or(|at| started < at)
@@ -109,7 +110,15 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
             Some(reused) => reused,
             None => (
                 id.to_owned(),
-                decorate(app, info, repo, key.results, decisions, now, started)?,
+                decorate(
+                    app,
+                    info,
+                    repo.map(str::to_owned),
+                    key.results,
+                    decisions,
+                    now,
+                    started,
+                )?,
             ),
         };
         if let Some(at) = entry.lapses {
@@ -122,6 +131,7 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
         tag = tag.wrapping_add(entry.hash);
         entries.insert(id, entry);
     }
+    drop(origins);
     body.extend_from_slice(b"]\n");
     let tag = format!("\"{:x}-{tag:016x}\"", entries.len());
     let body = Bytes::from(body);

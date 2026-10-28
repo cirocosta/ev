@@ -1,6 +1,6 @@
 //! Bounded display-only origin refresh. Managed session identities stay durable.
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,17 +31,13 @@ impl Cache {
         next
     }
 
-    /// The origin `decorate` gives `info`, from the cache as it stands.
-    pub fn origin(&self, info: &Value) -> Option<String> {
-        if info["workspace"].is_object() {
-            return None;
-        }
-        let cache = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (_, repo) = cache.get(info["cwd"].as_str()?)?;
-        Some(repo.clone())
+    /// The origins as cached now, for one listing to read under one lock.
+    pub fn origins(&self) -> Origins<'_> {
+        Origins(
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Reads the origins of the infos' cwds that are due, at most 16 at
@@ -53,13 +49,14 @@ impl Cache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut unique = BTreeSet::new();
+        // borrowed: tens of thousands of sessions share a few cwds.
+        let mut unique = HashSet::new();
         let mut due = infos
             .clone()
             .filter(|info| !info["workspace"].is_object())
             .filter_map(|info| info["cwd"].as_str())
             .filter(|cwd| !cwd.is_empty())
-            .filter(|cwd| unique.insert((*cwd).to_owned()))
+            .filter(|cwd| unique.insert(*cwd))
             .filter(|cwd| {
                 cache
                     .get(*cwd)
@@ -119,6 +116,20 @@ impl Cache {
         next
     }
 }
+/// The cached origins, held for a listing.
+pub(crate) struct Origins<'a>(std::sync::MutexGuard<'a, HashMap<String, (Instant, String)>>);
+
+impl Origins<'_> {
+    /// The origin `decorate` gives `info`.
+    pub fn of(&self, info: &Value) -> Option<&str> {
+        if info["workspace"].is_object() {
+            return None;
+        }
+        let (_, repo) = self.0.get(info["cwd"].as_str()?)?;
+        Some(repo)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
