@@ -408,6 +408,32 @@ impl Stamp {
     }
 }
 
+/// Whether this test process may assert on caching: a developer's global
+/// or system config with an include directive is, by design, never cached.
+/// Outside the isolated child this reruns `test` in one with both files at
+/// `/dev/null`, requires it to pass, and returns false.
+#[cfg(test)]
+pub(crate) fn without_user_git_config(test: &str) -> bool {
+    const ISOLATED: &str = "EV_TEST_GIT_ISOLATED";
+    if std::env::var_os(ISOLATED).is_some() {
+        return true;
+    }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact", "--test-threads", "1"])
+        .env(ISOLATED, "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{test} in an isolated git config:\n{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +485,9 @@ mod tests {
 
     #[test]
     fn answers_match_git_and_every_change_is_seen() {
+        if !without_user_git_config("origins::tests::answers_match_git_and_every_change_is_seen") {
+            return;
+        }
         let root = Scratch::new();
         let repo = root.path().join("repo");
         let sub = repo.join("sub");

@@ -1,7 +1,7 @@
 //! A session's discovered directory facts, with the repository origin
 //! taken from the per-directory cache, equal fresh discovery.
 use super::*;
-use crate::origins::{Origins, fresh};
+use crate::origins::{Origins, fresh, without_user_git_config};
 
 fn git(directory: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
@@ -50,6 +50,11 @@ fn rewrite(path: &Path, from: &str, to: &str) {
 
 #[test]
 fn a_create_sees_instructions_skills_and_origin_changed_since_the_last() {
+    if !without_user_git_config(
+        "tests::origins::a_create_sees_instructions_skills_and_origin_changed_since_the_last",
+    ) {
+        return;
+    }
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     let work = root.join("work");
     let skill = work.join(".agents/skills/probe/SKILL.md");
