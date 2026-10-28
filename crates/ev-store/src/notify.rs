@@ -316,24 +316,37 @@ impl Center {
         Ok(acted)
     }
     /// Records `acted` done under `key` and leaves notification `id` as
-    /// `settle` says, in one write.
+    /// `settle` says, in one write. Only the state the action was taken on
+    /// changes: a later state of the slot is another matter.
     pub fn settle(&self, id: &str, key: &str, acted: Acted, settle: &Settle) -> Result<()> {
         let mut inner = self.lock()?;
+        if let Some(kept) = inner.file.acted.get(key) {
+            if kept.id != acted.id || kept.state != acted.state || kept.action.id != acted.action.id
+            {
+                return Err(Error::Conflict(
+                    "the action key was used for another action; use a new key".into(),
+                ));
+            }
+            if kept.done {
+                return Ok(());
+            }
+        }
         let mut saved = inner.file.clone();
+        let state = acted.state.clone();
         let acted = Acted {
             done: true,
             at: Some(Utc::now().fixed_offset()),
             ..acted
         };
         saved.acted.insert(key.into(), acted);
+        let current =
+            |notification: &Notification| notification.id == id && notification.state == state;
         let mut frames = Vec::new();
         if let Settle::Dismissed = settle {
-            frames.push(dismissal(&mut saved, id)?);
-        } else if let Some(notification) = saved
-            .notifications
-            .iter_mut()
-            .find(|notification| notification.id == id)
-        {
+            if saved.notifications.iter().any(current) {
+                frames.push(dismissal(&mut saved, id)?);
+            }
+        } else if let Some(notification) = saved.notifications.iter_mut().find(|n| current(n)) {
             notification.read = true;
             if let Settle::Done(done) = settle {
                 notification.done.clone_from(done);
@@ -518,8 +531,6 @@ fn set(saved: &mut Saved, slot: &str, next: Option<Notification>, now: Time) -> 
     let change = resolve(saved, slot, next, now)?;
     Some(apply(saved, slot, change))
 }
-/// What setting `slot` to `next` changes in `saved`, if anything; reading
-/// it first spares a copy of the file when nothing changes.
 /// Hides notification `id` in `saved`, answering the frame that removes it.
 fn dismissal(saved: &mut Saved, id: &str) -> Result<Frame> {
     let notification = saved
@@ -533,6 +544,8 @@ fn dismissal(saved: &mut Saved, id: &str) -> Result<Frame> {
     hide(saved, notification);
     Ok(set(saved, id, None, Utc::now().fixed_offset()).expect("notification existed"))
 }
+/// What setting `slot` to `next` changes in `saved`, if anything; reading
+/// it first spares a copy of the file when nothing changes.
 fn resolve(saved: &Saved, slot: &str, mut next: Option<Notification>, now: Time) -> Option<Change> {
     if next
         .as_ref()
@@ -997,6 +1010,46 @@ mod subscription_tests {
         assert_eq!(kept.len(), ACTED);
         assert!(keys[..8].iter().all(|key| !kept.contains_key(key)));
         assert!(keys[8..].iter().all(|key| kept.contains_key(key)));
+    }
+    #[test]
+    fn settling_leaves_a_later_state_alone_and_keys_name_one_action() {
+        let directory = private();
+        let center = Center::open(directory.path().join("notifications.json")).unwrap();
+        let state = |state: &str| Notification {
+            id: "session/s".into(),
+            kind: "session".into(),
+            state: state.into(),
+            actions: vec![Action {
+                id: "retry".into(),
+                effect: "retry".into(),
+                ..Action::default()
+            }],
+            ..Notification::default()
+        };
+        center.set("session/s", Some(state("later"))).unwrap();
+        let acted = Acted {
+            id: "session/s".into(),
+            state: "earlier".into(),
+            action: state("earlier").actions[0].clone(),
+            ..Acted::default()
+        };
+        let done = Settle::Done("Retried".into());
+        center
+            .settle("session/s", "k", acted.clone(), &done)
+            .unwrap();
+        let later = center.get("session/s").unwrap().unwrap();
+        assert!(later.done.is_empty() && !later.read && later.actions.len() == 1);
+        assert!(center.acted("k").unwrap().unwrap().done);
+        // the same key again finds it done; for another action, a conflict.
+        center
+            .settle("session/s", "k", acted.clone(), &done)
+            .unwrap();
+        let other = Acted {
+            state: "later".into(),
+            ..acted
+        };
+        let error = center.settle("session/s", "k", other, &done).unwrap_err();
+        assert!(matches!(error, Error::Conflict(_)), "{error}");
     }
     #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_change() {
