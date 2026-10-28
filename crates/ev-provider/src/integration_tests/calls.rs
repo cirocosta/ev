@@ -55,6 +55,20 @@ impl Endpoint {
         }
     }
 }
+impl Endpoint {
+    /// Ends stalled streams when dropped. Made inside a thread scope
+    /// before any assertion, it lets a failed one end the calls the scope
+    /// then joins, which would otherwise wait on their streams forever.
+    fn unstall_on_drop(&self) -> Unstall<'_> {
+        Unstall(&self.stop)
+    }
+}
+struct Unstall<'a>(&'a AtomicBool);
+impl Drop for Unstall<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 impl Drop for Endpoint {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
@@ -123,6 +137,7 @@ fn cancel_latency(streamed: usize, cancel: fn(&AtomicBool)) -> Duration {
     let flag = AtomicBool::new(false);
     let (seen, observed) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
+        let _unstall = endpoint.unstall_on_drop();
         let flag = &flag;
         let caller = scope.spawn(move || {
             let mut deltas = 0;
@@ -213,6 +228,7 @@ fn cancelling_some_calls_leaves_the_others_streaming() {
     let endpoint = Endpoint::start(Reply::Stall(1));
     let flags: Vec<_> = (0..16).map(|_| AtomicBool::new(false)).collect();
     std::thread::scope(|scope| {
+        let _unstall = endpoint.unstall_on_drop();
         let calls: Vec<_> = flags
             .iter()
             .map(|flag| {
