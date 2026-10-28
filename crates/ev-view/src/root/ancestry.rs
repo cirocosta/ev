@@ -46,6 +46,7 @@ pub(super) struct Cache(Vec<Kept>);
 struct Kept {
     /// Projects, or the machine whose list it is.
     scope: Option<String>,
+    places: Rc<Places>,
     shape: Rc<Shape>,
     /// The marks over `shape`, and the change of the seen record they
     /// were made at.
@@ -69,14 +70,19 @@ impl Cache {
     ) -> Option<Forest<'a>> {
         let kept = self.0.iter().position(|k| k.scope.as_deref() == scope);
         if let Some(k) = kept.map(|i| &mut self.0[i])
-            && k.shape.fits(entries)
+            && k.places.fits(entries)
         {
             // marking a session seen moves the marks, not the trees.
             if k.seen != seen.generation() {
                 k.marks = Rc::new(Marks::new(entries, &k.shape, seen));
                 k.seen = seen.generation();
             }
-            return Some(Forest::of(entries, k.shape.clone(), k.marks.clone()));
+            return Some(Forest::of(
+                entries,
+                k.places.clone(),
+                k.shape.clone(),
+                k.marks.clone(),
+            ));
         }
         let Some(shape) = Shape::new(entries).map(Rc::new) else {
             if let Some(i) = kept {
@@ -84,9 +90,11 @@ impl Cache {
             }
             return None;
         };
+        let places = Rc::new(Places::new(entries));
         let marks = Rc::new(Marks::new(entries, &shape, seen));
         let k = Kept {
             scope: scope.map(str::to_string),
+            places: places.clone(),
             shape: shape.clone(),
             seen: seen.generation(),
             marks: marks.clone(),
@@ -95,7 +103,7 @@ impl Cache {
             Some(i) => self.0[i] = k,
             None => self.0.push(k),
         }
-        Some(Forest::of(entries, shape, marks))
+        Some(Forest::of(entries, places, shape, marks))
     }
 }
 
@@ -105,18 +113,41 @@ impl Cache {
 /// than inline under a live origin.
 pub(super) struct Forest<'a> {
     entries: &'a [Entry<'a>],
+    places: Rc<Places>,
     shape: Rc<Shape>,
     marks: Rc<Marks>,
     /// The unfolded branches, sorted.
     open: Vec<usize>,
 }
 
+/// Where a scope's conversations are listed, by address.
+struct Places {
+    /// The scope's conversations, to tell a listing still applies.
+    scope: Vec<usize>,
+    at: FxHashMap<usize, usize>,
+}
+
+impl Places {
+    fn new(entries: &[Entry]) -> Self {
+        let scope: Vec<usize> = entries.iter().map(|(_, s)| address(s)).collect();
+        let at = scope.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        Self { scope, at }
+    }
+
+    /// Whether these are where `entries` are listed now.
+    fn fits(&self, entries: &[Entry]) -> bool {
+        self.scope.len() == entries.len()
+            && self
+                .scope
+                .iter()
+                .zip(entries)
+                .all(|(&a, (_, s))| a == address(s))
+    }
+}
+
 /// What a forest knows of its scope, owned so that it can be kept.
 pub(super) struct Shape {
-    /// The scope's conversations by address, to tell it still applies.
-    scope: Vec<usize>,
-    /// Each conversation by address, and the first by machine and id.
-    at: FxHashMap<usize, usize>,
+    /// The first conversation by machine and id.
     keys: FxHashMap<u64, usize>,
     parent: Vec<Option<usize>>,
     /// The children of `i` are `kids[first[i]..first[i + 1]]`, in
@@ -204,8 +235,6 @@ impl Shape {
             return None;
         }
         let n = entries.len();
-        let scope: Vec<usize> = entries.iter().map(|(_, s)| address(s)).collect();
-        let at = scope.iter().enumerate().map(|(i, &a)| (a, i)).collect();
         let mut keys = FxHashMap::default();
         keys.reserve(n);
         for (i, &(machine, s)) in entries.iter().enumerate() {
@@ -271,8 +300,6 @@ impl Shape {
             }
         }
         Some(Self {
-            scope,
-            at,
             keys,
             parent,
             first,
@@ -284,16 +311,6 @@ impl Shape {
             order,
         })
     }
-
-    /// Whether this was made from `entries`, as they are listed now.
-    fn fits(&self, entries: &[Entry]) -> bool {
-        self.scope.len() == entries.len()
-            && self
-                .scope
-                .iter()
-                .zip(entries)
-                .all(|(&a, (_, s))| a == address(s))
-    }
 }
 
 impl<'a> Forest<'a> {
@@ -301,14 +318,26 @@ impl<'a> Forest<'a> {
     pub(super) fn new(entries: &'a [Entry<'a>], seen: &Seen) -> Option<Self> {
         let shape = Shape::new(entries)?;
         let marks = Marks::new(entries, &shape, seen);
-        Some(Self::of(entries, Rc::new(shape), Rc::new(marks)))
+        let places = Places::new(entries);
+        Some(Self::of(
+            entries,
+            Rc::new(places),
+            Rc::new(shape),
+            Rc::new(marks),
+        ))
     }
 
     /// The trees of `entries` as `shape`, which was made from them, with
-    /// `marks` over it.
-    fn of(entries: &'a [Entry<'a>], shape: Rc<Shape>, marks: Rc<Marks>) -> Self {
+    /// `places` and `marks` over it.
+    fn of(
+        entries: &'a [Entry<'a>],
+        places: Rc<Places>,
+        shape: Rc<Shape>,
+        marks: Rc<Marks>,
+    ) -> Self {
         Self {
             entries,
+            places,
             shape,
             marks,
             open: Vec::new(),
@@ -331,7 +360,7 @@ impl<'a> Forest<'a> {
     /// Where `entry` is, by identity: a repeated listing of a key is not
     /// its first.
     pub(super) fn find(&self, (_, s): Entry) -> Option<usize> {
-        self.shape.at.get(&address(s)).copied()
+        self.places.at.get(&address(s)).copied()
     }
 
     /// The conversations that start a tree, in listing order.
