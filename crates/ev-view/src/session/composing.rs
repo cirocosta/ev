@@ -1097,7 +1097,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear());
             let compose = cx.debug_bounds("composer-field").unwrap();
-            let icon = cx.debug_bounds("composer-mode-icon").unwrap();
+            assert!(cx.debug_bounds("composer-mode-icon").is_none());
             let footer = cx.debug_bounds("composer-footer").unwrap();
             assert!(footer.top() >= compose.bottom());
             let mut controls = vec![
@@ -1125,7 +1125,7 @@ mod tests {
             assert_eq!(compose.size.width, search.size.width);
             assert!(search.size.height <= px(70.));
             assert_eq!(compose.left(), search.left());
-            assert_eq!(icon.left(), search_icon.left());
+            assert!(search_icon.left() > search.left());
             view.update(cx, SessionView::cancel_feed_search);
             cx.run_until_parked();
         }

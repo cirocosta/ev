@@ -102,17 +102,19 @@ impl Mode {
             .items_start()
             .gap_3()
             .min_w_0()
-            .child(
-                div()
-                    .id("composer-mode-icon")
-                    .debug_selector(|| "composer-mode-icon".into())
-                    .h(px(22.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(self.label())).into())
-                    .child(icons::icon(self.icon(), 16., self.color())),
-            )
+            .when(self != Self::Compose, |row| {
+                row.child(
+                    div()
+                        .id("composer-mode-icon")
+                        .debug_selector(|| "composer-mode-icon".into())
+                        .h(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(self.label())).into())
+                        .child(icons::icon(self.icon(), 16., self.color())),
+                )
+            })
     }
 }
 
@@ -254,7 +256,7 @@ impl Composer<'_> {
         }
     }
 
-    fn metadata(&self, cx: &gpui::App) -> gpui::Div {
+    fn metadata(&self, cx: &gpui::App, actions: gpui::Div) -> gpui::Div {
         let hint = self.hint(cx);
         let hint = if self.dictation == Dictation::Unavailable {
             Hint::Text("@ adds project or working context".into())
@@ -275,6 +277,8 @@ impl Composer<'_> {
         let forking = self.destination.is_some();
         let settings = if forking {
             div()
+                .min_w_0()
+                .truncate()
                 .text_xs()
                 .text_color(theme::muted())
                 .child("Inherited session settings")
@@ -286,16 +290,15 @@ impl Composer<'_> {
         } else {
             hint
         };
-        metadata(&self.control, settings, hint)
+        metadata(&self.control, settings, hint, actions)
     }
 
-    pub fn render(self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
+    pub fn render(mut self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
+        // block stacking keeps the footer below the editor's wrapped height.
         let column = div()
             .debug_selector(|| "session-composer".into())
             .w_full()
-            .max_w(px(theme::READING_MEASURE))
-            .flex()
-            .flex_col();
+            .max_w(px(theme::READING_MEASURE));
         if self.closed {
             return center(
                 column.child(
@@ -318,13 +321,16 @@ impl Composer<'_> {
             _ => None,
         };
         let forking = self.destination.is_some();
-        let footer = self.metadata(cx);
-        let actions = action_row(
-            self.stop,
-            submit_button(&self.control, self.empty, send, self.submit_label)
-                .when_some(self.send_focus.as_ref(), |button, focus| {
-                    button.track_focus(focus)
-                }),
+        let stop = self.stop.take();
+        let footer = self.metadata(
+            cx,
+            action_row(
+                stop,
+                submit_button(&self.control, self.empty, send, self.submit_label)
+                    .when_some(self.send_focus.as_ref(), |button, focus| {
+                        button.track_focus(focus)
+                    }),
+            ),
         );
         let docked = self.context.is_some();
         let chips = chips(&self.chips, self.choice.view, cx);
@@ -370,8 +376,7 @@ impl Composer<'_> {
             .children(self.attachments)
             .children(self.voice)
             .child(field)
-            .children(self.destination_status)
-            .child(actions);
+            .children(self.destination_status);
         let shell = if let Some(context) = self.context {
             shell
                 .debug_selector(|| "context-dock-shell".into())
@@ -876,8 +881,8 @@ fn submit_button(
 fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui::Div {
     div()
         .debug_selector(|| "composer-actions".into())
-        .w_full()
-        .mt_2()
+        .min_w_0()
+        .max_w_full()
         .flex()
         .flex_wrap()
         .items_center()
@@ -888,73 +893,76 @@ fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui
 }
 
 /// Model settings and context hints stay outside the input outline.
-fn metadata(control: &Control, pickers: gpui::Div, hint: Hint) -> gpui::Div {
-    let status = control_status(control).map(SharedString::from);
-    let taking = matches!(*control, Control::Other(_));
+fn metadata(control: &Control, pickers: gpui::Div, hint: Hint, actions: gpui::Div) -> gpui::Div {
+    let (text, mic) = match hint {
+        Hint::Text(text) => (Some(text), None),
+        Hint::Dictation { active, toggle } => (
+            None,
+            Some(
+                clickable("composer-dictation-hint")
+                    .debug_selector(|| "composer-dictation-hint".into())
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .hover(|button| button.bg(theme::hover()))
+                    .on_click(toggle)
+                    .tooltip(move |_, cx| {
+                        cx.new(move |_| {
+                            crate::cards::Tip(if active {
+                                "Stop dictation"
+                            } else {
+                                "Click to dictate, or hold left Option-Space"
+                            })
+                        })
+                        .into()
+                    })
+                    .child(icons::icon(
+                        Icon::Mic,
+                        15.,
+                        if active {
+                            theme::accent()
+                        } else {
+                            theme::faint()
+                        },
+                    )),
+            ),
+        ),
+    };
     div()
         .debug_selector(|| "composer-footer".into())
         .min_h(px(28.))
         .w_full()
+        .flex_none()
         .mt_2()
         .flex()
-        // only takeover needs another row; ordinary pickers shrink their labels.
-        .when(taking, Styled::flex_wrap)
+        .flex_wrap()
+        .gap_y_2()
         .items_center()
         .text_xs()
-        .child(pickers.pr_3())
-        .child(
+        .child(pickers.pr_3().flex_1().min_w(px(60.)))
+        .children(control_status(control).map(|status| {
             div()
+                .debug_selector(|| "composer-control-status".into())
                 .flex_1()
                 .min_w_0()
-                .children(status.into_iter().map(|status| {
-                    div()
-                        .debug_selector(|| "composer-control-status".into())
-                        .truncate()
-                        .text_color(theme::faint())
-                        .child(status)
-                })),
-        )
-        .child(match hint {
-            Hint::Text(text) => div()
+                .truncate()
+                .text_color(theme::faint())
+                .child(status)
+        }))
+        .children(text.map(|text| {
+            div()
                 .debug_selector(|| "composer-shortcut-hint".into())
-                .pl_3()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_color(theme::faint())
                 .child(text)
-                .into_any_element(),
-            Hint::Dictation { active, toggle } => clickable("composer-dictation-hint")
-                .debug_selector(|| "composer-dictation-hint".into())
-                .size(px(28.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .hover(|button| button.bg(theme::hover()))
-                .on_click(toggle)
-                .tooltip(move |_, cx| {
-                    cx.new(move |_| {
-                        crate::cards::Tip(if active {
-                            "Stop dictation"
-                        } else {
-                            "Click to dictate, or hold left Option-Space"
-                        })
-                    })
-                    .into()
-                })
-                .child(icons::icon(
-                    Icon::Mic,
-                    15.,
-                    if active {
-                        theme::accent()
-                    } else {
-                        theme::faint()
-                    },
-                ))
-                .into_any_element(),
-        })
+        }))
+        .children(mic)
+        .child(actions.flex_none().ml_auto())
 }
 
 #[cfg(test)]
@@ -965,10 +973,12 @@ fn footer(
     pickers: gpui::Div,
     hint: Hint,
 ) -> gpui::Div {
-    div()
-        .w_full()
-        .child(action_row(None, submit_button(control, empty, send, None)))
-        .child(metadata(control, pickers, hint))
+    metadata(
+        control,
+        pickers,
+        hint,
+        action_row(None, submit_button(control, empty, send, None)),
+    )
 }
 
 /// `top` above `below`, a line apart; either may be empty.
@@ -1161,14 +1171,20 @@ mod tests {
                 cx.update(|window, cx| window.draw(cx).clear());
                 let shell = cx.debug_bounds("test-shell").unwrap();
                 let text = cx.debug_bounds("composer-text").unwrap();
-                let icon = cx.debug_bounds("composer-mode-icon").unwrap();
+                let icon = cx.debug_bounds("composer-mode-icon");
                 assert_eq!(shell.size.width, px(width));
-                assert!(text.left() > icon.right());
-                assert!(text.right() < shell.right());
-                if let Some(bounds) = initial {
-                    assert_eq!((shell, text, icon), bounds);
+                if mode == Mode::Compose {
+                    assert!(icon.is_none());
                 } else {
-                    initial = Some((shell, text, icon));
+                    assert!(text.left() > icon.unwrap().right());
+                }
+                assert!(text.right() < shell.right());
+                if mode != Mode::Compose {
+                    if let Some(bounds) = initial {
+                        assert_eq!((shell, text, icon), bounds);
+                    } else {
+                        initial = Some((shell, text, icon));
+                    }
                 }
             }
             fixture.update(cx, |fixture, cx| {
@@ -1222,7 +1238,7 @@ mod tests {
         let mic = cx.debug_bounds("composer-dictation-hint").unwrap();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         assert_eq!(mic.size.width, px(28.));
-        assert!(send.bottom() <= mic.top());
+        assert!(mic.right() <= send.left());
         cx.simulate_click(mic.center(), gpui::Modifiers::default());
         cx.simulate_click(mic.center(), gpui::Modifiers::default());
         assert_eq!(clicks.get(), 2);
@@ -1292,7 +1308,7 @@ mod tests {
         let mine = assert_footer(cx, &Control::Mine, false);
         let other = assert_footer(cx, &Control::Other("ev-view-peer".into()), true);
         assert_eq!(free.size.height, mine.size.height);
-        assert_eq!(free.size.height, other.size.height);
+        assert!(other.size.height >= px(28.));
     }
 
     struct CompactFooter {
@@ -1383,16 +1399,15 @@ mod tests {
                     for selector in ["composer-picker-Model", "composer-picker-Effort"] {
                         let picker = cx.debug_bounds(selector).unwrap();
                         assert!(
-                            button.bottom() <= picker.top(),
+                            button.left() >= picker.right() || button.top() >= picker.bottom(),
                             "{control:?}, inset {inset}, width {width}: picker {picker:?}, send {button:?}"
                         );
                     }
                     if width >= 624. {
                         let footer = cx.debug_bounds("composer-footer").unwrap();
-                        assert_eq!(
-                            footer.size.height,
-                            px(28.),
-                            "hints must yield before controls wrap"
+                        assert!(
+                            footer.size.height <= px(30.),
+                            "hints must yield before controls wrap: {footer:?}"
                         );
                     }
                     let before = sent.get();

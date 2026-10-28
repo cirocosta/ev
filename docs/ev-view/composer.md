@@ -64,12 +64,12 @@ From top to bottom, `Composer::render` draws:
 - A "Resume answering" link after you left a question form.
 - Command chips while the box holds a `/` command, or a "Send review" chip
   while review comments wait (see [feed.md](feed.md)).
-- The field: attachment chips, the voice or dictation bar, the editor, and
-  the action row with Stop and Send.
-- A footer with the model and effort pickers, a hint, and control status.
+- The field: attachment chips, the voice or dictation bar, and the editor.
+- A footer with model and effort pickers, hints, control status, Stop, and Send. Controls wrap.
 
-The border color and icon follow `Mode`: `Compose` ("Message"), `Search`,
-`Answer`, `Comment`, `Goal`, `Plan`. `Mode::of` derives it from the text (`/goal ...`
+The border color follows `Mode`: `Compose` ("Message"), `Search`,
+`Answer`, `Comment`, `Goal`, `Plan`. Only `Compose` has no mode icon.
+`Mode::of` derives the mode from the text (`/goal ...`
 or a one-line `/plan ...`) and from whether Plan mode or a goal is active.
 The hint follows your bindings: `shortcuts::hints::composer` says "Enter to
 send, Cmd-Enter to queue, Ctrl-G to edit" with the defaults
