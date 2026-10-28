@@ -3,6 +3,8 @@ use crate::{App, api::ServerError};
 use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
 use ev_store::routine::RunResult;
+use serde::Serialize;
+use serde::ser::SerializeMap as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::hash::Hasher as _;
@@ -155,20 +157,20 @@ fn decorate(
     now: Time,
     started: Instant,
 ) -> Result<Entry, ServerError> {
-    let mut decorated = (**info).clone();
-    if let Some(repo) = &repo {
-        decorated["repo"] = json!(repo);
-    }
-    let id = decorated["id"].as_str().unwrap_or_default();
+    let id = info["id"].as_str().unwrap_or_default();
     let result = app.results.get("jev", id).ok().flatten();
-    if let Some(verdict) = verdict(&decorated, result.as_ref(), decisions, now) {
-        decorated["jev"] = verdict;
-    }
-    let lapses = decorated["ended"]["time"]
+    let jev = verdict(info, result.as_ref(), decisions, now);
+    let lapses = info["ended"]["time"]
         .as_str()
         .and_then(|time| Time::parse_from_rfc3339(time).ok())
         .and_then(|ended| (ended + CHECKING - now).to_std().ok())
         .map(|left| started + left);
+    let origin = repo.as_deref().map(Value::from);
+    let decorated = Decorated {
+        info,
+        jev: jev.as_ref(),
+        repo: origin.as_ref(),
+    };
     let bytes = serde_json::to_vec(&decorated).map_err(|e| ServerError::internal(e.to_string()))?;
     let mut hash = std::hash::DefaultHasher::new();
     hash.write(&bytes);
@@ -181,6 +183,40 @@ fn decorate(
         bytes,
         hash: hash.finish(),
     })
+}
+/// `info` with `jev` and `repo` set, encoded as setting them in a copy
+/// of it would be, without the copy.
+struct Decorated<'a> {
+    info: &'a Value,
+    jev: Option<&'a Value>,
+    repo: Option<&'a Value>,
+}
+impl Serialize for Decorated<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Some(object) = self.info.as_object() else {
+            return self.info.serialize(serializer);
+        };
+        // a `Value` object keeps its keys sorted; these are too.
+        let mut set = [("jev", self.jev), ("repo", self.repo)]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+            .peekable();
+        let mut map = serializer.serialize_map(None)?;
+        for (key, value) in object {
+            let mut replaced = false;
+            while let Some((name, given)) = set.next_if(|(name, _)| *name <= key.as_str()) {
+                map.serialize_entry(name, given)?;
+                replaced |= name == key;
+            }
+            if !replaced {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (name, given) in set {
+            map.serialize_entry(name, given)?;
+        }
+        map.end()
+    }
 }
 /// The decorated summaries, and when the same sessions could list
 /// differently by time alone: what `listing` keeps up, built afresh, which
@@ -268,6 +304,35 @@ mod perf;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decorated_encodes_as_a_decorated_copy() {
+        let infos = [
+            json!({}),
+            json!({"id":"s","title":"t"}),
+            json!({"a":1,"jev":"old","repo":"old","z":[1.50]}),
+            json!({"id":"s","project_id":"p","repo":{"x":1},"status":"idle"}),
+        ];
+        let jev = json!({"verdict":"checking"});
+        let repo = json!("github.com/o/r");
+        for info in &infos {
+            for jev in [None, Some(&jev)] {
+                for repo in [None, Some(&repo)] {
+                    let mut copy = info.clone();
+                    if let Some(repo) = repo {
+                        copy["repo"] = repo.clone();
+                    }
+                    if let Some(jev) = jev {
+                        copy["jev"] = jev.clone();
+                    }
+                    let decorated = Decorated { info, jev, repo };
+                    assert_eq!(
+                        serde_json::to_vec(&decorated).unwrap(),
+                        serde_json::to_vec(&copy).unwrap()
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn shows_pending_failure_and_durable_verdict_without_requiring_current_policy() {
         let now = chrono::Utc::now().fixed_offset();
