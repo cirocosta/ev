@@ -639,9 +639,11 @@ impl Manager {
     fn fold_summary(&self, id: &str) -> Result<(String, Value)> {
         let stamp = journal_stamp(&self.path(id))?;
         let mut state = AuthoritativeState::default();
-        Journal::fold(&self.path(id), |event, _| {
+        // retained records keep their lines, as a load's do, rather than
+        // copies of the decoded messages.
+        Journal::fold(&self.path(id), |event, line| {
             state
-                .apply(&event)
+                .apply_line(&event, &line)
                 .map_err(|e| SessionError::invalid(e.to_string()))
         })?;
         if text(&state.session, "id") != id

@@ -145,14 +145,21 @@ mod tests {
         let mut summaries = Map::new();
         for path in paths {
             let mut state = ev_protocol::authority::AuthoritativeState::default();
-            crate::journal::Journal::fold(&path, |event, _| {
+            // listings fold keeping lines; the summary must not tell.
+            let mut lined = ev_protocol::authority::AuthoritativeState::default();
+            crate::journal::Journal::fold(&path, |event, line| {
+                lined
+                    .apply_line(&event, &line)
+                    .map_err(|e| crate::SessionError::invalid(e.to_string()))?;
                 state
                     .apply(&event)
                     .map_err(|e| crate::SessionError::invalid(e.to_string()))
             })
             .unwrap();
             let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            summaries.insert(name, crate::summarize(&state, "", 0, "", false));
+            let summary = crate::summarize(&state, "", 0, "", false);
+            assert_eq!(summary, crate::summarize(&lined, "", 0, "", false));
+            summaries.insert(name, summary);
         }
         let current = json!({"version": VERSION, "summaries": summaries});
         let record = crate_root.join("src/summaries/fixtures.json");
