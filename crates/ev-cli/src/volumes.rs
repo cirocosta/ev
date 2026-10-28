@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 
 use ev_client::{Client, SessionInfo, VolumeInfo, VolumeInput};
 
-use crate::app::{App, no_words, session_settings, valid_id};
+use crate::app::{App, session_settings, valid_id};
 use crate::{Error, Result, args::Args};
 
 const USAGE: &str = "volumes accepts no arguments, show HANDLE, remove HANDLE, export HANDLE, or pull MACHINE HANDLE";
@@ -175,16 +175,17 @@ fn scratch_file() -> Result<std::fs::File> {
 impl App {
     pub fn volumes(&self, input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["remote"], &[])?;
+        let words = args.words.iter().map(String::as_str).collect::<Vec<_>>();
+        // a mistake needs no server, and is reported before any machine error.
+        if !matches!(
+            words.as_slice(),
+            [] | ["show" | "remove" | "export", _] | ["pull", _, _]
+        ) {
+            return Err(Error::Usage(USAGE.into()));
+        }
         let client = self.connect(args.get("remote"))?;
-        match args
-            .words
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .as_slice()
-        {
+        match words.as_slice() {
             [] => {
-                no_words(&args)?;
                 for volume in client.volumes()? {
                     writeln!(std::io::stdout(), "{}", line(&volume))?;
                 }

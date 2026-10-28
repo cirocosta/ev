@@ -165,6 +165,11 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             "unknown option --effort",
         ),
         (&["close", "x", "--pod", "p"], "unknown option --pod"),
+        (&["volumes", "bogus"], "volumes accepts no arguments"),
+        (
+            &["volumes", "bogus", "--remote", "nope"],
+            "volumes accepts no arguments",
+        ),
     ] {
         let output = command(dir.path()).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
