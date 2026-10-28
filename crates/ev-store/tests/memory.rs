@@ -17,6 +17,21 @@ fn draft(level: &str, text: &str) -> Draft {
     }
 }
 #[test]
+fn fact_length_error_counts_normalized_unicode_characters() {
+    assert_eq!(memory::check_text("  a  \n b  ").unwrap(), "a b");
+    let error = memory::check_text(&format!("  {} \n", "界".repeat(301))).unwrap_err();
+    assert!(error.to_string().contains("got 301"));
+    assert!(error.to_string().contains("after whitespace normalization"));
+    assert_eq!(
+        memory::check_text(&"界".repeat(300))
+            .unwrap()
+            .chars()
+            .count(),
+        300
+    );
+}
+
+#[test]
 fn versions_survive_moves_tombstones_and_restart() {
     let directory = private_temp().unwrap();
     let id;

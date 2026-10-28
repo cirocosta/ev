@@ -10,10 +10,11 @@ pub fn check_text(text: &str) -> Result<String> {
     if text.is_empty() {
         return Err(invalid("the fact's text is empty"));
     }
-    if text.chars().count() > 300 {
-        return Err(invalid(
-            "a fact has at most 300 characters; keep it to one or two sentences",
-        ));
+    let characters = text.chars().count();
+    if characters > 300 {
+        return Err(invalid(format!(
+            "a fact has at most 300 characters after whitespace normalization; got {characters}; keep it to one or two sentences"
+        )));
     }
     if let Some(reason) = secret(&text) {
         return Err(invalid(format!(
