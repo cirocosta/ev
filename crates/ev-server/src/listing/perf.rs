@@ -566,8 +566,7 @@ fn write_synthetic_store() {
     let Some(directory) = std::env::var_os("EV_SYNTH_DIR").map(std::path::PathBuf::from) else {
         return;
     };
-    let sessions: u64 = std::env::var("EV_SYNTH_SESSIONS")
-        .map_or(10_000, |n| n.parse().unwrap());
+    let sessions: u64 = std::env::var("EV_SYNTH_SESSIONS").map_or(10_000, |n| n.parse().unwrap());
     std::fs::create_dir_all(&directory).unwrap();
     for n in 1..=sessions {
         let id = perf::id(1_000_000 + n);
