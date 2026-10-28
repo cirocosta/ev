@@ -1,6 +1,6 @@
 //! Outbound remote supervision uses the same client transport as the viewer.
 use crate::ErrorCode;
-use crate::{Result, SessionError, valid_id};
+use crate::{Result, SessionError, lock, valid_id};
 use ev_client::Client;
 use ev_protocol::peer::{Mail, MailReceipt, PeerList, PeerPage};
 use ev_protocol::{Decision, Event, Input, State};
@@ -168,9 +168,7 @@ impl RemotePool {
             ));
         }
         if let Some(controller) = info["controller"].as_str() {
-            self.observations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            lock(&self.observations)
                 .entry((handle.machine.clone(), handle.session.clone()))
                 .or_default()
                 .controller = controller.into();
@@ -185,10 +183,7 @@ impl RemotePool {
         cancel: &AtomicBool,
     ) -> Result<()> {
         check(cancel)?;
-        if self
-            .observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        if lock(&self.observations)
             .get(&(handle.machine.clone(), handle.session.clone()))
             .is_some_and(|o| o.state.seen(&input.id))
         {
@@ -201,10 +196,7 @@ impl RemotePool {
             Ok(()) => Ok(()),
             Err(error) if error.code == ErrorCode::Unavailable => {
                 self.observe(handle, cancel).map_err(|_| error.clone())?;
-                let cache = self
-                    .observations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let cache = lock(&self.observations);
                 if cache
                     .get(&(handle.machine.clone(), handle.session.clone()))
                     .is_some_and(|o| o.state.seen(&input.id))
@@ -226,10 +218,7 @@ impl RemotePool {
         (self.resolve)(machine)
     }
     fn snapshot(&self, handle: &RemoteHandle) -> Result<Value> {
-        let mut cache = self
-            .observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = lock(&self.observations);
         let state = cache
             .get_mut(&(handle.machine.clone(), handle.session.clone()))
             .ok_or_else(|| SessionError::unavailable("remote child observation is unavailable"))?;
@@ -243,10 +232,7 @@ impl RemotePool {
         )
     }
     fn apply(&self, handle: &RemoteHandle, events: Vec<Value>) -> Result<()> {
-        let mut cache = self
-            .observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = lock(&self.observations);
         let current = cache
             .entry((handle.machine.clone(), handle.session.clone()))
             .or_default();
@@ -430,10 +416,7 @@ impl RemoteChildren for RemotePool {
         };
         let client = self.client(&handle, cancel)?;
         {
-            let mut cache = self
-                .observations
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut cache = lock(&self.observations);
             let observation = cache
                 .entry((handle.machine.clone(), handle.session.clone()))
                 .or_default();
@@ -457,10 +440,7 @@ impl RemoteChildren for RemotePool {
     }
     fn observe(&self, handle: &RemoteHandle, cancel: &AtomicBool) -> Result<Value> {
         let client = self.client(handle, cancel)?;
-        let after = self
-            .observations
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let after = lock(&self.observations)
             .get(&(handle.machine.clone(), handle.session.clone()))
             .map_or(0, |o| o.state.last_seq);
         let (events, complete) = match client.child_event_batch(
