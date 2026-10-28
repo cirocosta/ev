@@ -555,3 +555,29 @@ fn one_changed(
         &samples,
     );
 }
+
+/// Writes a store of `EV_SYNTH_SESSIONS` short sessions (default 10000)
+/// into `EV_SYNTH_DIR`, a third of them subagents of others, across a
+/// few dozen directories: a server pointed at it lists them, for live
+/// checks of the viewer at scale.
+#[test]
+#[ignore = "manual: writes a synthetic session store"]
+fn write_synthetic_store() {
+    let Some(directory) = std::env::var_os("EV_SYNTH_DIR").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let sessions: u64 = std::env::var("EV_SYNTH_SESSIONS")
+        .map_or(10_000, |n| n.parse().unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    for n in 1..=sessions {
+        let id = perf::id(1_000_000 + n);
+        let cwd = format!("/tmp/ev-synth/project-{}", n % 24);
+        let mut records = perf::journal(&id, &cwd, 8, Mix::Small);
+        if n % 10 < 3 && n > 1 {
+            let parent = perf::id(1_000_000 + n / 2);
+            records[0]["session"]["parent"] =
+                serde_json::json!({"session": parent, "machine": "", "call": format!("c{n}")});
+        }
+        perf::write(&directory, &id, &perf::encode(&records));
+    }
+}
