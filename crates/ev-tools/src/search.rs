@@ -62,7 +62,7 @@ pub(crate) fn glob(
         cancelled,
         data,
         1,
-        |relative, _| {
+        |relative, _, _| {
             Ok(if matcher.matches(relative) {
                 vec![Hit {
                     path: relative.into(),
@@ -94,7 +94,7 @@ pub(crate) fn grep(
         cancelled,
         data,
         GREP_BATCH,
-        |relative, path| {
+        |relative, path, cap| {
             // a single file searched names itself "."; filter by its name.
             let named = if relative == "." {
                 path.file_name()
@@ -118,6 +118,10 @@ pub(crate) fn grep(
             }
             let mut found = Vec::new();
             for (index, line) in text.lines().enumerate() {
+                // past the cap the search is limited and these lines unused.
+                if found.len() == cap {
+                    break;
+                }
                 if cancelled.load(Ordering::Acquire) {
                     return Err(ToolError("search interrupted".into()));
                 }
@@ -196,13 +200,14 @@ const GREP_BATCH: usize = 128;
 
 /// Match files in walk order, `batch` at a time on several threads; results
 /// keep walk order, so the limit cuts the same matches at any batch size.
+/// `matching` may stop at the cap it receives, one past the limit.
 fn collect(
     root: &Path,
     limit: usize,
     cancelled: &AtomicBool,
     data: bool,
     batch: usize,
-    matching: impl Fn(&str, &Path) -> Result<Vec<Hit>> + Sync,
+    matching: impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let limit = if limit == 0 { 200 } else { limit };
     let mut lines: Vec<Hit> = Vec::new();
@@ -217,7 +222,7 @@ fn collect(
     };
     let mut pending: Vec<(String, PathBuf)> = Vec::with_capacity(batch);
     let mut take = |pending: &mut Vec<(String, PathBuf)>| -> Result<bool> {
-        for found in match_all(pending, workers, &matching)? {
+        for found in match_all(pending, workers, limit + 1, &matching)? {
             if !found.is_empty() && lines.len() < limit {
                 facts.files += 1;
             }
@@ -280,12 +285,13 @@ fn collect(
 fn match_all(
     files: &[(String, PathBuf)],
     workers: usize,
-    matching: &(impl Fn(&str, &Path) -> Result<Vec<Hit>> + Sync),
+    cap: usize,
+    matching: &(impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync),
 ) -> Result<Vec<Vec<Hit>>> {
     if files.len() < 2 || workers == 1 {
         return files
             .iter()
-            .map(|(relative, path)| matching(relative, path))
+            .map(|(relative, path)| matching(relative, path, cap))
             .collect();
     }
     std::thread::scope(|scope| {
@@ -295,7 +301,7 @@ fn match_all(
                 scope.spawn(move || {
                     chunk
                         .iter()
-                        .map(|(relative, path)| matching(relative, path))
+                        .map(|(relative, path)| matching(relative, path, cap))
                         .collect::<Vec<_>>()
                 })
             })

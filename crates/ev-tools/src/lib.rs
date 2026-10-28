@@ -1093,6 +1093,46 @@ mod tests {
         assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));
     }
     #[test]
+    fn grep_limit_cuts_a_file_with_more_matches_in_line_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        fs::write(directory.path().join("a.rs"), "needle a\nno\nneedle b\n").unwrap();
+        let many = (1..=50).fold(String::new(), |mut text, i| {
+            let _ = writeln!(text, "needle {i}");
+            text
+        });
+        fs::write(directory.path().join("b.rs"), many).unwrap();
+        fs::write(directory.path().join("c.rs"), "needle c\n").unwrap();
+        let result = run(&tools, "grep_files", json!({"query":"needle","limit":4}));
+        assert_eq!(
+            result.text,
+            "a.rs:1: needle a\na.rs:3: needle b\nb.rs:1: needle 1\nb.rs:2: needle 2\n\
+             [limit reached; narrow the search]"
+        );
+        let facts = result.facts.unwrap().search.unwrap();
+        assert_eq!((facts.matches, facts.files, facts.limited), (4, 2, true));
+        // an exact fit in one file is complete only when nothing follows.
+        let result = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"b.rs","limit":50}),
+        );
+        let facts = result.facts.unwrap().search.unwrap();
+        assert_eq!((facts.matches, facts.files, facts.limited), (50, 1, false));
+        let result = run(
+            &tools,
+            "grep_files",
+            json!({"query":"needle","path":"b.rs","limit":49}),
+        );
+        assert!(
+            result
+                .text
+                .ends_with(":49: needle 49\n[limit reached; narrow the search]")
+        );
+        let facts = result.facts.unwrap().search.unwrap();
+        assert_eq!((facts.matches, facts.files, facts.limited), (49, 1, true));
+    }
+    #[test]
     fn search_honors_repository_ignore_files_but_not_explicit_paths() {
         let directory = tempfile::tempdir().unwrap();
         let tools = set(directory.path());
