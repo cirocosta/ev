@@ -459,8 +459,52 @@ fn bench_server_request_build() {
         sends(&root, &settings, &codex, &request, (&case, count, size));
         drop(session);
         manager.shutdown().unwrap();
+        early_edit(&root, &settings, events);
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// A turn's later request on a journal whose first turn is followed by a
+/// file edit, whose synthetic record precedes nearly every other one.
+fn early_edit(root: &Path, settings: &Settings, events: usize) {
+    let id = perf::id(100 + events as u64);
+    let mut records = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
+    let end = records
+        .iter()
+        .position(|record| text(record, "type") == "turn.end")
+        .unwrap();
+    let mut edit = json!({"seq": 0, "time": records[end]["time"], "type": "file.edit",
+        "file_edit": {"client": "human", "edit": {"path": "/work/a.rs", "added": 1,
+            "removed": 0, "before_hash": "a".repeat(16), "after_hash": "b".repeat(16)}}});
+    edit["seq"] = json!(end + 2);
+    records.insert(end + 1, edit);
+    for (seq, record) in records.iter_mut().enumerate().skip(end + 2) {
+        record["seq"] = json!(seq + 1);
+    }
+    let bytes = perf::encode(&records);
+    perf::write(&root.join("sessions"), &id, &bytes);
+    let (count, size) = (records.len() as u64, bytes.len() as u64);
+    drop(records);
+    let manager = Manager::open(config(root)).unwrap();
+    let session = manager.get(&id).unwrap();
+    let tools = ev_tools::ToolSet::new(root.to_path_buf(), BTreeMap::new());
+    let mut decoded = DecodedMessages::default();
+    let request = session.turn_request(settings, &tools, &mut decoded);
+    let case = format!("Real {count}, {} messages", request.messages.len());
+    let samples = perf::repeat(2, 10, Duration::from_secs(2), || {
+        let timer = Timer::start();
+        black_box(session.turn_request(settings, &tools, &mut decoded));
+        timer.stop()
+    });
+    perf::report(
+        "request.build",
+        &format!("{case} early edit turn_request"),
+        count,
+        size,
+        &samples,
+    );
+    drop(session);
+    manager.shutdown().unwrap();
 }
 
 /// Start a turn in progress with 12 tool rounds, as a later call in it

@@ -83,7 +83,8 @@ pub struct AuthoritativeState {
 pub struct MessageRecord(Retained);
 #[derive(Debug, Clone)]
 enum Retained {
-    Message(Value),
+    /// A synthetic or changed record, shared so a copy knows it by address.
+    Message(Arc<Value>),
     /// The event's journal line, decoded when read: bytes take a fraction
     /// of the memory of a decoded value.
     Line(Bytes),
@@ -97,7 +98,7 @@ impl MessageRecord {
     /// The record's JSON.
     pub fn value(&self) -> Cow<'_, Value> {
         match &self.0 {
-            Retained::Message(message) => Cow::Borrowed(message),
+            Retained::Message(message) => Cow::Borrowed(&**message),
             Retained::Line(line) => Cow::Owned(
                 serde_json::from_slice::<LineMessage<Value>>(line).map_or_else(
                     // a line with a repeated key decodes as its value did.
@@ -123,14 +124,26 @@ impl MessageRecord {
             Retained::Message(_) => None,
         }
     }
-    /// The record to change; a shared record is copied first.
+    /// The record to change; a shared record is copied first, so a copy
+    /// kept elsewhere, as [`DecodedMessages`] keeps one, no longer matches.
     pub fn make_mut(&mut self) -> &mut Value {
         if !matches!(self.0, Retained::Message(_)) {
-            self.0 = Retained::Message(self.value().into_owned());
+            self.0 = Retained::Message(Arc::new(self.value().into_owned()));
         }
         match &mut self.0 {
-            Retained::Message(message) => message,
+            Retained::Message(message) => Arc::make_mut(message),
             Retained::Line(_) => unreachable!("copied above"),
+        }
+    }
+    /// Whether `other` is a copy of this record rather than an equal one:
+    /// the same journal line, or the same unchanged synthetic value.
+    fn same(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Retained::Line(a), Retained::Line(b)) => {
+                a.as_ptr() == b.as_ptr() && a.len() == b.len()
+            }
+            (Retained::Message(a), Retained::Message(b)) => Arc::ptr_eq(a, b),
+            _ => false,
         }
     }
 }
@@ -139,7 +152,7 @@ fn line_value(line: &[u8]) -> Value {
 }
 impl From<Value> for MessageRecord {
     fn from(message: Value) -> Self {
-        Self(Retained::Message(message))
+        Self(Retained::Message(Arc::new(message)))
     }
 }
 impl PartialEq for MessageRecord {
@@ -168,46 +181,34 @@ impl Conversation {
         messages
     }
     /// [`Self::decode`], reusing the messages `decoded` holds for the
-    /// leading records that are still the same journal lines, and keeping
-    /// there those decoded now.
+    /// leading records that are still the same records, and keeping there
+    /// those decoded now.
     pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
-        // the cache holds each line, so its buffer outlives the address.
-        let same = |record: &MessageRecord, line: &Bytes| {
-            record
-                .line()
-                .is_some_and(|own| own.as_ptr() == line.as_ptr() && own.len() == line.len())
-        };
+        // the cache holds a copy of each record, so its address stays taken.
         let kept = self
             .records
             .iter()
-            .zip(&decoded.lines)
-            .take_while(|(record, line)| same(record, line))
+            .zip(&decoded.records)
+            .take_while(|(record, old)| record.same(old))
             .count();
-        decoded.lines.truncate(kept);
+        decoded.records.truncate(kept);
         decoded.messages.truncate(kept);
-        // a changed record has no line to know it by; it and the records
-        // after it decode every time.
-        let mut next = kept;
-        while let Some(record) = self.records.get(next)
-            && let Some(line) = record.line()
-        {
-            decoded.lines.push(line.clone());
+        for record in &self.records[kept..] {
             decoded.messages.push(Arc::new(record.message()));
-            next += 1;
         }
-        let mut messages = Vec::with_capacity(self.prefix.len() + self.records.len());
+        decoded.records.extend(self.records.into_iter().skip(kept));
+        let mut messages = Vec::with_capacity(self.prefix.len() + decoded.messages.len());
         messages.extend(self.prefix.into_iter().map(Arc::new));
         messages.extend(decoded.messages.iter().cloned());
-        messages.extend(self.records[next..].iter().map(|r| Arc::new(r.message())));
         messages
     }
 }
-/// Model messages decoded from conversation records, by the journal line
-/// each decoded from; derived data that a caller keeps across requests.
+/// Model messages decoded from conversation records, by the record each
+/// decoded from; derived data that a caller keeps across requests.
 /// Requests share the messages rather than copy them.
 #[derive(Debug, Default)]
 pub struct DecodedMessages {
-    lines: Vec<Bytes>,
+    records: Vec<MessageRecord>,
     messages: Vec<Arc<model::Message>>,
 }
 
@@ -2249,11 +2250,49 @@ mod tests {
             check(&s, &mut decoded);
         }
         assert_eq!(decoded.messages.len(), 8);
-        // a changed record, and those after it, decode again.
+        let reused = |decoded: &DecodedMessages, before: &[Arc<model::Message>]| {
+            decoded
+                .messages
+                .iter()
+                .zip(before)
+                .take_while(|(now, then)| Arc::ptr_eq(now, then))
+                .count()
+        };
+        // a changed record, and those after it, decode again once.
         s.message_records[3].make_mut()["text"] = json!("changed");
+        let before = decoded.messages.clone();
         check(&s, &mut decoded);
-        assert_eq!(decoded.messages.len(), 3);
+        assert_eq!(reused(&decoded, &before), 3);
+        let before = decoded.messages.clone();
         check(&s, &mut decoded);
+        assert_eq!(reused(&decoded, &before), 8);
+        // so does a synthetic record and the records after it.
+        kept(
+            &mut s,
+            "turn.end",
+            "turn_end",
+            json!({"id":"turn","status":"done"}),
+        );
+        kept(
+            &mut s,
+            "file.edit",
+            "file_edit",
+            json!({"client":"human","edit":{"path":"/work/a.rs","added":1,"removed":0,"before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}),
+        );
+        assert!(s.message_records[8].line().is_none());
+        start(&mut s);
+        kept(
+            &mut s,
+            "message",
+            "message",
+            json!({"role":"assistant","text":"after the edit"}),
+        );
+        let before = decoded.messages.clone();
+        check(&s, &mut decoded);
+        assert_eq!(reused(&decoded, &before), 8);
+        let before = decoded.messages.clone();
+        check(&s, &mut decoded);
+        assert_eq!(reused(&decoded, &before), 10);
         // a compaction moves the first record sent.
         kept(
             &mut s,
@@ -2262,6 +2301,7 @@ mod tests {
             json!({"start":4,"summary":"earlier"}),
         );
         check(&s, &mut decoded);
+        assert_eq!(decoded.messages.len(), 6);
         // records applied again from other lines decode again.
         let mut reloaded = state();
         start(&mut reloaded);
