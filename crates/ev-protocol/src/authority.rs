@@ -68,6 +68,12 @@ pub struct AuthoritativeState {
     nested: Option<(model::ToolCall, String)>,
     /// Every nested call id of the current turn, which must stay unique.
     nested_ids: BTreeSet<String>,
+    /// Of the messages since the turn started: every tool call id and
+    /// answered id, the ids tool results answered, and the id and name of
+    /// each call still unanswered; derived from the records.
+    turn_call_ids: BTreeSet<String>,
+    turn_answered: BTreeSet<String>,
+    turn_open: BTreeSet<(String, String)>,
     assistant_sequences: BTreeMap<u64, usize>,
     diagram_pending: Option<Value>,
     diagram_target: Option<Value>,
@@ -817,9 +823,8 @@ impl AuthoritativeState {
             return Err("code-mode calls run one at a time".into());
         }
         if !self
-            .open_calls()
-            .iter()
-            .any(|call| call.id == c.parent && call.name == crate::CODEMODE_TOOL)
+            .turn_open
+            .contains(&(c.parent.clone(), crate::CODEMODE_TOOL.into()))
         {
             return Err("a nested call needs its open codemode call".into());
         }
@@ -830,11 +835,7 @@ impl AuthoritativeState {
         if crate::CODEMODE_FORBIDDEN.contains(&call.name.as_str()) {
             return Err(format!("code mode cannot call {}", call.name));
         }
-        if self.nested_ids.contains(&call.id)
-            || self
-                .turn_messages()
-                .any(|m| m.tool_call_id == call.id || m.tool_calls.iter().any(|t| t.id == call.id))
-        {
+        if self.nested_ids.contains(&call.id) || self.turn_call_ids.contains(&call.id) {
             return Err("duplicate tool call id".into());
         }
         Ok(())
@@ -965,6 +966,7 @@ impl AuthoritativeState {
                 }
                 self.remember_message(record);
                 self.index_message(record);
+                self.track_calls(record);
                 self.message_records.push(line.map_or_else(
                     || MessageRecord::from(record.clone()),
                     |line| MessageRecord(Retained::Line(line.clone())),
@@ -1007,6 +1009,9 @@ impl AuthoritativeState {
     fn start_turn(&mut self) {
         self.turn_messages = self.message_records.len();
         self.nested_ids.clear();
+        self.turn_call_ids.clear();
+        self.turn_answered.clear();
+        self.turn_open.clear();
         self.assistant_sequences.clear();
         self.diagram_pending = None;
         self.diagram_target = None;
@@ -1167,6 +1172,26 @@ impl AuthoritativeState {
             || m["memory"]["forgotten"].is_array()
         {
             self.memory_records.push(index);
+        }
+    }
+    /// Track the tool calls and answers of a retained message, as
+    /// [`Self::open_calls`] finds them among the turn's messages.
+    fn track_calls(&mut self, m: &Value) {
+        let answers = text(m, "tool_call_id");
+        if !answers.is_empty() {
+            self.turn_call_ids.insert(answers.into());
+        }
+        if text(m, "role") == "tool" {
+            self.turn_open.retain(|(id, _)| id != answers);
+            self.turn_answered.insert(answers.into());
+        }
+        for call in list(m, "tool_calls") {
+            let id = text(call, "id");
+            self.turn_call_ids.insert(id.into());
+            if !self.turn_answered.contains(id) {
+                self.turn_open
+                    .insert((id.into(), text(call, "name").into()));
+            }
         }
     }
     fn push_synthetic(&mut self, message: &model::Message) {
@@ -3351,6 +3376,93 @@ mod admission_tests {
             .apply(&nested(7, "outer", "n1", "read_file"))
             .unwrap_err();
         assert!(reused.message.contains("duplicate"));
+    }
+    /// The turn's tracked calls match a scan of its decoded messages.
+    fn check_turn_calls(state: &AuthoritativeState) {
+        let open: BTreeSet<_> = state
+            .open_calls()
+            .into_iter()
+            .map(|call| (call.id, call.name))
+            .collect();
+        assert_eq!(state.turn_open, open);
+        let ids: BTreeSet<_> = state
+            .turn_messages()
+            .flat_map(|m| {
+                let calls = m.tool_calls.into_iter().map(|call| call.id);
+                calls.chain((!m.tool_call_id.is_empty()).then_some(m.tool_call_id))
+            })
+            .collect();
+        assert_eq!(state.turn_call_ids, ids);
+    }
+    #[test]
+    fn nested_call_admission_follows_the_turns_calls_and_answers() {
+        let mut state = codemode_turn();
+        check_turn_calls(&state);
+        let apply = |state: &mut AuthoritativeState, kind: &str, key: &str, p: Value| {
+            let raw = event(state.last_seq + 1, kind, key, p);
+            let result = state.apply(&raw).map_err(|error| error.message);
+            check_turn_calls(state);
+            result
+        };
+        let answer = |id: &str| json!({"role":"tool","tool_call_id":id,"text":"ok"});
+        let call = |parent: &str, id: &str| json!({"parent":parent,"call":{"id":id,"name":"read_file","arguments":{}}});
+        apply(&mut state, "message", "message", answer("plain")).unwrap();
+        // an answered call's id stays taken.
+        let error = apply(
+            &mut state,
+            "codemode.call",
+            "codemode_call",
+            call("outer", "plain"),
+        );
+        assert!(error.unwrap_err().contains("duplicate"));
+        apply(&mut state, "message", "message", answer("outer")).unwrap();
+        // an answered codemode call is no longer a parent.
+        let error = apply(
+            &mut state,
+            "codemode.call",
+            "codemode_call",
+            call("outer", "n1"),
+        );
+        assert!(error.unwrap_err().contains("open codemode call"));
+        apply(
+            &mut state,
+            "turn.end",
+            "turn_end",
+            json!({"id":"t","status":"done"}),
+        )
+        .unwrap();
+        apply(&mut state, "turn.start", "turn_start", json!({"id":"u"})).unwrap();
+        apply(
+            &mut state,
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"again","name":"codemode","arguments":{"source":"1"}}]}),
+        )
+        .unwrap();
+        // a new turn neither keeps the last turn's parents nor its ids.
+        let error = apply(
+            &mut state,
+            "codemode.call",
+            "codemode_call",
+            call("outer", "n1"),
+        );
+        assert!(error.unwrap_err().contains("open codemode call"));
+        apply(
+            &mut state,
+            "codemode.call",
+            "codemode_call",
+            call("again", "plain"),
+        )
+        .unwrap();
+        let result = json!({"parent":"again","call":"plain","text":"rows"});
+        apply(&mut state, "codemode.result", "codemode_result", result).unwrap();
+        let error = apply(
+            &mut state,
+            "codemode.call",
+            "codemode_call",
+            call("again", "again"),
+        );
+        assert!(error.unwrap_err().contains("duplicate"));
     }
     #[test]
     fn strict_server_payloads_reject_malformed_types_without_mutation() {
