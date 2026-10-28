@@ -40,6 +40,8 @@ struct Process {
     receiver: mpsc::Receiver<Result<Value>>,
     reader: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
+    /// When the group was asked to exit; its grace period ends 50 ms later.
+    terminated: Option<Instant>,
 }
 struct Http {
     client: reqwest::Client,
@@ -181,6 +183,13 @@ impl Connection {
             Transport::Http(http) => http.send(&message, None, timeout, cancel).map(|_| ()),
         }
     }
+    /// Ask the server to exit without waiting, so a caller closing several
+    /// connections lets their grace periods overlap before dropping them.
+    pub fn terminate(&mut self) {
+        if let Transport::Stdio(process) = &mut self.transport {
+            process.terminate();
+        }
+    }
     pub fn pending_notifications(&mut self, cancel: &AtomicBool) -> Result<()> {
         if let Transport::Stdio(process) = &mut self.transport {
             for _ in 0..32 {
@@ -301,6 +310,7 @@ impl Process {
             receiver,
             reader: None,
             stop: Arc::new(AtomicBool::new(false)),
+            terminated: None,
         };
         process.input = Some(
             process
@@ -425,20 +435,33 @@ fn read_stdio(
         }
     }
 }
-impl Drop for Process {
-    fn drop(&mut self) {
+impl Process {
+    fn group(child: &Child) -> Option<nix::unistd::Pid> {
+        i32::try_from(child.id())
+            .ok()
+            .map(nix::unistd::Pid::from_raw)
+    }
+    fn terminate(&mut self) {
+        if self.terminated.is_some() {
+            return;
+        }
+        self.terminated = Some(Instant::now());
         self.stop.store(true, Ordering::Release);
         self.input.take();
+        if let Some(group) = self.child.as_ref().and_then(Self::group) {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
+        }
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.terminate();
         let Some(mut child) = self.child.take() else {
             return;
         };
-        let group = i32::try_from(child.id())
-            .ok()
-            .map(nix::unistd::Pid::from_raw);
-        if let Some(group) = group {
-            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
-        }
-        thread::sleep(Duration::from_millis(50));
+        let group = Self::group(&child);
+        let grace = self.terminated.expect("terminated above") + Duration::from_millis(50);
+        thread::sleep(grace.saturating_duration_since(Instant::now()));
         // signal while the unreaped leader still anchors group ownership.
         if let Some(group) = group {
             let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);

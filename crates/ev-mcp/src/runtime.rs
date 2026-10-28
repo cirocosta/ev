@@ -330,8 +330,7 @@ impl Manager {
         Ok(self.health())
     }
     pub fn close(&mut self) {
-        self.closed = true;
-        self.peers.clear();
+        self.pause();
         self.pending.clear();
         self.active.clear();
     }
@@ -339,6 +338,14 @@ impl Manager {
     /// but keep the tools selected so far.
     pub fn pause(&mut self) {
         self.closed = true;
+        // signal every server first so they exit together, not one by one.
+        for connection in self
+            .peers
+            .values_mut()
+            .filter_map(|p| p.connection.as_mut())
+        {
+            connection.terminate();
+        }
         self.peers.clear();
     }
     /// Start the next turn: read the configuration again, and offer the
@@ -823,6 +830,40 @@ done
         let start = Instant::now();
         manager.close();
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+    #[test]
+    fn pause_stops_servers_together_and_reaps_them() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let body = fs::read_to_string(&script).unwrap();
+        let pids = dir.path().join("pids");
+        fs::write(&script, format!("echo $$ >> {}\n{body}", pids.display())).unwrap();
+        for index in 0..8 {
+            config.save(&format!("s{index}"), server.clone()).unwrap();
+        }
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert_eq!(
+            manager
+                .search("echo", &AtomicBool::new(false))
+                .unwrap()
+                .len(),
+            8
+        );
+        let start = Instant::now();
+        manager.pause();
+        let elapsed = start.elapsed();
+        // one grace period for all, not one each.
+        assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+        let pids = fs::read_to_string(pids).unwrap();
+        assert_eq!(pids.lines().count(), 8);
+        for pid in pids.lines() {
+            let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
+            assert_eq!(
+                nix::sys::signal::kill(pid, None),
+                Err(nix::errno::Errno::ESRCH)
+            );
+        }
     }
     fn request(stream: &mut std::net::TcpStream) -> Value {
         stream
