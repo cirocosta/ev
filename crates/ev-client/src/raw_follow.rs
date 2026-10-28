@@ -1,11 +1,14 @@
 //! Lossless, cancellable journal following for backend consumers.
-use crate::{Client, Endpoint, Error};
+use crate::{Client, Endpoint, Error, Signal};
+use ev_protocol::{Event, TYPE_CLOSE, TYPE_PING};
 use serde_json::Value;
 use std::{future::Future, io, ops::ControlFlow, time::Duration};
 use tokio_util::sync::CancellationToken;
 const FIRST_DELAY: Duration = Duration::from_millis(200);
 const MAX_DELAY: Duration = Duration::from_secs(5);
 const MAX_LINE: usize = crate::MAX_EVENT_LINE;
+// reuse ordinary split lines without retaining a one-off large record.
+const MAX_REUSED_LINE: usize = 64 << 10;
 const HEAD_WAIT: Duration = Duration::from_secs(30);
 const IDLE_WAIT: Duration = Duration::from_secs(45);
 
@@ -19,6 +22,73 @@ enum Outcome {
     Finished,
     Reconnect,
     ConsumerFailed(Error),
+}
+/// What the follow checks about a decoded frame before delivering it.
+struct Head {
+    seq: u64,
+    /// A kind the server sends live, without a sequence.
+    live: bool,
+    close: bool,
+}
+impl Head {
+    fn new(seq: u64, kind: &str) -> Self {
+        Self {
+            seq,
+            live: matches!(
+                kind,
+                "live"
+                    | "ping"
+                    | "control"
+                    | "status"
+                    | "activity"
+                    | "text"
+                    | "partial"
+                    | "state"
+                    | "child.activity"
+            ),
+            close: kind == TYPE_CLOSE,
+        }
+    }
+}
+fn raw_frame(line: &[u8]) -> Result<(Value, Head), Error> {
+    let event: Value =
+        serde_json::from_slice(line).map_err(|error| Error::Decode(error.to_string()))?;
+    let kind = event
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Decode("remote event lacks a type".into()))?;
+    let head = Head::new(
+        event.get("seq").and_then(Value::as_u64).unwrap_or_default(),
+        kind,
+    );
+    Ok((event, head))
+}
+/// Decodes an event straight from the line; only a line that is not an
+/// event is parsed again, to tell a durable event this client cannot
+/// read from a malformed frame.
+fn signal_frame(line: &[u8]) -> Result<(Signal, Head), Error> {
+    match serde_json::from_slice::<Box<Event>>(line) {
+        Ok(event) => {
+            let head = Head::new(event.seq, &event.kind);
+            let signal = if event.kind == TYPE_PING {
+                Signal::KeepAlive
+            } else {
+                Signal::Event(event)
+            };
+            Ok((signal, head))
+        }
+        Err(error) => {
+            let (event, head) = raw_frame(line)?;
+            let signal = if event["type"] == TYPE_PING {
+                Signal::KeepAlive
+            } else if head.seq > 0 {
+                Signal::Unreadable(head.seq, error.to_string())
+            } else {
+                return Err(Error::Decode(error.to_string()));
+            };
+            Ok((signal, head))
+        }
+    }
 }
 impl Client {
     /// Follow complete raw events, reconnecting from the last accepted sequence.
@@ -44,13 +114,53 @@ impl Client {
     pub async fn follow_raw_with_status<F, Fut, S>(
         &self,
         session: &str,
+        after: u64,
+        cancel: CancellationToken,
+        handle: F,
+        status: S,
+    ) -> Result<(), Error>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = Result<ControlFlow<()>, Error>>,
+        S: FnMut(ConnectionStatus),
+    {
+        self.follow_frames(session, after, cancel, raw_frame, handle, status)
+            .await
+    }
+
+    /// Follows as [`Client::follow_raw_with_status`] does, decoding each
+    /// frame once as [`Signal::Event`]. Keep-alives arrive as
+    /// [`Signal::KeepAlive`] and a durable event this client cannot read
+    /// as [`Signal::Unreadable`]; connection changes go to `status`.
+    pub async fn follow_events_with_status<F, Fut, S>(
+        &self,
+        session: &str,
+        after: u64,
+        cancel: CancellationToken,
+        handle: F,
+        status: S,
+    ) -> Result<(), Error>
+    where
+        F: FnMut(Signal) -> Fut,
+        Fut: Future<Output = Result<ControlFlow<()>, Error>>,
+        S: FnMut(ConnectionStatus),
+    {
+        self.follow_frames(session, after, cancel, signal_frame, handle, status)
+            .await
+    }
+
+    async fn follow_frames<T, D, F, Fut, S>(
+        &self,
+        session: &str,
         mut after: u64,
         cancel: CancellationToken,
+        mut decode: D,
         mut handle: F,
         mut status: S,
     ) -> Result<(), Error>
     where
-        F: FnMut(Value) -> Fut,
+        D: FnMut(&[u8]) -> Result<(T, Head), Error>,
+        F: FnMut(T) -> Fut,
         Fut: Future<Output = Result<ControlFlow<()>, Error>>,
         S: FnMut(ConnectionStatus),
     {
@@ -70,6 +180,7 @@ impl Client {
                 &mut after,
                 reconnecting,
                 &cancel,
+                &mut decode,
                 &mut handle,
                 &mut status,
             );
@@ -117,7 +228,7 @@ fn transport(endpoint: &Endpoint) -> Result<(reqwest::Client, String, String), E
     Ok((builder.build().map_err(network_error)?, origin, token))
 }
 #[allow(clippy::too_many_arguments)] // transport identity and cursor belong to the same connection attempt.
-async fn follow_once<F, Fut, S>(
+async fn follow_once<T, D, F, Fut, S>(
     http: &reqwest::Client,
     origin: &str,
     token: &str,
@@ -126,11 +237,13 @@ async fn follow_once<F, Fut, S>(
     after: &mut u64,
     reconnecting: bool,
     cancel: &CancellationToken,
+    decode: &mut D,
     handle: &mut F,
     status: &mut S,
 ) -> Result<Outcome, Error>
 where
-    F: FnMut(Value) -> Fut,
+    D: FnMut(&[u8]) -> Result<(T, Head), Error>,
+    F: FnMut(T) -> Fut,
     Fut: Future<Output = Result<ControlFlow<()>, Error>>,
     S: FnMut(ConnectionStatus),
 {
@@ -167,55 +280,54 @@ where
                     "remote event exceeds the maximum frame size".into(),
                 ));
             }
-            line.extend_from_slice(part);
-            if part.last() != Some(&b'\n') {
-                continue;
-            }
-            if !line.trim_ascii().is_empty() {
-                let event: Value = serde_json::from_slice(&line)
-                    .map_err(|error| Error::Decode(error.to_string()))?;
-                let kind = event
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::Decode("remote event lacks a type".into()))?;
-                let sequence = event.get("seq").and_then(Value::as_u64).unwrap_or_default();
-                if sequence > 0 {
-                    if replay_boundary && sequence <= *after {
-                        line.clear();
-                        continue;
-                    }
-                    if after.checked_add(1) != Some(sequence) {
-                        return Err(Error::Decode(format!("event {sequence} after {after}")));
-                    }
-                    replay_boundary = false;
-                } else if !matches!(
-                    kind,
-                    "live"
-                        | "ping"
-                        | "control"
-                        | "status"
-                        | "activity"
-                        | "text"
-                        | "partial"
-                        | "state"
-                        | "child.activity"
-                ) {
-                    return Err(Error::Decode(
-                        "durable remote event lacks a sequence".into(),
-                    ));
+            let complete = part.last() == Some(&b'\n');
+            // a whole line inside the chunk is decoded where it lies.
+            let frame = if line.is_empty() && complete {
+                part
+            } else {
+                line.extend_from_slice(part);
+                if !complete {
+                    continue;
                 }
-                let closed = sequence > 0 && kind == "close";
-                let result = tokio::select! {()=cancel.cancelled()=>return Ok(Outcome::Finished),result=handle(event)=>match result{Ok(flow)=>flow,Err(error)=>return Ok(Outcome::ConsumerFailed(error))}};
-                if sequence > 0 {
-                    *after = sequence;
-                }
-                if result.is_break() || closed {
-                    return Ok(Outcome::Finished);
+                &line
+            };
+            if !frame.trim_ascii().is_empty() {
+                let (item, head) = decode(frame)?;
+                if admit(&head, *after, &mut replay_boundary)? {
+                    let result = tokio::select! {()=cancel.cancelled()=>return Ok(Outcome::Finished),result=handle(item)=>match result{Ok(flow)=>flow,Err(error)=>return Ok(Outcome::ConsumerFailed(error))}};
+                    if head.seq > 0 {
+                        *after = head.seq;
+                    }
+                    if result.is_break() || (head.seq > 0 && head.close) {
+                        return Ok(Outcome::Finished);
+                    }
                 }
             }
-            line.clear();
+            if line.capacity() > MAX_REUSED_LINE {
+                line = Vec::new();
+            } else {
+                line.clear();
+            }
         }
     }
+}
+/// Whether to deliver a frame: a reconnect skips the replay up to `after`,
+/// and other sequences must follow it without gaps.
+fn admit(head: &Head, after: u64, replay_boundary: &mut bool) -> Result<bool, Error> {
+    if head.seq > 0 {
+        if *replay_boundary && head.seq <= after {
+            return Ok(false);
+        }
+        if after.checked_add(1) != Some(head.seq) {
+            return Err(Error::Decode(format!("event {} after {after}", head.seq)));
+        }
+        *replay_boundary = false;
+    } else if !head.live {
+        return Err(Error::Decode(
+            "durable remote event lacks a sequence".into(),
+        ));
+    }
+    Ok(true)
 }
 async fn refusal(mut response: reqwest::Response) -> Result<Error, Error> {
     let status = response.status().as_u16();
@@ -457,6 +569,85 @@ mod tests {
 }
 
 #[cfg(test)]
+mod frame_tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    #[test]
+    fn events_decode_once_and_unreadable_ones_keep_their_sequence() {
+        let (signal, head) =
+            signal_frame(br#"{"seq":3,"type":"close","time":"2026-01-01T00:00:00Z"}"#).unwrap();
+        assert!(matches!(signal, Signal::Event(event) if event.seq == 3));
+        assert!(head.close && !head.live);
+        let (signal, head) = signal_frame(br#"{"type":"ping"}"#).unwrap();
+        assert_eq!(signal, Signal::KeepAlive);
+        assert!(head.live && head.seq == 0);
+        let (signal, _) = signal_frame(br#"{"seq":4,"type":"message","time":1}"#).unwrap();
+        assert!(matches!(signal, Signal::Unreadable(4, _)));
+        for frame in [
+            &br#"{"type":"text","time":1}"#[..],
+            br#"{"seq":4,"time":1}"#,
+            b"not json",
+        ] {
+            assert!(matches!(signal_frame(frame), Err(Error::Decode(_))));
+        }
+    }
+    #[tokio::test]
+    async fn lines_split_across_chunks_are_joined_at_any_size() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(
+            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "observer",
+        );
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).await.unwrap();
+                bytes.push(byte[0]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            let large = format!(
+                "{{\"seq\":1,\"type\":\"session\",\"pad\":\"{}",
+                "x".repeat(MAX_REUSED_LINE)
+            );
+            for part in [
+                large.as_str(),
+                "\"}\n{\"seq\":2,\"type\":\"input\"}\n{\"seq\":3,",
+                "\"type\":\"close\"}\n",
+            ] {
+                stream
+                    .write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes())
+                    .await
+                    .unwrap();
+                stream.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stream.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+        let mut seen = Vec::new();
+        client
+            .follow_raw("s", 0, CancellationToken::new(), |event| {
+                seen.push((
+                    event["seq"].as_u64().unwrap(),
+                    event.get("pad").and_then(Value::as_str).map(str::len),
+                ));
+                std::future::ready(Ok(ControlFlow::Continue(())))
+            })
+            .await
+            .unwrap();
+        assert_eq!(seen, [(1, Some(MAX_REUSED_LINE)), (2, None), (3, None)]);
+        server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
 mod admission_tests {
     use super::*;
     #[tokio::test]
@@ -509,3 +700,7 @@ mod admission_tests {
         server.await.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "raw_follow_perf.rs"]
+mod workload_perf;

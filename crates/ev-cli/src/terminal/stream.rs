@@ -121,29 +121,14 @@ async fn follow(
     let cancel = target.cancel.clone();
     target
         .client
-        .follow_raw_with_status(
+        .follow_events_with_status(
             &target.session,
             0,
             target.cancel.clone(),
-            move |value| {
+            move |signal| {
                 let sender = events.clone();
                 let cancel = cancel.clone();
                 async move {
-                    let sequence = value
-                        .get("seq")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default();
-                    let signal = if value["type"] == "ping" {
-                        Signal::KeepAlive
-                    } else {
-                        match serde_json::from_value(value) {
-                            Ok(event) => Signal::Event(Box::new(event)),
-                            Err(error) if sequence > 0 => {
-                                Signal::Unreadable(sequence, error.to_string())
-                            }
-                            Err(error) => return Err(ev_client::Error::Decode(error.to_string())),
-                        }
-                    };
                     Ok(send(
                         &sender,
                         Envelope {
@@ -182,5 +167,68 @@ async fn send(
             Err(mpsc::TrySendError::Full(pending)) => envelope = pending,
         }
         tokio::select! {()=cancel.cancelled()=>return ControlFlow::Break(()),()=tokio::time::sleep(Duration::from_millis(5))=>{}}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn unreadable_durable_event_is_reported_and_followed_past() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let body = concat!(
+                "{\"type\":\"ping\"}\n",
+                "{\"seq\":1,\"type\":\"message\",\"time\":\"not a time\"}\n",
+                "{\"seq\":2,\"type\":\"close\",\"time\":\"2026-01-01T00:00:00Z\"}\n",
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let (updates, received) = mpsc::sync_channel(16);
+        let target = Target {
+            client: Client::new(ev_client::Endpoint::Tcp(address.to_string()), "fixture"),
+            session: "s".into(),
+            generation: 7,
+            cancel: CancellationToken::new(),
+        };
+        follow(&target, &updates).await.unwrap();
+        server.join().unwrap();
+        let signals: Vec<_> = received
+            .try_iter()
+            .map(|envelope| {
+                assert_eq!(envelope.generation, 7);
+                match envelope.update {
+                    Update::Follow(signal) => signal,
+                    _ => panic!("not a follow update"),
+                }
+            })
+            .collect();
+        assert!(
+            matches!(
+                signals.as_slice(),
+                [
+                    Signal::Connected,
+                    Signal::KeepAlive,
+                    Signal::Unreadable(1, _),
+                    Signal::Event(close),
+                ] if close.seq == 2 && close.kind == "close"
+            ),
+            "{signals:?}"
+        );
     }
 }
