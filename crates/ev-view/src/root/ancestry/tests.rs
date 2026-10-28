@@ -157,6 +157,24 @@ fn ids_resolve_on_the_same_machine_first() {
 }
 
 #[test]
+fn shared_session_addresses_keep_machine_identity_in_places_and_cache() {
+    let origin = session("origin", None, None);
+    let child = session("child", Some("origin"), None);
+    let all = [("mac", &origin), ("xps", &origin), ("xps", &child)];
+    let mut cache = Cache::default();
+    let forest = cache.forest(None, &all, &seen(), 1).unwrap();
+    assert_eq!(forest.find(all[0]), Some(0));
+    assert_eq!(forest.find(all[1]), Some(1));
+    assert_eq!(forest.shape.parent[2], Some(1));
+
+    let moved = [("xps", &origin), ("mac", &origin), ("xps", &child)];
+    let forest = cache.forest(None, &moved, &seen(), 1).unwrap();
+    assert_eq!(forest.find(moved[0]), Some(0));
+    assert_eq!(forest.find(moved[1]), Some(1));
+    assert_eq!(forest.shape.parent[2], Some(0));
+}
+
+#[test]
 fn folded_branches_carry_their_most_pressing_mark() {
     let mut sessions = family();
     sessions[2].status = "approval".into();

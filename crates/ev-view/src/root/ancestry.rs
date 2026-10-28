@@ -142,17 +142,23 @@ pub(super) struct Forest<'a> {
     open: Vec<usize>,
 }
 
-/// Where a scope's conversations are listed, by address.
+/// Where a scope's conversations are listed, by machine and address.
 struct Places {
     /// The scope's conversations, to tell a listing still applies.
-    scope: Vec<usize>,
-    at: FxHashMap<usize, usize>,
+    scope: Vec<(String, usize)>,
+    at: FxHashMap<String, FxHashMap<usize, usize>>,
 }
 
 impl Places {
     fn new(entries: &[Entry]) -> Self {
-        let scope: Vec<usize> = entries.iter().map(|(_, s)| address(s)).collect();
-        let at = scope.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+        let scope: Vec<_> = entries
+            .iter()
+            .map(|(machine, s)| ((*machine).to_owned(), address(s)))
+            .collect();
+        let mut at: FxHashMap<String, FxHashMap<usize, usize>> = FxHashMap::default();
+        for (i, (machine, address)) in scope.iter().enumerate() {
+            at.entry(machine.clone()).or_default().insert(*address, i);
+        }
         Self { scope, at }
     }
 
@@ -163,7 +169,7 @@ impl Places {
                 .scope
                 .iter()
                 .zip(entries)
-                .all(|(&a, (_, s))| a == address(s))
+                .all(|((machine, a), (m, s))| machine == m && *a == address(s))
     }
 }
 
@@ -406,8 +412,8 @@ impl<'a> Forest<'a> {
 
     /// Where `entry` is, by identity: a repeated listing of a key is not
     /// its first.
-    pub(super) fn find(&self, (_, s): Entry) -> Option<usize> {
-        self.places.at.get(&address(s)).copied()
+    pub(super) fn find(&self, (machine, s): Entry) -> Option<usize> {
+        self.places.at.get(machine)?.get(&address(s)).copied()
     }
 
     /// The conversations that start a tree, in listing order.
