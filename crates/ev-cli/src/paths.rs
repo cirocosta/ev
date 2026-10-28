@@ -144,7 +144,11 @@ impl Paths {
                 result?;
             }
         }
-        client.shutdown()?;
+        match client.shutdown() {
+            // a server may exit before its answer arrives; the polls decide.
+            Ok(()) | Err(ev_client::Error::Io(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
             match client.info() {
@@ -339,6 +343,32 @@ mod tests {
             fixture.join().unwrap();
             stop.join().unwrap();
         }
+    }
+
+    #[test]
+    fn shutdown_whose_server_exits_before_answering_still_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            state: root.path().into(),
+            config: root.path().join("home"),
+            codex: root.path().join("codex"),
+        };
+        let socket = root.path().join("ev.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = std::thread::spawn(move || {
+            accept(&listener, "GET /v1/info")
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"api\":7}")
+                .unwrap();
+            // the server is gone before its answer is written.
+            let request = accept(&listener, "POST /v1/shutdown");
+            drop(listener);
+            fs::remove_file(socket).unwrap();
+            drop(request);
+        });
+        paths.stop(&paths.client("shutdown-test")).unwrap();
+        fixture.join().unwrap();
     }
 
     #[test]
