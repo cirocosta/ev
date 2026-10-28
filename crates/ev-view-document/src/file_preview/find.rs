@@ -84,7 +84,7 @@ impl FilePreview {
                 preview.match_find(true, cx);
             }
             Event::Query(_) => {}
-            Event::Next | Event::Previous => {
+            Event::Next | Event::Previous | Event::Commit => {
                 preview.step_find(matches!(event, Event::Previous), cx);
             }
             Event::Document => {
@@ -103,7 +103,12 @@ impl FilePreview {
 
     /// Derives the displayed leaves again after a parse or representation toggle.
     pub(super) fn rebuild_find(&mut self, cx: &mut Context<Self>) {
-        let derived = display_texts(&self.blocks, &self.sources, self.table_namespace);
+        let derived = display_texts(
+            &self.blocks,
+            &self.sources,
+            self.table_namespace,
+            &self.images,
+        );
         self.find.texts = derived.texts.into();
         self.find.blocks = derived.blocks;
         self.find.tables = derived.tables;
@@ -308,12 +313,25 @@ struct Derived {
 }
 
 /// The selectable leaves the renderer draws, in its order and with its transformations.
-fn display_texts(blocks: &[Block], sources: &HashSet<u64>, namespace: u64) -> Derived {
+fn display_texts(
+    blocks: &[Block],
+    sources: &HashSet<u64>,
+    namespace: u64,
+    images: &markdown::PreviewImages,
+) -> Derived {
     let mut derived = Derived::default();
     let mut pending = None;
     for block in blocks {
         let start = derived.texts.len();
-        walk(block, 0, sources, namespace, &mut derived, &mut pending);
+        walk(
+            block,
+            0,
+            sources,
+            namespace,
+            images,
+            &mut derived,
+            &mut pending,
+        );
         derived.blocks.push(start..derived.texts.len());
     }
     derived
@@ -324,6 +342,7 @@ fn walk(
     depth: usize,
     sources: &HashSet<u64>,
     namespace: u64,
+    images: &markdown::PreviewImages,
     out: &mut Derived,
     pending: &mut Option<Join>,
 ) {
@@ -355,13 +374,13 @@ fn walk(
                     depth,
                 ));
                 for child in item {
-                    walk(child, depth + 1, sources, namespace, out, pending);
+                    walk(child, depth + 1, sources, namespace, images, out, pending);
                 }
             }
         }
         Block::Quote(children) => {
             for child in children {
-                walk(child, depth, sources, namespace, out, pending);
+                walk(child, depth, sources, namespace, images, out, pending);
             }
         }
         Block::Table {
@@ -390,6 +409,11 @@ fn walk(
                 markdown::table::preview_key(namespace, start),
             ));
         }
-        Block::Rule | Block::Image { .. } | Block::Diagram { .. } | Block::Svg { .. } => {}
+        Block::Image { source, alt, .. } => {
+            if let Some(text) = markdown::image::fallback(source, alt, images) {
+                push(&text);
+            }
+        }
+        Block::Rule | Block::Diagram { .. } | Block::Svg { .. } => {}
     }
 }

@@ -27,7 +27,7 @@ pub mod column;
 pub mod document;
 pub mod frontmatter;
 mod html;
-mod image;
+pub(crate) mod image;
 pub use image::ImageBounds;
 #[cfg(test)]
 mod link_tests;

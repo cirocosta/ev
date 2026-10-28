@@ -19,6 +19,7 @@ pub enum Event {
     Query(String),
     Next,
     Previous,
+    Commit,
     Document,
     Close,
 }
@@ -90,7 +91,13 @@ impl Render for Bar {
             self.scope,
             self.count.clone(),
             Rc::new(move |event, _, cx| {
-                let _ = me.update(cx, |_, cx| cx.emit(event));
+                let _ = me.update(cx, |_, cx| {
+                    cx.emit(if matches!(event, Event::Commit) {
+                        Event::Next
+                    } else {
+                        event
+                    })
+                });
             }),
         )
     }
@@ -134,7 +141,7 @@ pub fn row(
                 "enter" => Some(if event.keystroke.modifiers.shift {
                     Event::Previous
                 } else {
-                    Event::Next
+                    Event::Commit
                 }),
                 "escape" => Some(Event::Document),
                 _ => None,
@@ -158,6 +165,7 @@ pub fn row(
         .child(
             div()
                 .id("find-previous")
+                .debug_selector(|| "find-previous".into())
                 .cursor_pointer()
                 .px_1()
                 .child("Prev")
@@ -166,6 +174,7 @@ pub fn row(
         .child(
             div()
                 .id("find-next")
+                .debug_selector(|| "find-next".into())
                 .cursor_pointer()
                 .px_1()
                 .child("Next")

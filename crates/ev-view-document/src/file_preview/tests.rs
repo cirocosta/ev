@@ -206,6 +206,81 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
 }
 
 #[gpui::test]
+fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("![alt](image.png)\n\nafter", cx));
+    preview.update(cx, |preview, cx| {
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "Loading image".into(),
+                visible: true,
+            },
+            cx,
+        );
+        assert_eq!(preview.find.texts[0].0.as_ref(), "alt (Loading image...)");
+        assert_eq!(preview.find.ranges[0].0, 0);
+        assert_eq!(preview.find.texts[1].0.as_ref(), "after");
+        preview.install_image("image.png".into(), Err("failed".into()), cx);
+        assert_eq!(preview.find.texts[0].0.as_ref(), "alt (failed)");
+        assert!(preview.find.ranges.is_empty());
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "failed".into(),
+                visible: true,
+            },
+            cx,
+        );
+        assert_eq!(preview.find.ranges[0].0, 0);
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "after".into(),
+                visible: true,
+            },
+            cx,
+        );
+        assert_eq!(preview.find.ranges[0].0, 1);
+        preview.install_image(
+            "image.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(1, 1)),
+            ]))),
+            cx,
+        );
+        assert_eq!(preview.find.texts.len(), 1);
+        assert_eq!(preview.find.texts[0].0.as_ref(), "after");
+        assert_eq!(preview.find.ranges[0].0, 0);
+    });
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("![](empty.png)\n\nafter", cx));
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.find.texts[0].0.as_ref(), " (Loading image...)");
+        assert_eq!(preview.find.texts[1].0.as_ref(), "after");
+    });
+}
+
+#[gpui::test]
+fn image_fallback_and_following_leaf_copy_in_order(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("![](image.png)\n\nafter", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        assert_eq!(selection.texts(0..2), preview.find.texts);
+        (
+            selection.position_for_test(0, 0).unwrap(),
+            selection.position_for_test(1, 5).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some(" (Loading image...)\n\nafter")
+    );
+}
+
+#[gpui::test]
 fn find_indexes_rendered_text_and_clears_empty_query(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(
         "---\ntitle: metadata hit\n---\n\n# **hit**\n\n[hit](https://hidden.example)\n\n<table><tr><th>hit</th></tr><tr><td>cell hit</td></tr></table>", cx));
@@ -862,12 +937,12 @@ fn image_result_installation_preserves_reader_position(cx: &mut TestAppContext) 
         image::RgbaImage::new(1, 1),
     )]));
     for result in [Ok(image), Err("Image unavailable".into())] {
-        preview.update(cx, |preview, _| {
+        preview.update(cx, |preview, cx| {
             preview.list.scroll_to(gpui::ListOffset {
                 item_ix: 40,
                 offset_in_item: px(7.),
             });
-            preview.install_image("image.png".into(), result);
+            preview.install_image("image.png".into(), result, cx);
             assert!(preview.images.contains_key("image.png"));
             let top = preview.list.logical_scroll_top();
             assert_eq!(top.item_ix, 40);
@@ -1119,12 +1194,13 @@ fn image_handoff_preserves_occurrence_dimensions() {
 #[gpui::test]
 fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("<img src='test.png' width='120'>", cx));
-    preview.update(cx, |preview, _| {
+    preview.update(cx, |preview, cx| {
         preview.install_image(
             "test.png".into(),
             Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(400, 200)),
             ]))),
+            cx,
         );
     });
     cx.update(|window, cx| window.draw(cx).clear());

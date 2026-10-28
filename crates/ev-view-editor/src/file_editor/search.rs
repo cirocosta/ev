@@ -136,6 +136,7 @@ pub(super) struct Search {
     generation: u64,
     ready: bool,
     jump: Option<(usize, bool)>,
+    prompt_steps: Vec<bool>,
     focus: Option<Focus>,
 }
 
@@ -178,6 +179,7 @@ impl FileEditor {
 
     /// Install a mode transfer without borrowing its active match or reveal intent.
     pub fn set_find_state(&mut self, state: crate::find::State, cx: &mut Context<Self>) {
+        self.search.prompt_steps.clear();
         self.search.prompt = None;
         self.search.subscriptions.clear();
         self.search.origin = None;
@@ -237,7 +239,7 @@ impl FileEditor {
                     editor.search.jump = Some((editor.cursor(), false));
                     editor.request_search(cx);
                 }
-                Event::Next | Event::Previous => {
+                Event::Next | Event::Previous | Event::Commit => {
                     if editor.search.ready {
                         editor.step_search(matches!(event, Event::Previous), cx);
                     } else {
@@ -320,6 +322,7 @@ impl FileEditor {
     }
 
     fn begin_search(&mut self, cx: &mut Context<Self>) {
+        self.search.prompt_steps.clear();
         self.buffer.clear_visual();
         self.search.origin = Some(Origin {
             cursor: self.cursor(),
@@ -328,11 +331,12 @@ impl FileEditor {
             horizontal: self.horizontal,
             horizontal_rest: self.horizontal_rest,
         });
-        let input = cx.new(|cx| Editor::new("Search", cx).single_line());
+        let input = cx.new(|cx| Editor::new("Search", cx).single_line().find_input());
         self.search.subscriptions = vec![
             cx.observe(&input, |editor, _, cx| editor.preview_search(cx)),
             cx.subscribe(&input, |editor, _, event, cx| match event {
-                EditorEvent::Send | EditorEvent::Queue => editor.finish_search(false, cx),
+                EditorEvent::Send => editor.finish_search(false, cx),
+                EditorEvent::Queue => editor.navigate_prompt(true, cx),
                 EditorEvent::Interrupt => editor.finish_search(true, cx),
                 _ => {}
             }),
@@ -355,6 +359,7 @@ impl FileEditor {
             return;
         }
         self.search.query = query;
+        self.search.prompt_steps.clear();
         // a failed or empty preview must not keep the preceding query's jump.
         if let Some(origin) = self.search.origin {
             self.restore_search_origin(origin);
@@ -377,6 +382,7 @@ impl FileEditor {
         self.search.subscriptions.clear();
         self.search.focus = Some(Focus::Document);
         if cancel {
+            self.search.prompt_steps.clear();
             self.search.query = self.search.committed.clone();
             self.search.jump = None;
             self.request_search(cx);
@@ -400,6 +406,15 @@ impl FileEditor {
         cx.notify();
     }
 
+    pub(super) fn navigate_prompt(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        self.preview_search(cx);
+        if self.search.ready {
+            self.step_search(reverse, cx);
+        } else {
+            self.search.prompt_steps.push(reverse);
+        }
+    }
+
     fn restore_search_origin(&mut self, origin: Origin) {
         self.buffer.cursor = origin.cursor;
         self.selected = origin.cursor..origin.cursor;
@@ -419,6 +434,7 @@ impl FileEditor {
         }
         self.search.source = None;
         self.search.jump = None;
+        self.search.prompt_steps.clear();
         self.search.invalidate();
     }
 
@@ -433,6 +449,7 @@ impl FileEditor {
         {
             self.search.source = None;
             self.search.jump = None;
+            self.search.prompt_steps.clear();
             self.request_search(cx);
         }
     }
@@ -511,6 +528,9 @@ impl FileEditor {
                 .ranges
                 .iter()
                 .position(|range| range.start == self.cursor());
+        }
+        for reverse in std::mem::take(&mut self.search.prompt_steps) {
+            self.step_search(reverse, cx);
         }
         cx.notify();
     }
@@ -692,6 +712,29 @@ mod tests {
             );
             assert_eq!(editor.search.ranges, Vec::<Range<usize>>::new());
             assert_eq!(editor.cursor(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn prompt_steps_wait_for_inflight_results(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            editor.begin_search(cx);
+            let input = editor.search.prompt.clone().unwrap();
+            input.update(cx, |input, cx| input.set_text("hit", cx));
+            editor.preview_search(cx);
+            editor.navigate_prompt(true, cx);
+            editor.finish_search(false, cx);
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7, 8..11],
+                    generation: editor.search.generation,
+                    revision: editor.buffer.revision(),
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 0);
+            assert!(editor.search.prompt_steps.is_empty());
         });
     }
 
