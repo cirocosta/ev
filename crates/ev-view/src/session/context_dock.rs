@@ -459,7 +459,7 @@ mod tests {
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let answer = cx.debug_bounds("context-dock-answer").unwrap();
         assert!(answer.size.height <= px(164.));
-        assert!(send.bottom() <= shell.bottom());
+        assert!(send.top() >= shell.bottom());
         assert!(send.right() <= shell.right());
         assert!(shell.bottom() <= px(650.));
         assert!(cx.debug_bounds("context-dock-open").is_some());

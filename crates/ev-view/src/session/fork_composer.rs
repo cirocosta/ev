@@ -704,7 +704,7 @@ mod tests {
         );
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let shell = cx.debug_bounds("composer-field").unwrap();
-        assert!(send.bottom() <= shell.bottom() && send.right() <= shell.right());
+        assert!(send.top() >= shell.bottom() && send.right() <= shell.right());
         cx.update(|window, cx| {
             gpui::Focusable::focus_handle(view.read(cx).editor.read(cx), cx).focus(window);
         });
@@ -794,9 +794,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn stop_is_inside_composer_independent_of_fork_submit_and_preserves_draft(
-        cx: &mut TestAppContext,
-    ) {
+    fn stop_in_footer_is_independent_of_fork_submit_and_preserves_draft(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 200]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
@@ -816,12 +814,13 @@ mod tests {
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let shell = cx.debug_bounds("composer-field").unwrap();
         let metadata = cx.debug_bounds("composer-footer").unwrap();
-        assert!(stop.left() >= shell.left() && stop.bottom() <= shell.bottom());
+        assert!(stop.left() >= metadata.left() && stop.top() >= shell.bottom());
         assert!(
             send.left() >= shell.left()
                 && send.right() <= shell.right()
-                && send.bottom() <= shell.bottom(),
-            "send {send:?}, stop {stop:?}, shell {shell:?}"
+                && send.top() >= shell.bottom()
+                && send.bottom() <= metadata.bottom() + px(1.),
+            "send {send:?}, stop {stop:?}, shell {shell:?}, metadata {metadata:?}"
         );
         assert!(
             send.left() >= stop.right() || send.top() >= stop.bottom(),
@@ -863,7 +862,21 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(600.), px(500.)));
         cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
         let send = cx.debug_bounds("composer-send-button").unwrap();
+        let footer = cx.debug_bounds("composer-footer").unwrap();
+        let composer = cx.debug_bounds("session-composer").unwrap();
+        assert!(
+            footer.bottom() <= composer.bottom() + px(1.),
+            "footer {footer:?}, composer {composer:?}"
+        );
+        assert!(
+            send.top() >= px(0.) && send.bottom() <= px(500.),
+            "send {send:?}"
+        );
         cx.simulate_click(send.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(worker.join().unwrap().len(), 1);
