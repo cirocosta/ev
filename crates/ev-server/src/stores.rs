@@ -64,11 +64,7 @@ pub(crate) fn remove_project(call: &Call) -> Reply {
 
 pub(crate) fn watch(call: Call) -> Pending {
     Box::pin(async move {
-        let after = call
-            .query
-            .get("after")
-            .map_or(Ok(0), |s| s.parse::<u64>())
-            .map_err(|_| ServerError::invalid("after must be a sequence number"))?;
+        let after = call.after()?;
         crate::stream::memory(call.app, after).await
     })
 }

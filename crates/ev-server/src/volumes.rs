@@ -218,8 +218,12 @@ impl Write for Chunks {
     }
 }
 
-/// Creates a session from volume inputs, streaming its preparation.
-pub(crate) fn create_session(call: &Call) -> Reply {
+/// Creates a session from volume inputs, streaming its preparation; the
+/// work runs on its own task, so the request takes no blocking hop.
+pub(crate) fn create_session(call: Call) -> Pending {
+    Box::pin(async move { start_session(&call) })
+}
+fn start_session(call: &Call) -> Reply {
     let app = &call.app;
     let mut request: Value =
         call.decode(&["id", "project_id", "inputs", "settings", "env", "pod"])?;

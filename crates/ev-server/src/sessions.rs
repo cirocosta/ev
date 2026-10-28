@@ -12,7 +12,9 @@ use crate::api::{
 };
 use crate::routes::{Call, Pending, Reply};
 
-/// The session a route names, loaded.
+/// The session a route names, loaded. Handlers that act through the
+/// manager load it too, so an unknown id answers 404 before the body is
+/// decoded.
 fn session(call: &Call) -> Result<Arc<Session>, ServerError> {
     Ok(call.app.sessions.get(call.param(0))?)
 }
@@ -110,11 +112,7 @@ fn environment(app: &crate::App, supplied: Vec<String>) -> Vec<String> {
 
 pub(crate) fn events(call: Call) -> Pending {
     Box::pin(async move {
-        let after = call
-            .query
-            .get("after")
-            .map_or(Ok(0), |s| s.parse::<u64>())
-            .map_err(|_| ServerError::invalid("after must be a sequence number"))?;
+        let after = call.after()?;
         let claim = (call.query("claim") == "1").then_some(call.client);
         let id = call.params.into_iter().next().unwrap_or_default();
         crate::stream::events(call.app, id, after, claim).await

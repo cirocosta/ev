@@ -29,6 +29,11 @@ pub(crate) const OPEN: Access = Access {
     client: false,
     local: false,
 };
+/// A bootstrap route only the server's own machine may call.
+pub(crate) const OPEN_LOCAL: Access = Access {
+    client: false,
+    local: true,
+};
 pub(crate) const CLIENT: Access = Access {
     client: true,
     local: false,
@@ -91,6 +96,13 @@ impl Call {
     pub fn query(&self, key: &str) -> &str {
         self.query.get(key).map_or("", String::as_str)
     }
+    /// The `after` cursor of a stream; 0 when absent.
+    pub fn after(&self) -> Result<u64, ServerError> {
+        self.query
+            .get("after")
+            .map_or(Ok(0), |s| s.parse::<u64>())
+            .map_err(|_| ServerError::invalid("after must be a sequence number"))
+    }
     /// Decodes the body as a JSON object with only `fields`.
     pub fn decode<T: DeserializeOwned>(&self, fields: &[&str]) -> Result<T, ServerError> {
         decode(&self.body, fields)
@@ -133,7 +145,7 @@ fn table() -> Vec<Route> {
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
-        route(M::POST, "/v1/shutdown", Access { client: false, local: true }, JSON, Blocking(api::shutdown)),
+        route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Blocking(api::shutdown)),
         route(M::GET, "/v1/models", CLIENT, Empty, Blocking(api::models)),
         route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(api::provider_metrics)),
         route(M::GET, "/v1/providers/settings", CLIENT, Empty, Blocking(api::provider_settings)),
@@ -214,7 +226,7 @@ fn table() -> Vec<Route> {
         route(M::PUT, "/v1/volumes/{}", CLIENT, Stream, Async(volumes::upload)),
         route(M::DELETE, "/v1/volumes/{}", CLIENT, Empty, Blocking(volumes::destroy)),
         route(M::GET, "/v1/volumes/{}/archive", CLIENT, Empty, Async(volumes::export)),
-        route(M::POST, "/v1/volume-sessions", CLIENT, Read(64 << 10), Blocking(volumes::create_session)),
+        route(M::POST, "/v1/volume-sessions", CLIENT, Read(64 << 10), Async(volumes::create_session)),
         // notifications and voice
         route(M::GET, "/v1/notifications", CLIENT, Empty, Blocking(notifications::list)),
         route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
@@ -222,7 +234,7 @@ fn table() -> Vec<Route> {
         route(M::PATCH, "/v1/notifications/{}", CLIENT, JSON, Blocking(notifications::mark)),
         route(M::DELETE, "/v1/notifications/{}", CLIENT, Empty, Blocking(notifications::dismiss)),
         route(M::POST, "/v1/notifications/{}/act", CLIENT, JSON, Blocking(notifications::act)),
-        route(M::GET, "/v1/voice", LOCAL, Empty, Blocking(voice::state)),
+        route(M::GET, "/v1/voice", LOCAL, Empty, Async(voice::state)),
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
         route(M::GET, "/v1/voice/events", LOCAL, Empty, Async(voice::events)),
         // MCP
