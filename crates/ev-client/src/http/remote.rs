@@ -175,14 +175,19 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
 }
 fn http_error(error: reqwest::Error) -> io::Error {
-    io::Error::new(
-        if error.is_timeout() {
-            io::ErrorKind::TimedOut
-        } else {
-            io::ErrorKind::Other
-        },
-        error,
-    )
+    let kind = if error.is_timeout() {
+        io::ErrorKind::TimedOut
+    } else {
+        io::ErrorKind::Other
+    };
+    // reqwest's own message omits why, such as a refused connection.
+    let Some(mut cause) = std::error::Error::source(&error) else {
+        return io::Error::new(kind, error);
+    };
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    io::Error::new(kind, format!("{error}: {cause}"))
 }
 
 #[cfg(test)]
@@ -268,6 +273,29 @@ mod tests {
             assert_eq!(body, "{}");
         }
         server.join().unwrap();
+    }
+
+    #[test]
+    fn an_unreachable_origin_names_the_cause() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let head = Head {
+            method: "GET",
+            path: "/v1/info",
+            client: "test",
+            unless: None,
+        };
+        let wait = (Duration::from_secs(2), Duration::from_secs(2));
+        let error = send(&origin, "", &head, None, wait, None)
+            .err()
+            .expect("nothing listens");
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused).to_string();
+        let message = error.to_string();
+        assert!(
+            message.contains(&origin) && message.to_lowercase().contains(&refused.to_lowercase()),
+            "{message}"
+        );
     }
 
     #[test]

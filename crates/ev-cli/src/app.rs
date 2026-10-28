@@ -118,7 +118,7 @@ impl App {
         }
         if let Some(remote) = profiles.remotes.get(name) {
             let client = Client::remote(&remote.url, &remote.token, &self.id)?;
-            check(&client)?;
+            check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
         let local = self.paths.local(&self.id, true)?;

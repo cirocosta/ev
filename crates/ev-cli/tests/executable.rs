@@ -237,6 +237,31 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
 }
 
 #[test]
+fn an_unreachable_remote_is_named_with_its_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let mut add = command(dir.path());
+    add.args(["remote", "add", "r1", "--url", &url, "--token-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = add.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"tok\n").unwrap();
+    checked(child.wait_with_output().unwrap());
+    let mut sessions = command(dir.path());
+    sessions.args(["sessions", "--remote", "r1"]);
+    let output = bounded(sessions);
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("remote r1") && stderr.contains("connection refused"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn non_utf8_arguments_are_usage_errors() {
     use std::os::unix::ffi::OsStrExt as _;
     let dir = tempfile::tempdir().unwrap();
