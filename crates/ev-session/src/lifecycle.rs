@@ -302,13 +302,12 @@ impl Manager {
         let _stage = RemoveStage(stage.clone());
         self.copy_branch_blobs(source, &stage, events)?;
         let log = stage.join("log");
-        {
-            let mut journal = Journal::create(&log)?;
-            for event in events {
-                journal.append(event, AppendClass::Normal)?;
-            }
-            journal.sync()?;
-        }
+        // one write and one sync, as the branch publishes all at once.
+        let lines = events
+            .iter()
+            .map(|event| Ok(crate::journal::encode(event)?.into()))
+            .collect::<Result<Vec<_>>>()?;
+        Journal::create(&log)?.append_lines(lines, AppendClass::Normal)?;
         let blobs = self.config.directory.join(format!("{target}.blobs"));
         match fs::symlink_metadata(&blobs) {
             Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&blobs)?,
@@ -1465,6 +1464,32 @@ mod tests {
             &fork,
             &fixture.manager.fork(&id, &target, boundary).unwrap()
         ));
+    }
+
+    #[test]
+    fn fork_writes_its_records_with_one_sync() {
+        let fixture = Fixture::new();
+        let mut syncs = Vec::new();
+        for extra in [0, 20] {
+            let source = fixture.session();
+            let id = text(&source.info(), "id").to_owned();
+            for n in 0..extra {
+                record(&source, "future.contract", "future", json!({"n":n}));
+            }
+            let boundary = transcript(&source);
+            let before = crate::journal::RECORD_SYNCS.with(std::cell::Cell::get);
+            let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+            syncs.push(crate::journal::RECORD_SYNCS.with(std::cell::Cell::get) - before);
+            let written: Vec<u8> = fork
+                .events()
+                .iter()
+                .flat_map(|event| crate::journal::encode(event).unwrap())
+                .collect();
+            let path = fixture.manager.path(text(&fork.info(), "id"));
+            assert_eq!(fs::read(path).unwrap(), written);
+        }
+        // the longer second source costs no more.
+        assert_eq!(syncs, [1, 1]);
     }
 
     #[test]

@@ -59,11 +59,19 @@ impl Storage for File {
     fn sync(&mut self) -> std::io::Result<()> {
         #[cfg(feature = "perf")]
         crate::perf::counters::record_sync();
+        #[cfg(test)]
+        RECORD_SYNCS.with(|syncs| syncs.set(syncs.get() + 1));
         sync(self)
     }
     fn unlock(&mut self) -> std::io::Result<()> {
         File::unlock(self)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Syncs of written journal records on this thread.
+    pub(crate) static RECORD_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The storage of a detached journal: every operation fails.
@@ -456,9 +464,6 @@ impl Journal {
         let synced = self.storage.sync();
         let unlocked = self.storage.unlock();
         synced.and(unlocked).map_err(Into::into)
-    }
-    pub fn sync(&mut self) -> Result<()> {
-        self.storage.sync().map_err(Into::into)
     }
 }
 
