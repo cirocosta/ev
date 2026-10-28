@@ -513,6 +513,13 @@ fn bench_server_listing_scale() {
             &samples,
         );
         one_changed(&rt, &app, sessions, size, budget);
+        // what the process keeps resident once it listed and relisted.
+        let rss = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default();
+        println!("-- {sessions}: rss {rss} KB");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
