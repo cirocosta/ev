@@ -3,8 +3,9 @@ use std::io::Write;
 use std::ops::ControlFlow;
 
 use ev_client::{Client, SessionInfo, VolumeInfo, VolumeInput};
+use ev_protocol::peer::valid_session;
 
-use crate::app::{App, session_settings, valid_id};
+use crate::app::{App, session_settings};
 use crate::{Error, Result, args::Args};
 
 const USAGE: &str = "volumes accepts no arguments, show HANDLE, remove HANDLE, export HANDLE, or pull MACHINE HANDLE";
@@ -39,7 +40,7 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     }
     let mut request = client.volume_session_request(Vec::new())?;
     if args.has("id") {
-        if !valid_id(args.get("id")) {
+        if !valid_session(args.get("id")) {
             return Err(Error::Usage("--id takes a full session ID".into()));
         }
         args.get("id").clone_into(&mut request.id);

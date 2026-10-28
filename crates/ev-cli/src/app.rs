@@ -728,13 +728,6 @@ pub(crate) fn session_settings(
     Ok(())
 }
 
-pub(crate) fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 pub fn resolve(client: &Client, prefix: &str) -> Result<SessionInfo> {
     crate::selection::select(client.list()?, prefix, None)?
         .ok_or_else(|| Error::Message(format!("no session {prefix:?}")))

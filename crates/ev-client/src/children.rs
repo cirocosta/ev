@@ -183,11 +183,7 @@ impl Client {
     }
 }
 fn child_path(session: &str, action: &str) -> Result<String, Error> {
-    if session.len() != 32
-        || !session
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
+    if !ev_protocol::peer::valid_session(session) {
         return Err(Error::Invalid(
             "child session needs 32 lowercase hexadecimal characters".into(),
         ));
