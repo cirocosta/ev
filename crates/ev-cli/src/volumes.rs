@@ -208,8 +208,11 @@ impl App {
                 }
                 let mut archive = client.export_volume(handle)?;
                 let mut out = std::io::stdout().lock();
-                std::io::copy(&mut archive, &mut out)?;
-                out.flush()?;
+                // a reader gone midway leaves a truncated archive, which
+                // must fail rather than end quietly as a text listing does.
+                std::io::copy(&mut archive, &mut out)
+                    .and_then(|_| out.flush())
+                    .map_err(|error| Error::Message(format!("export: {error}")))?;
             }
             ["pull", machine, handle] => {
                 let volume = client.pull_volume(machine, handle, report)?;

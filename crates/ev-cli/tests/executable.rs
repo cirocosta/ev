@@ -119,6 +119,64 @@ fn closed_stdout_ends_output_quietly() {
 }
 
 #[test]
+fn an_export_cut_short_by_its_reader_fails() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let version = checked(command(dir.path()).arg("version").output().unwrap());
+    let build = String::from_utf8(version.stdout).unwrap();
+    let build = build.trim().strip_prefix("ev ").unwrap().to_owned();
+    fs::create_dir(dir.path().join("state")).unwrap();
+    let listener = UnixListener::bind(dir.path().join("state/ev.sock")).unwrap();
+    let fixture = std::thread::spawn(move || {
+        for expected in ["GET /v1/info ", "GET /v1/volumes/h/stream "] {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                head.push_str(&line);
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+            }
+            assert!(head.starts_with(expected), "{head}");
+            let body = if expected.contains("info") {
+                json!({"api":ev_protocol::API,"build":build})
+                    .to_string()
+                    .into_bytes()
+            } else {
+                vec![0; 4 << 20]
+            };
+            let socket = reader.get_mut();
+            let _ = write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            // ev stops reading once its own stdout is gone.
+            let _ = socket.write_all(&body);
+        }
+    });
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command(dir.path())
+        .args(["volumes", "export", "h"])
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    fixture.join().unwrap();
+    // a truncated archive must not look like a finished one.
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn missing_terminal_is_a_plain_error() {
     let dir = tempfile::tempdir().unwrap();
     for (args, expected) in [
