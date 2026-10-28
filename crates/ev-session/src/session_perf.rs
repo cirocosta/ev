@@ -55,6 +55,25 @@ fn payload(record: &Value) -> (&str, &str, Value) {
     (text(record, "type"), key, value.clone())
 }
 
+/// The generated messages the benches fold pass the authority's message
+/// shape check, and each record it admits decodes as a model message, as
+/// reading one requires.
+#[test]
+fn generated_messages_admit_and_decode() {
+    for mix in [Mix::Real, Mix::Small] {
+        let records = perf::journal(&perf::id(1), "/work", 2000, mix);
+        let mut state = AuthoritativeState::default();
+        for record in &records {
+            state.apply(record).unwrap();
+        }
+        assert_ne!(state.message_records.len(), 0);
+        for record in &state.message_records {
+            <ev_protocol::model::Message as serde::Deserialize>::deserialize(&*record.value())
+                .unwrap();
+        }
+    }
+}
+
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_session_load() {

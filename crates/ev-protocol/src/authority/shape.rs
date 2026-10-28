@@ -1,0 +1,345 @@
+//! The shape of a model message, checked without decoding one. Admission
+//! reads only the role, but a retained record decodes as a
+//! `model::Message` when read, so the shape accepts exactly what that
+//! decode accepts, with the same errors: the same names, field order,
+//! optionality and value types, without copying text, arguments or
+//! replay items.
+use std::borrow::Cow;
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, de};
+
+use crate::model::{self, deserialize_default};
+
+/// A `model::Message` as admission checks it.
+#[derive(Debug, Deserialize)]
+#[serde(rename = "Message", expecting = "struct Message")]
+#[allow(dead_code)] // fields other than role are checked, not read.
+pub(super) struct MessageShape<'a> {
+    #[serde(borrow, default, deserialize_with = "text")]
+    pub role: Cow<'a, str>,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    phase: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    text: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    tool_calls: Each<ToolCallShape>,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    tool_call_id: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    replay: Option<ReplayShape>,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    attachments: Each<AttachmentShape>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename = "ToolCall", expecting = "struct ToolCall")]
+#[allow(dead_code)] // checked, not read.
+struct ToolCallShape {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    id: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    name: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    arguments: IgnoredAny,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename = "Replay", expecting = "struct Replay")]
+#[allow(dead_code)] // checked, not read.
+struct ReplayShape {
+    #[serde(default, deserialize_with = "deserialize_default")]
+    provider: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    model: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    items: Each<IgnoredAny>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(rename = "Attachment", expecting = "struct Attachment")]
+#[allow(dead_code)] // checked, not read.
+struct AttachmentShape {
+    #[serde(rename = "ref", default, deserialize_with = "deserialize_default")]
+    r#ref: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    name: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    mime: Str,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    size: i64,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    width: i64,
+    #[serde(default, deserialize_with = "deserialize_default")]
+    height: i64,
+}
+
+/// Breaks the build when a model type gains a field the shapes lack:
+/// add it to the shape, then here.
+#[allow(dead_code)] // never called; it only has to compile.
+fn shapes_cover_every_field(
+    message: &model::Message,
+    call: &model::ToolCall,
+    replay: &model::Replay,
+    attachment: &model::Attachment,
+) {
+    let model::Message {
+        role: _,
+        phase: _,
+        text: _,
+        tool_calls: _,
+        tool_call_id: _,
+        replay: _,
+        attachments: _,
+    } = message;
+    let model::ToolCall {
+        id: _,
+        name: _,
+        arguments: _,
+    } = call;
+    let model::Replay {
+        provider: _,
+        model: _,
+        items: _,
+    } = replay;
+    let model::Attachment {
+        r#ref: _,
+        name: _,
+        mime: _,
+        size: _,
+        width: _,
+        height: _,
+    } = attachment;
+}
+
+/// A string or null, borrowed where the input allows.
+fn text<'de: 'a, 'a, D: Deserializer<'de>>(deserializer: D) -> Result<Cow<'a, str>, D::Error> {
+    Ok(Option::<Text<'a>>::deserialize(deserializer)?.map_or_else(Cow::default, |text| text.0))
+}
+struct Text<'a>(Cow<'a, str>);
+impl<'de: 'a, 'a> Deserialize<'de> for Text<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Borrow;
+        impl<'de> Visitor<'de> for Borrow {
+            type Value = Cow<'de, str>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(Cow::Borrowed(v))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(v.to_owned()))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Cow::Owned(v))
+            }
+        }
+        deserializer.deserialize_string(Borrow).map(Text)
+    }
+}
+
+/// A string, as `String` checks it, without copying it.
+#[derive(Debug, Default)]
+struct Str;
+impl<'de> Deserialize<'de> for Str {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl Visitor<'_> for Check {
+            type Value = Str;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Str)
+            }
+        }
+        deserializer.deserialize_string(Check)
+    }
+}
+
+/// A sequence of `T`, as `Vec<T>` checks it, without keeping one.
+#[derive(Debug)]
+struct Each<T>(PhantomData<T>);
+impl<T> Default for Each<T> {
+    fn default() -> Self {
+        Self(PhantomData)
+    }
+}
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Each<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Check<T> {
+            type Value = Each<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a sequence")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<T>()?.is_some() {}
+                Ok(Each(PhantomData))
+            }
+        }
+        deserializer.deserialize_seq(Check(PhantomData))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// The old check's verdict and the shape's, error text included.
+    fn verdicts(message: &Value) -> (Result<(), String>, Result<(), String>) {
+        let old = model::Message::deserialize(message)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let new = MessageShape::deserialize(message)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        (old, new)
+    }
+    fn assert_same(message: &Value) {
+        let (old, new) = verdicts(message);
+        assert_eq!(old, new, "{message}");
+    }
+    /// One value of every JSON type, with numbers an i64 takes and
+    /// numbers it refuses, as `arbitrary_precision` parses them.
+    fn values() -> Vec<Value> {
+        let mut values = vec![
+            Value::Null,
+            json!(false),
+            json!(true),
+            json!(""),
+            json!("text"),
+            json!([]),
+            json!([null]),
+            json!([1, "x"]),
+            json!({}),
+            json!({"id":"x"}),
+        ];
+        for number in [
+            "0",
+            "-0",
+            "1",
+            "-1",
+            "1.5",
+            "1.50",
+            "-0.0",
+            "9223372036854775807",
+            "9223372036854775808",
+            "18446744073709551616",
+            "1e400",
+            "1e-1000",
+        ] {
+            values.push(serde_json::from_str(number).unwrap());
+        }
+        values
+    }
+    /// A message holding `inner` in every place a model type can appear.
+    fn places(inner: &Value) -> Vec<Value> {
+        vec![
+            inner.clone(),
+            json!({"tool_calls": [inner]}),
+            json!({"replay": inner}),
+            json!({"attachments": [inner]}),
+            json!({"tool_calls": inner}),
+            json!({"attachments": inner}),
+            json!({"replay": {"items": inner}}),
+            json!({"replay": {"items": [inner]}}),
+        ]
+    }
+
+    #[test]
+    fn every_field_takes_the_types_the_model_takes() {
+        let fields: &[&str] = &[
+            // Message, then ToolCall, Replay and Attachment.
+            "role",
+            "phase",
+            "text",
+            "tool_calls",
+            "tool_call_id",
+            "replay",
+            "attachments",
+            "id",
+            "name",
+            "arguments",
+            "provider",
+            "model",
+            "items",
+            "ref",
+            "mime",
+            "size",
+            "width",
+            "height",
+            "unknown",
+        ];
+        let values = values();
+        for value in &values {
+            for inner in [value.clone(), json!([value]), json!([null, value])] {
+                for message in places(&inner) {
+                    assert_same(&message);
+                }
+            }
+            for field in fields {
+                let mut object = json!({});
+                object[*field] = value.clone();
+                for message in places(&object) {
+                    assert_same(&message);
+                }
+            }
+        }
+        // a struct decodes from a sequence of its fields in order.
+        for message in [
+            json!(["assistant", "", "hi", [], "", null, []]),
+            json!([
+                "assistant",
+                "",
+                "hi",
+                [["id", "shell", {}]],
+                "",
+                ["p", "m", [1]],
+                [["r", "n", "m", 1, 2, 3]]
+            ]),
+            json!(["assistant", "", "hi", [], "", null, [], "extra"]),
+            json!(["assistant", 1]),
+            json!([null, null, null, [[1]]]),
+            json!({"attachments": [["r", "n", "m", "1"]]}),
+            json!({"tool_calls": [["id", "name", "arguments", "extra"]]}),
+        ] {
+            assert_same(&message);
+        }
+    }
+
+    #[test]
+    fn the_shape_keeps_the_role_it_borrowed() {
+        let message = json!({"role":"assistant","text":"t"});
+        let shape = MessageShape::deserialize(&message).unwrap();
+        assert!(matches!(shape.role, Cow::Borrowed("assistant")));
+        let message = json!({"role":null});
+        let shape = MessageShape::deserialize(&message).unwrap();
+        assert_eq!(shape.role, "");
+    }
+
+    #[test]
+    fn fixture_messages_take_the_same_verdict() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut messages = 0;
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_none_or(|extension| extension != "jsonl")
+            {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                let event: Value = serde_json::from_str(line).unwrap();
+                if event["type"] == "message" {
+                    let (old, new) = verdicts(&event["message"]);
+                    assert_eq!(old, new, "{}: {line}", path.display());
+                    messages += 1;
+                }
+            }
+        }
+        assert!(messages > 0);
+    }
+}

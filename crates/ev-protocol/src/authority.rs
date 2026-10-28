@@ -3,6 +3,7 @@
 //! The viewer projection remains bounded and tolerant of optional evidence.
 //! This projection checks server-only transitions and keeps complete provider
 //! messages. Journals must retain their original JSON records independently.
+mod shape;
 mod voice_handoff;
 mod wire;
 
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Event, Input, State, Time, model, peer};
+use shape::MessageShape;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeState {
@@ -229,7 +231,7 @@ pub struct PreparedEvent<'a> {
     /// The journal line `raw` was decoded from, which retained records keep.
     line: Option<&'a Bytes>,
     event: Event,
-    message: Option<model::Message>,
+    message: Option<MessageShape<'a>>,
     parent_seq: u64,
 }
 
@@ -484,7 +486,7 @@ impl AuthoritativeState {
         )
     }
 
-    fn validate(&self, raw: &Value, e: &Event) -> Result<Option<model::Message>> {
+    fn validate<'a>(&self, raw: &'a Value, e: &Event) -> Result<Option<MessageShape<'a>>> {
         if e.seq != self.last_seq + 1 {
             return Err(format!("event {} after {}", e.seq, self.last_seq));
         }
@@ -863,7 +865,7 @@ impl AuthoritativeState {
         raw: &Value,
         line: Option<&Bytes>,
         e: &Event,
-        message: Option<model::Message>,
+        message: Option<MessageShape<'_>>,
     ) {
         match e.kind.as_str() {
             "session" => {
@@ -916,7 +918,7 @@ impl AuthoritativeState {
             "turn.start" => self.start_turn(),
             "message" => {
                 let record = &raw["message"];
-                let message = message.expect("validated full model message");
+                let message = message.expect("validated message shape");
                 if message.role == "assistant" {
                     self.assistant_sequences
                         .insert(e.seq, self.message_records.len());
@@ -1079,11 +1081,12 @@ impl AuthoritativeState {
         }
     }
 
-    /// Decodes a message once for admission and retention, then checks mail.
-    fn admit_message(&self, message: &Value) -> Result<model::Message> {
-        let decoded = check_message(message)?;
+    /// Checks a message's shape once for admission and retention, then
+    /// checks mail.
+    fn admit_message<'a>(&self, message: &'a Value) -> Result<MessageShape<'a>> {
+        let shape = check_message(message)?;
         self.check_mail_delivery(message)?;
-        Ok(decoded)
+        Ok(shape)
     }
 
     fn check_mail_delivery(&self, m: &Value) -> Result<()> {
@@ -2894,9 +2897,10 @@ fn decode(record: &MessageRecord) -> model::Message {
     record.message()
 }
 
-fn check_message(message: &Value) -> Result<model::Message> {
-    // decoding is the check; the state keeps the record, not this message.
-    let decoded = model::Message::deserialize(message)
+fn check_message(message: &Value) -> Result<MessageShape<'_>> {
+    // the shape is the check: the record it admits decodes as a model
+    // message when read, which the state keeps rather than a copy.
+    let shape = MessageShape::deserialize(message)
         .map_err(|error| format!("invalid model message: {error}"))?;
     if let Some(marks) = message.get("marks").filter(|value| !value.is_null()) {
         let _ = Vec::<crate::Mark>::deserialize(marks)
@@ -2906,7 +2910,7 @@ fn check_message(message: &Value) -> Result<model::Message> {
         let _ = crate::Recall::deserialize(memory)
             .map_err(|error| format!("invalid message memory: {error}"))?;
     }
-    Ok(decoded)
+    Ok(shape)
 }
 
 #[cfg(test)]
