@@ -17,8 +17,9 @@ flowchart LR
 
 ## Server HTTP API
 
-The [HTTP API reference](http-api.md) covers connecting and authenticating,
-errors and retry safety, event streams, and every route.
+The [HTTP API overview](http-api.md) covers connecting and authenticating,
+versions, conventions, errors and retry safety, and event streams. The
+[route reference](http-api-routes.md) lists every route.
 
 ## ev-view: the desktop viewer
 
