@@ -1508,3 +1508,105 @@ fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext)
         assert!(!view.at_tail.get());
     });
 }
+
+#[gpui::test]
+fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"shell-turn"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"build","name":"shell","arguments":{"action":"run","command":"cargo test"}}]}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"tool","tool_call_id":"build","text":json!({"id":"sh-demo","running":true,"exit_code":null,"output":"starting\n"}).to_string()}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":"| Unchanged narration | Value |\n|---|---|\n| Reading marker | 42 |"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"message","message":{"role":"assistant","text":"Content below the marker.\n\n".repeat(100)}}),
+    );
+    view.update(cx, |view, cx| {
+        view.folds.open.extend(view.turn_entries());
+        view.list.scroll_to(gpui::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        view.at_tail.set(false);
+        view.panes.redraw_transcript(cx);
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let header = cx
+        .debug_bounds("terminal-header")
+        .expect("terminal header painted");
+    cx.simulate_click(header.center(), Modifiers::default());
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let terminal = cx
+        .debug_bounds("process-terminal")
+        .expect("terminal painted");
+    let marker = cx
+        .debug_bounds("table-viewport")
+        .expect("narration marker painted");
+    let viewport = view.read_with(cx, |view, _| view.list.viewport_bounds());
+    assert!(marker.top() >= viewport.top() && marker.bottom() <= viewport.bottom());
+    feed_wheel(cx, -80.);
+    let down = cx
+        .debug_bounds("table-viewport")
+        .expect("marker after downward wheel");
+    assert!(
+        (down.top() - marker.top() + px(80.)).abs() <= px(1.),
+        "content below must permit scrolling"
+    );
+    feed_wheel(cx, 10.);
+    let marker = cx
+        .debug_bounds("table-viewport")
+        .expect("marker after upward wheel");
+    view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
+    for i in 0..2 {
+        let call = format!("poll-{i}");
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":call,"name":"shell","arguments":{"action":"poll","id":"sh-demo"}}]}}),
+        );
+        let output = "new output line\n".repeat(3);
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"tool","tool_call_id":call,"text":json!({"id":"sh-demo","running":true,"exit_code":null,"output":output}).to_string()}}),
+        );
+        cx.run_until_parked();
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let after = cx
+            .debug_bounds("table-viewport")
+            .expect("marker remains painted");
+        let terminal_after = cx
+            .debug_bounds("process-terminal")
+            .expect("terminal remains painted");
+        assert!(
+            terminal_after.size.height > terminal.size.height,
+            "terminal must grow"
+        );
+        assert!(
+            (after.top() - marker.top()).abs() <= px(1.),
+            "marker moved after terminal output"
+        );
+    }
+}

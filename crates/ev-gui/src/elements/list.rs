@@ -65,6 +65,7 @@ struct StateInner {
     items: SumTree<ListItem>,
     logical_scroll_top: Option<ListOffset>,
     autoscroll_generation: u64,
+    item_anchor: Option<ItemAnchor>,
     alignment: ListAlignment,
     overdraw: Pixels,
     reset: bool,
@@ -72,6 +73,14 @@ struct StateInner {
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
+}
+
+#[derive(Clone, Copy)]
+struct ItemAnchor {
+    item_ix: usize,
+    top: Pixels,
+    viewport: Bounds<Pixels>,
+    max_rows: usize,
 }
 
 /// Whether the list is scrolling from top to bottom or bottom to top.
@@ -221,6 +230,7 @@ impl ListState {
             items: SumTree::default(),
             logical_scroll_top: None,
             autoscroll_generation: 0,
+            item_anchor: None,
             alignment,
             overdraw,
             scroll_handler: None,
@@ -247,6 +257,7 @@ impl ListState {
         let old_count = {
             let state = &mut *self.0.borrow_mut();
             state.reset = true;
+            state.item_anchor = None;
             state.measuring_behavior.reset();
             state.logical_scroll_top = None;
             state.scrollbar_drag_start_height = None;
@@ -278,6 +289,13 @@ impl ListState {
     ) {
         let state = &mut *self.0.borrow_mut();
 
+        if state
+            .item_anchor
+            .is_some_and(|anchor| old_range.start <= anchor.item_ix)
+        {
+            // a splice at or above the anchor needs the caller's identity mapping.
+            state.item_anchor = None;
+        }
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
         old_items.seek_forward(&Count(old_range.end), Bias::Right);
@@ -308,6 +326,62 @@ impl ListState {
         }
     }
 
+    /// The retained item awaiting a passive layout correction, if any.
+    pub fn scroll_anchor_item(&self) -> Option<usize> {
+        self.0.borrow().item_anchor.map(|anchor| anchor.item_ix)
+    }
+
+    /// Cancel a passive correction when input is handled by a nested element.
+    pub fn cancel_scroll_anchor(&self) {
+        self.0.borrow_mut().item_anchor = None;
+    }
+
+    /// Replace items while preserving a retained item's top on screen.
+    ///
+    /// The caller maps the same item from `old_item` to `new_item` and may restore
+    /// a retained logical `top`. Only a previously visible item top is anchored;
+    /// reading inside an item that fills the viewport keeps the ordinary offset.
+    /// Use this for passive updates, never explicit disclosure or navigation.
+    pub fn splice_preserving_item_top(
+        &self,
+        old_range: Range<usize>,
+        count: usize,
+        old_item: usize,
+        new_item: usize,
+        top: Option<ListOffset>,
+    ) {
+        let old_top = self.logical_scroll_top();
+        let anchor = self
+            .0
+            .borrow()
+            .item_anchor
+            .filter(|a| a.item_ix == old_item)
+            .or_else(|| {
+                let bounds = self.bounds_for_item(old_item)?;
+                let viewport = self.viewport_bounds();
+                (bounds.top() >= viewport.top() && bounds.top() < viewport.bottom()).then_some(
+                    ItemAnchor {
+                        item_ix: old_item,
+                        top: bounds.top(),
+                        viewport,
+                        max_rows: old_item.saturating_sub(old_top.item_ix),
+                    },
+                )
+            });
+        self.splice(old_range, count);
+        if let Some(top) = top {
+            self.scroll_to(top);
+        }
+        let new_top = self.logical_scroll_top();
+        // an insertion must not turn a visible correction into an unbounded layout.
+        self.0.borrow_mut().item_anchor = anchor
+            .filter(|a| new_item >= new_top.item_ix && new_item - new_top.item_ix <= a.max_rows)
+            .map(|anchor| ItemAnchor {
+                item_ix: new_item,
+                ..anchor
+            });
+    }
+
     /// Set a handler that will be called when the list is scrolled.
     pub fn set_scroll_handler(
         &self,
@@ -335,6 +409,7 @@ impl ListState {
 
         let current_offset = self.logical_scroll_top();
         let state = &mut *self.0.borrow_mut();
+        state.item_anchor = None;
         let mut cursor = state.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(current_offset.item_ix), Bias::Right);
 
@@ -355,6 +430,7 @@ impl ListState {
     /// Scroll the list to the given offset
     pub fn scroll_to(&self, mut scroll_top: ListOffset) {
         let state = &mut *self.0.borrow_mut();
+        state.item_anchor = None;
         let item_count = state.items.summary().count;
         if scroll_top.item_ix >= item_count {
             scroll_top.item_ix = item_count;
@@ -368,6 +444,7 @@ impl ListState {
     pub fn scroll_to_reveal_item(&self, ix: usize) {
         let state = &mut *self.0.borrow_mut();
 
+        state.item_anchor = None;
         let mut scroll_top = state.logical_scroll_top();
         let height = state
             .last_layout_bounds
@@ -432,6 +509,7 @@ impl ListState {
     /// as items in the overdraw get measured, and help offset scroll position changes accordingly.
     pub fn scrollbar_drag_started(&self) {
         let mut state = self.0.borrow_mut();
+        state.item_anchor = None;
         state.scrollbar_drag_start_height = Some(state.items.summary().height);
     }
 
@@ -501,6 +579,7 @@ impl StateInner {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.item_anchor = None;
         // Drop scroll events after a reset, since we can't calculate
         // the new logical scroll top without the item heights
         if self.reset {
@@ -623,6 +702,7 @@ impl StateInner {
         let mut rendered_height = padding.top;
         let mut max_item_width = px(0.);
         let mut scroll_top = self.logical_scroll_top();
+        let reading_anchor = self.item_anchor.take();
         let mut rendered_focused_item = false;
 
         let available_item_space = size(
@@ -638,7 +718,9 @@ impl StateInner {
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         for (ix, item) in cursor.by_ref().enumerate() {
             let visible_height = rendered_height - scroll_top.offset_in_item;
-            if visible_height >= available_height + self.overdraw {
+            let through_anchor =
+                reading_anchor.is_some_and(|a| scroll_top.item_ix + ix <= a.item_ix);
+            if visible_height >= available_height + self.overdraw && !through_anchor {
                 break;
             }
 
@@ -646,12 +728,12 @@ impl StateInner {
             let mut size = item.size();
 
             // If we're within the visible area or the height wasn't cached, render and measure the item's element
-            if visible_height < available_height || size.is_none() {
+            if visible_height < available_height || size.is_none() || through_anchor {
                 let item_index = scroll_top.item_ix + ix;
                 let mut element = render_item(item_index, window, cx);
                 let element_size = element.layout_as_root(available_item_space, window, cx);
                 size = Some(element_size);
-                if visible_height < available_height {
+                if visible_height < available_height || through_anchor {
                     item_layouts.push_back(ItemLayout {
                         index: item_index,
                         element,
@@ -664,6 +746,13 @@ impl StateInner {
             }
 
             let size = size.unwrap();
+            if let Some(anchor) = reading_anchor.filter(|a| a.item_ix == scroll_top.item_ix + ix) {
+                // account for all changed heights above this edge in the existing pass.
+                scroll_top.offset_in_item =
+                    (rendered_height - padding.top - (anchor.top - anchor.viewport.top()))
+                        .max(px(0.));
+                self.logical_scroll_top = Some(scroll_top);
+            }
             rendered_height += size.height;
             max_item_width = max_item_width.max(size.width);
             measured_items.push_back(ListItem::Measured {
@@ -753,6 +842,16 @@ impl StateInner {
         cursor.seek(&Count(measured_range.end), Bias::Right);
         new_items.append(cursor.suffix(), ());
         self.items = new_items;
+        if reading_anchor.is_some() && self.logical_scroll_top.is_some() {
+            let offset = self.scroll_top(&scroll_top);
+            let (start, _, _) =
+                self.items
+                    .find::<ListItemSummary, _>((), &Height(offset), Bias::Right);
+            self.logical_scroll_top = Some(ListOffset {
+                item_ix: start.count,
+                offset_in_item: offset - start.height,
+            });
+        }
 
         // If none of the visible items are focused, check if an off-screen item is focused
         // and include it to be rendered after the visible items so keyboard interaction continues
@@ -879,6 +978,7 @@ impl StateInner {
     // Scrollbar support
 
     fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
+        self.item_anchor = None;
         let Some(bounds) = self.last_layout_bounds else {
             return;
         };
@@ -1025,6 +1125,12 @@ impl Element for List {
     ) -> ListPrepaintState {
         let state = &mut *self.state.0.borrow_mut();
         state.reset = false;
+        if state
+            .item_anchor
+            .is_some_and(|anchor| anchor.viewport != bounds)
+        {
+            state.item_anchor = None;
+        }
 
         let mut style = Style::default();
         style.refine(&self.style);
@@ -1049,6 +1155,9 @@ impl Element for List {
         let padding = style
             .padding
             .to_pixels(bounds.size.into(), window.rem_size());
+        if state.last_padding.is_some_and(|old| old != padding) {
+            state.item_anchor = None;
+        }
         let layout =
             match state.prepaint_items(bounds, padding, true, &mut self.render_item, window, cx) {
                 Ok(layout) => layout,
@@ -1195,6 +1304,217 @@ mod test {
     use gpui::{ScrollDelta, ScrollWheelEvent};
 
     use crate::{self as gpui, TestAppContext};
+
+    use crate::{Context, IntoElement, Render, Styled, Window, div, list, point, px, size};
+    use std::{cell::Cell, rc::Rc};
+
+    struct ResizingTop {
+        list: crate::ListState,
+        width: crate::Pixels,
+        height: Rc<Cell<crate::Pixels>>,
+        second: Rc<Cell<crate::Pixels>>,
+        measurements: Rc<Cell<usize>>,
+    }
+
+    impl Render for ResizingTop {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let height = self.height.clone();
+            let second = self.second.clone();
+            let measurements = self.measurements.clone();
+            list(self.list.clone(), move |ix, _, _| {
+                if ix == 0 {
+                    measurements.set(measurements.get() + 1);
+                }
+                div()
+                    .h(match ix {
+                        0 => height.get(),
+                        1 => second.get(),
+                        _ => px(20.),
+                    })
+                    .w_full()
+                    .into_any_element()
+            })
+            .w(self.width)
+            .h_full()
+            .pt(px(5.))
+        }
+    }
+
+    fn resizing_top(
+        cx: &mut TestAppContext,
+        height: f32,
+    ) -> (crate::Entity<ResizingTop>, &mut crate::VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, _| ResizingTop {
+            list: crate::ListState::new(20, crate::ListAlignment::Top, px(0.)),
+            width: px(100.),
+            height: Rc::new(Cell::new(px(height))),
+            second: Rc::new(Cell::new(px(20.))),
+            measurements: Rc::new(Cell::new(0)),
+        });
+        cx.simulate_resize(size(px(100.), px(100.)));
+        view.update(cx, |v, _| {
+            v.list.scroll_to(crate::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(10.),
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        (view, cx)
+    }
+
+    fn resize_top(
+        view: &crate::Entity<ResizingTop>,
+        cx: &mut crate::VisualTestContext,
+        height: f32,
+    ) {
+        view.update(cx, |v, cx| {
+            v.height.set(px(height));
+            v.list
+                .splice_preserving_item_top(0..1, 1, 1, 1, Some(v.list.logical_scroll_top()));
+            cx.notify();
+        });
+    }
+
+    #[gpui::test]
+    fn passive_growth_coalesces_before_one_layout_pass(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        cx.update(|window, cx| {
+            let (state, count, before) = view.update(cx, |v, _| {
+                let state = v.list.clone();
+                let before = state.bounds_for_item(2).unwrap().top();
+                v.height.set(px(60.));
+                state.splice_preserving_item_top(0..1, 1, 2, 2, None);
+                v.second.set(px(140.));
+                state.splice_preserving_item_top(1..2, 1, 2, 2, None);
+                state.splice(3..3, 1);
+                (state, v.measurements.clone(), before)
+            });
+            let measurements = count.get();
+            window.refresh();
+            window.draw(cx).clear();
+            assert_eq!(state.bounds_for_item(2).unwrap().top(), before);
+            assert_eq!(
+                count.get(),
+                measurements + 1,
+                "one measurement, not a corrective pass"
+            );
+            assert!(state.scroll_anchor_item().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn passive_anchor_drops_insertions_beyond_original_visible_span(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        view.update(cx, |v, _| {
+            v.list
+                .splice_preserving_item_top(0..1, 10_000, 2, 10_001, None);
+            assert!(v.list.scroll_anchor_item().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn passive_anchor_survives_another_splice_above_scroll_top(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        cx.update(|window, cx| {
+            let state = view.update(cx, |v, _| {
+                v.list.scroll_to(crate::ListOffset {
+                    item_ix: 1,
+                    offset_in_item: px(5.),
+                });
+                v.list.clone()
+            });
+            window.refresh();
+            window.draw(cx).clear();
+            let before = state.bounds_for_item(2).unwrap().top();
+            view.update(cx, |v, _| {
+                v.second.set(px(60.));
+                state.splice_preserving_item_top(1..2, 1, 2, 2, Some(state.logical_scroll_top()));
+                v.height.set(px(80.));
+                state.splice_preserving_item_top(0..1, 1, 2, 2, None);
+            });
+            window.refresh();
+            window.draw(cx).clear();
+            assert_eq!(state.bounds_for_item(2).unwrap().top(), before);
+        });
+    }
+
+    #[gpui::test]
+    fn passive_anchor_yields_to_changed_viewport(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        view.update(cx, |v, cx| {
+            v.height.set(px(80.));
+            v.list
+                .splice_preserving_item_top(0..1, 1, 1, 1, Some(v.list.logical_scroll_top()));
+            v.width = px(120.);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |v, _| {
+            assert!(v.list.scroll_anchor_item().is_none());
+            assert_eq!(v.list.logical_scroll_top().offset_in_item, px(10.));
+        });
+    }
+
+    #[gpui::test]
+    fn passive_top_shrink_clamps_without_repeated_corrections(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        resize_top(&view, cx, 20.);
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.list.logical_scroll_top().offset_in_item, px(0.));
+            assert_eq!(v.list.bounds_for_item(1).unwrap().top(), px(20.));
+            assert!(v.list.0.borrow().item_anchor.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn passive_growth_keeps_offset_inside_viewport_filling_item(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 140.);
+        resize_top(&view, cx, 200.);
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.list.logical_scroll_top().offset_in_item, px(10.))
+        });
+    }
+
+    #[gpui::test]
+    fn passive_top_correction_yields_to_navigation(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        resize_top(&view, cx, 80.);
+        view.update(cx, |v, _| {
+            v.list.scroll_to(crate::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(15.),
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.list.logical_scroll_top().offset_in_item, px(15.))
+        });
+    }
+
+    #[gpui::test]
+    fn passive_top_correction_yields_to_wheel_before_paint(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 40.);
+        resize_top(&view, cx, 80.);
+        cx.simulate_events([crate::PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(1.), px(1.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-5.))),
+            ..Default::default()
+        })]);
+        view.read_with(cx, |v, _| assert!(v.list.0.borrow().item_anchor.is_none()));
+        let before = view.read_with(cx, |v, _| v.list.logical_scroll_top());
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |v, _| {
+            let after = v.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+        });
+    }
 
     #[gpui::test]
     fn test_reset_after_paint_before_scroll(cx: &mut TestAppContext) {
