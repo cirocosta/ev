@@ -524,6 +524,24 @@ fn background_parse_updates_and_drop_is_safe(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn preview_offscreen_tail_keeps_text_without_layouts(cx: &mut TestAppContext) {
+    let mut counts = Vec::new();
+    for rows in [100, 1000] {
+        let source = "paragraph text\n\n".repeat(rows);
+        let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        counts.push(preview.read_with(cx, |preview, _| {
+            let selection = preview.selection.as_ref().unwrap();
+            assert_eq!(selection.len(), rows);
+            assert_eq!(selection.texts(0..rows), preview.find.texts);
+            selection.layout_count_for_test()
+        }));
+    }
+    assert_eq!(counts[0], counts[1], "offscreen tail must not add layouts");
+    assert!(counts[1] < 100);
+}
+
+#[gpui::test]
 fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("**First** paragraph.\n\nSecond paragraph.", cx));
@@ -618,6 +636,7 @@ fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppCont
             let mut preview = ready(source, cx);
             if let Block::Diagram { hash, .. } = &preview.blocks[0] {
                 Rc::make_mut(&mut preview.sources).insert(*hash);
+                preview.rebuild_find(cx);
             }
             preview
         });

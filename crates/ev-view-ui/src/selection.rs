@@ -278,11 +278,45 @@ struct Frame {
     lit: bool,
     state: Option<Rc<RefCell<State>>>,
     texts: Vec<LeafLayout>,
+    backing: Option<Texts>,
+    sparse: std::collections::BTreeMap<usize, LeafLayout>,
     /// How the next text built joins the copy, when not as a block.
     next: Option<Join>,
     /// While a block built after the others fills the texts reserved
     /// for it: where the next text goes, and where its texts end.
     refill: Option<Range<usize>>,
+}
+
+impl Frame {
+    fn layout(&self, index: usize) -> Option<&LeafLayout> {
+        if self.backing.is_some() {
+            self.sparse.get(&index)
+        } else {
+            self.texts.get(index)
+        }
+    }
+
+    fn layout_mut(&mut self, index: usize) -> Option<&mut LeafLayout> {
+        if self.backing.is_some() {
+            self.sparse.get_mut(&index)
+        } else {
+            self.texts.get_mut(index)
+        }
+    }
+
+    fn logical(&self, index: usize) -> (&SharedString, Join) {
+        if let Some(backing) = &self.backing {
+            (&backing[index].0, backing[index].1)
+        } else {
+            (&self.texts[index].text, self.texts[index].join)
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.backing
+            .as_ref()
+            .map_or(self.texts.len(), |texts| texts.len())
+    }
 }
 
 thread_local! {
@@ -348,8 +382,19 @@ impl Selection {
     #[cfg(any(test, feature = "test-support"))]
     pub fn position_for_test(&self, leaf: usize, byte: usize) -> Option<Point<Pixels>> {
         let frame = self.0.borrow();
-        let layout = &frame.texts.get(leaf)?.layout;
+        let layout = &frame.layout(leaf)?.layout;
         Some(layout.position_for_index(byte)? + point(px(0.), layout.line_height() * 0.5))
+    }
+
+    /// Number of frame-local layouts, for virtualization tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn layout_count_for_test(&self) -> usize {
+        let frame = self.0.borrow();
+        if frame.backing.is_some() {
+            frame.sparse.len()
+        } else {
+            frame.texts.len()
+        }
     }
 
     /// whether this scope's own selection handle owns keyboard focus.
@@ -402,11 +447,22 @@ impl Selection {
         {
             let at = refill.start;
             refill.start += 1;
-            frame.texts[at] = leaf;
+            if frame.backing.is_some() {
+                frame.sparse.insert(at, leaf);
+            } else {
+                frame.texts[at] = leaf;
+            }
             return Slot(at);
         }
         frame.texts.push(leaf);
         Slot(frame.texts.len() - 1)
+    }
+
+    /// Uses a full immutable text index with frame-local sparse layouts.
+    pub fn reserve_shared(&self, texts: Texts) {
+        let mut frame = self.0.borrow_mut();
+        assert!(frame.texts.is_empty() && frame.backing.is_none());
+        frame.backing = Some(texts);
     }
 
     /// Holds the places of `texts`, in reading order, for a block that
@@ -427,7 +483,11 @@ impl Selection {
     /// The texts at `range` and how each joins the copy: what building a
     /// block reserved, for `reserve_all` to hold again.
     pub fn texts(&self, range: Range<usize>) -> Texts {
-        self.0.borrow().texts[range]
+        let frame = self.0.borrow();
+        if let Some(backing) = &frame.backing {
+            return backing[range].into();
+        }
+        frame.texts[range]
             .iter()
             .map(|leaf| (leaf.text.clone(), leaf.join))
             .collect()
@@ -467,7 +527,7 @@ impl Selection {
     /// The element of the text at `slot`, laid out as `layout`.
     pub fn place(&self, Slot(index): Slot, child: AnyElement, layout: TextLayout) -> AnyElement {
         let mut frame = self.0.borrow_mut();
-        let text = &mut frame.texts[index];
+        let text = frame.layout_mut(index).expect("reserved layout");
         text.layout = layout;
         text.placed = true;
         if !frame.lit && !self.1.as_ref().is_some_and(|search| search.contains(index)) {
@@ -484,7 +544,7 @@ impl Selection {
 
     /// How many texts it holds so far.
     pub fn len(&self) -> usize {
-        self.0.borrow().texts.len()
+        self.0.borrow().len()
     }
 
     /// Whether it holds no texts.
@@ -495,8 +555,15 @@ impl Selection {
     /// Takes the texts at `range` out of hit tests: they were built but
     /// not laid out, as blocks out of view are not.
     pub fn unplace(&self, range: Range<usize>) {
-        for text in &mut self.0.borrow_mut().texts[range] {
-            text.placed = false;
+        let mut frame = self.0.borrow_mut();
+        if frame.backing.is_some() {
+            for (_, text) in frame.sparse.range_mut(range) {
+                text.placed = false;
+            }
+        } else {
+            for text in &mut frame.texts[range] {
+                text.placed = false;
+            }
         }
     }
 
@@ -529,7 +596,8 @@ impl Selection {
         if leaf < start.leaf || leaf > end.leaf {
             return 0..0;
         }
-        let len = frame.texts[leaf].text.len();
+        let (text, _) = frame.logical(leaf);
+        let len = text.len();
         let from = if leaf == start.leaf {
             start.byte.min(len)
         } else {
@@ -541,15 +609,17 @@ impl Selection {
             len
         };
         if let Some(clip) = frame.clip {
-            let visible = frame.texts[leaf].visible_bytes(clip);
-            return from.max(boundary(&frame.texts[leaf].text, visible.start))
-                ..to.min(boundary(&frame.texts[leaf].text, visible.end));
+            let Some(layout) = frame.layout(leaf) else {
+                return 0..0;
+            };
+            let visible = layout.visible_bytes(clip);
+            return from.max(boundary(text, visible.start))..to.min(boundary(text, visible.end));
         }
         from..to
     }
 
     fn copied(&self) -> String {
-        let count = self.0.borrow().texts.len();
+        let count = self.0.borrow().len();
         let mut copy = String::new();
         let mut first = true;
         for leaf in 0..count {
@@ -558,15 +628,15 @@ impl Selection {
                 continue;
             }
             let frame = self.0.borrow();
-            let text = &frame.texts[leaf];
-            let Some(part) = text.text.get(range.clone()) else {
+            let (text, join) = frame.logical(leaf);
+            let Some(part) = text.get(range.clone()) else {
                 continue;
             };
             if !first {
-                text.join.push_sep(&mut copy);
+                join.push_sep(&mut copy);
             }
             if range.start == 0 {
-                text.join.push_marker(&mut copy);
+                join.push_marker(&mut copy);
             }
             copy.push_str(part);
             first = false;
@@ -586,16 +656,32 @@ impl Selection {
                 at.y.clamp(clip.top(), clip.bottom() - px(0.5)),
             )
         });
-        let (leaf, text) = frame
-            .texts
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, text)| {
-                text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
-            })
-            .min_by(|(_, a), (_, b)| {
-                distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
-            })?;
+        let candidate = if frame.backing.is_some() {
+            frame
+                .sparse
+                .iter()
+                .filter(|(_, text)| {
+                    text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
+                })
+                .min_by(|(_, a), (_, b)| {
+                    distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
+                })
+                .map(|(&index, _)| index)
+        } else {
+            frame
+                .texts
+                .iter()
+                .enumerate()
+                .filter(|(_, text)| {
+                    text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
+                })
+                .min_by(|(_, a), (_, b)| {
+                    distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
+                })
+                .map(|(index, _)| index)
+        }?;
+        let leaf = candidate;
+        let text = frame.layout_mut(leaf).unwrap();
         text.align();
         let byte = text
             .layout
@@ -690,10 +776,8 @@ impl Selection {
         let frame = self.0.borrow();
         let mut state = frame.state.as_ref().unwrap().borrow_mut();
         if !state.source.is_empty()
-            && !frame
-                .texts
-                .iter()
-                .map(|text| &text.text)
+            && !(0..frame.len())
+                .map(|index| frame.logical(index).0)
                 .eq(state.source.iter())
         {
             state.anchor = Position::default();
@@ -704,11 +788,13 @@ impl Selection {
     }
 
     fn contains(&self, at: Point<Pixels>) -> bool {
-        self.0
-            .borrow()
-            .texts
-            .iter()
-            .any(|text| text.placed && text.layout.bounds().contains(&at))
+        let frame = self.0.borrow();
+        let contains = |text: &LeafLayout| text.placed && text.layout.bounds().contains(&at);
+        if frame.backing.is_some() {
+            frame.sparse.values().any(contains)
+        } else {
+            frame.texts.iter().any(contains)
+        }
     }
 
     fn begin(&self, at: Point<Pixels>, window: &mut Window) {
@@ -726,7 +812,9 @@ impl Selection {
         state.anchor = position;
         state.end = position;
         state.down = at;
-        state.source = frame.texts.iter().map(|text| text.text.clone()).collect();
+        state.source = (0..frame.len())
+            .map(|index| frame.logical(index).0.clone())
+            .collect();
         state.dragged = false;
         state.dragging = true;
         window.refresh();
@@ -936,6 +1024,8 @@ pub fn scope_as_search(
             id: id.clone(),
             state: None,
             texts: Vec::new(),
+            backing: None,
+            sparse: std::collections::BTreeMap::new(),
             next: None,
             refill: None,
         })),
@@ -1112,7 +1202,7 @@ impl Leaf {
         let Some(search) = &self.selection.1 else {
             return;
         };
-        let text = &mut frame.texts[self.index];
+        let text = frame.layout_mut(self.index).expect("placed layout");
         let mask = window.content_mask().bounds;
         let visible = text.visible_bytes(mask);
         for (_, range) in search.visible(self.index, visible) {
@@ -1207,7 +1297,13 @@ impl Element for Leaf {
         self.paint_search(window);
         if focused {
             let range = self.selection.range(self.index);
-            let rects = self.selection.0.borrow_mut().texts[self.index].rectangles(range);
+            let rects = self
+                .selection
+                .0
+                .borrow_mut()
+                .layout_mut(self.index)
+                .expect("placed layout")
+                .rectangles(range);
             for bounds in rects {
                 window.paint_quad(fill(bounds, theme::selected()));
             }
@@ -1327,6 +1423,35 @@ mod tests {
                 }
                 (timer.stop(), 4)
             });
+        }
+    }
+
+    #[test]
+    fn preview_offscreen_tail_does_not_materialize_layouts() {
+        for count in [10, 10_000] {
+            let texts: Texts = (0..count).map(|_| ("text".into(), Join::BLOCK)).collect();
+            let scope = scope_as("sparse-test".into(), |selection| {
+                selection.reserve_shared(texts.clone());
+                assert_eq!(selection.len(), count);
+                assert_eq!(selection.texts(0..count), texts);
+                selection.refill(0..2, || {
+                    for _ in 0..2 {
+                        let slot = selection.reserve("text".into(), Join::BLOCK);
+                        selection.place(
+                            slot,
+                            gpui::div().into_any_element(),
+                            TextLayout::default(),
+                        );
+                    }
+                });
+                assert_eq!(
+                    selection.0.borrow().sparse.len(),
+                    2,
+                    "offscreen tail allocated layouts"
+                );
+                gpui::div().into_any_element()
+            });
+            drop(scope);
         }
     }
 

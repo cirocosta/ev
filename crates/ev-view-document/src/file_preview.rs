@@ -231,7 +231,7 @@ impl Render for FilePreview {
         let search = Some(self.find_decoration());
         let body = selection::scope_as_search("text-selection".into(), search, |selection| {
             // stable leaf indexes for search: every block's texts, refilled per drawn row.
-            selection.reserve_all(&self.find.texts);
+            selection.reserve_shared(self.find.texts.clone());
             self.selection = Some(selection.clone());
             let diagrams = diagrams.selectable(selection.clone());
             list(state, move |index, _, cx| {
