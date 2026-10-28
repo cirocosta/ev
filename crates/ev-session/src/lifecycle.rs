@@ -607,7 +607,7 @@ impl Manager {
         let description = {
             let owner = lock(&session.inner);
             if !owner.state.closed {
-                return Err(SessionError::invalid(
+                return Err(SessionError::conflict(
                     "archive the session before deleting it",
                 ));
             }
@@ -617,7 +617,7 @@ impl Manager {
             let parent_id = parent.get("session").and_then(Value::as_str).unwrap_or("");
             match self.capture_lifecycle(parent_id) {
                 Ok(events) if !validate_history(&events)?.closed => {
-                    return Err(SessionError::invalid(
+                    return Err(SessionError::conflict(
                         "archive the parent session before deleting its subagent",
                     ));
                 }

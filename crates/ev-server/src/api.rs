@@ -2305,6 +2305,10 @@ mod tests {
         );
         let path = format!("/v1/sessions/{id}");
         request(app.clone(), "POST", &format!("{path}/claim"), "").await;
+        // an unarchived session is in the wrong state, as for archive-cleanup.
+        let response = request(app.clone(), "POST", &format!("{path}/delete"), "").await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(value(response).await["code"], "conflict");
         assert_eq!(
             request(app.clone(), "POST", &format!("{path}/close"), "")
                 .await
