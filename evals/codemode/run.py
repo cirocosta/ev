@@ -90,6 +90,7 @@ def passed(row, actual, expected):
         and row.get("turn_status") == "done"
         and row.get("exit") == 0
         and not row.get("timed_out")
+        and not row.get("cleanup_errors")
         and same(actual, expected)
     )
 
@@ -103,8 +104,26 @@ def measure(events):
     }
     programs = [results.get(c["id"]) for c in calls if c["name"] == "codemode"]
     errors = [r["text"] for r in programs if r and r.get("failed")]
+    issued = {
+        c["id"]: i
+        for i, e in enumerate(events)
+        for c in e.get("message", {}).get("tool_calls", [])
+    }
+    program_ids = {c["id"] for c in calls if c["name"] == "codemode"}
     first_failure = next(
-        (i for i, r in enumerate(programs) if r and r.get("failed")), len(programs)
+        (
+            i
+            for i, e in enumerate(events)
+            if e.get("message", {}).get("tool_call_id") in program_ids
+            and e["message"].get("failed")
+        ),
+        len(events),
+    )
+    recovered = any(
+        issued[c] > first_failure
+        and results.get(c) is not None
+        and not results[c].get("failed")
+        for c in program_ids
     )
     usage = [e.get("message", {}).get("call", {}).get("usage", {}) for e in events]
     shell = [c for c in calls if c["name"] == "shell"]
@@ -130,9 +149,7 @@ def measure(events):
         "first_program_ok": None
         if not programs or programs[0] is None
         else not programs[0].get("failed", False),
-        "recovered": any(
-            r and not r.get("failed") for r in programs[first_failure + 1 :]
-        ),
+        "recovered": recovered,
         "program_errors": errors,
         "missing_program_results": sum(r is None for r in programs),
         "direct_shell": len(shell),
@@ -151,18 +168,22 @@ def measure(events):
     }
 
 
-def stop(process, graceful=False):
+def stop(process, graceful=False, deadline=None):
     if process is None:
         return
+    deadline = time.monotonic() + 10 if deadline is None else deadline
     try:
         os.killpg(process.pid, signal.SIGINT if graceful else signal.SIGTERM)
     except ProcessLookupError:
         pass
     try:
-        process.wait(timeout=5)
+        process.wait(timeout=max(0.01, min(5, deadline - time.monotonic() - 1)))
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait(timeout=5)
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=max(0.01, deadline - time.monotonic()))
 
 
 def redact(text, key):
@@ -194,6 +215,7 @@ def run(binary, task, seed, out, timeout, key, instructions=""):
     server = client = None
     row = {"task": task, "seed": seed, "expected": expected, "timed_out": False}
     started = time.monotonic()
+    end = started + timeout
     try:
         with (out / "server.log").open("w") as log:
             server = subprocess.Popen(
@@ -203,7 +225,7 @@ def run(binary, task, seed, out, timeout, key, instructions=""):
                 stderr=log,
                 start_new_session=True,
             )
-            deadline = time.monotonic() + 15
+            deadline = min(time.monotonic() + 15, end - 20)
             while not (root / "state" / "ev.sock").exists():
                 if server.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("private server failed to start")
@@ -234,14 +256,24 @@ def run(binary, task, seed, out, timeout, key, instructions=""):
                 )
             except subprocess.TimeoutExpired:
                 row["timed_out"] = True
-                stop(client)
-                stdout, stderr = client.communicate()
+                stop(client, deadline=end - 10)
+                stdout, stderr = client.communicate(
+                    timeout=max(0.01, end - 10 - time.monotonic())
+                )
             row["exit"] = client.returncode
             (out / "stdout.txt").write_text(redact(stdout, key))
             (out / "stderr.txt").write_text(redact(stderr, key))
     finally:
-        stop(client)
-        stop(server, graceful=True)
+        cleanup_errors = []
+        for process, graceful, deadline in (
+            (client, False, end - 10),
+            (server, True, end),
+        ):
+            try:
+                stop(process, graceful=graceful, deadline=deadline)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                cleanup_errors.append(type(error).__name__)
+        row["cleanup_errors"] = cleanup_errors
         row["wall_s"] = round(time.monotonic() - started, 3)
         events = []
         journals = list((root / "state" / "sessions").glob("*.jsonl"))
@@ -282,6 +314,10 @@ def run(binary, task, seed, out, timeout, key, instructions=""):
             log.write_text(redact(log.read_text(), key))
         row["scratch"] = str(root)
         (out / "result.json").write_text(json.dumps(row, indent=2))
+    if row.get("cleanup_errors"):
+        raise RuntimeError(
+            "private process cleanup failed; inspect result.json before starting more cases"
+        )
     return row
 
 
