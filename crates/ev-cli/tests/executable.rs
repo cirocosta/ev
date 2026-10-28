@@ -178,6 +178,21 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
     }
 }
 
+#[test]
+fn non_utf8_arguments_are_usage_errors() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let output = command(dir.path())
+        .arg("--cwd")
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("is not valid UTF-8"), "{stderr}");
+    assert!(!dir.path().join("state").exists());
+}
+
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
     fixture_provider_turns(root, answer, 1)
 }

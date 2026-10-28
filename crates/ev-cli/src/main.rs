@@ -63,8 +63,15 @@ impl From<serde_json::Error> for Error {
 }
 
 fn main() {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let code = match app::run(&args) {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|arg| {
+                Error::Usage(format!("argument {:?} is not valid UTF-8", arg.display()))
+            })
+        })
+        .collect::<Result<Vec<_>>>();
+    let code = match args.and_then(|args| app::run(&args)) {
         Ok(()) => 0,
         Err(Error::Help) => {
             // a reader that stopped early, as in ev help | head, is no failure.
