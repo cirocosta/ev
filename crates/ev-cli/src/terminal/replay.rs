@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 const MAX_BYTES: usize = 256 << 10;
 #[derive(Default)]
 pub(super) struct Replay {
-    turns: VecDeque<Vec<String>>,
+    // items leave from the front once over budget, so both ends move.
+    turns: VecDeque<VecDeque<String>>,
     bytes: usize,
     omitted: usize,
 }
 impl Replay {
     pub fn turn(&mut self) {
-        self.turns.push_back(Vec::new());
+        self.turns.push_back(VecDeque::new());
         while self.turns.len() > 2 {
             if let Some(turn) = self.turns.pop_front() {
                 self.bytes = self
@@ -25,16 +26,15 @@ impl Replay {
             self.turn();
         }
         self.bytes += text.len();
-        self.turns.back_mut().expect("current turn").push(text);
+        self.turns.back_mut().expect("current turn").push_back(text);
         while self.bytes > MAX_BYTES {
             let Some(first) = self.turns.front_mut() else {
                 break;
             };
-            if first.is_empty() {
+            let Some(removed) = first.pop_front() else {
                 self.turns.pop_front();
                 continue;
-            }
-            let removed = first.remove(0);
+            };
             self.bytes = self.bytes.saturating_sub(removed.len());
             self.omitted += 1;
         }
@@ -91,6 +91,27 @@ mod tests {
             ["turn 98", "turn 99", "see ev view dump --live SESSION"]
         );
         assert_eq!(replay.take("abc"), Vec::<String>::new());
+    }
+    #[test]
+    fn replay_bounds_one_long_turn_to_its_latest_items() {
+        let mut replay = Replay::default();
+        replay.turn();
+        replay.push("earlier".into());
+        replay.turn();
+        for item in 0..100_000 {
+            replay.push(format!("item {item:06}"));
+        }
+        assert!(replay.bytes <= MAX_BYTES);
+        let lines = replay.take("abc");
+        let kept = MAX_BYTES / "item 000000".len();
+        assert_eq!(lines.len(), kept + 1);
+        assert!(
+            lines[0].starts_with(&format!("[{} earlier", 100_001 - kept)),
+            "{}",
+            lines[0]
+        );
+        assert_eq!(lines[1], format!("item {:06}", 100_000 - kept));
+        assert_eq!(lines[kept], "item 099999");
     }
     #[test]
     fn transcript_clipping_never_splits_a_utf8_character() {
