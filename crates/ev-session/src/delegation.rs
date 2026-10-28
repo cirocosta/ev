@@ -349,40 +349,25 @@ impl Session {
         drop(owner);
         self.start_turn();
     }
-    fn reconcile_child_approval(&self, child: &Session, id: &str, task_turn: Option<&str>) {
-        let mut owner = lock(&self.inner);
-        if owner.forwarding {
-            return;
-        }
-        let source = lock(&child.inner);
-        let approval = source
-            .state
-            .approval
-            .clone()
-            .filter(|_| source.state.turn.as_deref() == task_turn);
-        if let Some(current) = owner
-            .state
-            .approval
-            .clone()
-            .filter(|a| text(a, "delegation") == id)
-            && approval
-                .as_ref()
-                .is_none_or(|a| text(a, "id") != text(&current, "id"))
-        {
-            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
-        }
-        if owner.state.approval.is_none()
-            && let Some(mut approval) = approval
-        {
-            approval["delegation"] = json!(id);
-            let _ = self.append(
-                &mut owner,
-                "approval",
-                "approval",
-                approval,
-                AppendClass::Normal,
-            );
-        }
+    /// Forward the approval `child` waits for in the task's turn, or
+    /// withdraw one it no longer waits for.
+    pub(crate) fn reconcile_child_approval(
+        &self,
+        child: &Session,
+        id: &str,
+        task_turn: Option<&str>,
+    ) {
+        // the child's lock alone: it may be syncing a record, and the
+        // parent's writes and launches should not queue behind it.
+        let approval = {
+            let source = lock(&child.inner);
+            source
+                .state
+                .approval
+                .clone()
+                .filter(|_| source.state.turn.as_deref() == task_turn)
+        };
+        self.reconcile_approval(id, approval);
     }
     pub(crate) fn forward_decision(&self, child: &str, decision: Decision) -> Result<()> {
         self.manager()?.get(child)?.decide("parent", decision)
@@ -501,7 +486,7 @@ impl Session {
                         for activity in info["activities"].as_array().into_iter().flatten() {
                             session.child_activity(&id, &handle.machine, activity.clone());
                         }
-                        session.reconcile_remote_approval(
+                        session.reconcile_approval(
                             &id,
                             info["approval"]
                                 .as_object()
@@ -577,23 +562,28 @@ impl Session {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         drop(owner);
-        self.reconcile_remote_approval(id, None);
+        self.reconcile_approval(id, None);
     }
-    fn reconcile_remote_approval(&self, id: &str, approval: Option<Value>) {
+    /// Make the parent's approval for child `id` match the child's.
+    fn reconcile_approval(&self, id: &str, approval: Option<Value>) {
         let mut owner = lock(&self.inner);
         if owner.forwarding || owner.stopping {
             return;
         }
-        if let Some(current) = owner
+        let current = owner
             .state
             .approval
             .clone()
-            .filter(|a| text(a, "delegation") == id)
+            .filter(|a| text(a, "delegation") == id);
+        if current.is_none() && approval.is_none() {
+            return;
+        }
+        if let Some(current) = current
             && approval
                 .as_ref()
                 .is_none_or(|a| text(a, "id") != text(&current, "id"))
         {
-            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the remote child no longer waits for this approval"}),AppendClass::Normal);
+            let _=self.append(&mut owner,"decision","decision",json!({"approval":current["id"],"approved":false,"reason":"the child no longer waits for this approval"}),AppendClass::Normal);
         }
         if owner.state.approval.is_none()
             && let Some(mut approval) = approval

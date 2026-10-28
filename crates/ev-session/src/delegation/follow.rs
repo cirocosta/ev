@@ -644,10 +644,11 @@ fn observe(follow: &mut Follow) -> bool {
     let Some(session) = follow.parent.upgrade() else {
         return true;
     };
-    {
-        let source = lock(&follow.child.inner);
-        follow.task.observe(source.journal.lines());
-    }
+    // decoded after the child's lock: it may wait to sync a record.
+    let (end, lines) = follow
+        .task
+        .unobserved(lock(&follow.child.inner).journal.lines());
+    follow.task.follow(end, &lines);
     for activity in follow.task.activities() {
         session.child_activity(&follow.id, "", activity);
     }

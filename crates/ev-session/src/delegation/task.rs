@@ -31,11 +31,26 @@ impl Task {
         }
     }
     /// Follow the child's journal lines from the last observed one.
+    #[cfg(test)]
     pub fn observe(&mut self, lines: &[bytes::Bytes]) {
+        let (end, unobserved) = self.unobserved(lines);
+        self.follow(end, &unobserved);
+    }
+    /// The child's journal lines from the last observed one, and where
+    /// they end: copies that share the journal's bytes, so the caller
+    /// can release the child's lock before decoding them.
+    pub fn unobserved(&self, lines: &[bytes::Bytes]) -> (usize, Vec<bytes::Bytes>) {
+        if self.outcome.is_some() {
+            return (self.cursor, Vec::new());
+        }
+        (lines.len(), lines[self.cursor.min(lines.len())..].to_vec())
+    }
+    /// Follow `lines`, from [`Self::unobserved`], up to `end`.
+    pub fn follow(&mut self, end: usize, lines: &[bytes::Bytes]) {
         if self.outcome.is_some() {
             return;
         }
-        for line in &lines[self.cursor.min(lines.len())..] {
+        for line in lines {
             let event = &crate::journal::decode(line);
             match text(event, "type") {
                 "turn.start" => self.current = text(&event["turn_start"], "id").into(),
@@ -77,7 +92,7 @@ impl Task {
                 break;
             }
         }
-        self.cursor = lines.len();
+        self.cursor = end;
     }
     fn message(&mut self, message: &Value) {
         if text(message, "input") == self.input && self.turn.is_none() {

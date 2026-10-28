@@ -476,3 +476,98 @@ fn following_again_delivers_each_result_once() {
     assert_eq!((done, messages), (1, 1));
     f.close();
 }
+
+/// A child of `parent` bound to its call `call_0`, as a launch makes it.
+fn bound_child(f: &Fixture, parent: &Session) -> Arc<Session> {
+    let parent_id = text(&parent.info(), "id").to_owned();
+    f.manager
+        .create(
+            &ev_protocol::child_id(&parent_id, "call_0"),
+            f.root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "quick".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            Some(Parent {
+                session: parent_id,
+                machine: String::new(),
+                call: "call_0".into(),
+            }),
+        )
+        .unwrap()
+}
+fn wait_for_approval(child: &Session, approval: Option<&str>) {
+    lock(&child.inner).state.approval =
+        approval.map(|id| json!({"id": id, "tool": "write_file", "arguments": {}}));
+}
+
+#[test]
+fn a_child_approval_is_forwarded_then_withdrawn() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 0);
+    let child = bound_child(&f, &parent);
+    let id = text(&child.info(), "id").to_owned();
+    // an approval of another turn than the task's is the child's own.
+    wait_for_approval(&child, Some("approve-1"));
+    parent.reconcile_child_approval(&child, &id, Some("later"));
+    assert!(lock(&parent.inner).state.approval.is_none());
+    parent.reconcile_child_approval(&child, &id, None);
+    let forwarded = lock(&parent.inner).state.approval.clone().unwrap();
+    assert_eq!(
+        (text(&forwarded, "id"), text(&forwarded, "delegation")),
+        ("approve-1", id.as_str())
+    );
+    wait_for_approval(&child, None);
+    parent.reconcile_child_approval(&child, &id, None);
+    assert!(lock(&parent.inner).state.approval.is_none());
+    let decision = parent
+        .events()
+        .into_iter()
+        .rfind(|e| text(e, "type") == "decision")
+        .unwrap();
+    assert_eq!(text(&decision["decision"], "approval"), "approve-1");
+    assert_eq!(decision["decision"]["approved"], false);
+    f.close();
+}
+
+#[test]
+fn a_parent_appends_while_a_child_holds_its_lock() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 0);
+    let child = bound_child(&f, &parent);
+    let id = text(&child.info(), "id").to_owned();
+    wait_for_approval(&child, Some("approve-1"));
+    // the child holds its lock, as it does while it syncs a record.
+    let held = lock(&child.inner);
+    let observer = thread::spawn({
+        let (parent, child, id) = (parent.clone(), child.clone(), id.clone());
+        move || parent.reconcile_child_approval(&child, &id, None)
+    });
+    thread::sleep(Duration::from_millis(50));
+    let (sender, appended) = std::sync::mpsc::channel();
+    let writer = thread::spawn({
+        let parent = parent.clone();
+        move || {
+            let title = MetaChange {
+                title: Some("still writable".into()),
+                ..MetaChange::default()
+            };
+            sender.send(parent.set_meta("client", title)).unwrap();
+        }
+    });
+    let result = appended.recv_timeout(Duration::from_secs(2));
+    drop(held);
+    observer.join().unwrap();
+    writer.join().unwrap();
+    result
+        .expect("the parent's append waited for the child's lock")
+        .unwrap();
+    assert_eq!(
+        text(lock(&parent.inner).state.approval.as_ref().unwrap(), "id"),
+        "approve-1"
+    );
+    f.close();
+}
