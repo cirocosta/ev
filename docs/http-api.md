@@ -210,7 +210,8 @@ invalid ID returns 400; an unknown one 404. Rows marked **ctl** check control.
 | `POST /label` | regenerate the label; blocks on a background model call |
 | `GET /verdicts`, `/changes` | background check verdicts; workspace changes made in the session |
 
-Input with empty text and no attachments returns `{}` and does nothing.
+Input with empty text and no attachments returns `{}` and does nothing when its
+`id` and `mode` are valid and it has no `voice`; otherwise it returns 400.
 
 ### Session files and blobs
 
