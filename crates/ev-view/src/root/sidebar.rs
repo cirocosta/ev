@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, pr
 use super::Root;
 use super::ancestry::{Forest, top_level};
 use super::empty::Facts;
-use super::listing::{Entry, Slot, archived, entries, live_count, newest, project_key};
+use super::listing::{Entry, Slot, archived, live_count, newest, project_key};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -383,17 +383,20 @@ impl Root {
             Ok(machines) => machines,
         };
         let at = locate(machines);
-        // sorted here, as the rows are built only for a changed listing:
-        // the kept orders would sort the same sessions again.
-        let mut all = entries(machines);
-        let needing = self.needing(&all);
+        // the rows are built again as the seen record moves too: sort a
+        // listing once.
+        let (recent, all) = self
+            .listed_at
+            .borrow_mut()
+            .orders
+            .both(self.listing_changes, machines);
+        let needing = self.needing(&recent);
         // the empty pane draws after the sidebar and says the same.
         let facts = Facts {
             waiting: needing,
-            start: self.start_of(&all),
+            start: self.start_of(&recent),
         };
         *self.facts.borrow_mut() = Some((self.side_inputs(), facts));
-        super::listing::sort_created(&mut all);
         let open = !self.projects_folded;
         out.push(SideRow::new(0., Side::Projects { open, needing }));
         let mut found = None;
@@ -796,19 +799,23 @@ pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
 
 impl Located {
     pub(super) fn of(&self, (_, s): Entry) -> At {
-        let at = std::ptr::from_ref(s);
+        self.at(std::ptr::from_ref(s)).unwrap_or((usize::MAX, 0))
+    }
+
+    /// The place of the session at `at`, when a listing holds it.
+    pub(super) fn at(&self, at: *const SessionInfo) -> Option<At> {
         self.0
             .iter()
             .enumerate()
             .find(|(_, range)| range.contains(&at))
-            .map_or((usize::MAX, 0), |(mi, range)| {
+            .map(|(mi, range)| {
                 let offset = at as usize - range.start as usize;
                 (mi, offset / std::mem::size_of::<SessionInfo>())
             })
     }
 }
 
-fn locate(machines: &[MachineSessions]) -> Located {
+pub(super) fn locate(machines: &[MachineSessions]) -> Located {
     Located(
         machines
             .iter()

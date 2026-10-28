@@ -9,7 +9,6 @@ use crate::feed::MachineSessions;
 pub const SESSIONS: usize = 300;
 pub const PROJECTS: usize = 24;
 /// The machines of [`machines`].
-#[cfg(feature = "perf")]
 const MACHINES: [&str; 3] = ["mac", "xps", "gcp-tokyo-01"];
 
 /// The id of the organizational project fixture project `p` stands for.
@@ -110,7 +109,6 @@ pub fn machines() -> Vec<MachineSessions> {
 }
 
 /// `sessions` sessions spread over three machines.
-#[cfg(feature = "perf")]
 pub fn machines_with(sessions: usize) -> Vec<MachineSessions> {
     MACHINES
         .iter()

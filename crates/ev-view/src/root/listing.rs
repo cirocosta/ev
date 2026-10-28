@@ -442,6 +442,22 @@ mod tests {
     }
 
     #[test]
+    fn kept_orders_read_back_the_sessions_of_every_machine() {
+        let mut machines = crate::root::fixture::machines_with(90);
+        machines.insert(1, machines[1].clone());
+        machines[1].server.machine = "down".into();
+        machines[1].sessions = Err("unreachable".into());
+        let mut orders = crate::root::Orders::default();
+        let (recent, created) = orders.both(0, &machines);
+        assert_eq!(recent.len(), 90);
+        // built once, then read back by address.
+        let (again, again_created) = orders.both(0, &machines);
+        assert!(same(&recent, &again));
+        assert!(same(&created, &again_created));
+        assert!(same(&recent, &entries(&machines)));
+    }
+
+    #[test]
     fn unassigned_sessions_ignore_general_repository_and_directory() {
         let mut general = session("g", "/work/General", "host/accidental", None);
         general.general = true;

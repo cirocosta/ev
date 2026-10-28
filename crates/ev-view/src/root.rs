@@ -359,15 +359,15 @@ fn listing_hash(changes: u64, machines: &[MachineSessions]) -> u64 {
     listing.finish()
 }
 
-/// Every listed session's place, in the order of [`listing::entries`]
+/// Every listed session's address, in the order of [`listing::entries`]
 /// and of [`listing::sort_created`], sorted once per listing: each
-/// session opened needs them, and sorting tens of thousands of sessions
-/// each time costs most of a frame.
+/// session opened and each sidebar built needs them, and sorting tens of
+/// thousands of sessions each time costs most of a frame.
 #[derive(Default)]
 struct Orders {
     built: Option<u64>,
-    updated: Vec<(usize, usize)>,
-    created: Vec<(usize, usize)>,
+    updated: Vec<*const SessionInfo>,
+    created: Vec<*const SessionInfo>,
 }
 
 impl Orders {
@@ -380,15 +380,42 @@ impl Orders {
         machines: &'a [MachineSessions],
         created: bool,
     ) -> Vec<Entry<'a>> {
-        self.build(changes, machines);
-        let places = if created {
+        match self.build(changes, machines) {
+            Some((updated, created_first)) => {
+                if created {
+                    created_first
+                } else {
+                    updated
+                }
+            }
+            None => self.placed(machines, created),
+        }
+    }
+
+    /// Both orders of the sessions of `machines`: newest update first,
+    /// then newest created first.
+    fn both<'a>(
+        &mut self,
+        changes: u64,
+        machines: &'a [MachineSessions],
+    ) -> (Vec<Entry<'a>>, Vec<Entry<'a>>) {
+        self.build(changes, machines)
+            .unwrap_or_else(|| (self.placed(machines, false), self.placed(machines, true)))
+    }
+
+    /// The sessions at the addresses of an order, which the listing
+    /// they were taken from still holds.
+    fn placed<'a>(&self, machines: &'a [MachineSessions], created: bool) -> Vec<Entry<'a>> {
+        let addresses = if created {
             &self.created
         } else {
             &self.updated
         };
-        places
+        let located = sidebar::locate(machines);
+        addresses
             .iter()
-            .filter_map(|&(mi, si)| {
+            .filter_map(|&at| {
+                let (mi, si) = located.at(at)?;
                 let m = &machines[mi];
                 Some((
                     m.server.machine.as_str(),
@@ -398,34 +425,30 @@ impl Orders {
             .collect()
     }
 
-    fn build(&mut self, changes: u64, machines: &[MachineSessions]) {
+    /// Sorts a listing these are not of yet, and gives the orders it
+    /// sorted.
+    fn build<'a>(
+        &mut self,
+        changes: u64,
+        machines: &'a [MachineSessions],
+    ) -> Option<(Vec<Entry<'a>>, Vec<Entry<'a>>)> {
         let listing = listing_hash(changes, machines);
         if self.built == Some(listing) {
-            return;
+            return None;
         }
-        // sort the entries themselves, each with its place: reaching
-        // through places on every comparison costs more than the sort.
-        let mut all: Vec<(Entry, (usize, usize))> = machines
-            .iter()
-            .enumerate()
-            .filter_map(|(mi, m)| {
-                Some((mi, m.server.machine.as_str(), m.sessions.as_deref().ok()?))
-            })
-            .flat_map(|(mi, machine, sessions)| {
-                sessions
-                    .iter()
-                    .enumerate()
-                    .map(move |(si, s)| ((machine, s), (mi, si)))
-            })
-            .collect();
-        all.sort_by(|(a, _), (b, _)| listing::newer(a, b));
-        self.updated.clear();
-        self.updated.extend(all.iter().map(|(_, place)| *place));
+        let updated = listing::entries(machines);
         // stable, from the order of entries, as sort_created sorts them.
-        all.sort_by(|(a, _), (b, _)| listing::created_first(a, b));
+        let mut created = updated.clone();
+        listing::sort_created(&mut created);
+        // the entries sort alone, as moving places with them costs more
+        // than finding each place from its address when it is needed.
+        let address = |&(_, s): &Entry| std::ptr::from_ref(s);
+        self.updated.clear();
+        self.updated.extend(updated.iter().map(address));
         self.created.clear();
-        self.created.extend(all.iter().map(|(_, place)| *place));
+        self.created.extend(created.iter().map(address));
         self.built = Some(listing);
+        Some((updated, created))
     }
 }
 
