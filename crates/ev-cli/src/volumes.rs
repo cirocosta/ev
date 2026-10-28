@@ -48,7 +48,18 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     let pod = args.pod().then(|| args.pod_request()).transpose()?;
     let mut image = args.get("image").to_owned();
     if pod.is_some() && inputs.is_empty() {
-        // the server names the directory as it copies it.
+        // preserve the name of an already-recorded implicit input on retry,
+        // including historical root layouts, without admitting new root inputs.
+        let existing = if args.has("id") {
+            client
+                .list()?
+                .into_iter()
+                .find(|session| session.id == request.id)
+                .and_then(|session| session.volume)
+        } else {
+            None
+        };
+        let name = implicit_input_name(existing.as_ref()).to_owned();
         eprintln!("ev: copying this directory into the pod; --input chooses other inputs");
         let directory = cwd.canonicalize()?;
         if image.is_empty()
@@ -59,12 +70,12 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
         }
         inputs.push(if local {
             VolumeInput {
-                name: ".".into(),
+                name: name.clone(),
                 directory: directory.to_string_lossy().into_owned(),
                 ..VolumeInput::default()
             }
         } else {
-            send(client, &directory, &request.id)?
+            send(client, &directory, &request.id, &name)?
         });
     }
     request.inputs = inputs;
@@ -97,6 +108,13 @@ pub fn create(client: &Client, args: &Args, local: bool) -> Result<SessionInfo> 
     Ok(session)
 }
 
+fn implicit_input_name(volume: Option<&ev_protocol::SessionVolume>) -> &str {
+    match volume.map(|volume| volume.inputs.as_slice()) {
+        Some([input]) => &input.name,
+        _ => "checkout",
+    }
+}
+
 /// Whether `volume` came from a client's upload, not from a session or a
 /// pull: only those are reused for a retry and removed after creation.
 fn uploaded(volume: &VolumeInfo) -> bool {
@@ -106,7 +124,12 @@ fn uploaded(volume: &VolumeInfo) -> bool {
 /// Upload `directory`, without what Git ignores, as a volume of a server
 /// that cannot see it. The volume is named after the session, so rerunning
 /// with `--id` finds the volume sent before instead of sending another.
-fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<VolumeInput> {
+fn send(
+    client: &Client,
+    directory: &std::path::Path,
+    session: &str,
+    name: &str,
+) -> Result<VolumeInput> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     if directory == std::path::Path::new("/")
         || home.is_some_and(|home| home.starts_with(directory))
@@ -121,7 +144,7 @@ fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<V
         && uploaded(&volume)
     {
         return Ok(VolumeInput {
-            name: ".".into(),
+            name: name.into(),
             volume: volume.handle,
             ..VolumeInput::default()
         });
@@ -146,7 +169,7 @@ fn send(client: &Client, directory: &std::path::Path, session: &str) -> Result<V
         }
     })?;
     Ok(VolumeInput {
-        name: ".".into(),
+        name: name.into(),
         volume: volume.handle,
         ..VolumeInput::default()
     })
@@ -265,6 +288,21 @@ fn line(volume: &VolumeInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implicit_pod_inputs_preserve_recorded_names_only_on_retry() {
+        assert_eq!(implicit_input_name(None), "checkout");
+        for name in [".", "checkout", "old-name"] {
+            let volume = ev_protocol::SessionVolume {
+                inputs: vec![VolumeInput {
+                    name: name.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            assert_eq!(implicit_input_name(Some(&volume)), name);
+        }
+    }
 
     #[test]
     fn listing_lines_survive_odd_labels() {

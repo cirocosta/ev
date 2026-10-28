@@ -117,6 +117,129 @@ fn invalid_project_destination_never_resolves_or_materializes_inputs() {
 }
 
 #[test]
+fn new_root_inputs_are_refused_before_any_acquisition() {
+    let fixture = Fixture::new();
+    let missing = fixture.root.join("missing");
+    for input in [
+        json!({"name":".","repository":missing,"branch":"main"}),
+        json!({"name":".","directory":missing}),
+        json!({"name":".","volume":new_id()}),
+    ] {
+        let id = new_id();
+        let error = fixture
+            .manager
+            .create_volumes(
+                json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}}),
+                Vec::new(), false, &CancellationToken::new(),
+                &|_| panic!("invalid input must not compose"),
+            )
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("named subdirectories"),
+            "{error}"
+        );
+        assert!(!fixture.manager.path(&id).exists());
+        assert!(!fixture.root.join("managed").exists());
+        assert_eq!(
+            fixture.manager.volume_store().unwrap().list().unwrap(),
+            Vec::<Volume>::new()
+        );
+    }
+    let error = fixture
+        .create(
+            &new_id(),
+            &json!([
+                {"name":"valid","repository":fixture.source,"branch":"main"},
+                {"name":".","volume":new_id()}
+            ]),
+        )
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("named subdirectories"),
+        "{error}"
+    );
+    assert!(!fixture.root.join("managed").exists());
+    assert_eq!(fixture.manager.list().unwrap(), Vec::<Value>::new());
+}
+
+#[test]
+fn historical_root_requests_finish_and_retry_without_resetting_files() {
+    let mut fixture = Fixture::new();
+    let base = fixture
+        .manager
+        .volume_store()
+        .unwrap()
+        .create(&Spec {
+            handle: Volumes::new_handle().unwrap(),
+            labels: BTreeMap::new(),
+        })
+        .unwrap();
+    fs::write(base.path.join("README"), "one\n").unwrap();
+    let directory = std::env::temp_dir().join(format!("ev-legacy-input-{}", new_id()));
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("README"), "one\n").unwrap();
+    for mut input in [
+        json!({"name":"legacy","repository":fixture.source,"branch":"main"}),
+        json!({"name":"legacy","directory":directory}),
+        json!({"name":"legacy","volume":base.handle}),
+    ] {
+        let named: Vec<VolumeInput> = serde_json::from_value(json!([input])).unwrap();
+        let mut resolved = fixture
+            .manager
+            .resolve_inputs(&named, &CancellationToken::new())
+            .unwrap();
+        resolved[0].name = ".".into();
+        input["name"] = json!(".");
+        let id = new_id();
+        let raw = json!({"id":id,"inputs":[input],"settings":{"provider":"codex","model":"test-model","permissions":"ask"}});
+        let request: Request = serde_json::from_value(raw.clone()).unwrap();
+        let handle = Volumes::new_handle().unwrap();
+        let path = fixture.manager.volume_store().unwrap().path(&handle);
+        let volume = SessionVolume {
+            handle,
+            request_hash: request.identity_hash().unwrap(),
+            inputs: resolved,
+        };
+        fixture.manager.create_raw(json!({"id":id,"cwd":path,"settings":fixture.manager.project_settings(&request.settings).unwrap(),"volume":volume}), Vec::new()).unwrap();
+        if raw["inputs"][0].get("directory").is_some() {
+            let moved = directory.with_extension("unavailable");
+            fs::rename(&directory, &moved).unwrap();
+            assert!(fixture.create(&id, &raw["inputs"]).is_err());
+            assert!(!lock(&fixture.manager.get(&id).unwrap().inner).saving);
+            fs::rename(moved, &directory).unwrap();
+        }
+        let session = fixture.create(&id, &raw["inputs"]).unwrap();
+        assert_eq!(cwd(&session), path);
+        assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "one\n");
+        if raw["inputs"][0].get("repository").is_some() {
+            fs::remove_dir_all(&fixture.source).unwrap();
+        }
+        if raw["inputs"][0].get("volume").is_some() {
+            fixture
+                .manager
+                .volume_store()
+                .unwrap()
+                .destroy(&base.handle)
+                .unwrap();
+        }
+        fs::write(path.join("README"), "edited").unwrap();
+        let expected = header(&session);
+        drop(session);
+        let mut config = (*fixture.manager.config).clone();
+        config.bugs = None;
+        fixture.manager.shutdown().unwrap();
+        fixture.manager = Manager::open(config).unwrap();
+        let retried = fixture.create(&id, &raw["inputs"]).unwrap();
+        assert_eq!(header(&retried), expected);
+        assert_eq!(fs::read_to_string(path.join("README")).unwrap(), "edited");
+        assert!(fixture.create(&new_id(), &raw["inputs"]).is_err());
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn uppercase_commit_pins_are_refused_before_acquisition() {
     let fixture = Fixture::new();
     for commit in ["A".repeat(40), "aA".repeat(20)] {
@@ -229,17 +352,14 @@ fn sessions_from_one_version_share_its_volume_and_write_independently() {
     let newer = fixture
         .create(
             &new_id(),
-            &json!([{"name":".","repository":fixture.source,"branch":"main"}]),
+            &json!([{"name":"api","repository":fixture.source,"branch":"main"}]),
         )
         .unwrap();
     assert_eq!(
-        fs::read_to_string(cwd(&newer).join("README")).unwrap(),
+        fs::read_to_string(cwd(&newer).join("api/README")).unwrap(),
         "two\n"
     );
-    assert_eq!(
-        lock(&newer.inner).state.session["repository"],
-        ev_store::project::normalize_repository(fixture.source.to_str().unwrap())
-    );
+    assert!(lock(&newer.inner).state.session.get("repository").is_none());
     assert_eq!(
         header(&newer).inputs[0].repository,
         fixture.source.to_str().unwrap()
@@ -474,9 +594,12 @@ fn directory_copies_leave_out_what_git_ignores() {
     fs::write(checkout.join("trace.log"), "noise").unwrap();
     fs::write(checkout.join("new.rs"), "untracked work").unwrap();
     let session = fixture
-        .create(&new_id(), &json!([{"name":".","directory":checkout}]))
+        .create(
+            &new_id(),
+            &json!([{"name":"checkout","directory":checkout}]),
+        )
         .unwrap();
-    let copy = cwd(&session);
+    let copy = cwd(&session).join("checkout");
     assert!(copy.join(".git/HEAD").is_file());
     assert!(copy.join(".gitignore").is_file());
     assert_eq!(

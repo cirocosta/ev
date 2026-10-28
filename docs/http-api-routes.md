@@ -148,6 +148,12 @@ An action names the notification `state` it acts on; a newer state of the same
 notification returns 409, since it may offer the same action for something
 else. `key` is 32 lowercase hex characters, chosen per attempt.
 
+New `POST /volume-sessions` requests require unique named input subdirectories;
+`.` is reserved for replay and same-ID retries of historical root layouts.
+The session cwd remains the outer workspace, even for a single named input.
+See [raw volume preparation and transfer](volumes.md) for storage behavior,
+resource bounds, and measured platform tradeoffs.
+
 For network callers, `POST /volume-sessions` refuses `directory` inputs and
 repository inputs given as an absolute path or `file://` URL, ignores `env`,
 and places pods only in pools listed in settings. `GET /mcp-servers` hides

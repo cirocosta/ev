@@ -202,7 +202,7 @@ impl Fixture {
 
     fn create(&self, id: &str, context: &str) -> Result<Arc<Session>> {
         self.manager.create_volumes(
-            json!({"id":id,"inputs":[{"name":".","directory":self.checkout}],
+            json!({"id":id,"inputs":[{"name":"checkout","directory":self.checkout}],
                 "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
                 "pod":{"context":context}}),
             Vec::new(),
@@ -284,7 +284,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
     );
     assert!(!wrote.failed, "{}", wrote.text);
     let shell = tools.execute(
-        &call("shell", json!({"action":"run","command":"ls src"})),
+        &call("shell", json!({"action":"run","command":"ls checkout/src"})),
         &never,
     );
     assert!(shell.text.contains("lib.rs"), "{}", shell.text);
@@ -314,7 +314,7 @@ fn a_pod_runs_the_tools_and_hands_its_workspace_back_on_close() {
         fs::read_to_string(cwd(&session).join("notes.md")).unwrap(),
         "from the pod\n"
     );
-    assert!(cwd(&session).join("src/lib.rs").is_file());
+    assert!(cwd(&session).join("checkout/src/lib.rs").is_file());
     assert_eq!(fixture.pods.uid(&pod).unwrap(), None);
     fixture
         .manager
@@ -486,7 +486,7 @@ fn discarding_or_never_starting_keeps_the_volume_as_it_is() {
         .archive(&id, "client", false, false)
         .unwrap();
     assert!(fixture.pods.uid(&pod).unwrap().is_none());
-    assert!(cwd(&session).join("src/lib.rs").is_file());
+    assert!(cwd(&session).join("checkout/src/lib.rs").is_file());
 
     // a session whose pod never became ready closes without a copy back.
     let id = new_id();
@@ -513,7 +513,7 @@ fn an_unreachable_cluster_or_a_home_directory_records_nothing() {
     for directory in [home, above_home, state.clone(), state.join("sessions")] {
         let id = new_id();
         let result = fixture.manager.create_volumes(
-            json!({"id":id,"inputs":[{"name":".","directory":directory}],
+            json!({"id":id,"inputs":[{"name":"checkout","directory":directory}],
                 "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
                 "pod":{"context":"kind-ev"}}),
             Vec::new(),
@@ -573,7 +573,7 @@ fn claude_never_runs_its_own_tools_for_a_pod_session() {
     let session = fixture
         .manager
         .create_volumes(
-            json!({"id":new_id(),"inputs":[{"name":".","directory":fixture.checkout}],
+            json!({"id":new_id(),"inputs":[{"name":"checkout","directory":fixture.checkout}],
                 "settings":{"provider":"claude","model":"claude-sonnet-5-5",
                     "effort":"medium","permissions":"full-access"},
                 "pod":{"context":"kind-test"}}),
@@ -861,7 +861,10 @@ fn a_closed_session_that_restarted_its_pod_can_be_forked() {
     let never = AtomicBool::new(false);
     fixture.pods.delete(&pod).unwrap();
     tools.close();
-    let read = tools.execute(&call("read_file", json!({"path":"src/lib.rs"})), &never);
+    let read = tools.execute(
+        &call("read_file", json!({"path":"checkout/src/lib.rs"})),
+        &never,
+    );
     assert!(read.text.starts_with("note:"), "{}", read.text);
     let boundary = {
         let mut owner = lock(&session.inner);
@@ -1225,7 +1228,7 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
     assert_eq!(pod.workspace, instance);
     assert_eq!(pod.home, home.display().to_string());
     // the inputs went to the instance's workspace; Git trusts it there.
-    assert!(instance.join("src/lib.rs").is_file());
+    assert!(instance.join("checkout/src/lib.rs").is_file());
     let started = fixture.pods.started.lock().unwrap().last().unwrap().clone();
     assert_eq!(started.home, pod.home);
     assert_eq!(started.environment["GIT_CONFIG_KEY_0"], "safe.directory");
@@ -1304,7 +1307,7 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
         fs::read_to_string(volume.join("late.md")).unwrap(),
         "late\n"
     );
-    assert!(volume.join("src/lib.rs").is_file());
+    assert!(volume.join("checkout/src/lib.rs").is_file());
     assert!(!home.exists());
 }
 
@@ -1594,7 +1597,7 @@ fn live_docker_pods_survive_restarts_and_interrupted_closes() {
     // a restarted container keeps its files and its worker.
     let id = new_id();
     let (session, container) = start(&id);
-    assert!(run(&session, "cat src/lib.rs").contains("fn main"));
+    assert!(run(&session, "cat checkout/src/lib.rs").contains("fn main"));
     run(&session, "echo built > out.txt");
     docker(&["restart", &container]);
     session.toolset().close();
@@ -1690,7 +1693,11 @@ fn live_docker_pods_let_the_images_own_user_run_git() {
     );
     assert!(!result.failed, "{}", result.text);
     let output: Value = serde_json::from_str(&result.text).unwrap();
-    assert_eq!(output["output"], "1234\nA  src/lib.rs\n", "{}", result.text);
+    assert_eq!(
+        output["output"], "1234\nA  checkout/src/lib.rs\n",
+        "{}",
+        result.text
+    );
     fixture
         .manager
         .archive(&id, "client", false, false)
@@ -1779,7 +1786,7 @@ fn live_ssh_machines_run_tools_revive_their_worker_and_clean_up() {
     // the tools run in the machine's directory, with the context's
     // variables as values.
     let out = run(
-        "pwd; uname -s; cat src/lib.rs; [ \"$EV_LIVE\" = 'it'\\''s \"q\" $HOME' ] && echo env-ok",
+        "pwd; uname -s; cat checkout/src/lib.rs; [ \"$EV_LIVE\" = 'it'\\''s \"q\" $HOME' ] && echo env-ok",
     );
     for expected in [&format!("{home}/work"), "Linux", "fn main", "env-ok"] {
         assert!(out.contains(expected), "{expected}: {out}");
@@ -2098,7 +2105,7 @@ fn editing_a_pools_labels_keeps_its_running_pods_idle_time() {
 /// Create a session whose pod request is `pod`.
 fn create_with(fixture: &Fixture, id: &str, pod: &Value) -> Result<Arc<Session>> {
     fixture.manager.create_volumes(
-        json!({"id":id,"inputs":[{"name":".","directory":fixture.checkout}],
+        json!({"id":id,"inputs":[{"name":"checkout","directory":fixture.checkout}],
             "settings":{"provider":"codex","model":"test-model","permissions":"ask"},
             "pod":pod}),
         Vec::new(),

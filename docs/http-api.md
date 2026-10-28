@@ -193,7 +193,9 @@ validation errors, such as a malformed ID, arrive in the stream. Frames are
 `result` is success. Disconnecting or shutdown cancels the work, and shutdown
 sends no terminal frame. Volume sessions time out after 20 minutes, pulls after
 1 hour. A missing terminal frame proves neither rollback nor absence of a
-result: send the same request again to resume.
+result: send the same request again to resume. Matching recorded volume-session
+requests can resume historical root-input layouts; new requests must place every
+input in a named subdirectory, not at the workspace root.
 
 ## Example: create, prompt, follow
 

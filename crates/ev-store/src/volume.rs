@@ -24,6 +24,10 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const METADATA: &str = "volume.json";
@@ -448,7 +452,7 @@ impl Staged {
         source: &Path,
         to: &Path,
         skip: &BTreeSet<PathBuf>,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<()> {
         if !stdfs::symlink_metadata(source).is_ok_and(|m| m.is_dir()) {
             return Err(invalid(format!("{} is not a directory", source.display())));
@@ -470,7 +474,7 @@ impl Staged {
         source: &Reader,
         from: &Path,
         to: &Path,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<()> {
         let source = source.directory(from)?;
         let destination = self.destination(to)?;
@@ -696,6 +700,12 @@ struct Copier {
     no_reflink: bool,
     cloned: bool,
     copied: bool,
+    #[cfg(test)]
+    copy_override: Copy,
+    #[cfg(test)]
+    fail_spawn_after: Option<usize>,
+    #[cfg(all(test, target_os = "macos"))]
+    clone_error: Option<rustix::io::Errno>,
 }
 
 impl Copier {
@@ -712,48 +722,229 @@ impl Copier {
         source: &Path,
         destination: &Path,
         skip: &dyn Fn(&Path) -> bool,
-        cancelled: &dyn Fn() -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<()> {
-        let mode = stdfs::symlink_metadata(source)?.mode() & 0o7777;
-        make_dir(destination, 0o700)?;
-        for entry in stdfs::read_dir(source)? {
-            if cancelled() {
-                return Err(Error::Cancelled);
+        #[cfg(not(target_os = "linux"))]
+        let limit = 4;
+        #[cfg(target_os = "linux")]
+        let mut limit = 4;
+        #[cfg(target_os = "linux")]
+        {
+            // the Btrfs lab regressed at four concurrent namespace writers.
+            // its stable statfs magic identifies a policy limit, not support
+            // for reflinks: each file still probes the actual operation.
+            const BTRFS_MAGIC: u64 = 0x9123_683e;
+            if let Ok(file) = File::open(destination.parent().unwrap_or(source))
+                && let Ok(stat) = rustix::fs::fstatfs(file)
+                && stat.f_type.cast_unsigned() == BTRFS_MAGIC
+            {
+                limit = 2;
             }
-            let entry = entry?;
-            let from = entry.path();
-            if skip(&from) {
+        }
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(limit);
+        self.tree_with_workers(source, destination, skip, cancelled, workers)
+    }
+
+    fn tree_with_workers(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        skip: &dyn Fn(&Path) -> bool,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        workers: usize,
+    ) -> Result<()> {
+        if workers <= 1 {
+            return copy_tree(
+                source,
+                destination,
+                skip,
+                cancelled,
+                true,
+                &mut |from, to| self.file(from, to),
+            );
+        }
+        let failed = AtomicBool::new(false);
+        let error = Mutex::new(None);
+        #[cfg(test)]
+        let copy_override = self.copy_override;
+        #[cfg(all(test, target_os = "macos"))]
+        let clone_error = self.clone_error;
+        std::thread::scope(|scope| {
+            let (sender, receiver) = flume::bounded::<(PathBuf, PathBuf)>(workers * 2);
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let receiver = receiver.clone();
+                let failed = &failed;
+                let error = &error;
+                let run = move || {
+                    let mut copier = Self {
+                        #[cfg(test)]
+                        copy_override,
+                        #[cfg(all(test, target_os = "macos"))]
+                        clone_error,
+                        ..Self::default()
+                    };
+                    copier.copy_files(receiver, failed, error, cancelled);
+                    copier
+                };
+                #[cfg(test)]
+                let worker = if self.fail_spawn_after == Some(handles.len()) {
+                    Err(io::Error::other("injected thread spawn failure"))
+                } else {
+                    std::thread::Builder::new()
+                        .name("ev-volume-copy".into())
+                        .spawn_scoped(scope, run)
+                };
+                #[cfg(not(test))]
+                let worker = std::thread::Builder::new()
+                    .name("ev-volume-copy".into())
+                    .spawn_scoped(scope, run);
+                match worker {
+                    Ok(worker) => handles.push(worker),
+                    Err(cause) => {
+                        let mut first = error.lock().unwrap();
+                        if first.is_none() {
+                            *first = Some(cause.into());
+                        }
+                        failed.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            }
+            drop(receiver);
+            let stopped = || cancelled() || failed.load(Ordering::Relaxed);
+            let traversal = copy_tree(
+                source,
+                destination,
+                skip,
+                &stopped,
+                false,
+                &mut |from, to| {
+                    sender
+                        .send((from.to_owned(), to.to_owned()))
+                        .map_err(|_| io::Error::other("volume copy workers stopped").into())
+                },
+            );
+            drop(sender);
+            let mut panicked = false;
+            for handle in handles {
+                match handle.join() {
+                    Ok(copier) => {
+                        self.cloned |= copier.cloned;
+                        self.copied |= copier.copied;
+                    }
+                    Err(_) => panicked = true,
+                }
+            }
+            if let Some(cause) = error.lock().unwrap().take() {
+                return Err(cause);
+            }
+            if panicked {
+                return Err(io::Error::other("volume copy worker panicked").into());
+            }
+            traversal?;
+            finish_directory_modes(source, destination, cancelled)
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[cfg_attr(not(test), allow(clippy::unused_self))] // tests inject clone failures through the receiver.
+    fn clone_file(&self, source: &File, destination: &Path) -> rustix::io::Result<()> {
+        #[cfg(test)]
+        if let Some(error) = self.clone_error {
+            return Err(error);
+        }
+        rustix::fs::fclonefileat(
+            source,
+            rustix::fs::CWD,
+            destination,
+            rustix::fs::CloneFlags::NOOWNERCOPY,
+        )
+    }
+
+    fn copy_files(
+        &mut self,
+        receiver: flume::Receiver<(PathBuf, PathBuf)>,
+        failed: &AtomicBool,
+        error: &Mutex<Option<Error>>,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) {
+        // drain after failure so a producer blocked on a full queue always
+        // wakes; staging cannot be removed until every worker is joined.
+        for (from, to) in receiver {
+            if failed.load(Ordering::Relaxed) {
                 continue;
             }
-            let to = destination.join(entry.file_name());
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                self.tree(&from, &to, skip, cancelled)?;
-            } else if kind.is_symlink() {
-                std::os::unix::fs::symlink(stdfs::read_link(&from)?, &to)?;
-            } else if kind.is_file() {
-                self.file(&from, &to)?;
+            let result = if cancelled() {
+                Err(Error::Cancelled)
+            } else {
+                self.file(&from, &to)
+            };
+            if let Err(cause) = result {
+                let mut first = error.lock().unwrap();
+                if first.is_none() {
+                    *first = Some(cause);
+                }
+                failed.store(true, Ordering::Relaxed);
             }
-            // sockets, fifos and devices are runtime state, not volume data.
         }
-        stdfs::set_permissions(destination, stdfs::Permissions::from_mode(mode | 0o700))?;
-        Ok(())
     }
 
     fn file(&mut self, source: &Path, destination: &Path) -> Result<()> {
         let mut from = stdfs::OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .custom_flags(
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                    .bits()
+                    .cast_signed(),
+            )
             .open(source)?;
         let metadata = from.metadata()?;
+        if !metadata.is_file() {
+            return Err(invalid("volume copy sources must be regular files"));
+        }
         let mode = metadata.mode() & 0o7777;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let clone_allowed = {
+            #[cfg(test)]
+            {
+                self.copy_override != Copy::Copy
+            }
+            #[cfg(not(test))]
+            {
+                true
+            }
+        };
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+
+            // small files cost more to clone; attributes and flags must not leak
+            // into copies that previously carried only bytes, mode and mtime.
+            if clone_allowed
+                && metadata.len() >= 1024 * 1024
+                && metadata.st_flags() == 0
+                && rustix::fs::flistxattr(&from, &mut [0_u8; 0][..]) == Ok(0)
+                && self.clone_file(&from, destination).is_ok()
+            {
+                let to = stdfs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+                    .open(destination)?;
+                finish(&to, mode, &metadata)?;
+                self.cloned = true;
+                return Ok(());
+            }
+        }
         let mut to = stdfs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(destination)?;
         #[cfg(target_os = "linux")]
-        if !self.no_reflink {
+        if clone_allowed && !self.no_reflink {
             if rustix::fs::ioctl_ficlone(&to, &from).is_ok() {
                 self.cloned = true;
                 return finish(&to, mode, &metadata);
@@ -764,6 +955,69 @@ impl Copier {
         io::copy(&mut from, &mut to)?;
         finish(&to, mode, &metadata)
     }
+}
+
+fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    skip: &dyn Fn(&Path) -> bool,
+    cancelled: &dyn Fn() -> bool,
+    directory_modes: bool,
+    file: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+) -> Result<()> {
+    let mode = stdfs::symlink_metadata(source)?.mode() & 0o7777;
+    make_dir(destination, 0o700)?;
+    for entry in stdfs::read_dir(source)? {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let entry = entry?;
+        let from = entry.path();
+        if skip(&from) {
+            continue;
+        }
+        let to = destination.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&from, &to, skip, cancelled, directory_modes, file)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(stdfs::read_link(&from)?, &to)?;
+        } else if kind.is_file() {
+            file(&from, &to)?;
+        }
+        // sockets, fifos and devices are runtime state, not volume data.
+    }
+    if directory_modes {
+        stdfs::set_permissions(destination, stdfs::Permissions::from_mode(mode | 0o700))?;
+    }
+    Ok(())
+}
+
+fn finish_directory_modes(
+    source: &Path,
+    destination: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    if cancelled() {
+        return Err(Error::Cancelled);
+    }
+    for entry in stdfs::read_dir(destination)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            finish_directory_modes(&source.join(entry.file_name()), &entry.path(), cancelled)?;
+        }
+    }
+    let metadata = stdfs::symlink_metadata(source)?;
+    if !metadata.is_dir() {
+        return Err(invalid("volume copy source directory changed"));
+    }
+    // delay special bits such as setgid until no worker can create children.
+    // a second walk keeps pending directory metadata out of an unbounded list.
+    stdfs::set_permissions(
+        destination,
+        stdfs::Permissions::from_mode((metadata.mode() & 0o7777) | 0o700),
+    )?;
+    Ok(())
 }
 
 /// Give a copied file its source's mode and modification time: Git's index
@@ -1096,5 +1350,7 @@ fn resolves_inside(root: &Path, link: &Path) -> bool {
     true
 }
 
+#[cfg(test)]
+mod perf;
 #[cfg(test)]
 mod tests;

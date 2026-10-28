@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::prepared::read_stream;
 use crate::{Client, Error, HEAD_TIMEOUT, SILENCE, SessionInfo, answer, encode, escape, http};
 
-/// A volume session request. Its identity is `id` with `inputs`: resending
-/// them resumes the recorded session, whatever `settings` say then.
+/// A volume session request. New inputs occupy named subdirectories, never
+/// the workspace root. Its identity is `id` with `inputs`: resending them
+/// resumes the recorded session, including historical root layouts, whatever
+/// `settings` say then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeSessionCreate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
