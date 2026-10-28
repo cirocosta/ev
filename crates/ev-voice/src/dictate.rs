@@ -26,34 +26,6 @@ pub struct Config {
     pub auth: Arc<dyn crate::realtime::TokenSource>,
 }
 
-pub fn run_with_auth(
-    args: &[String],
-    auth: Arc<dyn crate::realtime::TokenSource>,
-) -> Result<(), Error> {
-    run_config(
-        args,
-        Config {
-            input: None,
-            endpoint: None,
-            auth,
-        },
-    )
-}
-fn run_config(args: &[String], mut config: Config) -> Result<(), Error> {
-    let mut cursor = args.iter();
-    while let Some(arg) = cursor.next() {
-        match arg.as_str() {
-            "--stdio" => {}
-            "--input" => {
-                config.input = Some(cursor.next().ok_or("--input requires a WAV path")?.into());
-            }
-            arg if arg.starts_with("--input=") => config.input = Some(arg[8..].into()),
-            _ => return Err(format!("unknown dictate argument: {arg}").into()),
-        }
-    }
-    run_stdio(config)
-}
-
 pub fn run_stdio(config: Config) -> Result<(), Error> {
     run_with_io(config, std::io::stdin(), &mut std::io::stdout())
 }
