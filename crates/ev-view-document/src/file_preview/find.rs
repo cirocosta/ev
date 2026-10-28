@@ -103,6 +103,18 @@ impl FilePreview {
 
     /// Derives the displayed leaves again after a parse or representation toggle.
     pub(super) fn rebuild_find(&mut self, cx: &mut Context<Self>) {
+        let active = self.find.active.and_then(|index| {
+            let (leaf, bytes) = self.find.ranges.get(index)?;
+            let block = self
+                .find
+                .blocks
+                .iter()
+                .position(|range| range.contains(leaf))?;
+            Some((block, leaf - self.find.blocks[block].start, bytes.clone()))
+        });
+        let reveal = self.find.reveal.clone();
+        let pending = self.find.pending;
+        let attempts = self.find.attempts;
         let derived = display_texts(
             &self.blocks,
             &self.sources,
@@ -113,6 +125,23 @@ impl FilePreview {
         self.find.blocks = derived.blocks;
         self.find.tables = derived.tables;
         self.match_find(false, cx);
+        if let Some((block, local, bytes)) = active
+            && let Some(range) = self.find.blocks.get(block)
+            && let Some(leaf) = range
+                .start
+                .checked_add(local)
+                .filter(|leaf| range.contains(leaf))
+            && let Some(index) = self
+                .find
+                .ranges
+                .iter()
+                .position(|(at, range)| *at == leaf && *range == bytes)
+        {
+            self.find.active = Some(index);
+            self.find.reveal = reveal;
+            self.find.pending = pending;
+            self.find.attempts = attempts;
+        }
     }
 
     fn match_find(&mut self, reveal: bool, cx: &mut Context<Self>) {

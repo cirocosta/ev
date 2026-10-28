@@ -206,6 +206,36 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
 }
 
 #[gpui::test]
+fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("before hit\n\n![alt](image.png)\n\nafter hit hit", cx));
+    preview.update(cx, |preview, cx| {
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "hit".into(),
+                visible: true,
+            },
+            cx,
+        );
+        preview.find.active = Some(2);
+        let token = Rc::new(std::cell::Cell::new(None));
+        preview.find.reveal = Some(token.clone());
+        preview.install_image("image.png".into(), Err("failed".into()), cx);
+        assert_eq!(preview.find.active, Some(2));
+        assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
+        preview.install_image(
+            "image.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(1, 1)),
+            ]))),
+            cx,
+        );
+        assert_eq!(preview.find.active, Some(2));
+        assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
+    });
+}
+
+#[gpui::test]
 fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("![alt](image.png)\n\nafter", cx));
     preview.update(cx, |preview, cx| {
@@ -254,6 +284,109 @@ fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
         assert_eq!(preview.find.texts[0].0.as_ref(), " (Loading image...)");
         assert_eq!(preview.find.texts[1].0.as_ref(), "after");
     });
+}
+
+#[gpui::test]
+fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(2, 0).unwrap(),
+            selection.position_for_test(2, 5).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    for success in [false, true] {
+        preview.update(cx, |preview, cx| {
+            let result = if success {
+                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                    image::Frame::new(image::RgbaImage::new(1, 1)),
+                ])))
+            } else {
+                Err("failed".into())
+            };
+            preview.install_image("image.png".into(), result, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("after")
+        );
+    }
+}
+
+#[gpui::test]
+fn image_transition_preserves_preceding_selection(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(0, 0).unwrap(),
+            selection.position_for_test(0, 6).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    for success in [false, true] {
+        preview.update(cx, |preview, cx| {
+            let result = if success {
+                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                    image::Frame::new(image::RgbaImage::new(1, 1)),
+                ])))
+            } else {
+                Err("failed".into())
+            };
+            preview.install_image("image.png".into(), result, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("before")
+        );
+    }
+}
+
+#[gpui::test]
+fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(0, 0).unwrap(),
+            selection.position_for_test(2, 5).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    preview.update(cx, |preview, cx| {
+        preview.install_image("image.png".into(), Err("failed".into()), cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("sentinel")
+    );
 }
 
 #[gpui::test]
