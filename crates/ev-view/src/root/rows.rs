@@ -22,6 +22,45 @@ use crate::icons::{self, Icon};
 use crate::theme;
 
 impl Root {
+    pub(super) fn archive_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .id("archive-library")
+                    .debug_selector(|| "archive-library".into())
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .h(px(32.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .text_size(px(12.))
+                    .text_color(theme::muted())
+                    .hover(|row| row.bg(theme::hover()))
+                    .when(matches!(self.page, Some(Page::Archive(_))), |row| {
+                        row.bg(theme::selected())
+                    })
+                    .on_drop(
+                        cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
+                            super::project::Drag::Session(key) => {
+                                root.begin_archive_review(key, cx)
+                            }
+                            super::project::Drag::Project(id) => {
+                                root.begin_project_archive(id.clone(), cx)
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
+                    .child("Archive"),
+            )
+            .into_any_element()
+    }
+
     /// A machine's row: its name opens the machine's page, and its
     /// chevron folds its sessions.
     fn machine_header(
@@ -508,10 +547,15 @@ impl Root {
         // a subagent of an archived session is archived with it.
         let gone = archived(s) || parent_gone;
         let archived_record = archived(s) || s.review.is_some();
-        let selected = self
-            .selected
-            .as_ref()
-            .is_some_and(|(m, id)| m == machine && *id == s.id);
+        let selected = (self.sidebar_keyboard
+            && self
+                .sidebar_cursor
+                .as_ref()
+                .is_some_and(|(m, id)| m == machine && *id == s.id))
+            || self
+                .selected
+                .as_ref()
+                .is_some_and(|(m, id)| m == machine && *id == s.id);
         let client = self.client(machine);
         let machine = machine.to_string();
         let id = s.id.clone();
@@ -544,6 +588,40 @@ impl Root {
         let menu_key = key;
         let stale = self.stale(&machine);
         let voice = self.voice_mark(&s.id, cx);
+        let detail = format!(
+            "{} · {}",
+            self.project_label(&super::listing::project_key(s)),
+            machine
+        );
+        let shown = mark.min(hidden);
+        let status = if stale {
+            "Offline"
+        } else {
+            match shown {
+                Mark::Approval => "Approval",
+                Mark::Question => "Question",
+                Mark::Running => "Working",
+                Mark::Unread => "New result",
+                Mark::Failed => "Failed",
+                Mark::Quiet => "",
+            }
+        };
+        let status_color = if stale {
+            theme::faint()
+        } else {
+            match shown {
+                Mark::Approval | Mark::Question | Mark::Unread => theme::accent(),
+                Mark::Failed => theme::danger(),
+                _ => theme::muted(),
+            }
+        };
+        let age = s
+            .created
+            .into_iter()
+            .chain(s.started)
+            .chain(s.ended.as_ref().map(|end| end.time))
+            .max()
+            .unwrap_or(s.updated);
         clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
             .debug_selector(|| format!("{machine}/{}", s.id))
             .group("session-row")
@@ -556,9 +634,9 @@ impl Root {
             .relative()
             .flex()
             .px_2()
-            .py_1()
+            .py_1p5()
             .items_center()
-            .min_h(px(ROW_HEIGHT))
+            .min_h(px(52.))
             .rounded_md()
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
@@ -582,29 +660,59 @@ impl Root {
                     root.focus_composer(cx);
                 }
             }))
-            .child(attention::dot(mark.min(hidden), Some(&self.spots)))
+            .child(attention::dot(shown, Some(&self.spots)))
             .child(
                 div()
-                    .flex_shrink()
+                    .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .when(gone || untitled, |t| t.text_color(theme::faint()))
-                    .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
-                    .child(title),
-            )
-            .children(voice)
-            .child(div().flex_1())
-            .children(kids)
-            .child(
-                div()
-                    .relative()
-                    .ml_2()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(theme::ago(s.updated, now))
-                    .children(action),
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .when(gone || untitled, |t| t.text_color(theme::faint()))
+                                    .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
+                                    .child(title),
+                            )
+                            .children(voice)
+                            .children(kids)
+                            .child(
+                                div()
+                                    .relative()
+                                    .ml_2()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(theme::faint())
+                                    .child(theme::ago(age, now))
+                                    .children(action),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme::faint())
+                                    .child(detail),
+                            )
+                            .child(div().flex_none().text_color(status_color).child(status)),
+                    ),
             )
             .children(card)
             .into_any_element()

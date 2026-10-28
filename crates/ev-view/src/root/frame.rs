@@ -25,6 +25,7 @@ impl Render for Root {
             self.dismiss_file_path_menu(window, cx);
         }
         self.prepare_overlays(window, cx);
+        self.sync_session_focus(window, cx);
         let main = self.conversation_pane(window, cx);
         let recovery = self.recovery_panel(window, cx);
         let width = crate::layout::Panes::sidebar_width(cx);

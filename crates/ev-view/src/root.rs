@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+mod activity;
 mod ancestry;
 mod archive_review;
 mod archives;
@@ -38,6 +39,8 @@ mod place;
 mod project;
 mod project_archive;
 mod rows;
+mod session_filters;
+mod session_list;
 mod settings;
 mod sidebar;
 
@@ -216,6 +219,12 @@ pub struct Root {
     /// The sidebar's rows as last laid out, the list that draws those in
     /// view, and the place a crumb asked it to show.
     side: Vec<SideRow>,
+    activity: std::cell::RefCell<activity::Activity>,
+    session_filters: Entity<session_filters::Controls>,
+    sidebar_focus: FocusHandle,
+    sidebar_pointer: bool,
+    sidebar_keyboard: bool,
+    sidebar_cursor: Option<Key>,
     sidebar_list: ListState,
     scroll_to: Option<Reveal>,
     /// What this viewer last showed of each session, for unread marks.
@@ -366,8 +375,8 @@ fn listing_hash(changes: u64, machines: &[MachineSessions]) -> u64 {
 #[derive(Default)]
 struct Orders {
     built: Option<u64>,
-    updated: Vec<*const SessionInfo>,
-    created: Vec<*const SessionInfo>,
+    updated: Vec<sidebar::At>,
+    created: Vec<sidebar::At>,
 }
 
 impl Orders {
@@ -411,15 +420,13 @@ impl Orders {
         } else {
             &self.updated
         };
-        let located = sidebar::locate(machines);
         addresses
             .iter()
-            .filter_map(|&at| {
-                let (mi, si) = located.at(at)?;
-                let m = &machines[mi];
+            .filter_map(|&(mi, si)| {
+                let machine = machines.get(mi)?;
                 Some((
-                    m.server.machine.as_str(),
-                    m.sessions.as_deref().ok()?.get(si)?,
+                    machine.server.machine.as_str(),
+                    machine.sessions.as_deref().ok()?.get(si)?,
                 ))
             })
             .collect()
@@ -440,9 +447,10 @@ impl Orders {
         // stable, from the order of entries, as sort_created sorts them.
         let mut created = updated.clone();
         listing::sort_created(&mut created);
-        // the entries sort alone, as moving places with them costs more
-        // than finding each place from its address when it is needed.
-        let address = |&(_, s): &Entry| std::ptr::from_ref(s);
+        // positions belong to this listing revision; retain machine identity
+        // even when two machines share the same session allocation.
+        let located = sidebar::locate(machines);
+        let address = |&entry: &Entry| located.of(entry);
         self.updated.clear();
         self.updated.extend(updated.iter().map(address));
         self.created.clear();
@@ -654,7 +662,11 @@ impl Root {
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
-        let inbox_events = Self::inbox_events(&inbox, cx);
+        let mut inbox_events = Self::inbox_events(&inbox, cx);
+        let session_filters = cx.new(session_filters::Controls::new);
+        inbox_events.push(cx.subscribe(&session_filters, |root, _, event, cx| {
+            root.session_filter_event(event, cx);
+        }));
         Self {
             focus: cx.focus_handle(),
             machines: Ok(Vec::new()),
@@ -715,6 +727,12 @@ impl Root {
             side_anchor: None,
             bound: None,
             side: Vec::new(),
+            activity: std::cell::RefCell::default(),
+            session_filters,
+            sidebar_focus: cx.focus_handle().tab_stop(true),
+            sidebar_pointer: false,
+            sidebar_keyboard: false,
+            sidebar_cursor: None,
             sidebar_list: ListState::new(0, ListAlignment::Top, px(200.)),
             scroll_to: None,
             seen,

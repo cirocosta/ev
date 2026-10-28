@@ -10,9 +10,8 @@ use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
 use super::Root;
-use super::ancestry::{Forest, top_level};
-use super::empty::Facts;
-use super::listing::{Entry, Slot, archived, live_count, newest, project_key};
+use super::ancestry::Forest;
+use super::listing::{Entry, archived, project_key};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -57,26 +56,25 @@ impl Root {
         }
     }
 
-    /// Unfolds a project or the cluster, and scrolls the sidebar there.
+    /// A provenance crumb selects the corresponding feed scope.
     pub(super) fn reveal_place(&mut self, place: Reveal, cx: &mut Context<Self>) {
-        match &place {
-            Reveal::Project(key) => {
-                self.projects_folded = false;
-                self.opened.insert(Group::project(key.clone()));
-            }
-            Reveal::Cluster => self.cluster_folded = false,
-        }
+        let filters = self.activity.get_mut();
+        filters.query.clear();
+        filters.machine = None;
+        filters.project = match &place {
+            Reveal::Project(key) => Some(key.clone()),
+            Reveal::Cluster => None,
+        };
+        self.side_built = None;
         self.scroll_to = Some(place);
         cx.notify();
     }
 
-    /// Opens the project and the branches that hold a session, in both
-    /// sections, so the sidebar shows it.
+    /// Opening a hidden session clears only the scopes that would exclude it.
     pub(super) fn reveal(&mut self, machine: &str, id: &str) {
         let Ok(machines) = &self.machines else {
             return;
         };
-        // the same order as the sidebar, so children attach to the same copy.
         let all = self
             .listed_at
             .borrow_mut()
@@ -85,39 +83,25 @@ impl Root {
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
-        // a machine's own list nests only under origins on that machine.
-        let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
-        for (scope, owner) in [(&all, None), (&local, Some(machine.to_string()))] {
-            // a nested conversation shows under its root, in the root's
-            // project; the sidebar keeps the forests of these scopes.
-            let forest = self.forests.borrow_mut().forest(
-                owner.as_deref(),
-                scope,
-                &self.seen,
-                self.listing_changes,
-            );
-            let (top, closed) = match forest.and_then(|forest| Some((forest.find(entry)?, forest)))
-            {
-                Some((i, forest)) => {
-                    for p in forest.ancestors(i) {
-                        let (m, s) = scope[p];
-                        self.unfolded.insert((m.to_string(), s.id.clone()));
-                    }
-                    forest.top(i)
-                }
-                None => (entry, archived(entry.1)),
-            };
-            let group = Group {
-                machine: owner.clone(),
-                key: project_key(top.1).into_owned(),
-            };
-            if closed {
-                self.archives.insert(Archive::Projects(owner));
-                self.archives.insert(Archive::Sessions(group.clone()));
-            }
-            self.opened.insert(group);
+        let label = self.project_label(&project_key(entry.1));
+        if !self.activity.borrow().matches(entry, &label) {
+            let filters = self.activity.get_mut();
+            filters.query.clear();
+            filters.machine = None;
+            filters.project = None;
         }
-        self.projects_folded = false;
+        if let Some(forest) =
+            self.forests
+                .borrow_mut()
+                .forest(None, &all, &self.seen, self.listing_changes)
+            && let Some(i) = forest.find(entry)
+        {
+            for parent in forest.ancestors(i) {
+                let (machine, session) = all[parent];
+                self.unfolded
+                    .insert((machine.to_string(), session.id.clone()));
+            }
+        }
     }
 
     pub(super) fn sidebar(
@@ -134,6 +118,7 @@ impl Root {
                 None
             }
             _ => {
+                self.sync_session_filters(cx);
                 let (rows, at) = self.side_rows(scroll_to);
                 self.splice_side(rows);
                 self.side_built = Some((built, self.frames.get()));
@@ -155,6 +140,17 @@ impl Root {
         .pb_4();
         let list = div()
             .id("sidebar")
+            .debug_selector(|| "session-list".into())
+            .track_focus(&self.sidebar_focus)
+            .tab_index(0)
+            .on_hover(cx.listener(|root, on: &bool, _, cx| root.hold_session_order(*on, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|root, _, window, _| {
+                    window.focus(&root.sidebar_focus);
+                }),
+            )
+            .on_key_down(cx.listener(Self::session_list_key))
             .flex_1()
             .min_h_0()
             .flex()
@@ -171,7 +167,9 @@ impl Root {
             .border_color(theme::border())
             .child(bar)
             .child(self.navigation_controls(cx))
+            .child(self.session_filters.clone())
             .child(list)
+            .child(self.archive_footer(cx))
             .into_any_element()
     }
 
@@ -196,6 +194,14 @@ impl Root {
         let mut h = rustc_hash::FxHasher::default();
         self.listing_changes.hash(&mut h);
         self.seen.generation().hash(&mut h);
+        let activity = self.activity.borrow();
+        (
+            &activity.query,
+            &activity.machine,
+            &activity.project,
+            activity.held,
+        )
+            .hash(&mut h);
         match &self.machines {
             Ok(machines) => {
                 for m in machines {
@@ -279,7 +285,7 @@ impl Root {
             .retain(|(m, id)| !known(m) || listed.contains(&(m.as_str(), id.as_str())));
     }
 
-    fn top_conversation(&self) -> Option<SideAnchor> {
+    pub(super) fn top_conversation(&self) -> Option<SideAnchor> {
         let row = self
             .side
             .get(self.sidebar_list.logical_scroll_top().item_ix)?;
@@ -319,7 +325,7 @@ impl Root {
 
     /// Has the list measure only the rows that changed. A reader whose
     /// top row stays keeps it in place, wherever it moved.
-    fn splice_side(&mut self, rows: Vec<SideRow>) {
+    pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
         let anchor = self.side_anchor.take();
         let old = &self.side;
         let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
@@ -355,186 +361,9 @@ impl Root {
         self.side = rows;
     }
 
-    /// The sidebar's rows: the projects across machines, then the cluster
-    /// of machines, each under a header that folds it; and where `place`
-    /// is among them.
+    /// One session feed; provenance shapes branches, not duplicate sections.
     pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
-        let mut out = Vec::new();
-        out.extend(self.setups.iter().map(|s| {
-            SideRow::new(
-                0.,
-                Side::Setup {
-                    id: s.id.clone(),
-                    title: s.title.clone(),
-                    state: s.state,
-                },
-            )
-        }));
-        let machines = match &self.machines {
-            Err(why) => {
-                out.push(SideRow::new(0., Side::Message(why.clone(), true)));
-                return (out, None);
-            }
-            Ok(machines) if machines.is_empty() => {
-                let looking = "Looking for ev servers".to_string();
-                out.push(SideRow::new(0., Side::Message(looking, false)));
-                return (out, None);
-            }
-            Ok(machines) => machines,
-        };
-        let at = locate(machines);
-        // the rows are built again as the seen record moves too: sort a
-        // listing once.
-        let (recent, all) = self
-            .listed_at
-            .borrow_mut()
-            .orders
-            .both(self.listing_changes, machines);
-        let needing = self.needing(&recent);
-        // the empty pane draws after the sidebar and says the same.
-        let facts = Facts {
-            waiting: needing,
-            start: self.start_of(&recent),
-        };
-        *self.facts.borrow_mut() = Some((self.side_inputs(), facts));
-        let open = !self.projects_folded;
-        out.push(SideRow::new(0., Side::Projects { open, needing }));
-        let mut found = None;
-        if !self.projects_folded {
-            let find = match place {
-                Some(Reveal::Project(key)) => Some(key.as_str()),
-                _ => None,
-            };
-            found = self.group_rows(&all, None, find, &at, &mut out);
-            out.push(SideRow::new(INDENT, Side::NewGeneral));
-            out.push(SideRow::new(INDENT, Side::NewDirectory));
-            out.push(SideRow::new(INDENT, Side::ManageProjects));
-        }
-        out.push(SideRow::new(0., Side::ArchiveLibrary));
-        if place == Some(&Reveal::Cluster) {
-            found = Some(out.len());
-        }
-        let open = !self.cluster_folded;
-        out.push(SideRow::new(0., Side::Cluster { open }));
-        if !self.cluster_folded {
-            for mi in 0..machines.len() {
-                self.machine_rows(mi, &all, &at, &mut out);
-            }
-        }
-        (out, found)
-    }
-
-    /// The projects of `all`, across machines or on `machine`, sorted
-    /// alphabetically, each a header that folds its sessions,
-    /// then a row for those whose sessions all closed; and where the
-    /// header of the project keyed `find` is.
-    fn group_rows(
-        &self,
-        all: &[Entry],
-        machine: Option<&str>,
-        find: Option<&str>,
-        at: &Located,
-        out: &mut Vec<SideRow>,
-    ) -> Option<usize> {
-        let indent = INDENT * if machine.is_some() { 2. } else { 1. };
-        let list = Archive::Projects(machine.map(str::to_string));
-        let shown = self.archives.contains(&list);
-        let forest =
-            self.forests
-                .borrow_mut()
-                .forest(machine, all, &self.seen, self.listing_changes);
-        let forest = forest.map(|mut forest| {
-            forest.unfold(&self.unfolded);
-            forest
-        });
-        let top = top_level(forest.as_ref(), all);
-        let mut found = None;
-        let (groups, registered) = super::listing::configured_groups(
-            &top,
-            self.machines.as_deref().unwrap_or_default(),
-            machine,
-        );
-        for slot in super::listing::project_slots(groups, shown, &registered) {
-            let (key, members) = match slot {
-                Slot::Archived(n) => {
-                    let label = archived_projects(n);
-                    let archive = list.clone();
-                    out.push(SideRow::new(
-                        indent,
-                        Side::Archived {
-                            archive,
-                            label,
-                            shown,
-                        },
-                    ));
-                    continue;
-                }
-                Slot::Project(key, members) => (key, members),
-            };
-            if find == Some(key.as_str()) {
-                found = Some(out.len());
-            }
-            let group = Group {
-                machine: machine.map(str::to_string),
-                key,
-            };
-            let open = self.opened.contains(&group);
-            // a project counts the conversations its branches hold.
-            let (live, (needing, running)) = match &forest {
-                Some(forest) => (forest.live_count(&members), forest.tally(&members)),
-                None => (live_count(&members), self.tally(&members)),
-            };
-            out.push(SideRow::new(
-                indent,
-                Side::Project {
-                    group: group.clone(),
-                    count: (live, needing),
-                    // the rows' dots say it while the project is open.
-                    running: running && !open,
-                    open,
-                },
-            ));
-            if !open {
-                continue;
-            }
-            // only a project across machines places its new sessions.
-            let auto = machine
-                .is_none()
-                .then(|| self.placements.projects.get(&group.key)?.auto())
-                .flatten()
-                .map(|c| (c.machine.clone(), String::new()));
-            let new = Side::New {
-                group: group.clone(),
-                at: if members.is_empty() || group.key == super::listing::GENERAL_KEY {
-                    (usize::MAX, 0)
-                } else {
-                    at.of(newest(&members))
-                },
-                auto,
-            };
-            if self.project_receives(&group.key, machine) {
-                out.push(SideRow::new(indent + INDENT, new));
-            }
-            let archive = Archive::Sessions(group);
-            self.session_rows(&members, forest.as_ref(), archive, indent + INDENT, at, out);
-        }
-        found
-    }
-
-    /// A machine's row, then its sessions grouped by project when open.
-    fn machine_rows(&self, mi: usize, all: &[Entry], at: &Located, out: &mut Vec<SideRow>) {
-        let m = &self.machines.as_ref().expect("listed machines")[mi];
-        out.push(SideRow::new(INDENT, Side::Machine(mi)));
-        if !self.opened_machines.contains(&m.server.machine) {
-            return;
-        }
-        if m.sessions.is_err() {
-            out.push(SideRow::new(2. * INDENT, Side::MachineError(mi)));
-            return;
-        }
-        let machine = m.server.machine.as_str();
-        let mine: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
-        self.group_rows(&mine, Some(machine), None, at, out);
+        self.session_list_rows(place)
     }
 
     /// A project's sessions: the live ones, then a row that shows the
@@ -795,23 +624,20 @@ pub(super) type At = (usize, usize);
 
 /// Where each listed session is: the address range of each machine's
 /// listing, so a session's place follows from its address.
-pub(super) struct Located(Vec<std::ops::Range<*const SessionInfo>>);
+pub(super) struct Located(Vec<(String, std::ops::Range<*const SessionInfo>)>);
 
 impl Located {
-    pub(super) fn of(&self, (_, s): Entry) -> At {
-        self.at(std::ptr::from_ref(s)).unwrap_or((usize::MAX, 0))
-    }
-
-    /// The place of the session at `at`, when a listing holds it.
-    pub(super) fn at(&self, at: *const SessionInfo) -> Option<At> {
+    pub(super) fn of(&self, (machine, session): Entry) -> At {
+        let address = std::ptr::from_ref(session);
         self.0
             .iter()
             .enumerate()
-            .find(|(_, range)| range.contains(&at))
-            .map(|(mi, range)| {
-                let offset = at as usize - range.start as usize;
+            .find(|(_, (name, range))| name == machine && range.contains(&address))
+            .map(|(mi, (_, range))| {
+                let offset = address as usize - range.start as usize;
                 (mi, offset / std::mem::size_of::<SessionInfo>())
             })
+            .unwrap_or((usize::MAX, 0))
     }
 }
 
@@ -819,9 +645,16 @@ pub(super) fn locate(machines: &[MachineSessions]) -> Located {
     Located(
         machines
             .iter()
-            .map(|m| match &m.sessions {
-                Ok(sessions) => sessions.as_ptr_range(),
-                Err(_) => std::ptr::null()..std::ptr::null(),
+            .map(|machine| {
+                (
+                    machine.server.machine.clone(),
+                    machine
+                        .sessions
+                        .as_ref()
+                        .map_or(std::ptr::null()..std::ptr::null(), |sessions| {
+                            sessions.as_ptr_range()
+                        }),
+                )
             })
             .collect(),
     )
@@ -830,338 +663,5 @@ pub(super) fn locate(machines: &[MachineSessions]) -> Located {
 pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
     if !set.remove(&key) {
         set.insert(key);
-    }
-}
-
-/// The label of the row that holds `n` archived projects.
-fn archived_projects(n: usize) -> String {
-    if n == 1 {
-        "1 archived project".into()
-    } else {
-        format!("{n} archived projects")
-    }
-}
-
-#[cfg(test)]
-mod ordering_tests {
-    use super::super::fixture;
-    use super::*;
-    use crate::attention::Seen;
-
-    fn session(id: &str, repo: &str, created: i64, updated: i64) -> SessionInfo {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "cwd": format!("/work/{id}"), "repo": repo, "project_id": repo,
-            "status": "idle", "created": fixture::at(created),
-            "updated": fixture::at(updated),
-        }))
-        .unwrap()
-    }
-
-    fn open(root: &mut Root) {
-        root.opened_machines.insert("mac".into());
-        for key in ["host/alpha", "host/beta", "host/empty"] {
-            for machine in [None, Some("mac".into())] {
-                let group = Group {
-                    machine,
-                    key: format!("\0project:{key}"),
-                };
-                root.opened.insert(group.clone());
-                root.archives.insert(Archive::Sessions(group));
-            }
-        }
-        root.archives.insert(Archive::Projects(None));
-        root.archives.insert(Archive::Projects(Some("mac".into())));
-    }
-
-    fn order(root: &Root) -> Vec<String> {
-        let machines = root.machines.as_ref().unwrap();
-        root.side_rows(None)
-            .0
-            .into_iter()
-            .filter_map(|row| match row.side {
-                Side::Project { group, .. } => Some(format!("project/{group}")),
-                Side::Session { at: (mi, si), .. } => {
-                    Some(machines[mi].sessions.as_deref().unwrap()[si].id.clone())
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn sidebar_order_survives_background_updates_and_feed_reordering() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            root.machines = Ok(fixture::listing(
-                [
-                    session("old", "host/alpha", 90, 10),
-                    session("new", "host/alpha", 60, 20),
-                    session("other", "host/beta", 30, 1),
-                ]
-                .into_iter(),
-            ));
-            open(&mut root);
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            let before = order(root);
-            assert_eq!(
-                before,
-                [
-                    "project/p/\0project:host/alpha",
-                    "new",
-                    "old",
-                    "project/p/\0project:host/beta",
-                    "other",
-                    "project/m/mac/\0project:host/alpha",
-                    "new",
-                    "old",
-                    "project/m/mac/\0project:host/beta",
-                    "other",
-                ]
-            );
-            let sessions = root.machines.as_mut().unwrap()[0].sessions_mut().unwrap();
-            sessions[0].updated = fixture::at(0);
-            sessions[0].status = "running".into();
-            sessions[0].title = "A renamed conversation".into();
-            sessions.reverse();
-            // as the listing that brings them does.
-            root.listing_changes += 1;
-            assert_eq!(order(root), before);
-            let machines = root.machines.as_ref().unwrap();
-            for row in root.side_rows(None).0 {
-                if let Side::New {
-                    group,
-                    at: (mi, si),
-                    ..
-                } = row.side
-                    && group.key == "\0project:host/alpha"
-                {
-                    assert_eq!(
-                        machines[mi].sessions.as_deref().unwrap()[si].id,
-                        "old",
-                        "placement still follows recent activity"
-                    );
-                }
-            }
-        });
-    }
-
-    #[test]
-    fn folded_project_says_a_session_runs() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            let mut running = session("busy", "host/alpha", 10, 10);
-            running.status = "running".into();
-            root.machines = Ok(fixture::listing(
-                [running, session("calm", "host/beta", 20, 20)].into_iter(),
-            ));
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            let marks = |root: &Root| {
-                root.side_rows(None)
-                    .0
-                    .into_iter()
-                    .filter_map(|row| match row.side {
-                        Side::Project { group, running, .. } if group.machine.is_none() => {
-                            Some((group.key, running))
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(
-                marks(root),
-                [
-                    ("\0project:host/alpha".to_string(), true),
-                    ("\0project:host/beta".to_string(), false)
-                ]
-            );
-            root.opened
-                .insert(Group::project("\0project:host/alpha".into()));
-            assert_eq!(marks(root)[0], ("\0project:host/alpha".to_string(), false));
-        });
-    }
-
-    #[test]
-    fn sidebar_scroll_anchor_survives_feed_reordering() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            root.machines = Ok(fixture::listing(
-                [
-                    session("a", "host/alpha", 10, 10),
-                    session("b", "host/alpha", 20, 20),
-                    session("c", "host/alpha", 30, 30),
-                ]
-                .into_iter(),
-            ));
-            open(&mut root);
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            // the same session appears under Projects and under its machine.
-            for occurrence in 0..2 {
-                let rows = root.side_rows(None).0;
-                root.splice_side(rows);
-                let item_ix = root
-                    .side
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, row)| {
-                        let Side::Session { at: (mi, si), .. } = row.side else {
-                            return None;
-                        };
-                        let machines = root.machines.as_ref().unwrap();
-                        (machines[mi].sessions.as_deref().unwrap()[si].id == "b").then_some(i)
-                    })
-                    .nth(occurrence)
-                    .unwrap();
-                root.sidebar_list.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item: px(7.),
-                });
-                // a new listing, in another order, replaces the old one.
-                let mut machines = root.machines.clone();
-                machines.as_mut().unwrap()[0]
-                    .sessions_mut()
-                    .unwrap()
-                    .rotate_right(1);
-                root.replace_listing(machines);
-                let rows = root.side_rows(None).0;
-                root.splice_side(rows);
-                let top = root.sidebar_list.logical_scroll_top();
-                assert_eq!(
-                    top.item_ix, item_ix,
-                    "the same conversation stays at the top"
-                );
-                assert_eq!(top.offset_in_item, px(7.), "the partial row stays in place");
-            }
-        });
-    }
-
-    #[test]
-    fn configured_project_keeps_its_slot_when_its_first_session_arrives() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            let mut machines = fixture::listing([session("beta", "host/beta", 60, 10)].into_iter());
-            machines[0].work_projects = Ok(vec![ev_client::WorkProject {
-                id: "host/alpha".into(),
-                name: "Alpha".into(),
-                description: None,
-                archived: false,
-            }]);
-            root.machines = Ok(machines);
-            open(&mut root);
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            let projects = |root: &Root| {
-                order(root)
-                    .into_iter()
-                    .filter(|s| s.starts_with("project/"))
-                    .collect::<Vec<_>>()
-            };
-            let before = projects(root);
-            assert_eq!(before[0], "project/p/\0project:host/alpha");
-            root.machines.as_mut().unwrap()[0]
-                .sessions_mut()
-                .unwrap()
-                .push(session("first", "host/alpha", 0, 0));
-            assert_eq!(projects(root), before);
-        });
-    }
-
-    #[test]
-    fn new_sessions_enter_by_creation_without_promoting_their_project() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            root.machines = Ok(fixture::listing(
-                [
-                    session("alpha", "host/alpha", 90, 1),
-                    session("old", "host/beta", 60, 10),
-                    session("new", "host/beta", 0, 20),
-                ]
-                .into_iter(),
-            ));
-            open(&mut root);
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            assert_eq!(
-                &order(root)[..5],
-                [
-                    "project/p/\0project:host/alpha",
-                    "alpha",
-                    "project/p/\0project:host/beta",
-                    "new",
-                    "old",
-                ]
-            );
-        });
-    }
-
-    #[test]
-    fn child_and_archived_siblings_keep_creation_order() {
-        let mut cx = gpui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
-            let mut older = session("older-child", "host/beta", 60, 0);
-            older.parent = Some(ev_protocol::Parent {
-                session: "parent".into(),
-                machine: "mac".into(),
-                call: "c".into(),
-            });
-            let mut newer = session("newer-child", "host/beta", 30, 10);
-            newer.parent = older.parent.clone();
-            let mut archived = session("archived", "host/alpha", 1, 1);
-            archived.status = "closed".into();
-            root.machines = Ok(fixture::listing(
-                [
-                    session("parent", "host/alpha", 90, 20),
-                    older,
-                    newer,
-                    archived,
-                ]
-                .into_iter(),
-            ));
-            root.unfolded.insert(("mac".into(), "parent".into()));
-            open(&mut root);
-            root
-        });
-        root.update(&mut cx, |root, _| {
-            let before = order(root);
-            assert_eq!(
-                &before[..5],
-                [
-                    "project/p/\0project:host/alpha",
-                    "parent",
-                    "newer-child",
-                    "older-child",
-                    "archived",
-                ]
-            );
-            let sessions = root.machines.as_mut().unwrap()[0].sessions_mut().unwrap();
-            sessions[1].updated = fixture::at(-1);
-            sessions.reverse();
-            // as the listing that brings them does.
-            root.listing_changes += 1;
-            assert_eq!(order(root), before);
-            root.archives.remove(&Archive::Sessions(Group::project(
-                "\0project:host/alpha".into(),
-            )));
-            assert!(!order(root)[..4].contains(&"archived".to_string()));
-        });
     }
 }
