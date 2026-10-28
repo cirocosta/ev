@@ -85,9 +85,13 @@ impl Root {
         // a machine's own list nests only under origins on that machine.
         let local: Vec<Entry> = all.iter().copied().filter(|(m, _)| *m == machine).collect();
         for (scope, owner) in [(&all, None), (&local, Some(machine.to_string()))] {
-            // a nested conversation shows under its root, in the root's project.
-            let (top, closed) = match Forest::new(scope, &self.seen)
-                .and_then(|forest| Some((forest.find(entry)?, forest)))
+            // a nested conversation shows under its root, in the root's
+            // project; the sidebar keeps the forests of these scopes.
+            let forest = self
+                .forests
+                .borrow_mut()
+                .forest(owner.as_deref(), scope, &self.seen);
+            let (top, closed) = match forest.and_then(|forest| Some((forest.find(entry)?, forest)))
             {
                 Some((i, forest)) => {
                     for p in forest.ancestors(i) {
