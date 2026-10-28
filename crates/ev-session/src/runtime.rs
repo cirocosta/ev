@@ -522,18 +522,7 @@ impl Session {
             if let Err(error) = self.prepare_context(cancel) {
                 return (usage, Some(error.to_string()));
             }
-            let query = {
-                let owner = lock(&self.inner);
-                owner
-                    .state
-                    .message_records
-                    .iter()
-                    .rev()
-                    .map(MessageRecord::value)
-                    .find(|message| !text(message, "input").is_empty())
-                    .map(|message| text(&message, "text").to_owned())
-                    .unwrap_or_default()
-            };
+            let query = self.recall_query();
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }
@@ -645,6 +634,19 @@ impl Session {
             }
             return (usage, None);
         }
+    }
+    /// The text of the latest user input, which memory recall ranks by.
+    pub(crate) fn recall_query(&self) -> String {
+        let owner = lock(&self.inner);
+        owner
+            .state
+            .message_records
+            .iter()
+            .rev()
+            .map(MessageRecord::value)
+            .find(|message| !text(message, "input").is_empty())
+            .map(|message| text(&message, "text").to_owned())
+            .unwrap_or_default()
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {
         let mut owner = lock(&self.inner);

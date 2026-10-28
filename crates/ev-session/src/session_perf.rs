@@ -1,5 +1,5 @@
-//! Session load, the full durable append, and live fan-out, measured on
-//! deterministic journals (`make server-perf`).
+//! Session load, the full durable append, live fan-out, and per-call
+//! preparation, measured on deterministic journals (`make server-perf`).
 use super::*;
 use crate::perf::{self, Mix, Timer};
 use ev_protocol::authority::DecodedMessages;
@@ -457,6 +457,132 @@ fn bench_server_request_build() {
             &samples,
         );
         sends(&root, &settings, &codex, &request, (&case, count, size));
+        drop(session);
+        manager.shutdown().unwrap();
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Start a turn in progress with 12 tool rounds, as a later call in it
+/// prepares; returns the records appended.
+fn open_turn(session: &Session) -> u64 {
+    let input = new_id();
+    let mut appended = vec![
+        (
+            "input",
+            "input",
+            json!({"id":input,"text":"go on","mode":"queue"}),
+        ),
+        ("turn.start", "turn_start", json!({"id":new_id()})),
+        (
+            "message",
+            "message",
+            json!({"role":"user","text":"go on","input":input}),
+        ),
+    ];
+    for _ in 0..12 {
+        let call = new_id();
+        appended.push((
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":call,"name":"shell","arguments":{"command":"ls"}}]}),
+        ));
+        appended.push((
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":call,"text":"crates/ev-session/src/lib.rs\n".repeat(64)}),
+        ));
+    }
+    let added = appended.len() as u64;
+    let mut owner = lock(&session.inner);
+    for (kind, key, value) in appended {
+        session
+            .append(&mut owner, kind, key, value, AppendClass::Normal)
+            .unwrap();
+    }
+    added
+}
+
+#[test]
+#[ignore = "manual scoped performance comparison"]
+fn bench_server_turn_prepare() {
+    perf::header(
+        "what each provider call prepares under the session lock: context, recall query, recall",
+    );
+    let root = perf::scratch("prepare");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    for (n, events) in [1000, 4000, 10_000].into_iter().enumerate() {
+        let id = perf::id(n as u64 + 1);
+        let records = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
+        let bytes = perf::encode(&records);
+        perf::write(&directory, &id, &bytes);
+        let (count, size) = (records.len() as u64, bytes.len() as u64);
+        drop(records);
+        let mut config = config(&root);
+        // an empty store: recall reads the history and finds nothing to add.
+        config.memory = Some(Arc::new(
+            ev_store::memory::Store::open(root.join(format!("memory-{n}")), "perf").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let session = manager.get(&id).unwrap();
+        let added = open_turn(&session);
+        let cancel = AtomicBool::new(false);
+        let budget = Duration::from_secs(2);
+        let case = format!("Real {count}");
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            session.prepare_context(&cancel).unwrap();
+            let query = session.recall_query();
+            session.recall(&query, false).unwrap();
+            timer.stop()
+        });
+        perf::report(
+            "turn.prepare",
+            &format!("{case} total"),
+            count,
+            size,
+            &samples,
+        );
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            session.prepare_context(&cancel).unwrap();
+            timer.stop()
+        });
+        perf::report(
+            "turn.prepare",
+            &format!("{case} prepare_context"),
+            count,
+            size,
+            &samples,
+        );
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            black_box(session.recall_query());
+            timer.stop()
+        });
+        perf::report(
+            "turn.prepare",
+            &format!("{case} query"),
+            count,
+            size,
+            &samples,
+        );
+        let query = session.recall_query();
+        let samples = perf::repeat(2, 10, budget, || {
+            let timer = Timer::start();
+            session.recall(&query, false).unwrap();
+            timer.stop()
+        });
+        perf::report(
+            "turn.prepare",
+            &format!("{case} recall"),
+            count,
+            size,
+            &samples,
+        );
+        // preparation appends nothing once the turn has its context.
+        assert_eq!(lock(&session.inner).state.last_seq, count + added);
         drop(session);
         manager.shutdown().unwrap();
     }
