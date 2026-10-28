@@ -39,13 +39,16 @@ pub(super) fn top_level<'a>(forest: Option<&Forest<'a>>, all: &[Entry<'a>]) -> V
 }
 
 /// The forests the sidebar keeps between its frames, one per listing
-/// scope, while the listing and the seen record stay the same.
+/// scope: the trees while the listings keep them, the marks while the
+/// listing and the seen record stay the same.
 #[derive(Default)]
 pub(super) struct Cache(Vec<Kept>);
 
 struct Kept {
     /// Projects, or the machine whose list it is.
     scope: Option<String>,
+    /// The change of the listing `places` were taken at.
+    listing: u64,
     places: Rc<Places>,
     shape: Rc<Shape>,
     /// The marks over `shape`, and the change of the seen record they
@@ -55,34 +58,52 @@ struct Kept {
 }
 
 impl Cache {
-    /// Forgets every forest, for a listing that changed.
+    /// Forgets every forest.
+    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.0.clear();
     }
 
-    /// The forest of `entries`, the scope named `scope`: the one kept
-    /// when it still applies, or else a new one, kept.
+    /// Keeps only the forests of the projects and of the machines
+    /// `keep` names.
+    pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.0.retain(|k| k.scope.as_deref().is_none_or(&keep));
+    }
+
+    /// The forest of `entries`, the scope named `scope` at change
+    /// `listing` of the listing: the one kept when it still applies, or
+    /// else a new one, kept.
     pub(super) fn forest<'a>(
         &mut self,
         scope: Option<&str>,
         entries: &'a [Entry<'a>],
         seen: &Seen,
+        listing: u64,
     ) -> Option<Forest<'a>> {
         let kept = self.0.iter().position(|k| k.scope.as_deref() == scope);
-        if let Some(k) = kept.map(|i| &mut self.0[i])
-            && k.places.fits(entries)
-        {
-            // marking a session seen moves the marks, not the trees.
-            if k.seen != seen.generation() {
-                k.marks = Rc::new(Marks::new(entries, &k.shape, seen));
-                k.seen = seen.generation();
+        if let Some(k) = kept.map(|i| &mut self.0[i]) {
+            // a listing's addresses name its sessions only while it
+            // stands: a later one may reuse them.
+            let placed = k.listing == listing && k.places.fits(entries);
+            if placed || k.shape.fits(entries) {
+                if !placed {
+                    // the same trees, of sessions that moved.
+                    k.listing = listing;
+                    k.places = Rc::new(Places::new(entries));
+                }
+                // marking a session seen moves the marks, not the trees,
+                // and so may a session that moved.
+                if !placed || k.seen != seen.generation() {
+                    k.marks = Rc::new(Marks::new(entries, &k.shape, seen));
+                    k.seen = seen.generation();
+                }
+                return Some(Forest::of(
+                    entries,
+                    k.places.clone(),
+                    k.shape.clone(),
+                    k.marks.clone(),
+                ));
             }
-            return Some(Forest::of(
-                entries,
-                k.places.clone(),
-                k.shape.clone(),
-                k.marks.clone(),
-            ));
         }
         let Some(shape) = Shape::new(entries).map(Rc::new) else {
             if let Some(i) = kept {
@@ -94,6 +115,7 @@ impl Cache {
         let marks = Rc::new(Marks::new(entries, &shape, seen));
         let k = Kept {
             scope: scope.map(str::to_string),
+            listing,
             places: places.clone(),
             shape: shape.clone(),
             seen: seen.generation(),
@@ -147,6 +169,8 @@ impl Places {
 
 /// What a forest knows of its scope, owned so that it can be kept.
 pub(super) struct Shape {
+    /// What each conversation gave the trees, to tell they still apply.
+    traits: Vec<u64>,
     /// The first conversation by machine and id.
     keys: FxHashMap<u64, usize>,
     parent: Vec<Option<usize>>,
@@ -228,6 +252,14 @@ fn key_hash(machine: &str, id: &str) -> u64 {
     hasher.finish()
 }
 
+/// What the trees take from a conversation keyed `key`: its origin and
+/// whether it is archived or delegated, as well as its key.
+fn traits(key: u64, s: &SessionInfo) -> u64 {
+    let mut hasher = FxHasher::default();
+    (key, origin(s), archived(s), s.parent.is_some()).hash(&mut hasher);
+    hasher.finish()
+}
+
 impl Shape {
     /// The trees of `entries`, or `None` when none came from another.
     fn new(entries: &[Entry]) -> Option<Self> {
@@ -235,11 +267,14 @@ impl Shape {
             return None;
         }
         let n = entries.len();
+        let mut traits_of = Vec::with_capacity(n);
         let mut keys = FxHashMap::default();
         keys.reserve(n);
         for (i, &(machine, s)) in entries.iter().enumerate() {
+            let key = key_hash(machine, &s.id);
+            traits_of.push(traits(key, s));
             // a repeated listing keeps the first; `find` tells them apart.
-            keys.entry(key_hash(machine, &s.id)).or_insert(i);
+            keys.entry(key).or_insert(i);
         }
         let index = |machine: &str, id: &str| {
             let &i = keys.get(&key_hash(machine, id))?;
@@ -300,6 +335,7 @@ impl Shape {
             }
         }
         Some(Self {
+            traits: traits_of,
             keys,
             parent,
             first,
@@ -310,6 +346,17 @@ impl Shape {
             live,
             order,
         })
+    }
+
+    /// Whether these are the trees of `entries`: each listed where it
+    /// was, giving them what it did.
+    fn fits(&self, entries: &[Entry]) -> bool {
+        self.traits.len() == entries.len()
+            && self
+                .traits
+                .iter()
+                .zip(entries)
+                .all(|(&t, &(machine, s))| t == traits(key_hash(machine, &s.id), s))
     }
 }
 
@@ -327,8 +374,8 @@ impl<'a> Forest<'a> {
         ))
     }
 
-    /// The trees of `entries` as `shape`, which was made from them, with
-    /// `places` and `marks` over it.
+    /// The trees of `entries` as `shape`, made from them or from a
+    /// listing that gave the same, with `places` and `marks` over it.
     fn of(
         entries: &'a [Entry<'a>],
         places: Rc<Places>,

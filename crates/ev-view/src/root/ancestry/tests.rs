@@ -503,10 +503,50 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         root.forests.get_mut().clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
-        changes(root, &|root| {
+        let relist = |root: &mut Root, change: &dyn Fn(&mut [SessionInfo])| {
             let mut machines = root.machines.clone();
-            machines.as_mut().unwrap()[0].sessions_mut().unwrap()[2].status = "approval".into();
+            change(machines.as_mut().unwrap()[0].sessions_mut().unwrap());
             root.replace_listing(machines);
+        };
+        // the same listing heard again, in another allocation.
+        let before = rows(root);
+        let trees = shape(root);
+        for m in root.machines.as_mut().unwrap() {
+            let sessions = m.sessions.as_deref().unwrap().clone();
+            m.sessions = Ok(std::sync::Arc::new(sessions));
+        }
+        assert_eq!(before, rows(root));
+        assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
+        root.forests.get_mut().clear();
+        assert_eq!(before, rows(root));
+        // a listing that keeps every origin keeps the trees.
+        let before = rows(root);
+        let trees = shape(root);
+        relist(root, &|sessions| sessions[2].status = "approval".into());
+        let kept = rows(root);
+        assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
+        root.forests.get_mut().clear();
+        assert_eq!(kept, rows(root));
+        assert_ne!(kept, before);
+        changes(root, &|root| {
+            relist(root, &|sessions| sessions[3].status = "closed".into());
+        });
+        changes(root, &|root| {
+            relist(root, &|sessions| sessions[2].parent = None);
+        });
+        changes(root, &|root| {
+            relist(root, &|sessions| sessions[0].status = "closed".into());
+        });
+        // the same origin, no longer delegated: a fork of the archived
+        // root stays out of its archive.
+        changes(root, &|root| {
+            relist(root, &|sessions| {
+                let origin = sessions[1].parent.take().unwrap().session;
+                sessions[1].fork = Some(ev_protocol::Fork {
+                    session: origin,
+                    seq: 3,
+                });
+            });
         });
         changes(root, &|root| {
             root.listed_mut(&("mac".into(), "deep".into()))

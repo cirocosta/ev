@@ -186,8 +186,8 @@ pub struct Root {
     opened: HashSet<Group>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<Key>,
-    /// The sidebar's forests, kept from frame to frame until the listing
-    /// changes.
+    /// The sidebar's forests, kept from frame to frame: their trees
+    /// while listings keep them.
     forests: std::cell::RefCell<ancestry::Cache>,
     /// Which change of the listing in place this is, for the sidebar to
     /// tell its rows still apply.
@@ -1150,8 +1150,6 @@ impl Root {
                 let sessions = m.sessions.as_deref().ok()?;
                 Some((mi, sessions.iter().position(|s| s.id == *id)?))
             })?;
-        // what changes in place reshapes the forests too.
-        self.forests.get_mut().clear();
         self.listing_changes += 1;
         self.machines.as_mut().ok()?[mi]
             .sessions_mut()

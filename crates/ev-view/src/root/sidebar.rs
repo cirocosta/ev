@@ -90,10 +90,12 @@ impl Root {
         for (scope, owner) in [(&all, None), (&local, Some(machine.to_string()))] {
             // a nested conversation shows under its root, in the root's
             // project; the sidebar keeps the forests of these scopes.
-            let forest = self
-                .forests
-                .borrow_mut()
-                .forest(owner.as_deref(), scope, &self.seen);
+            let forest = self.forests.borrow_mut().forest(
+                owner.as_deref(),
+                scope,
+                &self.seen,
+                self.listing_changes,
+            );
             let (top, closed) = match forest.and_then(|forest| Some((forest.find(entry)?, forest)))
             {
                 Some((i, forest)) => {
@@ -240,8 +242,13 @@ impl Root {
             self.side_anchor = self.top_conversation();
         }
         let old = std::mem::replace(&mut self.machines, update);
-        self.forests.get_mut().clear();
         self.listing_changes += 1;
+        if let Ok(machines) = &self.machines {
+            // a machine no longer listed keeps no forest.
+            self.forests
+                .get_mut()
+                .retain(|machine| machines.iter().any(|m| m.server.machine == machine));
+        }
         self.prune_unfolded();
         old.into_iter()
             .flatten()
@@ -429,7 +436,10 @@ impl Root {
         let indent = INDENT * if machine.is_some() { 2. } else { 1. };
         let list = Archive::Projects(machine.map(str::to_string));
         let shown = self.archives.contains(&list);
-        let forest = self.forests.borrow_mut().forest(machine, all, &self.seen);
+        let forest =
+            self.forests
+                .borrow_mut()
+                .forest(machine, all, &self.seen, self.listing_changes);
         let forest = forest.map(|mut forest| {
             forest.unfold(&self.unfolded);
             forest
