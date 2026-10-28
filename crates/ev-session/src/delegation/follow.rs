@@ -7,9 +7,10 @@
 //! server. Every followed child is observed once a second together, a
 //! small herd this leaves as it is.
 use super::task::Task;
+use crate::journal::AppendClass;
 use crate::{
-    Arc, Duration, ErrorCode, HashMap, Input, Manager, Mutex, Ordering, Parent, Result, Session,
-    SessionError, Value, lock, text,
+    Arc, Duration, ErrorCode, HashMap, Inner, Input, Manager, Mutex, Ordering, Parent, Result,
+    Session, SessionError, Value, json, lock, text,
 };
 use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -81,6 +82,8 @@ pub(crate) struct Follow {
     child: Arc<Session>,
     id: String,
     task: Task,
+    /// Whether the parent recorded this child running.
+    running: bool,
 }
 enum Slot {
     Waiting {
@@ -415,6 +418,17 @@ impl Followers {
         let mut state = lock(&self.state);
         state.peak = state.workers;
     }
+    /// Hold back observing `parent`'s children, as if a thread observed
+    /// them; false while one does.
+    pub(crate) fn hold(&self, parent: &str) -> bool {
+        lock(&self.state).observing.insert(parent.to_owned())
+    }
+    /// Observe `parent`'s children again, all that are dirty together.
+    pub(crate) fn release(self: &Arc<Self>, parent: &str) {
+        let mut state = lock(&self.state);
+        state.observing.remove(parent);
+        self.offer(&mut state);
+    }
 }
 impl Session {
     /// Let `followers` know when this child records something.
@@ -479,8 +493,9 @@ fn start(mut launch: Launch) -> Started {
     let intent = &launch.intent;
     let id = text(intent, "child").to_owned();
     match launch_child(&session, &manager, intent) {
+        // the first observation records it running, with other children's
+        // updates; until then a restart resumes it from "starting".
         Ok(child) => {
-            session.update_delegation(&id, "running", "");
             let parent_id = text(&lock(&session.inner).state.session, "id").to_owned();
             Started::Following(Follow {
                 parent: launch.parent,
@@ -488,6 +503,7 @@ fn start(mut launch: Launch) -> Started {
                 child,
                 task: Task::new(super::derive(&format!("{id}/task"))),
                 id,
+                running: false,
             })
         }
         Err(_) if manager.stopped.load(Ordering::Acquire) => Started::Over,
@@ -608,38 +624,60 @@ fn observe_batch(batch: Batch) -> Vec<(Follow, bool)> {
         return Vec::new();
     };
     let parent = follow.parent.clone();
-    let over = 'over: {
+    let session = 'over: {
         let Some(session) = parent.upgrade() else {
-            break 'over true;
+            break 'over None;
         };
+        // a broken parent keeps following: a repair writes what its failed
+        // write held, and a later observation records the rest.
         {
             let owner = lock(&session.inner);
-            if owner.stopping || owner.state.closed || owner.broken.is_some() {
-                break 'over true;
+            if owner.stopping || owner.state.closed {
+                break 'over None;
             }
         }
-        !matches!(session.manager(), Ok(manager) if !manager.stopped.load(Ordering::Acquire))
+        matches!(session.manager(), Ok(manager) if !manager.stopped.load(Ordering::Acquire))
+            .then_some(session)
     };
-    batch
+    let Some(session) = session else {
+        return batch.follows.into_iter().map(|f| (f, true)).collect();
+    };
+    let mut observed: Vec<_> = batch
         .follows
         .into_iter()
         .map(|mut follow| {
-            if over {
-                return (follow, true);
+            let panicked =
+                catch_unwind(AssertUnwindSafe(|| observe(&session, &mut follow))).is_err();
+            if panicked {
+                failed(&follow.parent, &follow.id);
             }
-            let finished =
-                catch_unwind(AssertUnwindSafe(|| observe(&mut follow))).unwrap_or_else(|_| {
-                    failed(&follow.parent, &follow.id);
-                    true
-                });
-            (follow, finished)
+            (follow, panicked)
         })
-        .collect()
+        .collect();
+    let recorded = catch_unwind(AssertUnwindSafe(|| record(&session, &mut observed)))
+        .unwrap_or_else(|_| {
+            for (follow, finished) in &mut observed {
+                if !*finished {
+                    failed(&follow.parent, &follow.id);
+                    *finished = true;
+                }
+            }
+            true
+        });
+    for (follow, finished) in &observed {
+        if *finished && follow.task.outcome.is_some() {
+            session.finish_delegated_approval(&follow.id);
+        }
+    }
+    if recorded {
+        session.start_turn();
+    }
+    observed
 }
 
 /// Observe what `follow`'s child recorded since the last time, and pass
-/// it to the parent; whether following it is over.
-fn observe(follow: &mut Follow) -> bool {
+/// its activity and approval to the parent `session`.
+fn observe(session: &Session, follow: &mut Follow) {
     #[cfg(test)]
     if faults::PANIC
         .lock()
@@ -649,9 +687,6 @@ fn observe(follow: &mut Follow) -> bool {
     {
         panic!("injected follower panic");
     }
-    let Some(session) = follow.parent.upgrade() else {
-        return true;
-    };
     // decoded after the child's lock: it may wait to sync a record.
     let (end, lines) = follow
         .task
@@ -660,13 +695,82 @@ fn observe(follow: &mut Follow) -> bool {
     for activity in follow.task.activities() {
         session.child_activity(&follow.id, "", activity);
     }
-    if let Some(outcome) = follow.task.outcome.clone() {
-        session.update_delegation(&follow.id, &outcome.status, &outcome.text);
-        session.finish_delegated_approval(&follow.id);
-        return true;
+    if follow.task.outcome.is_none() {
+        session.reconcile_child_approval(&follow.child, &follow.id, follow.task.turn.as_deref());
     }
-    session.reconcile_child_approval(&follow.child, &follow.id, follow.task.turn.as_deref());
-    false
+}
+
+/// Record on the parent `session`, in one write, the children `observed`
+/// now running and the outcomes of those that finished. A child with an
+/// outcome is finished once its record is durable, or refused for good;
+/// after a failed write, the rest stay followed. Whether any update was
+/// recorded.
+fn record(session: &Session, observed: &mut [(Follow, bool)]) -> bool {
+    // whether the parent still lacks this update of child `id`.
+    fn wanted(owner: &Inner, id: &str, status: &str) -> bool {
+        owner
+            .state
+            .view
+            .delegations
+            .iter()
+            .any(|d| d.child == id && !d.terminal() && d.status != status)
+    }
+    let mut owner = lock(&session.inner);
+    if owner.stopping || owner.state.closed || owner.broken.is_some() {
+        return false;
+    }
+    let updates: Vec<_> = observed
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, finished))| !finished)
+        .filter_map(|(index, (follow, _))| match &follow.task.outcome {
+            Some(outcome) => Some((index, outcome.status.clone(), outcome.text.clone())),
+            None if !follow.running => Some((index, "running".to_owned(), String::new())),
+            None => None,
+        })
+        .collect();
+    let update = |id: &str, status: &str, body: &str| json!({"action":"update","child":id,"status":status,"text":ev_tools::cap_at(body,64<<10)});
+    let records: Vec<_> = updates
+        .iter()
+        .map(|(index, status, body)| (&observed[*index].0.id, status, body))
+        .filter(|(id, status, _)| wanted(&owner, id, status))
+        .map(|(id, status, body)| ("delegation", "delegation", update(id, status, body)))
+        .collect();
+    if !records.is_empty()
+        && session
+            .append_group(&mut owner, records, AppendClass::Normal)
+            .is_err()
+        && owner.broken.is_none()
+    {
+        // refused, as by a full journal, rather than failed: record each
+        // alone, as before, so one refusal does not hold back the rest.
+        for (index, status, body) in &updates {
+            let id = &observed[*index].0.id;
+            if wanted(&owner, id, status) {
+                let _ = session.append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    update(id, status, body),
+                    AppendClass::Normal,
+                );
+            }
+        }
+    }
+    // after a failed write, the state holds only durable records.
+    let durable = owner.broken.is_none();
+    let mut recorded = false;
+    for (index, status, _) in updates {
+        let (follow, finished) = &mut observed[index];
+        let settled = durable || !wanted(&owner, &follow.id, &status);
+        if follow.task.outcome.is_some() {
+            *finished = settled;
+        } else {
+            follow.running = settled;
+        }
+        recorded |= settled;
+    }
+    recorded
 }
 
 #[cfg(test)]

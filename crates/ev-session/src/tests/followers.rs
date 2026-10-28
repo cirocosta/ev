@@ -647,3 +647,88 @@ fn a_child_bound_to_another_call_is_a_conflict() {
     reopened.shutdown().unwrap();
     fs::remove_dir_all(&f.root).unwrap();
 }
+
+/// Syncs of `session`'s journal so far.
+fn syncs(session: &Session) -> usize {
+    lock(&session.inner).journal.syncs
+}
+
+#[test]
+fn children_observed_together_record_their_results_in_one_write() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:together", 5);
+    let parent_id = text(&parent.info(), "id").to_owned();
+    let children: Vec<_> = (0..5).map(|n| child(&parent, n)).collect();
+    until(Duration::from_secs(10), "children running", || {
+        children
+            .iter()
+            .all(|id| recorded(&parent, id, "running").is_some())
+            && text(&parent.info(), "status") == "idle"
+    });
+    until(Duration::from_secs(5), "observation held", || {
+        f.manager.followers.hold(&parent_id)
+    });
+    f.fanout.open("together");
+    until(Duration::from_secs(10), "children finish", || {
+        children.iter().all(|id| {
+            let child = f.manager.get(id).unwrap();
+            text(&child.info(), "status") == "idle"
+        })
+    });
+    let before = syncs(&parent);
+    f.manager.followers.release(&parent_id);
+    until(Duration::from_secs(10), "results delivered", || {
+        delivered(&parent) == 5 && text(&parent.info(), "status") == "idle"
+    });
+    // the five results in one write, then the turn that delivers them:
+    // its opening, prompt, answer, and end. One write per result made 13.
+    assert_eq!(syncs(&parent) - before, 5);
+    f.close();
+}
+
+#[test]
+fn results_whose_write_failed_stay_followed_until_they_are_delivered() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:failed-write", 3);
+    let parent_id = text(&parent.info(), "id").to_owned();
+    let children: Vec<_> = (0..3).map(|n| child(&parent, n)).collect();
+    until(Duration::from_secs(10), "children running", || {
+        children
+            .iter()
+            .all(|id| recorded(&parent, id, "running").is_some())
+            && text(&parent.info(), "status") == "idle"
+    });
+    until(Duration::from_secs(5), "observation held", || {
+        f.manager.followers.hold(&parent_id)
+    });
+    f.fanout.open("failed-write");
+    until(Duration::from_secs(10), "children finish", || {
+        children.iter().all(|id| {
+            let child = f.manager.get(id).unwrap();
+            text(&child.info(), "status") == "idle"
+        })
+    });
+    lock(&parent.inner).journal.fail_next_sync();
+    f.manager.followers.release(&parent_id);
+    until(Duration::from_secs(10), "the write fails", || {
+        lock(&parent.inner).broken.is_some()
+    });
+    // observed again while broken, and still followed.
+    thread::sleep(Duration::from_millis(1200));
+    assert_eq!(f.manager.followers.census().2, 3);
+    assert_eq!(delivered(&parent), 0);
+    {
+        let mut owner = lock(&parent.inner);
+        parent.repair_storage(&mut owner).unwrap();
+    }
+    until(Duration::from_secs(10), "results delivered", || {
+        delivered(&parent) == 3 && f.manager.followers.census().2 == 0
+    });
+    let done = parent
+        .events()
+        .iter()
+        .filter(|e| text(e, "type") == "delegation" && text(&e["delegation"], "status") == "done")
+        .count();
+    assert_eq!(done, 3);
+    f.close();
+}
