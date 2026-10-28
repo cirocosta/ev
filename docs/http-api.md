@@ -63,11 +63,10 @@ Unix socket) gzip 200 JSON or NDJSON responses of 1400 bytes or more.
 | 409 | `conflict`, `not_controller`, `cursor` | stale state, another controller, cursor past the log |
 | 410 | `closed` | session closed or server stopping |
 | 500 | `internal`, `saved_uncertain` | server fault; after `saved_uncertain` the change may be saved, so reload |
-| 501 | `unavailable` | route not served |
 | 503 | `unavailable` | a dependency is unavailable, such as provider settings |
 
-Treat 404 and 501 alike for unknown routes and methods; `HEAD` and `OPTIONS`
-are not served. Filesystem failures surface as 500 or 503; do not rely on a
+Unknown routes and methods return 404; `HEAD` and `OPTIONS` are not
+served. Filesystem failures surface as 500 or 503; do not rely on a
 specific status for them. Mappings: `ServerError` in [api.rs](../crates/ev-server/src/api.rs).
 
 **Control.** Each session has at most one controller, a client ID. Actions

@@ -42,13 +42,6 @@ impl ServerError {
     pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
-    pub(crate) fn unsupported(feature: &str) -> Self {
-        Self::new(
-            StatusCode::NOT_IMPLEMENTED,
-            "unavailable",
-            format!("{feature} is not available in this server build"),
-        )
-    }
 }
 impl fmt::Display for ServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -547,14 +540,6 @@ fn dispatch(
         (_, ["v1", "sessions", id, tail @ ..]) => {
             session_route(app, method, id, tail, query, client, body)
         }
-        (_, ["v1", feature, ..])
-            if matches!(
-                *feature,
-                "memory" | "mcp" | "notifications" | "voice" | "ssh" | "activity"
-            ) =>
-        {
-            Err(ServerError::unsupported(feature))
-        }
         _ => Err(ServerError::not_found("unknown API route")),
     }
 }
@@ -847,10 +832,7 @@ fn session_route(
                 "private, max-age=31536000, immutable",
             ))
         }
-        _ => Err(ServerError::unsupported(&format!(
-            "session route {}",
-            tail.join("/")
-        ))),
+        _ => Err(ServerError::not_found("unknown session route")),
     }
 }
 
@@ -2334,6 +2316,26 @@ mod tests {
                 "{}",
                 value(response).await
             );
+        }
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn unknown_routes_and_methods_are_not_found() {
+        let (_root, app) = fixture(true);
+        let id = "f".repeat(32);
+        let create = json!({"id":id,"general":true}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        for (method, path) in [
+            ("DELETE", format!("/v1/sessions/{id}")),
+            ("GET", format!("/v1/sessions/{id}/claim")),
+            ("POST", format!("/v1/sessions/{id}/nothing")),
+            ("GET", "/v1/voice/nothing".into()),
+            ("GET", "/v1/ssh/nothing".into()),
+            ("POST", "/v1/activity".into()),
+        ] {
+            let response = request(app.clone(), method, &path, "").await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
+            assert_eq!(value(response).await["code"], "not_found");
         }
         app.sessions.shutdown().unwrap();
     }
