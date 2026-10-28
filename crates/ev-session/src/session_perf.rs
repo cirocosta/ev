@@ -2,7 +2,7 @@
 //! preparation, measured on deterministic journals (`make server-perf`).
 use super::*;
 use crate::perf::{self, Mix, Timer};
-use ev_protocol::authority::DecodedMessages;
+use ev_protocol::authority::{Any, DecodedMessages};
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -172,7 +172,8 @@ fn bench_server_session_load() {
 }
 
 /// `Journal::open` of the journal at `path`, then its parts: the read
-/// with one UTF-8 check, and checking each line as one JSON value.
+/// with one UTF-8 check, and checking each line as one JSON value, by
+/// building a `Value` or as `Any`.
 fn journal_open(path: &Path, case: &str, count: u64, size: u64, budget: Duration) {
     let samples = perf::repeat(1, 5, budget, || {
         let timer = Timer::start();
@@ -212,6 +213,19 @@ fn journal_open(path: &Path, case: &str, count: u64, size: u64, budget: Duration
     perf::report(
         "session.load",
         &format!("{case} Value parse+drop"),
+        count,
+        size,
+        &samples,
+    );
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let values = serde_json::Deserializer::from_str(&text).into_iter::<Any>();
+        values.for_each(|value| _ = black_box(value.unwrap()));
+        timer.stop()
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} Any validation"),
         count,
         size,
         &samples,

@@ -159,9 +159,18 @@ impl<'de> Deserialize<'de> for Str {
 
 /// Any JSON value, as `serde_json::Value` checks it, without keeping
 /// one: an object whose first key is one of `serde_json`'s private tokens
-/// must hold a number or raw JSON in a string.
+/// must hold a number or raw JSON in a string. Text decodes as one
+/// exactly when it decodes as a `Value`, which `IgnoredAny` and
+/// `RawValue` do not promise: they take nesting deeper than 128, lone
+/// surrogates, and private tokens. Only numbers allocate.
 #[derive(Debug, Default)]
-struct Any;
+pub struct Any;
+
+/// Whether `text` is exactly one JSON value, as `serde_json::Value`
+/// decodes it, without building the value.
+pub fn valid_json(text: &str) -> bool {
+    serde_json::from_str::<Any>(text).is_ok()
+}
 const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 const RAW_TOKEN: &str = "$serde_json::private::RawValue";
 impl<'de> Deserialize<'de> for Any {
@@ -471,6 +480,106 @@ mod tests {
         ] {
             assert_same(&message);
         }
+    }
+
+    /// Whether `Any` and `Value` take `text` alike.
+    fn assert_same_verdict(text: &str) {
+        let value = serde_json::from_str::<Value>(text).is_ok();
+        assert_eq!(valid_json(text), value, "{text:?}");
+    }
+    /// `text` cut at every byte of short text, and at about 64 places
+    /// in longer text, then with a NUL at those places.
+    fn assert_mutations_alike(text: &str) {
+        let step = (text.len() / 64).max(1);
+        for at in (0..=text.len()).step_by(step) {
+            let mut at = at;
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            assert_same_verdict(&text[..at]);
+            assert_same_verdict(&format!("{}\0{}", &text[..at], &text[at..]));
+        }
+    }
+    fn nested(depth: usize, inner: &str) -> [String; 2] {
+        [
+            format!("{}{inner}{}", "[".repeat(depth), "]".repeat(depth)),
+            format!("{}{inner}{}", r#"{"a":"#.repeat(depth), "}".repeat(depth)),
+        ]
+    }
+
+    #[test]
+    fn any_accepts_exactly_what_value_accepts() {
+        let number = "$serde_json::private::Number";
+        let raw = "$serde_json::private::RawValue";
+        let mut texts: Vec<String> = values().iter().map(Value::to_string).collect();
+        for inner in [
+            "1",
+            "-0",
+            "1.50",
+            "1e400",
+            "123456789012345678901234567890",
+            r#""\ud800""#,
+            r#""\udc00x""#,
+            r#""\ud83d\ude00""#,
+            r#""\ud83dx""#,
+            r#"{"\ud800":1}"#,
+            r#"{"a":1,"a":2}"#,
+            r#"{"a":1,"a":{"b":[1,2]},"a":"x"}"#,
+            &format!(r#"{{"{number}":"1"}}"#),
+            &format!(r#"{{"{number}":"x"}}"#),
+            &format!(r#"{{"{number}":1}}"#),
+            &format!(r#"{{"{number}":"1","b":2}}"#),
+            &format!(r#"{{"{number}":"1","{number}":"2"}}"#),
+            &format!(r#"{{"b":2,"{number}":"x"}}"#),
+            &format!(r#"{{"{raw}":"[1]"}}"#),
+            &format!(r#"{{"{raw}":"[1"}}"#),
+            &format!(r#"{{"{raw}":1}}"#),
+            &format!(r#"{{"{raw}":"{{\"{number}\":\"x\"}}"}}"#),
+            &format!(r#"{{"{raw}":"\"\\ud800\""}}"#),
+            r#"{"\u0024serde_json::private::Number":"x"}"#,
+            r#"{"\u0024serde_json::private::Number":"2"}"#,
+            r#"{"\u0024serde_json::private::RawValue":"["}"#,
+        ] {
+            texts.push(inner.to_owned());
+            // private tokens and the rest at every depth up to the limit.
+            for depth in [1, 2, 127, 128, 129] {
+                texts.extend(nested(depth, inner));
+            }
+        }
+        for depth in [126, 127, 128, 129, 200] {
+            texts.extend(nested(depth, "null"));
+            texts.extend(nested(depth, "[]"));
+            texts.extend(nested(depth, "{}"));
+        }
+        for text in [
+            "{} ", "{}\r", "{}\r\n", " {}\t", "{}\0", "{}x", "{}{}", "", " ", "\r",
+        ] {
+            texts.push(text.to_owned());
+        }
+        for text in &texts {
+            assert_same_verdict(text);
+            for tail in [" ", "\r", "\r\n", "\n", "\0", ",", "]"] {
+                assert_same_verdict(&format!("{text}{tail}"));
+            }
+            assert_mutations_alike(text);
+        }
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut lines = 0;
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path)
+                .unwrap()
+                .split_inclusive('\n')
+            {
+                assert!(valid_json(line), "{}: {line}", path.display());
+                assert_mutations_alike(line);
+                lines += 1;
+            }
+        }
+        assert!(lines > 100);
     }
 
     #[test]

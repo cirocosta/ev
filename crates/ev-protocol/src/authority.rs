@@ -19,6 +19,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Event, Input, State, Time, model, peer};
 use shape::MessageShape;
+pub use shape::{Any, valid_json};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AuthoritativeState {
