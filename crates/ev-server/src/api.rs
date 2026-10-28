@@ -647,6 +647,12 @@ fn session_route(
     body: &[u8],
 ) -> Result<Response, ServerError> {
     require_client(client)?;
+    // a retried delete finds no session; deleting is idempotent.
+    if method == Method::POST && tail == ["delete"] {
+        app.sessions.delete(id)?;
+        remove_companion(app, id);
+        return Ok(done());
+    }
     let session = app.sessions.get(id)?;
     if matches!(tail.first(), Some(&"file" | &"files" | &"image" | &"skill")) {
         session.verify_workspace()?;
@@ -775,12 +781,6 @@ fn session_route(
             }
             Ok(done())
         }
-        ("POST", ["delete"]) => {
-            app.sessions.delete(id)?;
-            app.background
-                .remove_companion(id, &std::sync::atomic::AtomicBool::new(false))?;
-            Ok(done())
-        }
         ("POST", ["fork"]) => {
             let request: Fork = decode(body, &["id", "seq"])?;
             Ok(json_response(
@@ -852,6 +852,19 @@ fn session_route(
             tail.join("/")
         ))),
     }
+}
+
+/// Removes a deleted session's companion once any background pass ends;
+/// the delete has already succeeded, so the response does not wait.
+fn remove_companion(app: &App, id: &str) {
+    let background = app.background.clone();
+    let id = id.to_owned();
+    tokio::runtime::Handle::current().spawn_blocking(move || {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        if let Err(error) = background.remove_companion(&id, &cancel) {
+            eprintln!("ev: companion cleanup for session {id}: {error}");
+        }
+    });
 }
 
 fn select_model(
@@ -2293,6 +2306,36 @@ mod tests {
                 .status(),
             StatusCode::BAD_REQUEST
         );
+    }
+    #[tokio::test]
+    async fn a_retried_delete_still_succeeds() {
+        let (_root, app) = fixture(true);
+        let id = "f".repeat(32);
+        let create = json!({"id":id,"general":true}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &create)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let path = format!("/v1/sessions/{id}");
+        request(app.clone(), "POST", &format!("{path}/claim"), "").await;
+        assert_eq!(
+            request(app.clone(), "POST", &format!("{path}/close"), "")
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        for _ in 0..2 {
+            let response = request(app.clone(), "POST", &format!("{path}/delete"), "").await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{}",
+                value(response).await
+            );
+        }
+        app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
     async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {
