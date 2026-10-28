@@ -2361,6 +2361,19 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
+    async fn a_memory_listing_without_a_scope_says_what_to_give() {
+        let (_root, app) = fixture(true);
+        for path in ["/v1/memory", "/v1/memory?level=session"] {
+            let response = request(app.clone(), "GET", path, "").await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(
+                value(response).await["error"],
+                "give a session, or level project or machine",
+                "{path}"
+            );
+        }
+    }
+    #[tokio::test]
     async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");

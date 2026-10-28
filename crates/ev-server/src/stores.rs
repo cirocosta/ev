@@ -227,6 +227,11 @@ fn memory_list(app: &App, query: &HashMap<String, String>) -> Result<Response, S
     let mut facts = Vec::new();
     let mut project = String::new();
     match level {
+        "" | "session" if scope.is_empty() => {
+            return Err(ServerError::invalid(
+                "give a session, or level project or machine",
+            ));
+        }
         "" | "session" => {
             let session = app.sessions.get(scope)?;
             facts.extend(session.memory_facts(all));
