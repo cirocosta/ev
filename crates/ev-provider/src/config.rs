@@ -456,11 +456,10 @@ fn default_models(adapter: &str) -> Vec<String> {
             "gpt-6.1-sol".into(),
             "gpt-6-luna".into(),
         ],
-        "claude" => crate::catalog::builtin("claude")
+        "claude" | "router" => crate::catalog::builtin(adapter)
             .into_iter()
             .map(|m| m.id)
             .collect(),
-        "router" => vec!["zai-org/GLM-5.3-Flash".into()],
         "openrouter" => vec!["z-ai/glm-5.3-flash".into()],
         "typesafe" => vec!["jev-1.14.0".into()],
         _ => vec![],
@@ -747,6 +746,34 @@ mod tests {
         assert_eq!(codex.models, ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]);
         assert_eq!(store.catalog().unwrap()["models"], json!(codex.models));
         assert!(!temp.0.join("providers.json").exists());
+    }
+    #[test]
+    fn router_defaults_include_only_the_curated_models() {
+        let temp = Scratch::new();
+        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let expected = [
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "zai-org/GLM-5.3",
+            "zai-org/GLM-5.3-Flash",
+            "claude-opus-5-5",
+        ];
+        let connection = store.connection("ai-model-router").unwrap();
+        assert_eq!(connection.models, expected);
+        let catalog = store.catalog().unwrap();
+        let router = catalog["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "ai-model-router")
+            .unwrap();
+        assert_eq!(router["models"], json!(expected));
+        assert_eq!(
+            crate::catalog::builtin("router")
+                .into_iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
     #[test]
     fn saved_work_model_is_not_replaced_by_built_in_default() {

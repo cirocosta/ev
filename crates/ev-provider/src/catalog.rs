@@ -34,37 +34,12 @@ pub fn builtin(adapter: &str) -> Vec<Model> {
             .into_iter()
             .map(|id| model(id, 1_000_000, Some(true)))
             .collect(),
-        "router" => {
-            let mut models: Vec<_> = [
-                "claude-opus-5-5",
-                "claude-sonnet-5-5",
-                "claude-sonnet-5",
-                "claude-haiku-5-5",
-                "gpt-6.1-sol",
-                "deepseek-ai/DeepSeek-V4.1-Flash",
-                "zai-org/GLM-5.3-Flash",
-            ]
-            .into_iter()
-            .map(|id| model(id, 1_000_000, Some(true)))
-            .collect();
-            models.push(model("claude-haiku-4-5", 200_000, Some(true)));
-            models.extend(
-                ["gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"]
-                    .into_iter()
-                    .map(|id| model(id, 1_050_000, Some(true))),
-            );
-            models.extend(
-                [
-                    "deepseek-ai/DeepSeek-V4-Pro-0813",
-                    "deepseek-ai/DeepSeek-V4-Flash-0731",
-                    "zai-org/GLM-5.3",
-                ]
-                .into_iter()
-                .map(|id| model(id, 1_000_000, Some(false))),
-            );
-            models.push(model("moonshotai/Kimi-K3", 1_048_576, Some(true)));
-            models
-        }
+        "router" => vec![
+            model("deepseek-ai/DeepSeek-V4.1-Flash", 1_000_000, Some(true)),
+            model("zai-org/GLM-5.3", 1_000_000, Some(false)),
+            model("zai-org/GLM-5.3-Flash", 1_000_000, Some(true)),
+            model("claude-opus-5-5", 1_000_000, Some(true)),
+        ],
         "openrouter" => vec![
             model("z-ai/glm-5.3-flash", 1_048_576, Some(true)),
             model("z-ai/glm-5.3", 1_048_576, Some(false)),
