@@ -39,15 +39,11 @@ impl Source {
                 .map(|published| published.line)
                 .map_err(|_| ()),
             Self::Memory(watcher) => {
-                let event =
-                    serde_json::to_value(watcher.receiver.recv_async().await.map_err(|_| ())?)
-                        .map_err(|_| ())?;
+                let event = watcher.receiver.recv_async().await.map_err(|_| ())?;
                 line(&event).map(Bytes::from).map_err(|_| ())
             }
             Self::Notifications(subscription) => {
-                let event =
-                    serde_json::to_value(subscription.receiver.recv_async().await.map_err(|_| ())?)
-                        .map_err(|_| ())?;
+                let event = subscription.receiver.recv_async().await.map_err(|_| ())?;
                 line(&event).map(Bytes::from).map_err(|_| ())
             }
         }
@@ -363,7 +359,7 @@ async fn send_bytes(
         .await
         .is_ok_and(|result| result.is_ok())
 }
-fn line(value: &Value) -> Result<Vec<u8>, serde_json::Error> {
+fn line(value: &impl serde::Serialize) -> Result<Vec<u8>, serde_json::Error> {
     let mut bytes = serde_json::to_vec(value)?;
     bytes.push(b'\n');
     Ok(bytes)

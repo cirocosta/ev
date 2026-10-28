@@ -95,7 +95,7 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     // what each stream task wrote before: its own encoding of the value.
     let encoded: Vec<u8> = published
         .iter()
-        .flat_map(|frame| line(&frame.event).unwrap())
+        .flat_map(|frame| line(&*frame.event).unwrap())
         .collect();
     let shared: Vec<u8> = published
         .iter()
