@@ -182,6 +182,49 @@ fn child_session(manager: &Manager, root: &Path) -> Arc<Session> {
     session
 }
 #[test]
+fn thinking_evidence_is_not_companion_public_or_model_context() {
+    let (root, manager, background) = fixture(Script::new(), 20);
+    let session = source_session(&manager, &root);
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session
+            .append(
+                &mut owner,
+                "thinking",
+                "thinking",
+                json!({"op":"delta","turn":"t","segment":"s","delta":"PRIVATE_THINKING_SENTINEL"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.append(&mut owner,"thinking","thinking",json!({"op":"end","turn":"t","segment":"s","duration_ms":10,"truncated":false,"interrupted":false}),AppendClass::Normal).unwrap();
+        let batch = companion_batch(&owner).unwrap();
+        assert!(
+            !serde_json::to_string(&batch)
+                .unwrap()
+                .contains("PRIVATE_THINKING_SENTINEL")
+        );
+        assert!(batch.sources.iter().all(|s| s.kind != "thinking"));
+        assert_eq!(
+            owner.state.conversation("test", "test"),
+            [] as [Arc<model::Message>; 0]
+        );
+        for event in owner.journal.records(0).filter(|e| e["type"] == "thinking") {
+            assert!(crate::peers::public_record(&event, &[], 0).is_none());
+        }
+    }
+    cleanup(root, manager, background);
+}
+
+#[test]
 fn refresh_general_project_root_is_durable_and_idempotent() {
     let script = Script::new();
     script.reply(&label_reply());

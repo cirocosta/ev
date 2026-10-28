@@ -60,6 +60,7 @@ impl Request {
 pub enum Progress {
     Text(String),
     Thinking,
+    Reasoning(String),
 }
 #[derive(Debug, Clone, Default)]
 pub struct Stats {

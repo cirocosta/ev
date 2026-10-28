@@ -157,7 +157,11 @@ fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     assert!(response.stats.retry_wait > Duration::ZERO);
     assert_eq!(
         progress,
-        vec![Progress::Thinking, Progress::Text("answer".into())]
+        vec![
+            Progress::Thinking,
+            Progress::Reasoning("thinking".into()),
+            Progress::Text("answer".into())
+        ]
     );
 }
 #[test]
@@ -198,10 +202,13 @@ fn each_output_form_fences_retries_and_preserves_partial_usage() {
             vec![Progress::Text("text".into())],
         ),
         (json!({"refusal":"no"}), vec![Progress::Text("no".into())]),
-        (json!({"reasoning":"hidden"}), vec![Progress::Thinking]),
+        (
+            json!({"reasoning":"hidden"}),
+            vec![Progress::Thinking, Progress::Reasoning("hidden".into())],
+        ),
         (
             json!({"reasoning_content":"detail"}),
-            vec![Progress::Thinking],
+            vec![Progress::Thinking, Progress::Reasoning("detail".into())],
         ),
         (
             json!({"tool_calls":[{"index":0,"id":"call","function":{"name":"read","arguments":"{"}}]}),
@@ -324,8 +331,10 @@ fn one_callback_is_reborrowed_after_failure_success_and_retry() {
         progress,
         vec![
             Progress::Thinking,
+            Progress::Reasoning("first".into()),
             Progress::Text("answer".into()),
             Progress::Thinking,
+            Progress::Reasoning("next".into()),
             Progress::Text("last".into())
         ]
     );
