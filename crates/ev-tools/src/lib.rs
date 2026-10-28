@@ -472,8 +472,11 @@ impl ToolSet {
             && matches!(call.name.as_str(), "shell" | "experiment")
         {
             let full = std::mem::take(&mut result.text);
-            result.text = cap_observation(&full).unwrap_or_else(|| cap_at(&full, MAX_OUTPUT));
-            if let Some(s) = result.facts.as_mut().and_then(|f| f.shell.as_mut()) {
+            let shell = result.facts.as_mut().and_then(|f| f.shell.as_mut());
+            let written = shell.as_ref().map(|s| s.output_bytes);
+            result.text =
+                cap_observation(&full, written).unwrap_or_else(|| cap_at(&full, MAX_OUTPUT));
+            if let Some(s) = shell {
                 s.truncated = true;
             }
             return (result, codemode::Data::Json(full).bounded());
@@ -484,15 +487,16 @@ impl ToolSet {
 
 /// A shell observation within [`MAX_OUTPUT`], its output cut rather than
 /// its JSON, so that viewers still read it as an observation; `None` when
-/// `text` is not one.
-fn cap_observation(text: &str) -> Option<String> {
+/// `text` is not one. `written` is the bytes the command wrote, when known.
+fn cap_observation(text: &str, written: Option<u64>) -> Option<String> {
     let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
     let output = observation.get("output")?.as_str()?.to_owned();
     observation.insert("truncated".into(), Value::Bool(true));
     // escaping lengthens the output by an amount known only once written.
     let mut budget = MAX_OUTPUT;
     for _ in 0..8 {
-        observation.insert("output".into(), Value::String(cap_at(&output, budget)));
+        let capped = cap_output(&output, budget, written);
+        observation.insert("output".into(), Value::String(capped));
         let capped = serde_json::to_string(&observation).ok()?;
         if capped.len() <= MAX_OUTPUT {
             return Some(capped);
@@ -504,10 +508,9 @@ fn cap_observation(text: &str) -> Option<String> {
 
 fn cap(mut result: ToolResult) -> ToolResult {
     if result.text.len() > MAX_OUTPUT {
-        let shell = result.facts.as_ref().is_some_and(|f| f.shell.is_some());
+        let shell = result.facts.as_ref().and_then(|f| f.shell.as_ref());
         result.text = shell
-            .then(|| cap_observation(&result.text))
-            .flatten()
+            .and_then(|s| cap_observation(&result.text, Some(s.output_bytes)))
             .unwrap_or_else(|| cap_at(&result.text, MAX_OUTPUT));
         if let Some(f) = &mut result.facts
             && let Some(s) = &mut f.shell
@@ -817,6 +820,32 @@ pub fn cap_at(text: &str, limit: usize) -> String {
         tail - head.len(),
         &text[tail..]
     )
+}
+/// [`cap_at`] for a shell's output, cut at line boundaries where that
+/// keeps at least half of each end. The shell may already have dropped
+/// output; the omission counts against `written`, the bytes the command
+/// wrote, as both kept ends lie within what the shell kept of each end.
+fn cap_output(text: &str, limit: usize, written: Option<u64>) -> String {
+    if text.len() <= limit || limit < 64 {
+        return cap_at(text, limit);
+    }
+    let half = (limit - 64) / 2;
+    let mut head = cut(text, half);
+    if let Some(end) = head.rfind('\n').filter(|end| *end >= head.len() / 2) {
+        head = &head[..=end];
+    }
+    let mut start = text.len() - half;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut tail = &text[start..];
+    if let Some(end) = tail.find('\n').filter(|end| *end < tail.len() / 2) {
+        tail = &tail[end + 1..];
+    }
+    let kept = (head.len() + tail.len()) as u64;
+    let omitted = written.unwrap_or(text.len() as u64).saturating_sub(kept);
+    let gap = if head.ends_with('\n') { "" } else { "\n" };
+    format!("{head}{gap}[{omitted} bytes omitted]\n{tail}")
 }
 fn cut(text: &str, mut limit: usize) -> &str {
     limit = limit.min(text.len());
@@ -1214,6 +1243,38 @@ mod tests {
         assert!(output.contains("bytes omitted"));
         assert!(result.facts.unwrap().shell.unwrap().truncated);
     }
+    /// Output past the shell's buffer keeps its first and last lines, and
+    /// the result counts what the command wrote, not what was kept.
+    #[test]
+    fn a_flooded_shell_result_keeps_whole_lines_from_both_ends() {
+        let directory = tempfile::tempdir().unwrap();
+        let tools = set(directory.path());
+        let command = json!({"action":"run","command":"seq 1 300000","yield_ms":30000});
+        let result = run(&tools, "shell", command);
+        assert!(result.text.len() <= MAX_OUTPUT, "{}", result.text.len());
+        let shell = result.facts.as_ref().unwrap().shell.clone().unwrap();
+        let written: usize = (1..=300_000).map(|n: usize| n.to_string().len() + 1).sum();
+        assert_eq!(shell.output_bytes, written as u64);
+        assert_eq!(shell.output_lines, 300_000);
+        assert!(shell.truncated);
+        let observation = observation(&result);
+        let output = observation["output"].as_str().unwrap();
+        let (head, rest) = output.split_once("bytes omitted]\n").unwrap();
+        let (head, omitted) = head.trim_end_matches('\n').rsplit_once('[').unwrap();
+        let omitted: usize = omitted.trim().parse().unwrap();
+        let numbers =
+            |text: &str| -> Vec<usize> { text.lines().map(|line| line.parse().unwrap()).collect() };
+        let (head, tail) = (numbers(head), numbers(rest));
+        assert_eq!(head[0], 1, "{}", &output[..20]);
+        assert!(head.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert!(tail.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert_eq!(*tail.last().unwrap(), 300_000);
+        assert!(rest.ends_with("299999\n300000\n"));
+        let between: usize = (head.last().unwrap() + 1..tail[0])
+            .map(|n| n.to_string().len() + 1)
+            .sum();
+        assert_eq!(omitted, between);
+    }
     #[test]
     fn shell_runs_a_command_without_an_action() {
         let directory = tempfile::tempdir().unwrap();
@@ -1391,7 +1452,9 @@ mod tests {
             )
             .unwrap();
         assert!(result.truncated);
-        assert_eq!(result.output.len(), 1 << 20);
+        let marker = format!("\n[{} bytes omitted]\n", 1_200_000 - (1 << 20));
+        assert_eq!(result.output.len(), (1 << 20) + marker.len());
+        assert_eq!(result.facts().output_bytes, 1_200_000);
         let next = manager
             .poll(&result.id, Duration::ZERO, &cancelled)
             .unwrap();

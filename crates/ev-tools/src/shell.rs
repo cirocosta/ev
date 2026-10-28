@@ -54,6 +54,9 @@ impl Publication {
 const MAX_ACTIVE: usize = 8;
 const MAX_RETAINED: usize = 32;
 const MAX_BUFFERED: usize = 1 << 20;
+/// The first output an observation keeps once its buffer overflows. It
+/// covers the head a capped result shows, so that head is the command's.
+const HEAD: usize = crate::MAX_OUTPUT / 2;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Observation {
@@ -100,8 +103,15 @@ pub struct Info {
 }
 
 struct State {
+    /// The first [`HEAD`] bytes since the last observation.
+    head: Vec<u8>,
     // a deque so trimming the front of a full buffer does not move it.
     output: VecDeque<u8>,
+    /// The bytes and newlines written since the last observation,
+    /// including those the buffer dropped.
+    written: u64,
+    newlines: u64,
+    ends_line: bool,
     truncated: bool,
     exit_code: Option<i64>,
     ended: Option<Instant>,
@@ -488,7 +498,11 @@ impl Process {
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("Unix PID fits in pid_t"));
         let state = Arc::new((
             Mutex::new(State {
+                head: Vec::new(),
                 output: VecDeque::new(),
+                written: 0,
+                newlines: 0,
+                ends_line: true,
                 truncated: false,
                 exit_code: None,
                 ended: None,
@@ -612,12 +626,16 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        let bytes = Vec::from(std::mem::take(&mut state.output));
-        let output_bytes = bytes.len() as u64;
-        let output_lines = bytes
-            .iter()
-            .fold(0u64, |lines, byte| lines + u64::from(*byte == b'\n'))
-            + u64::from(!bytes.is_empty() && bytes.last() != Some(&b'\n'));
+        let mut bytes = std::mem::take(&mut state.head);
+        let tail = std::mem::take(&mut state.output);
+        let output_bytes = std::mem::take(&mut state.written);
+        let output_lines = std::mem::take(&mut state.newlines)
+            + u64::from(!std::mem::replace(&mut state.ends_line, true));
+        if state.truncated {
+            let omitted = output_bytes - (bytes.len() + tail.len()) as u64;
+            bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
+        }
+        bytes.extend(tail);
         let output = String::from_utf8(bytes)
             .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
         Observation {
@@ -721,9 +739,15 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.output.extend(&buffer[..n]);
-                if state.output.len() > MAX_BUFFERED {
-                    let excess = state.output.len() - MAX_BUFFERED;
+                let chunk = &buffer[..n];
+                state.written += n as u64;
+                state.newlines += memchr::memchr_iter(b'\n', chunk).count() as u64;
+                state.ends_line = chunk.last() == Some(&b'\n');
+                let (head, rest) = chunk.split_at(HEAD.saturating_sub(state.head.len()).min(n));
+                state.head.extend_from_slice(head);
+                state.output.extend(rest);
+                if state.output.len() > MAX_BUFFERED - HEAD {
+                    let excess = state.output.len() - (MAX_BUFFERED - HEAD);
                     state.output.drain(..excess);
                     state.truncated = true;
                 }
@@ -909,9 +933,39 @@ mod construction_tests {
             .unwrap();
         assert!(!observed.running);
         assert!(observed.truncated);
-        assert_eq!(observed.output.len(), MAX_BUFFERED);
+        let marker = format!("\n[{} bytes omitted]\n", 3_200_003 - MAX_BUFFERED);
+        assert_eq!(observed.output.len(), MAX_BUFFERED + marker.len());
+        assert!(observed.output.contains(&marker));
         assert!(observed.output.ends_with("xxxEND"));
-        assert_eq!(observed.facts().output_bytes, MAX_BUFFERED as u64);
+        assert_eq!(observed.facts().output_bytes, 3_200_003);
+        manager.close();
+    }
+
+    #[test]
+    fn flooded_buffer_keeps_the_first_output_and_counts_all_of_it() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let observed = manager
+            .run(
+                "seq 1 300000",
+                Path::new("/"),
+                Duration::from_secs(30),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(!observed.running);
+        assert!(observed.truncated);
+        assert!(observed.output.starts_with("1\n2\n3\n"));
+        assert!(observed.output.ends_with("299999\n300000\n"));
+        assert!(observed.output.len() <= MAX_BUFFERED + 64);
+        let facts = observed.facts();
+        assert_eq!(facts.output_bytes, 1_988_895);
+        assert_eq!(facts.output_lines, 300_000);
+        let omitted = 1_988_895 - (MAX_BUFFERED as u64);
+        assert!(
+            observed
+                .output
+                .contains(&format!("\n[{omitted} bytes omitted]\n"))
+        );
         manager.close();
     }
 
