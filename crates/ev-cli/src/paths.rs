@@ -146,22 +146,14 @@ impl Paths {
         }
         match client.shutdown() {
             // a server may exit before its answer arrives; the polls decide.
-            Ok(()) | Err(ev_client::Error::Io(_)) => {}
+            Ok(()) => {}
+            Err(ev_client::Error::Io(error)) if gone(&error) => {}
             Err(error) => return Err(error.into()),
         }
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
             match client.info() {
-                Err(ev_client::Error::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::ConnectionRefused
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
+                Err(ev_client::Error::Io(error)) if gone(&error) => {
                     if self.daemon_released()? {
                         return Ok(());
                     }
@@ -194,6 +186,18 @@ impl Paths {
             Err(error) => Err(std::io::Error::from(error).into()),
         }
     }
+}
+
+/// Whether a request failed as a server that is exiting or gone makes it.
+fn gone(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+    )
 }
 
 /// Whether a request failed because no server listens on the socket.
@@ -368,6 +372,37 @@ mod tests {
             drop(request);
         });
         paths.stop(&paths.client("shutdown-test")).unwrap();
+        fixture.join().unwrap();
+    }
+
+    #[test]
+    fn a_shutdown_failure_other_than_an_exit_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            state: root.path().into(),
+            config: root.path().join("home"),
+            codex: root.path().join("codex"),
+        };
+        let socket = root.path().join("ev.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = std::thread::spawn(move || {
+            accept(&listener, "GET /v1/info")
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"api\":7}")
+                .unwrap();
+            accept(&listener, "POST /v1/shutdown")
+                .get_mut()
+                .write_all(b"garbage\r\n\r\n")
+                .unwrap();
+            drop(listener);
+            fs::remove_file(socket).unwrap();
+        });
+        let error = paths
+            .stop(&paths.client("shutdown-test"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("bad status line"), "{error}");
         fixture.join().unwrap();
     }
 
