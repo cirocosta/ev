@@ -193,6 +193,26 @@ fn non_utf8_arguments_are_usage_errors() {
     assert!(!dir.path().join("state").exists());
 }
 
+#[test]
+fn absolute_paths_need_no_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    // the shell removes its own directory, then runs ev inside it.
+    let output = Command::new("/bin/sh")
+        .args(["-c", r#"cd "$1" && rmdir "$1" && exec "$0" stop"#])
+        .arg(env!("CARGO_BIN_EXE_ev"))
+        .arg(&gone)
+        .env("HOME", dir.path())
+        .env("EV_STATE", dir.path().join("state"))
+        .env("EV_HOME", dir.path().join("home"))
+        .env("CODEX_HOME", dir.path().join("codex"))
+        .output()
+        .unwrap();
+    checked(output);
+    assert!(!gone.exists());
+}
+
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
     fixture_provider_turns(root, answer, 1)
 }

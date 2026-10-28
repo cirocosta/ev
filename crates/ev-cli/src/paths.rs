@@ -22,21 +22,21 @@ impl Paths {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .ok_or_else(|| Error::Message("HOME is required to locate ev files".into()))?;
-        let cwd = std::env::current_dir()?;
-        let path = |key: &str, default: PathBuf| {
+        // only a relative value needs the working directory, which may be gone.
+        let path = |key: &str, default: PathBuf| -> Result<PathBuf> {
             let path = std::env::var_os(key)
                 .filter(|value| !value.is_empty())
                 .map_or(default, PathBuf::from);
-            if path.is_absolute() {
+            Ok(if path.is_absolute() {
                 path
             } else {
-                cwd.join(path)
-            }
+                std::env::current_dir()?.join(path)
+            })
         };
         Ok(Self {
-            state: path("EV_STATE", home.join(".local/state/ev")),
-            config: path("EV_HOME", home.join(".ev")),
-            codex: path("CODEX_HOME", home.join(".codex")),
+            state: path("EV_STATE", home.join(".local/state/ev"))?,
+            config: path("EV_HOME", home.join(".ev"))?,
+            codex: path("CODEX_HOME", home.join(".codex"))?,
         })
     }
 
