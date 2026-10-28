@@ -453,14 +453,11 @@ fn network_router(app: App) -> Router {
     router(app).layer(axum::middleware::from_fn(gzip::middleware))
 }
 
-pub(crate) fn frame(kind: &str, payload: Value) -> Value {
+/// A stream keepalive frame.
+pub(crate) fn ping() -> Value {
     // the format of session frames' times.
     let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-    let mut frame = json!({"time": time, "type":kind});
-    if !payload.is_null() {
-        frame[kind] = payload;
-    }
-    frame
+    json!({"time": time, "type": "ping"})
 }
 
 async fn wait_shutdown(mut receiver: watch::Receiver<bool>) {

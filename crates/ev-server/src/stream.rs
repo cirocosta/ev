@@ -78,7 +78,7 @@ pub(crate) async fn events(
         journaled,
         vec![live],
         Source::Session(subscription),
-        || crate::frame("ping", Value::Null),
+        crate::ping,
     ))
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
@@ -172,8 +172,6 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             tokio::time::Instant::now() + Duration::from_secs(15),
             Duration::from_secs(15),
         );
-        // each heartbeat carries the time it is sent.
-        let ping = || crate::frame("ping", Value::Null);
         let mut attached = attached;
         let mut first = true;
         loop {
@@ -211,7 +209,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         frame=subscription.receiver.recv_async()=>match frame {Ok(frame)=>Some(frame),Err(_)=>break},
                     };
                     let (bytes, in_order) = match frame {
-                        None => match line(&ping()) {
+                        None => match line(&crate::ping()) {
                             Ok(bytes) => (Bytes::from(bytes), true),
                             Err(_) => return,
                         },
@@ -230,7 +228,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         ()=sender.closed()=>return,
                         _=shutdown.changed()=>return,
                         _=heartbeat.tick()=>{
-                            let Ok(bytes)=line(&ping()) else {return};
+                            let Ok(bytes)=line(&crate::ping()) else {return};
                             if !send(&sender,bytes).await {return;}
                         },
                         _=dormant.changed.recv_async()=>break,
