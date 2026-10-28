@@ -163,7 +163,7 @@ pub(crate) async fn events(app: App) -> Result<Response, ServerError> {
         Vec::new(),
         vec![snapshot],
         crate::stream::Source::Notifications(subscription),
-        json!({"type":"ping"}),
+        || json!({"type":"ping"}),
     ))
 }
 pub(crate) fn dispatch(

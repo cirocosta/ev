@@ -45,6 +45,8 @@ sysctl = "0.7.1"
 [dev-dependencies]
 http-body-util = "0.1"
 tempfile = "3"
+# a paused clock reaches stream heartbeats without waiting for them.
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

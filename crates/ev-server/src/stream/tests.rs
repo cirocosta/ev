@@ -386,3 +386,37 @@ async fn a_claiming_stream_keeps_the_session_loaded() {
     drop(response);
     app.sessions.shutdown().unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn heartbeats_carry_the_time_each_is_sent() {
+    let (_root, app, session) = fixture();
+    drop(session);
+    // a follower and a claiming stream build their pings apart.
+    for claim in [None, Some("client".to_owned())] {
+        let response = events(app.clone(), session_id(), 0, claim).await.unwrap();
+        let mut body = response.into_body();
+        let (mut received, mut pings) = (Vec::new(), Vec::new());
+        while pings.len() < 2 {
+            // the paused clock jumps to the next heartbeat.
+            let frame = tokio::time::timeout(Duration::from_secs(60), body.frame())
+                .await
+                .expect("stream frame")
+                .unwrap()
+                .unwrap();
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            received.extend_from_slice(&data);
+            while let Some(end) = received.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = received.drain(..=end).collect();
+                let frame: Value = serde_json::from_slice(&line).unwrap();
+                if frame["type"] == "ping" {
+                    pings.push(frame["time"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        assert_ne!(pings[0], pings[1]);
+        assert!(pings.iter().all(|time| time.ends_with('Z')), "{pings:?}");
+    }
+    app.sessions.shutdown().unwrap();
+}

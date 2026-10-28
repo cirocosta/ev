@@ -78,7 +78,7 @@ pub(crate) async fn events(
         journaled,
         vec![live],
         Source::Session(subscription),
-        crate::frame("ping", Value::Null),
+        || crate::frame("ping", Value::Null),
     ))
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
@@ -96,17 +96,17 @@ pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError
         Vec::new(),
         replay,
         Source::Memory(watcher),
-        json!({"seq":0}),
+        || json!({"seq":0}),
     ))
 }
 /// Stream `journaled` NDJSON bytes as they are, then `replay`, then live
-/// frames from `source`.
+/// frames from `source`, with a `ping` built for each heartbeat.
 pub(crate) fn values(
     app: App,
     journaled: Vec<u8>,
     replay: Vec<Value>,
     mut source: Source,
-    ping: Value,
+    ping: fn() -> Value,
 ) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
@@ -148,7 +148,7 @@ pub(crate) fn values(
             let bytes = tokio::select! {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
-                _=heartbeat.tick()=>match line(&ping) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
+                _=heartbeat.tick()=>match line(&ping()) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
                 frame=source.next_line()=>match frame {Ok(bytes)=>coalesce(&mut source, bytes),Err(())=>return},
             };
             if !send_bytes(&sender, bytes).await {
@@ -179,7 +179,8 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             tokio::time::Instant::now() + Duration::from_secs(15),
             Duration::from_secs(15),
         );
-        let ping = crate::frame("ping", Value::Null);
+        // each heartbeat carries the time it is sent.
+        let ping = || crate::frame("ping", Value::Null);
         let mut attached = attached;
         let mut first = true;
         loop {
@@ -217,7 +218,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         frame=subscription.receiver.recv_async()=>match frame {Ok(frame)=>Some(frame),Err(_)=>break},
                     };
                     let (bytes, in_order) = match frame {
-                        None => match line(&ping) {
+                        None => match line(&ping()) {
                             Ok(bytes) => (Bytes::from(bytes), true),
                             Err(_) => return,
                         },
@@ -236,7 +237,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
                         ()=sender.closed()=>return,
                         _=shutdown.changed()=>return,
                         _=heartbeat.tick()=>{
-                            let Ok(bytes)=line(&ping) else {return};
+                            let Ok(bytes)=line(&ping()) else {return};
                             if !send(&sender,bytes).await {return;}
                         },
                         _=dormant.changed.recv_async()=>break,

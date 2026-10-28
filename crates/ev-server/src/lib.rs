@@ -454,7 +454,9 @@ fn network_router(app: App) -> Router {
 }
 
 pub(crate) fn frame(kind: &str, payload: Value) -> Value {
-    let mut frame = json!({"time": chrono::Utc::now().to_rfc3339(), "type":kind});
+    // the format of session frames' times.
+    let time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let mut frame = json!({"time": time, "type":kind});
     if !payload.is_null() {
         frame[kind] = payload;
     }
