@@ -561,6 +561,8 @@ impl Session {
             let start = Instant::now();
             let response =
                 provider.complete(&request, cancel, &mut |progress| self.progress(progress));
+            // approvals and tools that follow do not wait for the model.
+            self.activity("");
             if let Err(error) = &response {
                 usage.add(error.usage());
             }

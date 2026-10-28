@@ -249,6 +249,8 @@ fn tool_effect_requires_durable_approval_before_execution() {
     session.submit("client", input("write")).unwrap();
     wait(|| text(&session.info(), "status") == "approval");
     assert!(!root.join("created").exists());
+    // the model answered; the turn waits for a person now.
+    assert_eq!(session.info()["activity"], "");
     let approval = session.info()["approval"]["id"]
         .as_str()
         .unwrap()
