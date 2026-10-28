@@ -1492,8 +1492,10 @@ impl Render for FileEditor {
                         crate::find::Event::Close | crate::find::Event::Document => {
                             editor.finish_search(true, cx);
                         }
+                        crate::find::Event::Commit => editor.finish_search(false, cx),
                         crate::find::Event::Next | crate::find::Event::Previous => {
-                            editor.finish_search(false, cx);
+                            editor
+                                .navigate_prompt(matches!(event, crate::find::Event::Previous), cx);
                         }
                         crate::find::Event::Query(_) => {}
                     });

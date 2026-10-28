@@ -144,6 +144,7 @@ impl FilePreview {
             Rc::make_mut(&mut self.images)
                 .insert(source.clone(), Err("More than 8 preview images".into()));
         }
+        self.rebuild_find(cx);
         let cancel = self.cancel.clone();
         self.loading = Some(cx.spawn(async move |this, cx| {
             let mut total = 0;
@@ -168,7 +169,7 @@ impl FilePreview {
                 total = bytes;
                 if this
                     .update(cx, |preview, cx| {
-                        preview.install_image(source, image);
+                        preview.install_image(source, image, cx);
                         cx.notify();
                     })
                     .is_err()
@@ -183,8 +184,10 @@ impl FilePreview {
         &mut self,
         source: String,
         image: Result<std::sync::Arc<gpui::RenderImage>, String>,
+        cx: &mut Context<Self>,
     ) {
         Rc::make_mut(&mut self.images).insert(source, image);
+        self.rebuild_find(cx);
         self.invalidate_measurements();
     }
 

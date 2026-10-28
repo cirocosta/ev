@@ -63,6 +63,53 @@ fn persistent_find_input_navigates_and_returns_to_document(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn vim_prompt_shift_enter_navigates_previous(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("hit hit hit".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_input("/hit");
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 4));
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        let prompt = editor.read(cx).search.prompt.as_ref().unwrap();
+        assert!(
+            prompt.focus_handle(cx).is_focused(window),
+            "prompt must be focused"
+        );
+    });
+    cx.simulate_keystrokes("shift-enter");
+    settle(&editor, cx);
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 0));
+}
+
+#[gpui::test]
+fn vim_prompt_buttons_navigate_multiple_hits(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("hit hit hit".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_input("/hit");
+    settle(&editor, cx);
+    cx.update(|window, cx| window.draw(cx).clear());
+    let next = cx.debug_bounds("find-next").unwrap();
+    cx.simulate_click(next.center(), gpui::Modifiers::default());
+    editor.read_with(cx, |e, _| {
+        assert_eq!(e.cursor(), 8);
+        assert!(e.search.prompt.is_some());
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let previous = cx.debug_bounds("find-previous").unwrap();
+    cx.simulate_click(previous.center(), gpui::Modifiers::default());
+    editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 4));
+}
+
+#[gpui::test]
 fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContext) {
     let text = format!("hit\n{}hit", "line\n".repeat(200));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));

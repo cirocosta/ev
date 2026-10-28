@@ -107,6 +107,14 @@ pub(super) fn attribute(rest: &str) -> Option<(&str, Option<&str>, &str)> {
     }
 }
 
+pub(crate) fn fallback(source: &str, alt: &str, images: &super::PreviewImages) -> Option<String> {
+    match images.get(source) {
+        Some(Ok(_)) => None,
+        Some(Err(reason)) => Some(format!("{alt} ({reason})")),
+        None => Some(format!("{alt} (Loading image...)")),
+    }
+}
+
 pub(super) fn render(
     source: &str,
     alt: &str,
@@ -133,17 +141,14 @@ pub(super) fn render(
                 .h(px(height))
                 .into_any_element()
         }
-        status => {
-            let reason = match status {
-                Some(Err(reason)) => reason.as_str(),
-                _ => "Loading image...",
-            };
+        _ => {
+            let text = fallback(source, alt, images).unwrap();
             div()
                 .p_2()
                 .rounded_md()
                 .bg(theme::code_bg())
                 .text_color(theme::muted())
-                .child(format!("{alt} ({reason})"))
+                .child(super::selectable_text_exact(&text, diagrams, None))
                 .into_any_element()
         }
     }
