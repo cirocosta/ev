@@ -83,11 +83,7 @@ pub(crate) fn run_within(
             }
             Ok(bytes)
         });
-        let errors = scope.spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-            bytes
-        });
+        let errors = scope.spawn(move || error_tail(&mut stderr));
         let written = match (input, stdin) {
             (Some(input), Some(mut stdin)) => io::copy(
                 &mut Touching {
@@ -149,11 +145,7 @@ pub(crate) fn stream(
         .stderr
         .take()
         .ok_or_else(|| Error("no error pipe".into()))?;
-    let errors = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = (&mut stderr).take(64 << 10).read_to_end(&mut bytes);
-        bytes
-    });
+    let errors = std::thread::spawn(move || error_tail(&mut stderr));
     let child = Arc::new(Mutex::new(child));
     let watchdog = Watchdog::start(child.clone(), STREAM);
     let consumed = consume(&mut Touching {
@@ -310,6 +302,28 @@ fn wait_for(child: &mut Child, limit: Duration) -> io::Result<std::process::Exit
     }
 }
 
+/// Read all of a program's error output, so a talkative program never
+/// blocks or takes SIGPIPE, and keep its last 64 KiB, where the error is.
+pub(crate) fn error_tail(mut reader: impl Read) -> Vec<u8> {
+    const KEPT: usize = 64 << 10;
+    let mut tail = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                tail.extend_from_slice(&buffer[..count]);
+                if tail.len() > KEPT {
+                    tail.drain(..tail.len() - KEPT);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    tail
+}
+
 /// The useful line of a program's error output.
 fn failure(name: &str, stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
@@ -352,6 +366,30 @@ mod tests {
         .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(error.0, "tail did not finish in 0s");
+    }
+
+    #[test]
+    fn long_error_output_is_drained_and_its_end_reported() {
+        let run = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            run_within(command, None, Duration::from_secs(10))
+        };
+        // a program writing past the capture must not die of a closed
+        // pipe; the shell's own writes take SIGPIPE, as a Go CLI's do.
+        let chatty = "i=0; while [ $i -lt 20000 ]; do echo 123456789 >&2; i=$((i+1)); done";
+        assert_eq!(run(&format!("{chatty}; echo ok")).unwrap(), b"ok\n");
+        let error = run("yes x | head -c 200000 >&2; echo final >&2; exit 1").unwrap_err();
+        assert_eq!(error.0, "final");
+        let mut command = Command::new("sh");
+        command.args(["-c", "yes x | head -c 200000 >&2; echo final >&2; exit 1"]);
+        let error = stream(command, &mut |output| {
+            io::copy(output, &mut io::sink())
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+        assert_eq!(error.0, "final");
     }
 
     #[test]

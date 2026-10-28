@@ -7,7 +7,7 @@
 mod process;
 
 pub use process::spawn;
-pub(crate) use process::{run, run_within};
+pub(crate) use process::{error_tail, run, run_within};
 
 use crate::docker::Docker;
 use crate::pod::Kubectl;

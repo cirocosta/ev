@@ -164,25 +164,11 @@ impl Docker {
             .args(["pull", "--quiet", &pod.image])
             .stdout(Stdio::null());
         let mut child = compute::spawn(&mut command)?;
-        let mut stderr = child
+        let stderr = child
             .stderr
             .take()
             .ok_or_else(|| Error("no error pipe".into()))?;
-        // read it all, so a talkative pull never blocks; keep the end.
-        let errors = std::thread::spawn(move || {
-            let mut tail = Vec::new();
-            let mut buffer = [0; 8192];
-            while let Ok(count) = stderr.read(&mut buffer) {
-                if count == 0 {
-                    break;
-                }
-                tail.extend_from_slice(&buffer[..count]);
-                if tail.len() > 64 << 10 {
-                    tail.drain(..tail.len() - (64 << 10));
-                }
-            }
-            tail
-        });
+        let errors = std::thread::spawn(move || compute::error_tail(stderr));
         let deadline = Instant::now() + PULL;
         let status = loop {
             if let Some(status) = child.try_wait()? {
