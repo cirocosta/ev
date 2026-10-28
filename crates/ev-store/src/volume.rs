@@ -246,7 +246,7 @@ impl Volumes {
 
     /// Hold a volume exclusively, or `None` while another holds it, so a new
     /// writer cannot start during a copy or an export.
-    pub fn hold(&self, handle: &str) -> Result<Option<File>> {
+    pub fn hold(&self, handle: &str) -> Result<Option<Lock>> {
         self.try_lock(handle)
     }
 
@@ -300,25 +300,25 @@ impl Volumes {
         )
     }
 
-    fn lock(&self, handle: &str, shared: bool) -> Result<File> {
+    fn lock(&self, handle: &str, shared: bool) -> Result<Lock> {
         let file = self.lock_file(handle)?;
         if shared {
             file.lock_shared()?;
         } else {
             file.lock()?;
         }
-        Ok(file)
+        Ok(Lock(file))
     }
 
     /// An exclusive lock, or `None` if readers keep it for a moment. The
     /// moment matters: a child process forked while a reader held its lock
     /// keeps the lock until it execs.
-    fn try_lock(&self, handle: &str) -> Result<Option<File>> {
+    fn try_lock(&self, handle: &str) -> Result<Option<Lock>> {
         let file = self.lock_file(handle)?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(file)),
+                Ok(()) => return Ok(Some(Lock(file))),
                 Err(stdfs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
@@ -329,13 +329,24 @@ impl Volumes {
     }
 
     /// An exclusive lock only if it is free now, for recovery at startup.
-    fn try_lock_now(&self, handle: &str) -> Result<Option<File>> {
+    fn try_lock_now(&self, handle: &str) -> Result<Option<Lock>> {
         let file = self.lock_file(handle)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(Lock(file))),
             Err(stdfs::TryLockError::WouldBlock) => Ok(None),
             Err(stdfs::TryLockError::Error(error)) => Err(error.into()),
         }
+    }
+}
+
+/// A held volume lock.
+pub struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        // closing alone keeps the lock while a child forked meanwhile
+        // holds the open file, until it execs.
+        let _ = self.0.unlock();
     }
 }
 
@@ -380,7 +391,7 @@ impl Replacement {
 /// A live volume under a shared lock.
 pub struct Reader {
     volume: Volume,
-    _lock: File,
+    _lock: Lock,
 }
 
 impl Reader {
@@ -417,7 +428,7 @@ pub struct Staged {
     init: PathBuf,
     volume: Volume,
     copier: Copier,
-    _lock: File,
+    _lock: Lock,
 }
 
 impl Staged {

@@ -745,3 +745,29 @@ fn archives_round_trip_awkward_trees() {
         );
     }
 }
+
+// the copies reach into the private lock fields.
+#[allow(clippy::used_underscore_binding)]
+#[test]
+fn dropped_locks_release_volumes_while_a_forked_child_keeps_a_copy() {
+    let (_dir, volumes) = store();
+    // a cloned descriptor stands in for a child forked by another thread,
+    // which shares the open file and its lock until it execs.
+    let stage = staged(&volumes);
+    let staged_copy = stage._lock.0.try_clone().unwrap();
+    let dying = stage.publish().unwrap();
+    stdfs::rename(
+        volumes.root.join("live").join(&dying.handle),
+        volumes.root.join("dead").join(&dying.handle),
+    )
+    .unwrap();
+    volumes.recover().unwrap();
+    assert!(!volumes.root.join("dead").join(&dying.handle).exists());
+
+    let read = volumes.create(&spec()).unwrap();
+    let reader = volumes.reader(&read.handle).unwrap();
+    let reader_copy = reader._lock.0.try_clone().unwrap();
+    drop(reader);
+    volumes.destroy(&read.handle).unwrap();
+    drop((staged_copy, reader_copy));
+}

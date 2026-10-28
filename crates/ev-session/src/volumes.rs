@@ -611,7 +611,10 @@ impl Manager {
 
     /// While forking a volume session, keep readers from starting a copy of
     /// the volume the fork will write to.
-    pub(crate) fn hold_volume(&self, description: &Value) -> Result<Option<std::fs::File>> {
+    pub(crate) fn hold_volume(
+        &self,
+        description: &Value,
+    ) -> Result<Option<ev_store::volume::Lock>> {
         let handle = text(&description["volume"], "handle");
         if handle.is_empty() {
             return Ok(None);
