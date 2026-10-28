@@ -253,10 +253,26 @@ impl Journal {
         private_options(&mut options);
         let file = options.open(path)?;
         lock_writer(&file)?;
+        match Self::load(&file, &mut each) {
+            Ok((size, lines, ends)) => Ok(Self::from_parts(Box::new(file), size, lines, ends)),
+            Err(error) => {
+                // closing alone keeps the lock while a child forked meanwhile
+                // holds the open file, until it execs.
+                let _ = file.unlock();
+                Err(error)
+            }
+        }
+    }
+    /// Scan a locked journal, truncate its torn tail, and make it durable,
+    /// returning its size, lines, and record ends.
+    fn load(
+        file: &File,
+        each: &mut impl FnMut(Value, &Bytes) -> Result<()>,
+    ) -> Result<(u64, Vec<Bytes>, Vec<u64>)> {
         let metadata = file.metadata()?;
         check_bounded(&metadata)?;
         let mut lines = Vec::new();
-        let (ends, size) = scan(&file, |event, line| {
+        let (ends, size) = scan(file, |event, line| {
             each(event, &line)?;
             lines.push(line);
             Ok(())
@@ -270,8 +286,8 @@ impl Journal {
         // before this owner acts on them.
         #[cfg(feature = "perf")]
         crate::perf::counters::other_sync();
-        sync(&file)?;
-        Ok(Self::from_parts(Box::new(file), size, lines, ends))
+        sync(file)?;
+        Ok((size, lines, ends))
     }
     pub fn encode_checked<'event>(
         &self,
@@ -1261,6 +1277,41 @@ mod ownership_tests {
             "writer retained lock through inherited descriptor: {:?}",
             reopened.err()
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    // the child runs only read and _exit, which are async-signal-safe.
+    #[allow(unsafe_code)]
+    #[test]
+    fn a_failed_open_releases_lock_while_a_forked_child_holds_it() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("ev-journal-forked-{}", crate::new_id()));
+        std::fs::write(&path, b"{\"seq\":1}\n").unwrap();
+        let (wait, mut release) = std::io::pipe().unwrap();
+        let go = wait.as_raw_fd();
+        let mut child = 0;
+        // fork while the journal is open and locked, as a concurrent spawn
+        // does; the child keeps the descriptor until it execs or exits.
+        let opened = Journal::open_with(&path, |_, _| {
+            child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                let mut byte = 0u8;
+                unsafe {
+                    libc::read(go, (&raw mut byte).cast(), 1);
+                    libc::_exit(0);
+                }
+            }
+            Err(SessionError::invalid("refused"))
+        });
+        assert_eq!(opened.err().map(|e| e.code), Some(ErrorCode::Invalid));
+        let reopened = Journal::open(&path).map(|journal| journal.len());
+        release.write_all(b"x").unwrap();
+        assert_eq!(
+            unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) },
+            child
+        );
+        assert_eq!(reopened.map_err(|e| e.message).unwrap(), 1);
         std::fs::remove_file(path).unwrap();
     }
 }
