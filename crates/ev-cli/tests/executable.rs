@@ -82,6 +82,13 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
     let output = checked(command(dir.path()).arg("--version").output().unwrap());
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("ev "));
     checked(command(dir.path()).arg("help").output().unwrap());
+    let dictate = checked(
+        command(dir.path())
+            .args(["dictate", "--help"])
+            .output()
+            .unwrap(),
+    );
+    assert!(String::from_utf8_lossy(&dictate.stdout).contains("ev dictate"));
     let invalid = command(dir.path())
         .args(["stop", "--remote", "wrong"])
         .output()
@@ -224,6 +231,8 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
         ),
         (&["close", "x", "--pod", "p"], "unknown option --pod"),
         (&["volumes", "bogus"], "volumes accepts no arguments"),
+        (&["dictate", "--bogus"], "unknown option --bogus"),
+        (&["dictate", "extra"], "unexpected positional arguments"),
         (
             &["volumes", "bogus", "--remote", "nope"],
             "volumes accepts no arguments",

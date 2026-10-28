@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use ev_provider::{auth::CodexAuth, config::Store};
 use ev_voice::realtime::{Credentials, TokenSource};
 
-use crate::{Error, Result, paths::Paths};
+use crate::{Error, Result, app::no_words, args::Args, paths::Paths};
 
 struct Auth {
     providers: Store,
@@ -68,10 +68,16 @@ impl TokenSource for Auth {
     }
 }
 
-pub fn run(args: &[String], paths: &Paths) -> Result<()> {
-    let auth = Auth::new(paths)?;
-    ev_voice::dictate::run_with_auth(args, Arc::new(auth))
-        .map_err(|error| Error::Message(error.to_string()))
+pub fn run(input: &[String], paths: &Paths) -> Result<()> {
+    // a usage mistake is reported before provider policy or audio work.
+    let args = Args::plain(input, &["input"], &["stdio"])?;
+    no_words(&args)?;
+    let config = ev_voice::dictate::Config {
+        input: args.has("input").then(|| args.get("input").into()),
+        endpoint: None,
+        auth: Arc::new(Auth::new(paths)?),
+    };
+    ev_voice::dictate::run_stdio(config).map_err(|error| Error::Message(error.to_string()))
 }
 
 #[cfg(test)]
