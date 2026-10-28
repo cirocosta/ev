@@ -95,16 +95,17 @@ impl Discovery {
     /// Return both values under the same owner so concurrent refreshes cannot
     /// attach a newer generation to an older list.
     pub fn snapshot(&self, refresh: bool) -> Result<(u64, Vec<Server>), Error> {
+        let asked = Instant::now();
         // one owner covers a refresh so simultaneous clients share its probes.
         let mut cache = self
             .cache
             .lock()
             .map_err(|_| Error("discovery lock poisoned".into()))?;
-        if !refresh
-            && cache
-                .at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
-        {
+        // a refresh that finished while this caller waited is fresh enough.
+        let fresh = cache
+            .at
+            .is_some_and(|at| at >= asked || (!refresh && at.elapsed() < Duration::from_secs(5)));
+        if fresh {
             return Ok((cache.generation, cache.servers.clone()));
         }
         let machines = self.daemon.machines()?;
@@ -306,6 +307,14 @@ mod tests {
     fn fixture(
         responses: Vec<(u16, serde_json::Value)>,
     ) -> (tempfile::TempDir, Arc<Daemon>, std::thread::JoinHandle<()>) {
+        slow_fixture(responses, Duration::ZERO)
+    }
+
+    /// Serve each response once, in order, after `delay`.
+    fn slow_fixture(
+        responses: Vec<(u16, serde_json::Value)>,
+        delay: Duration,
+    ) -> (tempfile::TempDir, Arc<Daemon>, std::thread::JoinHandle<()>) {
         use std::io::{BufRead as _, BufReader, Write as _};
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("tailscale.sock");
@@ -324,6 +333,7 @@ mod tests {
                         break;
                     }
                 }
+                std::thread::sleep(delay);
                 let body = serde_json::to_vec(&value).unwrap();
                 write!(
                     connection,
@@ -353,6 +363,24 @@ mod tests {
         assert_eq!(discovery.snapshot(true).unwrap().0, first + 1);
         assert!(discovery.snapshot(true).is_err());
         assert_eq!(discovery.snapshot(false).unwrap().0, first + 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refresh_asked_during_another_shares_its_result() {
+        let status = serde_json::json!({"Self":{"DNSName":"self.example.","UserID":42},"Peer":{}});
+        // one answer only: a second status request finds no server.
+        let (_temporary, daemon, server) =
+            slow_fixture(vec![(200, status)], Duration::from_millis(300));
+        let discovery = Arc::new(Discovery::new(daemon));
+        let first = std::thread::spawn({
+            let discovery = Arc::clone(&discovery);
+            move || discovery.snapshot(true).map(|(generation, _)| generation)
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let second = discovery.snapshot(true).map(|(generation, _)| generation);
+        assert_eq!(first.join().unwrap().unwrap(), 1);
+        assert_eq!(second.unwrap(), 1);
         server.join().unwrap();
     }
 
