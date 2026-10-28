@@ -479,11 +479,22 @@ fn following_again_delivers_each_result_once() {
 
 /// A child of `parent` bound to its call `call_0`, as a launch makes it.
 fn bound_child(f: &Fixture, parent: &Session) -> Arc<Session> {
+    child_of_call(&f.manager, &f.root, parent, 0, "call_0")
+}
+/// The session a launch of `parent`'s call `n` would load, bound to
+/// `call`.
+fn child_of_call(
+    manager: &Manager,
+    root: &Path,
+    parent: &Session,
+    n: usize,
+    call: &str,
+) -> Arc<Session> {
     let parent_id = text(&parent.info(), "id").to_owned();
-    f.manager
+    manager
         .create(
-            &ev_protocol::child_id(&parent_id, "call_0"),
-            f.root.to_str().unwrap(),
+            &ev_protocol::child_id(&parent_id, &format!("call_{n}")),
+            root.to_str().unwrap(),
             vec![],
             Settings {
                 provider: "test".into(),
@@ -494,7 +505,7 @@ fn bound_child(f: &Fixture, parent: &Session) -> Arc<Session> {
             Some(Parent {
                 session: parent_id,
                 machine: String::new(),
-                call: "call_0".into(),
+                call: call.into(),
             }),
         )
         .unwrap()
@@ -570,4 +581,69 @@ fn a_parent_appends_while_a_child_holds_its_lock() {
         "approve-1"
     );
     f.close();
+}
+
+#[test]
+fn a_relaunch_after_a_restart_does_not_duplicate_the_child() {
+    let f = Fixture::new();
+    let parent = f.parent("gate:relaunch", 1);
+    let (parent_id, id) = (text(&parent.info(), "id").to_owned(), child(&parent, 0));
+    until(Duration::from_secs(10), "child followed", || {
+        recorded(&parent, &id, "running").is_some()
+    });
+    drop(parent);
+    f.manager.shutdown().unwrap();
+    f.fanout.open("relaunch");
+    let reopened = Fixture::open(&f.root, &f.fanout);
+    let parent = reopened.get(&parent_id).unwrap();
+    until(Duration::from_secs(10), "result after reopen", || {
+        delivered(&parent) == 1
+    });
+    let records = reopened.raw_events(&id).unwrap();
+    let count = |kind: &str, matches: &dyn Fn(&Value) -> bool| {
+        records
+            .iter()
+            .filter(|e| text(e, "type") == kind && matches(e))
+            .count()
+    };
+    assert_eq!(count("session", &|_| true), 1);
+    assert_eq!(
+        count("input", &|e| text(&e["input"], "text") == "part 0"),
+        1,
+        "the task was submitted again"
+    );
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(&f.root).unwrap();
+}
+
+#[test]
+fn a_child_bound_to_another_call_is_a_conflict() {
+    let f = Fixture::new();
+    let parent = f.idle_parent("quick", 2);
+    let parent_id = text(&parent.info(), "id").to_owned();
+    // one on disk only, one loaded when the parent launches it.
+    child_of_call(&f.manager, &f.root, &parent, 0, "call_other");
+    drop(parent);
+    f.manager.shutdown().unwrap();
+    let reopened = Fixture::open(&f.root, &f.fanout);
+    let parent = reopened.get(&parent_id).unwrap();
+    child_of_call(&reopened, &f.root, &parent, 1, "call_other");
+    parent.submit("client", input("fan out")).unwrap();
+    for n in 0..2 {
+        let id = child(&parent, n);
+        until(Duration::from_secs(10), "conflict recorded", || {
+            recorded(&parent, &id, "error").is_some()
+        });
+        let error = parent
+            .events()
+            .into_iter()
+            .rfind(|e| text(&e["delegation"], "child") == id)
+            .unwrap();
+        assert!(
+            text(&error["delegation"], "text").contains("belongs to another parent"),
+            "{error}"
+        );
+    }
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(&f.root).unwrap();
 }

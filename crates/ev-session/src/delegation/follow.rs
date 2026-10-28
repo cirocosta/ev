@@ -561,7 +561,15 @@ fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Re
         call: text(intent, "call").into(),
         machine: String::new(),
     };
-    let child = match manager.get(id) {
+    // a new child has no journal: create it rather than first fail to
+    // load it, a second admission and slot. One that exists loads as it
+    // is, without the checks of a new session's directory.
+    let existing = if manager.path(id).exists() {
+        manager.get(id)
+    } else {
+        Err(SessionError::not_found())
+    };
+    let child = match existing {
         Ok(child) => child,
         Err(error) if error.code == ErrorCode::NotFound => {
             manager.create(id, cwd, environment, settings, Some(parent.clone()))?
