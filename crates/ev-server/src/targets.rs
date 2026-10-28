@@ -49,9 +49,8 @@ impl Targets {
             .into_iter()
             .find(|target| target.named(machine))
             .ok_or_else(|| {
-                ServerError::not_found(format!(
-                    "machine {machine:?} is not reachable; refresh Machines"
-                ))
+                // the CLI and the viewer both show this, so it names no client's action.
+                ServerError::not_found(format!("machine {machine:?} is not reachable"))
             })?;
         if target.self_ {
             return Ok(None);
