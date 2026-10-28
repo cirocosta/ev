@@ -205,8 +205,9 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         require_client(&client)?;
         return crate::volumes::upload(app, (*handle).to_owned(), body).await;
     }
+    // a blob body is the raw attachment, so its cap is the session's.
     let limit = if path.ends_with("/blobs") {
-        20 << 20
+        ev_session::MAX_BLOB
     } else if path.ends_with("/file") {
         (6 << 20) + (64 << 10)
     } else {
@@ -2354,6 +2355,23 @@ mod tests {
             let response = request(app.clone(), "GET", &format!("{path}/{route}"), "").await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
             assert_eq!(value(response).await["code"], "not_found", "{route}");
+        }
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn the_blob_body_limit_is_the_sessions_blob_cap() {
+        let (root, app) = fixture(true);
+        let id = "f".repeat(32);
+        let create = json!({"id":id,"cwd":root.path()}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        let path = format!("/v1/sessions/{id}/blobs");
+        // a body at the cap reaches the session, which rejects its type.
+        for (size, status) in [
+            (ev_session::MAX_BLOB, StatusCode::BAD_REQUEST),
+            (ev_session::MAX_BLOB + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let response = request(app.clone(), "POST", &path, &"a".repeat(size)).await;
+            assert_eq!(response.status(), status, "{size}");
         }
         app.sessions.shutdown().unwrap();
     }

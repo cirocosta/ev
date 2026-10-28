@@ -42,9 +42,9 @@ including a fork's new ID, are 32 lowercase hex characters chosen by the
 client, which makes creation retryable. Many mutations return `{}`.
 
 **Limits.** Headers must arrive within 10 s. Bodies must arrive within 30 s
-(408) and fit a size limit (413): 20 MiB for paths ending in `/blobs`,
-6 MiB + 64 KiB for paths ending in `/file`, 2 MiB otherwise. Handlers can be
-stricter with a 400: blobs at most 8 MB, file text at most 1 MB,
+(408) and fit a size limit (413): 8 MiB, the blob cap, for paths ending in
+`/blobs`, 6 MiB + 64 KiB for paths ending in `/file`, 2 MiB otherwise.
+Handlers can be stricter with a 400: file text at most 1 MB,
 volume-session requests at most 64 KiB. Volume uploads stream instead. A
 socket write that stalls for 30 s ends the connection.
 

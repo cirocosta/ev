@@ -4,7 +4,8 @@ use crate::{
 use sha2::{Digest as _, Sha256};
 use std::io::{Read, Write};
 
-const MAX_BLOB: usize = 8 << 20;
+/// The largest attachment a session stores, in bytes.
+pub const MAX_BLOB: usize = 8 << 20;
 impl Session {
     pub(crate) fn blob_directory(&self) -> PathBuf {
         self.config.directory.join(format!(

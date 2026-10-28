@@ -9,6 +9,7 @@ mod remote_children;
 pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
 mod attach;
 pub use attach::{Attached, Dormant};
+pub use blobs::MAX_BLOB;
 mod error;
 mod files;
 mod goals;
