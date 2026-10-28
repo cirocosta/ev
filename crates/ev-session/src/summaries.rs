@@ -60,8 +60,8 @@ pub(crate) fn load(directory: &Path) -> Peeks {
     }
 }
 
-/// The file as a `Value` of the summaries encodes it, without copying
-/// them into one: fields in its key order.
+/// The file a `Value` of the summaries would make, without copying them
+/// into one. Only its parsed content matters: `load` parses it.
 #[derive(Serialize)]
 struct Saved<'a> {
     summaries: BTreeMap<&'a str, Entry<'a>>,
@@ -137,8 +137,10 @@ mod tests {
         peeks.changed = true;
         save(directory, &mut peeks, &["b".into(), "a".into()]);
         assert!(!peeks.changed);
-        // the bytes a value of the summaries encodes to.
-        let saved = fs::read(directory.join(FILE)).unwrap();
+        // what a value of the summaries holds; key order may differ, as
+        // serde_json's preserve_order feature decides it for values.
+        let saved: Value =
+            serde_json::from_slice(&fs::read(directory.join(FILE)).unwrap()).unwrap();
         let summaries: Map<String, Value> = ["a", "b"]
             .into_iter()
             .map(|id| {
@@ -147,7 +149,7 @@ mod tests {
             })
             .collect();
         let value = json!({"version": VERSION, "summaries": summaries});
-        assert_eq!(saved, serde_json::to_vec(&value).unwrap());
+        assert_eq!(saved, value);
         let loaded = load(directory);
         assert_eq!(loaded.map.len(), 2);
         assert_eq!(
