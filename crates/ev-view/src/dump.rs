@@ -101,6 +101,7 @@ fn render_turn(
                 let mark = if *interrupted { " (interrupted)" } else { "" };
                 let _ = writeln!(out, "ev{mark}: {}", visible_text(text, full));
             }
+            Item::Thinking { .. } => {}
             Item::Tool(tool) => {
                 render_tool(out, tool, full, if nested(index) { "    " } else { "  " });
             }
@@ -371,6 +372,14 @@ mod full_dump_tests {
             t.push_owned(Box::new(serde_json::from_value(value).unwrap()));
         }
         if let Entry::Turn(turn) = &mut t.entries[0] {
+            turn.items.push(Item::Thinking {
+                segment: "s".into(),
+                text: "PRIVATE_REPLAY_SENTINEL".into(),
+                duration_ms: Some(100),
+                ended: true,
+                truncated: false,
+                interrupted: false,
+            });
             turn.items.push(Item::Memory {
                 time: turn.start,
                 recall: ev_protocol::Recall {

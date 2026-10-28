@@ -39,6 +39,9 @@ pub struct State {
     pub compact: Compact,
     /// The open turn, `None` while the session is idle.
     pub turn: Option<String>,
+    pub thinking: Option<crate::ThinkingState>,
+    pub(crate) thinking_closed: Vec<String>,
+    pub thinking_budget: crate::ThinkingBudget,
     /// The latest recorded prompt; absent in older sessions. A transcript
     /// shares it with its prompt history.
     pub prompt: Option<Arc<crate::Prompt>>,
@@ -164,6 +167,7 @@ impl State {
             TYPE_DISCARD => self.apply_discard(e),
             TYPE_TURN_START => self.apply_turn_start(e),
             TYPE_MESSAGE => self.apply_message(e),
+            crate::TYPE_THINKING => self.apply_thinking(e),
             crate::TYPE_PROMPT => self.apply_prompt(match moved.prompt {
                 Some(prompt) => Some(Cow::Owned(*prompt)),
                 None => e.prompt.as_deref().map(Cow::Borrowed),
@@ -496,6 +500,9 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         self.check_turn_start_event(e)?;
         let start = e.turn_start.as_ref().expect("validated turn start");
+        self.thinking = None;
+        self.thinking_closed.clear();
+        self.thinking_budget = crate::ThinkingBudget::default();
         self.diagram_latest = 0;
         self.diagram_assistants.clear();
         self.diagram_target = None;
@@ -635,6 +642,7 @@ impl State {
         if end.reason == crate::EndReason::Compaction {
             self.compaction_paused = Some(end.id.clone());
         }
+        self.thinking = None;
         self.turn = None;
         if self
             .approval

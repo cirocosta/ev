@@ -2233,6 +2233,59 @@ pub fn level_chip(level: &str) -> Div {
 
 /// What ev showed the model of its memory, as a quiet line like a call's:
 /// how many facts and of which levels; open, each fact with its level.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "independent capture and disclosure flags mirror the projected thinking row"
+)]
+pub fn thinking(
+    row: usize,
+    text: &str,
+    duration_ms: Option<u64>,
+    ended: bool,
+    truncated: bool,
+    interrupted: bool,
+    open: bool,
+    on_toggle: impl Fn(&mut gpui::App) + 'static,
+) -> AnyElement {
+    let label = if interrupted {
+        "Thought (interrupted)".to_owned()
+    } else if !ended {
+        "Thinking...".to_owned()
+    } else if let Some(ms) = duration_ms {
+        format!("Thought for {}s", ms / 1000)
+    } else {
+        "Thought".to_owned()
+    };
+    let line = call_line(ElementId::NamedInteger("thinking".into(), row as u64))
+        .debug_selector(|| "thinking-toggle".into())
+        .on_click(move |_, _, cx| on_toggle(cx))
+        .child(chevron(open))
+        .child(div().text_color(theme::muted()).child(label))
+        .when(truncated, |line| {
+            line.child(
+                div()
+                    .text_color(theme::muted())
+                    .child("(capture limit reached)"),
+            )
+        });
+    let mut body = div().flex().flex_col().child(line);
+    if open {
+        body = body.child(border::single(
+            div()
+                .debug_selector(|| "thinking-text".into())
+                .ml(px(MARK_CENTER))
+                .pl(px(MARK_WIDTH - MARK_CENTER))
+                .border_l_1()
+                .border_color(theme::border())
+                .text_size(px(theme::SMALL))
+                .text_color(theme::muted())
+                .child(crate::selection::plain(text.to_owned())),
+        ));
+    }
+    body.into_any_element()
+}
+
 pub fn recalled(
     row: usize,
     recall: &ev_protocol::Recall,

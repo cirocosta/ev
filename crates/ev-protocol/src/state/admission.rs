@@ -42,6 +42,7 @@ impl State {
             TYPE_DISCARD => self.check_discard_event(e),
             TYPE_TURN_START => self.check_turn_start_event(e),
             TYPE_MESSAGE => self.check_message_event(e),
+            crate::TYPE_THINKING => self.check_thinking(e),
             crate::TYPE_PROMPT => self.check_prompt_event(e),
             TYPE_APPROVAL => self.check_approval_event(e),
             TYPE_DECISION => self.check_decision_event(e),
@@ -127,6 +128,9 @@ impl State {
         }
     }
     pub(super) fn check_message_event(&self, e: &Event) -> Result<(), String> {
+        if self.thinking.is_some() {
+            return Err("thinking segment must end before an ordinary message".into());
+        }
         let message = e.message.as_ref().ok_or("missing message")?;
         if self.turn.is_none() {
             return Err("message outside a turn".into());

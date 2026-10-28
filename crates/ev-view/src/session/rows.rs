@@ -698,7 +698,10 @@ fn steps_with(
         }
         if Some(item) == plan {
             steps.push(Step::Plan(entry, item));
-        } else if !is_plan(&turn.items[item]) && !shown_as_question(turn, &turn.items[item]) {
+        } else if !is_plan(&turn.items[item])
+            && !shown_as_question(turn, &turn.items[item])
+            && !matches!(&turn.items[item], Item::Thinking { text, .. } if text.trim().is_empty())
+        {
             steps.push(Step::Item(entry, item));
         }
         item += 1;
@@ -1317,6 +1320,20 @@ fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
         }
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
+        Some(Item::Thinking {
+            text,
+            ended,
+            interrupted,
+            truncated,
+            ..
+        }) => {
+            let open = folds.calls.contains(&key);
+            u64::from(open)
+                | (u64::from(*ended) << 1)
+                | (u64::from(*interrupted) << 2)
+                | (u64::from(*truncated) << 3)
+                | if open { (text.len() as u64) << 4 } else { 0 }
+        }
         Some(Item::Memory { .. }) => u64::from(folds.calls.contains(&key)),
         // a diagram shown as source is as tall as its source.
         Some(Item::Assistant { .. }) => folds.sources.iter().filter(|(k, _)| *k == key).fold(

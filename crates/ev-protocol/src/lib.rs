@@ -22,7 +22,9 @@ mod shells;
 pub use shell_lifecycle::*;
 mod state;
 mod steps;
+mod thinking;
 mod transcript;
+pub use thinking::*;
 
 pub use authority::{AuthoritativeState, AuthorityError};
 pub use directory::{DirectoryListing, DirectoryStatus, FileEntry};
