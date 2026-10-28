@@ -1713,3 +1713,38 @@ fn unloaded_mail_leaves_loads_of_other_sessions_running() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn unloaded_mail_whose_journal_a_fence_removed_is_not_found() {
+    let root = std::env::temp_dir().join(format!("ev-peers-removed-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Manager::open(config(&root, Arc::new(Router::default()))).unwrap();
+    let id = new_id();
+    // an empty journal, which the next load removes.
+    fs::write(manager.path(&id), "").unwrap();
+    let (reserved, held) = (flume::bounded(1), flume::bounded::<()>(0));
+    let paused = id.clone();
+    *lock(&manager.dormancy.hook) = Some(Arc::new(move |id, step| {
+        if id == paused && step == "mail reserved" {
+            reserved.0.send(()).unwrap();
+            let _ = held.1.recv();
+        }
+    }));
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| manager.receive_mail(&mail(&new_id(), "k", &id, "x")));
+        reserved.1.recv().unwrap();
+        // a fence that loads `id` finds the journal empty and removes it.
+        {
+            let _operation = manager.operation();
+            let loaded = manager.load_locked(&id).map(drop);
+            assert_eq!(loaded.unwrap_err().code, ErrorCode::NotFound);
+        }
+        assert!(!manager.path(&id).exists());
+        drop(held.0);
+        let error = sender.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound, "{error}");
+    });
+    *lock(&manager.dormancy.hook) = None;
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

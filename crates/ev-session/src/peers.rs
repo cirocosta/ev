@@ -261,6 +261,7 @@ impl Manager {
         // out while the journal's writer lock is held, and lets other ids
         // proceed; recovery stays with the next load.
         let reservation = self.operations.reserve(operation, id);
+        self.dormancy.step(id, "mail reserved");
         let running = reservation.run();
         // a fence (fork, shutdown) may have loaded `id` or stopped the
         // manager while this waited for a slot.
@@ -275,7 +276,10 @@ impl Manager {
         }
         // another writer holds the journal; nothing was written, so a retry is safe.
         let (mut journal, state) = crate::open_journal(&self.path(id)).map_err(|error| {
-            if error.code == ErrorCode::Conflict {
+            // a fence may have removed the journal while this waited.
+            if !self.path(id).is_file() {
+                SessionError::not_found()
+            } else if error.code == ErrorCode::Conflict {
                 SessionError::unavailable(format!(
                     "the recipient journal is busy; retry with the same key: {error}"
                 ))
