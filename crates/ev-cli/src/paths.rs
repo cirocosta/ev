@@ -63,14 +63,7 @@ impl Paths {
                     self.start(&client)?;
                 }
             }
-            Err(ev_client::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                self.start(&client)?;
-            }
+            Err(error) if absent(&error) => self.start(&client)?,
             Err(error) => return Err(error.into()),
         }
         Ok(client)
@@ -88,11 +81,7 @@ impl Paths {
                 ));
             }
             Ok(_) => self.stop(client)?,
-            Err(ev_client::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) => {}
+            Err(error) if absent(&error) => {}
             Err(error) => return Err(error.into()),
         }
         self.start(client)
@@ -150,14 +139,7 @@ impl Paths {
 
     pub fn stop(&self, client: &Client) -> Result<()> {
         match client.info() {
-            Err(ev_client::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                return Ok(());
-            }
+            Err(error) if absent(&error) => return Ok(()),
             result => {
                 result?;
             }
@@ -208,6 +190,14 @@ impl Paths {
             Err(error) => Err(std::io::Error::from(error).into()),
         }
     }
+}
+
+/// Whether a request failed because no server listens on the socket.
+fn absent(error: &ev_client::Error) -> bool {
+    matches!(error, ev_client::Error::Io(error) if matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    ))
 }
 
 struct DetachedChild(Option<Child>);
