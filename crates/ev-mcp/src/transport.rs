@@ -45,11 +45,14 @@ struct Process {
 }
 struct Http {
     client: reqwest::Client,
-    runtime: tokio::runtime::Runtime,
+    /// Taken by the thread that ends the session, with its pooled
+    /// connections.
+    runtime: Option<tokio::runtime::Runtime>,
     endpoint: String,
     session: Option<String>,
     protocol: String,
     headers: reqwest::header::HeaderMap,
+    closing: Option<JoinHandle<()>>,
 }
 
 impl Connection {
@@ -77,11 +80,12 @@ impl Connection {
                 .build()?;
             Transport::Http(Http {
                 client,
-                runtime,
+                runtime: Some(runtime),
                 endpoint: entry.server.url.clone(),
                 session: None,
                 protocol: "2025-03-26".into(),
                 headers: reqwest::header::HeaderMap::new(),
+                closing: None,
             })
         };
         let mut connection = Self {
@@ -186,8 +190,9 @@ impl Connection {
     /// Ask the server to exit without waiting, so a caller closing several
     /// connections lets their grace periods overlap before dropping them.
     pub fn terminate(&mut self) {
-        if let Transport::Stdio(process) = &mut self.transport {
-            process.terminate();
+        match &mut self.transport {
+            Transport::Stdio(process) => process.terminate(),
+            Transport::Http(http) => http.end_session(),
         }
     }
     pub fn pending_notifications(&mut self, cancel: &AtomicBool) -> Result<()> {
@@ -535,7 +540,11 @@ impl Http {
         let protocol = self.protocol.clone();
         let client = self.client.clone();
         let headers = self.headers.clone();
-        let outcome = self.runtime.block_on(async {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| err("MCP connection closed"))?;
+        let outcome = runtime.block_on(async {
             let operation = async {
                 let mut request = client
                     .post(endpoint)
@@ -615,6 +624,39 @@ impl Http {
             self.session = Some(session);
         }
         Ok(outcome.0)
+    }
+    /// Start a best-effort DELETE of the server's session, bounded by a
+    /// second, so a server need not keep it until it expires. Servers
+    /// without session ends answer 405; errors are ignored too.
+    fn end_session(&mut self) {
+        if self.closing.is_some() || self.session.is_none() {
+            return;
+        }
+        let (Some(session), Some(runtime)) = (self.session.take(), self.runtime.take()) else {
+            return;
+        };
+        let request = self
+            .client
+            .delete(&self.endpoint)
+            .headers(self.headers.clone())
+            .header("MCP-Protocol-Version", &self.protocol)
+            .header("Mcp-Session-Id", session)
+            .timeout(Duration::from_secs(1));
+        self.closing = thread::Builder::new()
+            .name("ev-mcp-close".into())
+            .spawn(move || {
+                // send inside the runtime, which its timer needs.
+                let _ = runtime.block_on(async move { request.send().await });
+            })
+            .ok();
+    }
+}
+impl Drop for Http {
+    fn drop(&mut self) {
+        self.end_session();
+        if let Some(closing) = self.closing.take() {
+            let _ = closing.join();
+        }
     }
 }
 #[derive(Default)]

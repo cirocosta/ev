@@ -886,7 +886,8 @@ done
             .unwrap_or(0);
         let mut bytes = vec![0; length];
         stream.read_exact(&mut bytes).unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        // a closing DELETE has no body.
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
     }
     #[test]
     fn http_streaming_catalog_and_uncertain_call_are_not_retried() {
@@ -912,6 +913,9 @@ done
                     Err(e) => panic!("{e}"),
                 };
                 let value = request(&mut stream);
+                if value.is_null() {
+                    continue;
+                }
                 steps += 1;
                 let id = value["id"].clone();
                 let method = value["method"].as_str().unwrap();
@@ -963,6 +967,120 @@ done
         assert_eq!(calls, 1);
         assert_eq!(steps, 5);
         drop(dir);
+    }
+    /// An HTTP server that issues session `name` and records each request
+    /// as its method, MCP method, and session header; it never answers a
+    /// DELETE when `hang` is set.
+    fn session_server(
+        name: &'static str,
+        hang: bool,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let log = log.clone();
+                thread::spawn(move || {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if stream.read_exact(&mut byte).is_err() {
+                            return;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let head = String::from_utf8(head).unwrap();
+                    let header = |name: &str| {
+                        head.lines().find_map(|line| {
+                            let (key, value) = line.split_once(':')?;
+                            key.eq_ignore_ascii_case(name)
+                                .then(|| value.trim().to_owned())
+                        })
+                    };
+                    let length = header("content-length").map_or(0, |v| v.parse().unwrap());
+                    let mut body = vec![0; length];
+                    stream.read_exact(&mut body).unwrap();
+                    let verb = head.split(' ').next().unwrap().to_owned();
+                    let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    let method = value["method"].as_str().unwrap_or_default().to_owned();
+                    log.lock().unwrap().push(format!(
+                        "{verb} {method} {}",
+                        header("mcp-session-id").unwrap_or_default()
+                    ));
+                    let result = match (verb.as_str(), method.as_str()) {
+                        ("DELETE", _) if hang => {
+                            thread::sleep(Duration::from_secs(5));
+                            return;
+                        }
+                        ("DELETE", _) => {
+                            write!(stream, "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                            return;
+                        }
+                        (_, "notifications/initialized") => {
+                            write!(stream, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                            return;
+                        }
+                        (_, "initialize") => {
+                            json!({"protocolVersion":"2025-03-26","capabilities":{}})
+                        }
+                        _ => {
+                            json!({"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]})
+                        }
+                    };
+                    let body =
+                        json!({"jsonrpc":"2.0","id":value["id"],"result":result}).to_string();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: {name}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                });
+            }
+        });
+        (address, seen)
+    }
+    #[test]
+    fn pause_ends_http_sessions_within_a_shared_bound() {
+        let (_dir, config) = fixture();
+        let (quick, quick_seen) = session_server("quick", false);
+        let (stuck, stuck_seen) = session_server("stuck", true);
+        for (name, address) in [("quick", quick), ("stuck", stuck), ("again", stuck)] {
+            config
+                .save(
+                    name,
+                    crate::Server {
+                        transport: "http".into(),
+                        url: format!("http://{address}/mcp"),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert_eq!(
+            manager
+                .search("echo", &AtomicBool::new(false))
+                .unwrap()
+                .len(),
+            3
+        );
+        let start = Instant::now();
+        manager.pause();
+        let elapsed = start.elapsed();
+        // both stuck sessions share one bound rather than adding up.
+        assert!(elapsed < Duration::from_millis(1800), "{elapsed:?}");
+        assert_eq!(quick_seen.lock().unwrap().last().unwrap(), "DELETE  quick");
+        let stuck_seen = stuck_seen.lock().unwrap();
+        assert_eq!(
+            stuck_seen.iter().filter(|r| *r == "DELETE  stuck").count(),
+            2,
+            "{stuck_seen:?}"
+        );
     }
     #[test]
     fn remote_names_remain_bounded_and_distinct() {
