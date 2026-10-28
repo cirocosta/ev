@@ -204,8 +204,19 @@ pub(crate) fn decide_proposal(call: &Call) -> Reply {
         .memory
         .proposal(id)?
         .ok_or_else(|| ServerError::not_found("no open proposal"))?;
+    // the same decision again answers the one recorded.
     if proposal.status != "open" {
-        return Err(ServerError::not_found("no open proposal"));
+        let decided = if request.accept {
+            "accepted"
+        } else {
+            "rejected"
+        };
+        if proposal.status == decided {
+            return Ok(json_response(json!(proposal)));
+        }
+        return Err(ServerError::conflict(
+            "the proposal was already decided the other way",
+        ));
     }
     if request.accept {
         let edit = match proposal.kind.as_str() {

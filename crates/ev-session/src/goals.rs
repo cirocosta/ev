@@ -38,6 +38,7 @@ impl Session {
                 "a goal budget cannot exceed 100 turns",
             ));
         }
+        let input = prompt_input(&mut change, &action)?;
         if action == "set" {
             let id = text(&change, "id");
             if id.is_empty() {
@@ -48,7 +49,9 @@ impl Session {
         }
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if repeats(&owner, &action, &change)? {
+        if repeats(&owner, &action, &change)?
+            || input.as_deref().is_some_and(|id| owner.state.view.seen(id))
+        {
             return Ok(());
         }
         if matches!(action.as_str(), "set" | "resume")
@@ -105,18 +108,18 @@ impl Session {
             _ => None,
         };
         if let Some(prompt) = prompt {
-            self.queue_goal(&mut owner, prompt)?;
+            self.queue_goal(&mut owner, prompt, &input.unwrap_or_else(new_id))?;
         }
         drop(owner);
         self.start_turn();
         Ok(())
     }
-    fn queue_goal(&self, owner: &mut Inner, text: String) -> Result<()> {
+    fn queue_goal(&self, owner: &mut Inner, text: String, id: &str) -> Result<()> {
         self.append(
             owner,
             "input",
             "input",
-            json!({"id":new_id(),"text":Value::String(text),"mode":"queue"}),
+            json!({"id":id,"text":Value::String(text),"mode":"queue"}),
             AppendClass::Normal,
         )
     }
@@ -274,7 +277,7 @@ impl Session {
                 .as_ref()
                 .map(|goal| goal.objective.clone())
                 .unwrap_or_default();
-            let _=self.queue_goal(&mut owner,format!("The goal changed while its earlier work was being reviewed. Work toward the current goal: {objective}. Inspect current state first and verify completion."));
+            let _=self.queue_goal(&mut owner,format!("The goal changed while its earlier work was being reviewed. Work toward the current goal: {objective}. Inspect current state first and verify completion."),&new_id());
             return;
         }
         let mut verdict = match result {
@@ -320,7 +323,7 @@ impl Session {
                 "An independent completion auditor reviewed your last turn: {}. Keep working toward the goal: {objective}\n\nInspect the current state and complete the remaining work the goal asks for. Keep its scope and permission rules. Do not repeat tool effects without checking their outcome. If you are blocked, report the concrete blocker. Verify completion before your final response.",
                 verdict.reason
             );
-            let _ = self.queue_goal(&mut owner, prompt);
+            let _ = self.queue_goal(&mut owner, prompt, &new_id());
         }
     }
 }
@@ -335,6 +338,18 @@ fn goal_revision(owner: &Inner) -> u64 {
         .unwrap_or(0)
 }
 
+/// The input a resume names for its prompt, so a repeat finds it queued.
+fn prompt_input(change: &mut Value, action: &str) -> Result<Option<String>> {
+    let input = change
+        .as_object_mut()
+        .and_then(|object| object.remove("input"))
+        .and_then(|input| input.as_str().map(str::to_owned))
+        .filter(|_| action == "resume");
+    if let Some(input) = &input {
+        validate_id(input)?;
+    }
+    Ok(input)
+}
 /// Whether `change` repeats what the session already did, as a retry after
 /// a lost response does; it then succeeds without a second effect.
 fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {

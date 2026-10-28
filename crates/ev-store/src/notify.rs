@@ -117,17 +117,32 @@ struct Saved {
     dismissed: BTreeMap<String, String>,
     projection_history: BTreeMap<String, Notification>,
     /// The actions clients ran, by the key each chose, so a retry after a
-    /// lost answer finds its action done even once the slot moved on.
+    /// lost answer finds its action even once the slot moved on.
     acted: BTreeMap<String, Acted>,
 }
-/// An action a client ran on one state of a notification.
+/// An action a client ran on one state of a notification. It is kept
+/// before its session command runs, so a retry after a lost answer or a
+/// restart can finish it without the notification.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Acted {
     pub id: String,
     pub state: String,
-    pub action: String,
+    pub action: Action,
+    /// The session the action commands, if any.
+    pub session: String,
+    pub done: bool,
+    pub at: Option<Time>,
 }
+/// What an action leaves of its notification.
+pub enum Settle {
+    /// Done, with the words that say how.
+    Done(String),
+    Read,
+    Dismissed,
+}
+/// The most actions kept.
+const ACTED: usize = 256;
 struct Inner {
     file: Saved,
     subscribers: BTreeMap<u64, SyncSender<Frame>>,
@@ -274,34 +289,61 @@ impl Center {
             .cloned())
     }
     pub fn dismiss(&self, id: &str) -> Result<()> {
-        self.dismiss_acting(id, None)
+        let mut inner = self.lock()?;
+        let mut saved = inner.file.clone();
+        let frame = dismissal(&mut saved, id)?;
+        self.commit(&mut inner, saved, vec![frame])
     }
     /// The action a client ran under `key`, if the store still keeps it.
     pub fn acted(&self, key: &str) -> Result<Option<Acted>> {
         Ok(self.lock()?.file.acted.get(key).cloned())
     }
-    /// Dismisses `id` as the action `acted` asked, recorded under its key
-    /// in the same write.
-    pub fn dismiss_acting(&self, id: &str, acted: Option<(&str, Acted)>) -> Result<()> {
+    /// Keeps `acted` under `key` before its session command runs, so a
+    /// retry can finish it; answers what the key already names, if any.
+    pub fn pend(&self, key: &str, acted: Acted) -> Result<Acted> {
+        let mut inner = self.lock()?;
+        if let Some(kept) = inner.file.acted.get(key) {
+            return Ok(kept.clone());
+        }
+        let mut saved = inner.file.clone();
+        let acted = Acted {
+            done: false,
+            at: Some(Utc::now().fixed_offset()),
+            ..acted
+        };
+        saved.acted.insert(key.into(), acted.clone());
+        self.commit(&mut inner, saved, Vec::new())?;
+        Ok(acted)
+    }
+    /// Records `acted` done under `key` and leaves notification `id` as
+    /// `settle` says, in one write.
+    pub fn settle(&self, id: &str, key: &str, acted: Acted, settle: &Settle) -> Result<()> {
         let mut inner = self.lock()?;
         let mut saved = inner.file.clone();
-        if let Some((key, acted)) = acted {
-            saved.acted.insert(key.into(), acted);
-        }
-        let notification = saved
+        let acted = Acted {
+            done: true,
+            at: Some(Utc::now().fixed_offset()),
+            ..acted
+        };
+        saved.acted.insert(key.into(), acted);
+        let mut frames = Vec::new();
+        if let Settle::Dismissed = settle {
+            frames.push(dismissal(&mut saved, id)?);
+        } else if let Some(notification) = saved
             .notifications
-            .iter()
+            .iter_mut()
             .find(|notification| notification.id == id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::NotFound(
-                    "no such notification; it may have been answered or dismissed".into(),
-                )
-            })?;
-        hide(&mut saved, notification);
-        let frame =
-            set(&mut saved, id, None, Utc::now().fixed_offset()).expect("notification existed");
-        self.commit(&mut inner, saved, vec![frame])
+        {
+            notification.read = true;
+            if let Settle::Done(done) = settle {
+                notification.done.clone_from(done);
+                notification.actions.clear();
+            }
+            saved.version += 1;
+            notification.version = saved.version;
+            frames.push(upsert(notification.clone(), saved.version));
+        }
+        self.commit(&mut inner, saved, frames)
     }
     /// Drop everything kept for `slot`, as when its session is deleted:
     /// its notification and the marker that keeps a delivered state away.
@@ -321,27 +363,6 @@ impl Center {
             .into_iter()
             .collect();
         self.commit(&mut inner, saved, frames)
-    }
-    /// Marks `id` done by the action `acted`, recorded under `key` in the
-    /// same write, so a retry with that key finds it done.
-    pub fn resolve(&self, id: &str, done: &str, key: &str, acted: Acted) -> Result<()> {
-        let mut inner = self.lock()?;
-        let mut saved = inner.file.clone();
-        saved.acted.insert(key.into(), acted);
-        let Some(notification) = saved
-            .notifications
-            .iter_mut()
-            .find(|notification| notification.id == id)
-        else {
-            return self.commit(&mut inner, saved, Vec::new());
-        };
-        notification.read = true;
-        notification.done = done.into();
-        notification.actions.clear();
-        saved.version += 1;
-        notification.version = saved.version;
-        let frame = upsert(notification.clone(), saved.version);
-        self.commit(&mut inner, saved, vec![frame])
     }
     fn commit(&self, inner: &mut Inner, mut saved: Saved, frames: Vec<Frame>) -> Result<()> {
         let cutoff = Utc::now().fixed_offset() - Duration::days(14);
@@ -380,10 +401,18 @@ impl Center {
         while saved.dismissed.len() > 10_000 {
             saved.dismissed.pop_first();
         }
-        // keys are random, so this drops arbitrary old ones; a retry comes
-        // within seconds, long before a thousand more actions.
-        while saved.acted.len() > 1_000 {
-            saved.acted.pop_first();
+        // a retry comes within seconds, long before this many more actions;
+        // keys are random, so the oldest go by time.
+        if saved.acted.len() > ACTED {
+            let mut ages: Vec<_> = saved
+                .acted
+                .iter()
+                .map(|(key, acted)| (acted.at, key.clone()))
+                .collect();
+            ages.sort_unstable();
+            for (_, key) in ages.into_iter().take(saved.acted.len() - ACTED) {
+                saved.acted.remove(&key);
+            }
         }
         let bytes = serde_json::to_vec(&saved)?;
         if bytes.len() > 4 << 20 {
@@ -491,6 +520,19 @@ fn set(saved: &mut Saved, slot: &str, next: Option<Notification>, now: Time) -> 
 }
 /// What setting `slot` to `next` changes in `saved`, if anything; reading
 /// it first spares a copy of the file when nothing changes.
+/// Hides notification `id` in `saved`, answering the frame that removes it.
+fn dismissal(saved: &mut Saved, id: &str) -> Result<Frame> {
+    let notification = saved
+        .notifications
+        .iter()
+        .find(|notification| notification.id == id)
+        .cloned()
+        .ok_or_else(|| {
+            Error::NotFound("no such notification; it may have been answered or dismissed".into())
+        })?;
+    hide(saved, notification);
+    Ok(set(saved, id, None, Utc::now().fixed_offset()).expect("notification existed"))
+}
 fn resolve(saved: &Saved, slot: &str, mut next: Option<Notification>, now: Time) -> Option<Change> {
     if next
         .as_ref()
@@ -941,6 +983,20 @@ mod subscription_tests {
             "{kept:?}"
         );
         assert!(!path.exists());
+    }
+    #[test]
+    fn past_the_cap_the_oldest_actions_go_whatever_their_keys() {
+        let directory = private();
+        let center = Center::open(directory.path().join("notifications.json")).unwrap();
+        // keys fall as they are added, so the newest have the smallest keys.
+        let keys: Vec<_> = (0..ACTED + 8).rev().map(|n| format!("{n:032}")).collect();
+        for key in &keys {
+            center.pend(key, Acted::default()).unwrap();
+        }
+        let kept = &center.lock().unwrap().file.acted;
+        assert_eq!(kept.len(), ACTED);
+        assert!(keys[..8].iter().all(|key| !kept.contains_key(key)));
+        assert!(keys[8..].iter().all(|key| kept.contains_key(key)));
     }
     #[test]
     fn idle_disconnects_release_channels_without_waiting_for_a_change() {
