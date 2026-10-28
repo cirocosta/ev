@@ -312,7 +312,7 @@ impl Manager {
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.ended.is_some() && state.output.is_empty() && !state.truncated
+                state.ended.is_some() && state.written == 0
             })
     }
     /// Wake every observation so it sees a cancel flag set since it began
@@ -938,6 +938,32 @@ mod construction_tests {
         assert!(observed.output.contains(&marker));
         assert!(observed.output.ends_with("xxxEND"));
         assert_eq!(observed.facts().output_bytes, 3_200_003);
+        manager.close();
+    }
+
+    #[test]
+    fn unread_output_of_an_exited_shell_keeps_it_unsettled() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let cancel = AtomicBool::new(false);
+        let id = manager
+            .run(
+                "sleep 0.2; printf unread",
+                Path::new("/"),
+                Duration::ZERO,
+                &cancel,
+            )
+            .unwrap()
+            .id;
+        let process = manager.get(&id).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while process.running() || !process.state.0.lock().unwrap().drained {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!manager.settled());
+        let observed = manager.poll(&id, Duration::ZERO, &cancel).unwrap();
+        assert_eq!(observed.output, "unread");
+        assert!(manager.settled());
         manager.close();
     }
 
