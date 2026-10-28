@@ -87,7 +87,7 @@ impl Server {
                             json!({"ref":format!("image-{uploads}"),"mime":"image/png","size":bytes.len()}),
                         )
                     }
-                } else if request.starts_with("POST /v1/sessions/made/input ") {
+                } else if request.starts_with("POST /v1/sessions/made/inputs ") {
                     inputs += 1;
                     if inputs <= 3 {
                         // The server may have accepted the input despite losing its response.
@@ -272,7 +272,7 @@ fn partial_upload_retry_keeps_one_composer_and_one_first_input(cx: &mut TestAppC
     );
     let inputs: Vec<_> = seen
         .iter()
-        .filter(|(request, _)| request.starts_with("POST /v1/sessions/made/input "))
+        .filter(|(request, _)| request.starts_with("POST /v1/sessions/made/inputs "))
         .collect();
     assert_eq!(
         inputs.len(),

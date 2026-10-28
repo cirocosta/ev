@@ -1,11 +1,11 @@
 //! Organizational projects group sessions independently of working-copy inputs.
-use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, escape, http};
+use crate::{Client, Error, decode, escape};
 pub use ev_protocol::WorkProject;
 use serde::{Deserialize, Serialize};
 
 impl Client {
     pub fn work_projects(&self) -> Result<Vec<WorkProject>, Error> {
-        self.get_json("/v1/project-catalog")
+        self.get_json("/v1/projects")
     }
     /// A new entry uses `previous: None`. Edits compare the full previous entry.
     /// Generate a stable id once with `new_input_id` and retain it across retries.
@@ -19,10 +19,10 @@ impl Client {
             definition: &'a WorkProject,
             previous: Option<&'a WorkProject>,
         }
-        let path = format!("/v1/project-catalog/{}", escape(&definition.id));
+        let path = format!("/v1/projects/{}", escape(&definition.id));
         decode(
             &path,
-            &self.work_project_mutation(
+            &self.exchange(
                 "PUT",
                 &path,
                 &Put {
@@ -42,10 +42,10 @@ impl Client {
         struct Removed {
             removed: bool,
         }
-        let path = format!("/v1/project-catalog/{}", escape(&previous.id));
+        let path = format!("/v1/projects/{}", escape(&previous.id));
         let result: Removed = decode(
             &path,
-            &self.work_project_mutation("DELETE", &path, &Delete { previous })?,
+            &self.exchange("DELETE", &path, &Delete { previous })?,
         )?;
         if !result.removed {
             return Err(Error::Decode(
@@ -53,28 +53,5 @@ impl Client {
             ));
         }
         Ok(())
-    }
-    fn work_project_mutation(
-        &self,
-        method: &str,
-        path: &str,
-        body: &impl Serialize,
-    ) -> Result<Vec<u8>, Error> {
-        let bytes = encode(body)?;
-        answer(
-            http::request(
-                &self.endpoint,
-                method,
-                path,
-                &self.id,
-                Some(http::Body {
-                    content_type: "application/json",
-                    source: http::Source::Bytes(&bytes),
-                    progress: &mut |_| {},
-                }),
-                (HEAD_TIMEOUT, HEAD_TIMEOUT),
-            )?,
-            path,
-        )
     }
 }

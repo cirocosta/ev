@@ -95,7 +95,7 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
         .unwrap();
     let request = Request::builder()
         .method("POST")
-        .uri(format!("/v1/sessions/{id}/input"))
+        .uri(format!("/v1/sessions/{id}/inputs"))
         .header("X-Ev-Client", "telemetry-test")
         .body(Body::from(
             serde_json::json!({"id":ev_session::new_id(),"text":"start the background command","mode":"queue"})
@@ -114,7 +114,7 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
     loop {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let request = Request::builder()
-            .uri("/v1/machine")
+            .uri("/v1/server/machine")
             .header("X-Ev-Client", "telemetry-test")
             .body(Body::empty())
             .unwrap();

@@ -82,9 +82,8 @@ impl From<ev_session::SessionError> for ServerError {
             }
             ErrorCode::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::SavedUncertain => StatusCode::INTERNAL_SERVER_ERROR,
-            ErrorCode::Cancelled | ErrorCode::Forbidden | ErrorCode::Invalid => {
-                StatusCode::BAD_REQUEST
-            }
+            ErrorCode::Forbidden => StatusCode::FORBIDDEN,
+            ErrorCode::Cancelled | ErrorCode::Invalid => StatusCode::BAD_REQUEST,
         };
         Self::new(status, e.code.as_str(), e.message)
     }
@@ -519,7 +518,7 @@ mod tests {
             (ErrorCode::Closed, "closed", 410),
             (ErrorCode::Conflict, "conflict", 409),
             (ErrorCode::Cursor, "cursor", 409),
-            (ErrorCode::Forbidden, "forbidden", 400),
+            (ErrorCode::Forbidden, "forbidden", 403),
             (ErrorCode::Invalid, "invalid", 400),
             (ErrorCode::NotController, "not_controller", 409),
             (ErrorCode::NotFound, "not_found", 404),
@@ -552,9 +551,9 @@ mod tests {
             .status(),
             StatusCode::OK
         );
-        let path = format!("/v1/sessions/{id}/archive-cleanup");
+        let path = format!("/v1/sessions/{id}/archive/workspace");
         assert_eq!(
-            request(app.clone(), "POST", &path, "{}").await.status(),
+            request(app.clone(), "DELETE", &path, "").await.status(),
             StatusCode::CONFLICT
         );
         let session = app.sessions.get(&id).unwrap();
@@ -564,19 +563,13 @@ mod tests {
             .unwrap();
         let original = session.events();
         assert_eq!(
-            request(app.clone(), "POST", &path, "{}").await.status(),
+            request(app.clone(), "DELETE", &path, "").await.status(),
             StatusCode::OK
         );
         assert_eq!(session.events(), original);
         assert_eq!(session.info()["controller"], "original-controller");
         assert_eq!(session.info()["archive"]["keep_workspace"], true);
         assert!(std::path::Path::new(&session.cwd()).is_dir());
-        assert_eq!(
-            request(app.clone(), "POST", &path, r#"{"force":true}"#)
-                .await
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
         drop(session);
         app.sessions.shutdown().unwrap();
         drop(app);
@@ -588,7 +581,7 @@ mod tests {
         let (shutdown, _) = tokio::sync::watch::channel(false);
         let app = crate::make_app(config, "secret".into(), shutdown).unwrap();
         assert_eq!(
-            request(app.clone(), "POST", &path, "{}").await.status(),
+            request(app.clone(), "DELETE", &path, "").await.status(),
             StatusCode::OK
         );
         let reloaded = app.sessions.get(&id).unwrap();
@@ -619,20 +612,20 @@ mod tests {
                 .status(),
             StatusCode::OK
         );
-        let path = format!("/v1/sessions/{id}/project-association");
+        let path = format!("/v1/sessions/{id}/project");
         let change =
             json!({"request_id":"c".repeat(32),"expected_revision":0,"project_id":project.id});
-        let first = request(app.clone(), "POST", &path, &change.to_string()).await;
+        let first = request(app.clone(), "PUT", &path, &change.to_string()).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(value(first).await["current_revision"], 1);
         assert_eq!(
-            value(request(app.clone(), "POST", &path, &change.to_string()).await).await["revision"],
+            value(request(app.clone(), "PUT", &path, &change.to_string()).await).await["revision"],
             1
         );
         let mut stale = change.clone();
         stale["request_id"] = json!("d".repeat(32));
         assert_eq!(
-            request(app.clone(), "POST", &path, &stale.to_string())
+            request(app.clone(), "PUT", &path, &stale.to_string())
                 .await
                 .status(),
             StatusCode::CONFLICT
@@ -640,14 +633,14 @@ mod tests {
         let mut unknown = change.clone();
         unknown["force"] = json!(true);
         assert_eq!(
-            request(app.clone(), "POST", &path, &unknown.to_string())
+            request(app.clone(), "PUT", &path, &unknown.to_string())
                 .await
                 .status(),
             StatusCode::BAD_REQUEST
         );
         app.sessions.get(&id).unwrap().claim("other").unwrap();
         assert_eq!(
-            request(app.clone(), "POST", &path, &change.to_string())
+            request(app.clone(), "PUT", &path, &change.to_string())
                 .await
                 .status(),
             StatusCode::CONFLICT
@@ -660,7 +653,7 @@ mod tests {
         let (_root, app) = fixture(true);
         let id = "a".repeat(32);
         let project = json!({"id":id,"name":"Work","description":"independent of Git"});
-        let path = format!("/v1/project-catalog/{id}");
+        let path = format!("/v1/projects/{id}");
         let body = json!({"definition":project,"previous":null}).to_string();
         assert_eq!(
             request(app.clone(), "PUT", &path, &body).await.status(),
@@ -671,7 +664,7 @@ mod tests {
             StatusCode::CONFLICT
         );
         assert_eq!(
-            value(request(app.clone(), "GET", "/v1/project-catalog", "").await).await,
+            value(request(app.clone(), "GET", "/v1/projects", "").await).await,
             json!([project])
         );
         let create = json!({"id":"b".repeat(32),"general":true,"project_id":id}).to_string();
@@ -794,7 +787,7 @@ mod tests {
         let cwd = std::path::PathBuf::from(session["cwd"].as_str().unwrap());
         std::fs::write(cwd.join("notes.md"), "kept\n").unwrap();
 
-        let stream = format!("/v1/volumes/{handle}/stream");
+        let stream = format!("/v1/volumes/{handle}/archive");
         let open = request(app.clone(), "GET", &stream, "").await;
         assert_eq!(open.status(), StatusCode::CONFLICT);
         let response = request(app.clone(), "DELETE", &format!("/v1/volumes/{handle}"), "").await;
@@ -918,7 +911,7 @@ mod tests {
         let (root, local) = fixture(true);
         std::fs::create_dir_all(root.path().join("home")).unwrap();
         std::fs::write(root.path().join("home/settings.json"), &settings).unwrap();
-        let response = request(local.clone(), "GET", "/v1/compute?refresh=1", "").await;
+        let response = request(local.clone(), "GET", "/v1/compute-pools?refresh=1", "").await;
         assert_eq!(response.status(), StatusCode::OK);
         let listed = value(response).await;
         assert_eq!(listed["pools"][0]["name"], "old");
@@ -931,7 +924,7 @@ mod tests {
 
         let (_root, remote) = fixture(false);
         let listing = Request::builder()
-            .uri("/v1/compute")
+            .uri("/v1/compute-pools")
             .header("X-Ev-Client", "test")
             .header("Authorization", "Bearer secret")
             .body(Body::empty())
@@ -1324,7 +1317,7 @@ mod tests {
             std::collections::BTreeMap::new(),
         ));
         let cases: Vec<Value> =
-            serde_json::from_str(include_str!("../tests/fixtures/http-v7.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/http-v8.json")).unwrap();
         for case in cases {
             let body = if case["body"].is_null() {
                 String::new()
@@ -1407,7 +1400,7 @@ mod tests {
         file["git_head"] = json!("untrusted submitted baseline");
         let response = request(
             app.clone(),
-            "POST",
+            "PUT",
             &format!("/v1/sessions/{id}/file"),
             &file.to_string(),
         )
@@ -1424,7 +1417,7 @@ mod tests {
         );
         let response = request(
             app.clone(),
-            "POST",
+            "PUT",
             &format!("/v1/sessions/{id}/file"),
             &original.to_string(),
         )
@@ -1438,7 +1431,7 @@ mod tests {
         )
         .await;
         assert_eq!(value(response).await["files"][0]["human_edits"], 1);
-        let response = request(app, "GET", "/v1/machine", "").await;
+        let response = request(app, "GET", "/v1/server/machine", "").await;
         let _: ev_client::MachineReport = serde_json::from_value(value(response).await).unwrap();
     }
 
@@ -1456,28 +1449,33 @@ mod tests {
         let fact: ev_protocol::Fact = serde_json::from_value(value(response).await).unwrap();
         let response = request(
             app.clone(),
-            "POST",
+            "PATCH",
             &format!("/v1/memory/facts/{}", fact.id),
             r#"{"pinned":true}"#,
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(value(response).await["pinned"].as_bool().unwrap());
-        let response = request(app.clone(), "GET", "/v1/memory?level=machine", "").await;
+        let response = request(app.clone(), "GET", "/v1/memory/facts?level=machine", "").await;
         let memory: ev_client::MemoryList = serde_json::from_value(value(response).await).unwrap();
         assert_eq!(memory.facts.len(), 1);
         assert_eq!(memory.facts[0].id, fact.id);
-        let response = request(
-            app,
-            "GET",
-            &format!("/v1/memory/facts/{}/history", fact.id),
-            "",
-        )
-        .await;
-        assert_eq!(
-            value(response).await["versions"].as_array().unwrap().len(),
-            2
-        );
+        let history = format!("/v1/memory/facts/{}/history", fact.id);
+        let response = request(app.clone(), "GET", &history, "").await;
+        let versions = value(response).await["versions"].clone();
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+        // a revert returns the fact to its first version, unpinned.
+        let revert = format!("/v1/memory/facts/{}/revert", fact.id);
+        let to = json!({"to":versions[0]["updated"]}).to_string();
+        let response = request(app.clone(), "POST", &revert, &to).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!value(response).await["pinned"].as_bool().unwrap_or(false));
+        // a change cannot carry a revert, and a revert needs its time.
+        let patch = format!("/v1/memory/facts/{}", fact.id);
+        let response = request(app.clone(), "PATCH", &patch, &to.replace("to", "revert")).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = request(app, "POST", &revert, "{}").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -1485,8 +1483,8 @@ mod tests {
         let (_root, app) = fixture(true);
         let response = request(
             app.clone(),
-            "POST",
-            "/v1/provider-settings/openrouter/key",
+            "PUT",
+            "/v1/providers/openrouter/credentials",
             r#"{"revision":"stale","key":"secret-do-not-echo"}"#,
         )
         .await;
@@ -1501,7 +1499,7 @@ mod tests {
         remote.trusted = false;
         let req = Request::builder()
             .method("PUT")
-            .uri("/v1/provider-settings")
+            .uri("/v1/providers/settings")
             .header("Authorization", "Bearer secret")
             .header("X-Ev-Client", "remote")
             .body(Body::from("{}".to_owned()))
@@ -1555,9 +1553,9 @@ mod tests {
     #[tokio::test]
     async fn provider_mutation_keeps_settings_edit_permissions() {
         let (_root, app) = fixture(true);
-        let snapshot = value(request(app.clone(), "GET", "/v1/provider-settings", "").await).await;
+        let snapshot = value(request(app.clone(), "GET", "/v1/providers/settings", "").await).await;
         let body = json!({"revision":snapshot["revision"],"config":snapshot["config"]}).to_string();
-        let response = request(app.clone(), "PUT", "/v1/provider-settings", &body).await;
+        let response = request(app.clone(), "PUT", "/v1/providers/settings", &body).await;
         assert_eq!(response.status(), StatusCode::OK);
         let snapshot = value(response).await;
         assert_eq!(snapshot["can_manage"], true);
@@ -1569,7 +1567,7 @@ mod tests {
         remote.trusted = false;
         let req = Request::builder()
             .method("PUT")
-            .uri("/v1/provider-defaults")
+            .uri("/v1/providers/defaults")
             .header("Authorization", "Bearer secret")
             .header("X-Ev-Client", "remote")
             .body(Body::from(body))
@@ -1591,7 +1589,7 @@ mod tests {
         let response = request(
             app.clone(),
             "POST",
-            &format!("/v1/sessions/{id}/input"),
+            &format!("/v1/sessions/{id}/inputs"),
             &body,
         )
         .await;
@@ -1607,7 +1605,7 @@ mod tests {
         assert!(host.cpus > 0);
         assert_ne!(host.arch, "");
         assert!(host.mem_total > 0);
-        let response = request(app, "GET", "/v1/machine", "").await;
+        let response = request(app, "GET", "/v1/server/machine", "").await;
         assert_eq!(response.status(), StatusCode::OK);
         let report: ev_client::MachineReport =
             serde_json::from_value(value(response).await).unwrap();
@@ -1696,7 +1694,7 @@ mod tests {
             let response = request(
                 app.clone(),
                 "GET",
-                &format!("/v1/provider-metrics?window={window}"),
+                &format!("/v1/providers/metrics?window={window}"),
                 "",
             )
             .await;
@@ -1748,7 +1746,7 @@ mod tests {
             }
         }
         assert_eq!(
-            request(app, "GET", "/v1/provider-metrics?window=invalid", "")
+            request(app, "GET", "/v1/providers/metrics?window=invalid", "")
                 .await
                 .status(),
             StatusCode::BAD_REQUEST
@@ -1767,8 +1765,8 @@ mod tests {
         );
         let path = format!("/v1/sessions/{id}");
         request(app.clone(), "POST", &format!("{path}/claim"), "").await;
-        // an unarchived session is in the wrong state, as for archive-cleanup.
-        let response = request(app.clone(), "POST", &format!("{path}/delete"), "").await;
+        // an unarchived session is in the wrong state, as for archive cleanup.
+        let response = request(app.clone(), "DELETE", &path, "").await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(value(response).await["code"], "conflict");
         assert_eq!(
@@ -1778,7 +1776,7 @@ mod tests {
             StatusCode::OK
         );
         for _ in 0..2 {
-            let response = request(app.clone(), "POST", &format!("{path}/delete"), "").await;
+            let response = request(app.clone(), "DELETE", &path, "").await;
             assert_eq!(
                 response.status(),
                 StatusCode::OK,
@@ -1827,7 +1825,7 @@ mod tests {
         let cwd: String =
             url::form_urlencoded::byte_serialize(root.path().to_string_lossy().as_bytes())
                 .collect();
-        let path = format!("/v1/mcp?cwd={cwd}");
+        let path = format!("/v1/mcp-servers?cwd={cwd}");
         let local = value(request(app.clone(), "GET", &path, "").await).await;
         assert_ne!(local["servers"][0]["fingerprint"].as_str(), Some(""));
         assert!(local["servers"][0]["fingerprint"].is_string());
@@ -1836,9 +1834,12 @@ mod tests {
         let listed = value(remote_request(remote.clone(), "GET", &path).await).await;
         assert_eq!(listed["servers"][0]["name"], "local");
         assert_eq!(listed["servers"][0]["fingerprint"], "");
-        let probe = remote_request(remote.clone(), "GET", &format!("{path}&connect=1")).await;
+        let probe = format!("/v1/mcp-servers/probe?cwd={cwd}");
+        let probe = remote_request(remote.clone(), "POST", &probe).await;
         assert_eq!(probe.status(), StatusCode::FORBIDDEN);
-        let refused = remote_request(remote, "GET", &format!("{path}&connect=2")).await;
+        // a missing workspace names its path to a local caller only.
+        let missing = "/v1/mcp-servers?cwd=%2Fno%2Fsuch%2Fworkspace";
+        let refused = remote_request(remote, "GET", missing).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             value(refused).await["error"],
@@ -1873,16 +1874,12 @@ mod tests {
         app.notifications.set(&slot, Some(offer("failed"))).unwrap();
         let key = "b".repeat(32);
         let act = |state: &str, action: &str, key: &str| {
-            json!({"id":slot,"state":state,"action":action,"key":key}).to_string()
+            json!({"state":state,"action":action,"key":key}).to_string()
         };
+        let route = format!("/v1/notifications/session%2F{session}/act");
         for _ in 0..2 {
-            let response = request(
-                app.clone(),
-                "POST",
-                "/v1/notifications/act",
-                &act("failed", "retry", &key),
-            )
-            .await;
+            let response =
+                request(app.clone(), "POST", &route, &act("failed", "retry", &key)).await;
             assert_eq!(response.status(), StatusCode::OK);
         }
         let inputs = |app: &App| {
@@ -1896,13 +1893,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(inputs(&app), [json!(key)]);
-        let reused = request(
-            app.clone(),
-            "POST",
-            "/v1/notifications/act",
-            &act("failed", "dismiss", &key),
-        )
-        .await;
+        let reused = request(app.clone(), "POST", &route, &act("failed", "dismiss", &key)).await;
         assert_eq!(reused.status(), StatusCode::CONFLICT);
         // the slot's next state offers the same action for something else.
         app.notifications
@@ -1911,12 +1902,83 @@ mod tests {
         let stale = request(
             app.clone(),
             "POST",
-            "/v1/notifications/act",
+            &route,
             &act("failed", "retry", &"c".repeat(32)),
         )
         .await;
         assert_eq!(stale.status(), StatusCode::CONFLICT);
         assert_eq!(inputs(&app).len(), 1);
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn goal_changes_do_one_thing_per_request() {
+        let (_root, app) = fixture(true);
+        let id = "d".repeat(32);
+        let create = json!({"id":id,"general":true}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        let goal = format!("/v1/sessions/{id}/goal");
+        for body in [r#"{"objective":"x","paused":true}"#, r#"{"paused":"yes"}"#] {
+            let response = request(app.clone(), "PATCH", &goal, body).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        }
+        // clearing a session with no goal changes nothing, and succeeds.
+        for _ in 0..2 {
+            let response = request(app.clone(), "DELETE", &goal, "").await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let session = app.sessions.get(&id).unwrap();
+        assert!(!session.events().iter().any(|e| e["type"] == "goal"));
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn notifications_are_marked_and_dismissed_by_their_own_route() {
+        let (_root, app) = fixture(true);
+        let slot = "machine/a b";
+        let notification = ev_store::notify::Notification {
+            id: slot.into(),
+            kind: "machine".into(),
+            state: "down".into(),
+            ..ev_store::notify::Notification::default()
+        };
+        app.notifications.set(slot, Some(notification)).unwrap();
+        let path = "/v1/notifications/machine%2Fa%20b";
+        let response = request(app.clone(), "PATCH", path, r#"{"read":false}"#).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let response = request(app.clone(), "PATCH", path, r#"{"read":true}"#).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(app.notifications.get(slot).unwrap().unwrap().read);
+        let response = request(app.clone(), "DELETE", path, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(app.notifications.get(slot).unwrap().is_none());
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn mcp_servers_are_added_changed_and_removed_by_name() {
+        let (root, app) = fixture(true);
+        let cwd: String =
+            url::form_urlencoded::byte_serialize(root.path().to_string_lossy().as_bytes())
+                .collect();
+        let server = format!("/v1/mcp-servers/tools?cwd={cwd}");
+        let add = r#"{"server":{"transport":"stdio","command":"/bin/cat"}}"#;
+        let response = request(app.clone(), "PUT", &server, add).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{}",
+            value(response).await
+        );
+        let response = request(app.clone(), "PATCH", &server, r#"{"enabled":false}"#).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let shown = value(request(app.clone(), "GET", &server, "").await).await;
+        assert_eq!(shown["entry"]["disabled"], true);
+        let response = request(app.clone(), "DELETE", &server, "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = request(app.clone(), "GET", &server, "").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        // a duplicate key is refused, as the strict decoder always has.
+        let duplicate = r#"{"file":"a.json","file":"b.json"}"#;
+        let response = request(app.clone(), "PUT", &server, duplicate).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
@@ -1957,7 +2019,7 @@ mod tests {
     #[tokio::test]
     async fn a_memory_listing_without_a_scope_says_what_to_give() {
         let (_root, app) = fixture(true);
-        for path in ["/v1/memory", "/v1/memory?level=session"] {
+        for path in ["/v1/memory/facts", "/v1/memory/facts?level=session"] {
             let response = request(app.clone(), "GET", path, "").await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
             assert_eq!(
@@ -1983,7 +2045,7 @@ mod tests {
         let config = crate::Config::new(root.path().join("state"), home, root.path().into());
         let (shutdown, _) = tokio::sync::watch::channel(false);
         let app = crate::make_app(config, String::new(), shutdown).unwrap();
-        for path in ["/v1/memory", "/v1/memory/watch"] {
+        for path in ["/v1/memory/facts", "/v1/memory/watch"] {
             assert_eq!(
                 request(app.clone(), "GET", path, "").await.status(),
                 StatusCode::NOT_FOUND

@@ -555,7 +555,7 @@ mod tests {
             assert_eq!(forks[0], forks[1]);
             let inputs: Vec<_> = requests
                 .iter()
-                .filter(|(path, _)| path.contains("/input "))
+                .filter(|(path, _)| path.contains("/inputs "))
                 .collect();
             assert_eq!(
                 inputs.last().unwrap().1,
@@ -565,7 +565,7 @@ mod tests {
                 assert_eq!(inputs[0], inputs[1]);
             }
             assert!(requests.iter().all(
-                |(path, _)| !path.contains("/source/claim") && !path.contains("/source/input")
+                |(path, _)| !path.contains("/source/claim") && !path.contains("/source/inputs")
             ));
         }
     }

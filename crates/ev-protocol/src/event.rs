@@ -1668,7 +1668,7 @@ impl SessionPod {
     }
 }
 
-/// One pool of `GET /v1/compute`: where the server can run pods, as its
+/// One pool of `GET /v1/compute-pools`: where the server can run pods, as its
 /// settings list it, and whether it can now.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]

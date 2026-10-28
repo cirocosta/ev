@@ -42,7 +42,7 @@ impl Server {
                         break;
                     }
                 }
-                let body = b"{\"api\":7,\"build\":\"local-ssh-fixture\"}";
+                let body = b"{\"api\":8,\"build\":\"local-ssh-fixture\"}";
                 let _ = write!(
                     connection,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",

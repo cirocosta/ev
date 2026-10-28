@@ -705,44 +705,32 @@ impl<'de> Deserialize<'de> for UniqueValue {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mutation {
-    action: String,
-    name: String,
-    #[serde(default)]
-    fingerprint: String,
-    #[serde(default)]
-    server: Option<Server>,
-    #[serde(default)]
-    file: String,
-}
 impl Config {
-    /// Apply a strict local management request. Transport must enforce Unix-only access.
-    pub fn mutate_bytes(&self, bytes: &[u8]) -> Result<()> {
-        let mutation: Mutation = decode(bytes)?;
-        match mutation.action.as_str() {
-            "add" => {
-                let server = if mutation.file.is_empty() {
-                    mutation.server.ok_or_else(|| err("missing server"))?
-                } else {
-                    let path = Path::new(&mutation.file);
-                    let path = if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        self.workspace.join(path)
-                    };
-                    decode(&read_bounded(&path, false)?)?
-                };
-                self.save(&mutation.name, server)
-            }
-            "remove" => self.remove(&mutation.name),
-            "enable" | "disable" => self.enable(&mutation.name, mutation.action == "enable"),
-            "approve" | "reject" => {
-                self.trust(&mutation.name, &mutation.fingerprint, &mutation.action)
-            }
-            _ => Err(err("invalid MCP action")),
+    /// Adds or replaces server `name` from a strict `{"server"}` body, or
+    /// from the definition in `{"file"}`, relative to the workspace.
+    /// Transport must enforce Unix-only access.
+    pub fn add_bytes(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Add {
+            #[serde(default)]
+            server: Option<Server>,
+            #[serde(default)]
+            file: String,
         }
+        let add: Add = decode(bytes)?;
+        let server = if add.file.is_empty() {
+            add.server.ok_or_else(|| err("missing server"))?
+        } else {
+            let path = Path::new(&add.file);
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                self.workspace.join(path)
+            };
+            decode(&read_bounded(&path, false)?)?
+        };
+        self.save(name, server)
     }
 }
 

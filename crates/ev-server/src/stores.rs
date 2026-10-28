@@ -92,9 +92,7 @@ pub(crate) fn add_fact(call: &Call) -> Reply {
     )))
 }
 pub(crate) fn change_fact(call: &Call) -> Reply {
-    let app = &call.app;
-    let id = call.param(0);
-    let mut request: Value = call.decode(&[
+    let request: Value = call.decode(&[
         "text",
         "tags",
         "pinned",
@@ -104,8 +102,25 @@ pub(crate) fn change_fact(call: &Call) -> Reply {
         "verify",
         "reason",
         "session",
-        "revert",
     ])?;
+    change(call, request)
+}
+/// Returns a fact to its version at `to`; `session` names the session
+/// that keeps a session fact.
+pub(crate) fn revert_fact(call: &Call) -> Reply {
+    let mut request: Value = call.decode(&["to", "session", "reason"])?;
+    let to = request
+        .as_object_mut()
+        .and_then(|object| object.remove("to"))
+        .filter(|to| !to.is_null())
+        .ok_or_else(|| ServerError::invalid("give the time to revert to"))?;
+    request["revert"] = to;
+    change(call, request)
+}
+/// Applies a change or a revert to a fact, wherever its level keeps it.
+fn change(call: &Call, mut request: Value) -> Reply {
+    let app = &call.app;
+    let id = call.param(0);
     let session = request
         .as_object_mut()
         .and_then(|o| o.remove("session"))

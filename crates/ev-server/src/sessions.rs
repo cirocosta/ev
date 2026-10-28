@@ -139,10 +139,9 @@ pub(crate) fn submit(call: &Call) -> Reply {
     session.submit(&call.client, input.into())?;
     Ok(done())
 }
+/// Withdraws a queued input; one already delivered or withdrawn succeeds.
 pub(crate) fn discard(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: Discard = call.decode(&["input"])?;
-    session.discard(&call.client, &request.input)?;
+    session(call)?.discard(&call.client, call.param(1))?;
     Ok(done())
 }
 pub(crate) fn interrupt(call: &Call) -> Reply {
@@ -153,14 +152,22 @@ pub(crate) fn interrupt(call: &Call) -> Reply {
 }
 pub(crate) fn decide(call: &Call) -> Reply {
     let session = session(call)?;
-    let request: Decision = call.decode(&["approval", "approved", "reason"])?;
-    session.decide(&call.client, request)?;
+    let request: Decision = call.decode(&["approved", "reason"])?;
+    let decision = Decision {
+        approval: call.param(1).to_owned(),
+        ..request
+    };
+    session.decide(&call.client, decision)?;
     Ok(done())
 }
 pub(crate) fn answer(call: &Call) -> Reply {
     let session = session(call)?;
-    let request: Answer = call.decode(&["question", "answers", "reason"])?;
-    session.answer(&call.client, request)?;
+    let request: Answer = call.decode(&["answers", "reason"])?;
+    let answer = Answer {
+        question: call.param(1).to_owned(),
+        ..request
+    };
+    session.answer(&call.client, answer)?;
     Ok(done())
 }
 pub(crate) fn configure(call: &Call) -> Reply {
@@ -190,10 +197,39 @@ pub(crate) fn meta(call: &Call) -> Reply {
     session.set_meta_if_title(&call.client, change, request.if_title.as_ref())?;
     Ok(done())
 }
-pub(crate) fn goal(call: &Call) -> Reply {
+/// Sets the goal. The client's `id` makes a retry start no second goal.
+pub(crate) fn set_goal(call: &Call) -> Reply {
     let session = session(call)?;
-    let request: Value = call.decode(&["action", "objective", "budget"])?;
+    let mut request: Value = call.decode(&["id", "objective", "budget"])?;
+    request["action"] = json!("set");
     session.goal(&call.client, request)?;
+    Ok(done())
+}
+/// Edits the goal's objective or budget, or pauses or resumes it; one
+/// request does one, so it applies whole or not at all.
+pub(crate) fn change_goal(call: &Call) -> Reply {
+    let session = session(call)?;
+    let mut request: Value = call.decode(&["objective", "budget", "paused"])?;
+    let paused = request
+        .as_object_mut()
+        .and_then(|object| object.remove("paused"));
+    let action = match paused {
+        Some(_) if request.as_object().is_some_and(|object| !object.is_empty()) => {
+            return Err(ServerError::invalid(
+                "change the objective or budget, or pause or resume, not both",
+            ));
+        }
+        Some(Value::Bool(true)) => "pause",
+        Some(Value::Bool(false)) => "resume",
+        Some(_) => return Err(ServerError::invalid("paused must be true or false")),
+        None => "edit",
+    };
+    request["action"] = json!(action);
+    session.goal(&call.client, request)?;
+    Ok(done())
+}
+pub(crate) fn clear_goal(call: &Call) -> Reply {
+    session(call)?.goal(&call.client, json!({"action":"clear"}))?;
     Ok(done())
 }
 pub(crate) fn planning(call: &Call) -> Reply {
@@ -238,9 +274,9 @@ pub(crate) fn close(call: &Call) -> Reply {
     }
     Ok(done())
 }
+/// Confirms cleanup of an archived session's workspace, as archive decided.
 pub(crate) fn confirm_archive_cleanup(call: &Call) -> Reply {
     session(call)?;
-    let _: Value = call.decode(&[])?;
     call.app.sessions.confirm_archive_cleanup(call.param(0))?;
     Ok(done())
 }
@@ -406,10 +442,6 @@ struct Create {
     effort: String,
     permissions: String,
     parent: Option<Parent>,
-}
-#[derive(Deserialize)]
-struct Discard {
-    input: String,
 }
 #[derive(Deserialize)]
 struct Interrupt {

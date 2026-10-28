@@ -526,7 +526,8 @@ pub(super) mod tests {
         }
         .archive(Some(&key), &ArchiveReview::default(), true);
         assert!(outcome.result.is_ok());
-        assert_eq!(task.join().unwrap(), vec![serde_json::json!({})]);
+        // cleanup sends no body, so it cannot change what archive decided.
+        assert_eq!(task.join().unwrap(), vec![serde_json::Value::Null]);
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(

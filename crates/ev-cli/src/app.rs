@@ -499,41 +499,23 @@ impl App {
             return self.mcp_auth(action, name, &cwd);
         }
         let client = self.connect(args.get("remote"))?;
-        let mutation = match words.as_slice() {
-            ["list"] => {
-                writeln!(
-                    std::io::stdout(),
-                    "{}",
-                    client.mcp_list(&cwd, args.flag("connect"))?
-                )?;
-                return Ok(());
+        match words.as_slice() {
+            ["list"] => writeln!(
+                std::io::stdout(),
+                "{}",
+                client.mcp_list(&cwd, args.flag("connect"))?
+            )?,
+            ["show", name] => writeln!(std::io::stdout(), "{}", client.mcp_show(&cwd, name)?)?,
+            ["add", name, file] => client.mcp_add(&cwd, name, file)?,
+            ["remove", name] => client.mcp_remove(&cwd, name)?,
+            [action @ ("enable" | "disable"), name] => {
+                client.mcp_enable(&cwd, name, *action == "enable")?;
             }
-            ["show", name] => {
-                writeln!(std::io::stdout(), "{}", client.mcp_show(&cwd, name)?)?;
-                return Ok(());
-            }
-            ["add", name, file] => ev_client::MCPMutation {
-                action: "add".into(),
-                name: (*name).into(),
-                file: (*file).into(),
-                ..Default::default()
-            },
-            [action @ ("remove" | "enable" | "disable"), name] => ev_client::MCPMutation {
-                action: (*action).into(),
-                name: (*name).into(),
-                ..Default::default()
-            },
             ["trust", action @ ("approve" | "reject"), name, fingerprint] => {
-                ev_client::MCPMutation {
-                    action: (*action).into(),
-                    name: (*name).into(),
-                    fingerprint: (*fingerprint).into(),
-                    ..Default::default()
-                }
+                client.mcp_trust(&cwd, name, fingerprint, *action == "approve")?;
             }
             _ => return Err(Error::Usage("invalid mcp command arguments".into())),
-        };
-        client.mcp_mutate(&cwd, &mutation)?;
+        }
         Ok(())
     }
 

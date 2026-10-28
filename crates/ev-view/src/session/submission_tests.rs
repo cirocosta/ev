@@ -141,8 +141,8 @@ fn header_goal_action_does_not_own_the_composer(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let request = worker.join().unwrap();
-    assert_eq!(request.line, "POST /v1/sessions/session/goal HTTP/1.1\r\n");
-    assert_eq!(request.body["action"], "pause");
+    assert_eq!(request.line, "PATCH /v1/sessions/session/goal HTTP/1.1\r\n");
+    assert_eq!(request.body["paused"], true);
     view.read_with(cx, |v, cx| {
         assert!(v.submitting.is_none());
         assert_eq!(v.box_text(cx), "  unrelated draft\n ");
@@ -155,7 +155,7 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
         (
             "/goal objective  ",
             "goal",
-            json!({"action":"set","objective":"objective"}),
+            json!({"objective":"objective"}),
         ),
         ("/plan on  ", "planning", json!({"enabled":true})),
     ] {
@@ -175,7 +175,7 @@ fn rejected_commands_keep_the_exact_draft_until_and_after_the_response() {
         let request = worker.join().unwrap();
         assert_eq!(
             request.line,
-            format!("POST /v1/sessions/session/{endpoint} HTTP/1.1\r\n")
+            format!("PUT /v1/sessions/session/{endpoint} HTTP/1.1\r\n")
         );
         // optional protocol fields may also be serialized.
         for (key, value) in body.as_object().unwrap() {
@@ -263,7 +263,10 @@ fn rejected_input_preserves_whitespace_and_attachment_chips() {
     });
     cx.run_until_parked();
     let request = worker.join().unwrap();
-    assert_eq!(request.line, "POST /v1/sessions/session/input HTTP/1.1\r\n");
+    assert_eq!(
+        request.line,
+        "POST /v1/sessions/session/inputs HTTP/1.1\r\n"
+    );
     assert_eq!(request.body["text"], "hello");
     assert_eq!(request.body["attachments"][0]["ref"], attachment.reference);
     view.read_with(&cx, |v, cx| {
@@ -375,7 +378,10 @@ fn accepted_input_removes_only_submitted_attachment_chips_and_keeps_new_picks() 
 
 #[test]
 fn goal_cleanup_still_reaches_the_server_with_jev_disabled() {
-    for action in ["pause", "clear"] {
+    for (action, line, body) in [
+        ("pause", "PATCH", json!({"paused":true})),
+        ("clear", "DELETE", Value::Null),
+    ] {
         let mut cx = TestAppContext::single();
         let (client, worker) = server(200);
         let view = session(&mut cx, client);
@@ -392,7 +398,11 @@ fn goal_cleanup_still_reaches_the_server_with_jev_disabled() {
         });
         cx.run_until_parked();
         let request = worker.join().unwrap();
-        assert_eq!(request.body["action"], action);
+        assert_eq!(
+            request.line,
+            format!("{line} /v1/sessions/session/goal HTTP/1.1\r\n")
+        );
+        assert_eq!(request.body, body);
         view.read_with(&cx, |v, cx| assert_eq!(v.box_text(cx), ""));
     }
 }
@@ -402,10 +412,10 @@ fn goal_discovery_refreshes_existing_suggestions_and_fails_closed() {
     for (status, body, expected) in [
         (
             200,
-            r#"{"api":7,"capabilities":["goals"]}"#,
+            r#"{"api":8,"capabilities":["goals"]}"#,
             GoalSupport::Available,
         ),
-        (200, r#"{"api":7}"#, GoalSupport::Unavailable),
+        (200, r#"{"api":8}"#, GoalSupport::Unavailable),
         (400, r#"{"error":"offline"}"#, GoalSupport::Failed),
     ] {
         let mut cx = TestAppContext::single();
@@ -528,9 +538,9 @@ fn refreshed_services_replace_choices_without_consuming_draft() {
                 let request = read_request(&mut stream);
                 let body = if request.line.starts_with("GET /v1/info ") {
                     if enabled {
-                        r#"{"api":7,"capabilities":["goals"]}"#
+                        r#"{"api":8,"capabilities":["goals"]}"#
                     } else {
-                        r#"{"api":7}"#
+                        r#"{"api":8}"#
                     }
                 } else {
                     assert!(request.line.starts_with("GET /v1/models "));

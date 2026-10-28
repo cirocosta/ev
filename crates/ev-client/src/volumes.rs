@@ -93,7 +93,7 @@ impl Client {
 
     /// The volume as a tar stream.
     pub fn export_volume(&self, handle: &str) -> Result<Box<dyn BufRead + Send>, Error> {
-        let path = format!("/v1/volumes/{}/stream", escape(handle));
+        let path = format!("/v1/volumes/{}/archive", escape(handle));
         let response = http::get(&self.endpoint, &path, &self.id, HEAD_TIMEOUT, SILENCE)?;
         if response.status != 200 {
             answer(response, &path)?;
@@ -142,9 +142,9 @@ impl Client {
             pools: Vec<ComputePool>,
         }
         let path = if refresh {
-            "/v1/compute?refresh=true"
+            "/v1/compute-pools?refresh=true"
         } else {
-            "/v1/compute"
+            "/v1/compute-pools"
         };
         // the server answers within its listing's deadline, 12 seconds.
         let listed: Listed = self.get_json_with_timeout(path, LISTING)?;
@@ -330,6 +330,10 @@ mod tests {
         assert_eq!((pools[0].name.as_str(), pools[0].sessions), ("gpu", 2));
         let requests = task.join().unwrap();
         assert_eq!(requests.len(), 1);
-        assert!(requests[0].0.starts_with("GET /v1/compute?refresh=true "));
+        assert!(
+            requests[0]
+                .0
+                .starts_with("GET /v1/compute-pools?refresh=true ")
+        );
     }
 }

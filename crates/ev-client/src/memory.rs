@@ -7,7 +7,7 @@ use std::ops::ControlFlow;
 use ev_protocol::{Fact, Time, Version};
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, ended, escape};
+use crate::{Client, Error, decode, ended, escape};
 
 /// Facts as a server lists them: those of a level and scope, or those a
 /// session sees, with the store's sequence number and load to watch
@@ -89,14 +89,14 @@ impl Client {
     /// The facts a session sees: its own, its project's, and the
     /// machine's, forgotten ones too. A server with memory off refuses.
     pub fn session_memory(&self, session: &str) -> Result<MemoryList, Error> {
-        self.get_json(&format!("/v1/memory?session={session}&all=1"))
+        self.get_json(&format!("/v1/memory/facts?session={session}&all=1"))
     }
 
     /// The facts of the machine, or of a project by key. A server with
     /// memory off refuses.
     pub fn memory(&self, level: &str, scope: &str) -> Result<MemoryList, Error> {
         let scope = escape(scope);
-        self.get_json(&format!("/v1/memory?level={level}&scope={scope}"))
+        self.get_json(&format!("/v1/memory/facts?level={level}&scope={scope}"))
     }
 
     /// Adds a fact as a person.
@@ -105,8 +105,27 @@ impl Client {
     }
 
     /// Changes a fact as a person and answers it as it is now.
+    /// A change with `revert` returns the fact to that version instead,
+    /// keeping only `session` and `reason`.
     pub fn change_fact(&self, id: &str, change: &FactChange) -> Result<Fact, Error> {
-        self.send(&format!("/v1/memory/facts/{id}"), change)
+        #[derive(Serialize)]
+        struct Revert<'a> {
+            to: Time,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            session: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            reason: &'a str,
+        }
+        let path = format!("/v1/memory/facts/{id}");
+        if let Some(to) = change.revert {
+            let revert = Revert {
+                to,
+                session: &change.session,
+                reason: &change.reason,
+            };
+            return self.send(&format!("{path}/revert"), &revert);
+        }
+        decode(&path, &self.exchange("PATCH", &path, change)?)
     }
 
     /// Every version of a fact, oldest first; `session` adds those in
@@ -139,13 +158,18 @@ impl Client {
         struct Body {
             accept: bool,
         }
-        self.post(&format!("/v1/memory/proposals/{id}"), &Body { accept })
+        self.exchange(
+            "PUT",
+            &format!("/v1/memory/proposals/{id}/decision"),
+            &Body { accept },
+        )
+        .map(drop)
     }
 
     /// Calls `handle` with each machine or project version the store
     /// writes after `after`, until `handle` breaks or the connection
-    /// ends; a version with `seq` 0 marks the end of the replay and the
-    /// keep-alives.
+    /// ends. The `ready` frame that ends the replay and the `ping`
+    /// keep-alives carry no version and arrive as one with `seq` 0.
     pub fn watch_memory(
         &self,
         after: u64,

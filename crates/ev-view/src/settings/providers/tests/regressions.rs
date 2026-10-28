@@ -42,7 +42,7 @@ impl Fixture {
                 let first = request.lines().next().unwrap().to_string();
                 log.lock().unwrap().push(request);
                 let body = if first.contains("/v1/info ") {
-                    r#"{"api":7,"name":"fixture"}"#.to_string()
+                    r#"{"api":8,"name":"fixture"}"#.to_string()
                 } else if first.contains("/v1/machines ") {
                     "[]".to_string()
                 } else {
@@ -135,7 +135,7 @@ fn standalone_discovers_local_and_saves(cx: &mut gpui::TestAppContext) {
             .lock()
             .unwrap()
             .iter()
-            .any(|r| r.starts_with("PUT /v1/provider-settings ") && r.contains("edited"))
+            .any(|r| r.starts_with("PUT /v1/providers/settings ") && r.contains("edited"))
     );
 }
 #[gpui::test]
@@ -196,7 +196,7 @@ fn header_tab_enters_providers_and_defaults(cx: &mut gpui::TestAppContext) {
             requests
                 .last()
                 .unwrap()
-                .starts_with("PUT /v1/provider-settings ")
+                .starts_with("PUT /v1/providers/settings ")
         );
         drop(requests);
     }

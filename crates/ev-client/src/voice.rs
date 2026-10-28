@@ -145,7 +145,15 @@ impl Client {
     /// Starts, stops, mutes, or unmutes the voice, and answers where it
     /// stands then.
     pub fn voice_action(&self, action: &VoiceAction) -> Result<VoiceState, Error> {
-        self.send("/v1/voice", action)
+        let change = match action {
+            VoiceAction::Start { machine, session } => {
+                serde_json::json!({"active": true, "machine": machine, "session": session})
+            }
+            VoiceAction::Stop => serde_json::json!({"active": false}),
+            VoiceAction::Mute => serde_json::json!({"muted": true}),
+            VoiceAction::Unmute => serde_json::json!({"muted": false}),
+        };
+        crate::decode("/v1/voice", &self.exchange("PATCH", "/v1/voice", &change)?)
     }
 
     /// Delivers the voice's frames, the state first on each connection,

@@ -1,21 +1,7 @@
 //! Host management operations shared by terminal and desktop clients.
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, escape, http};
-
-/// A profile configuration change or an exact-fingerprint trust decision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MCPMutation {
-    pub action: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub file: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub fingerprint: String,
-}
 
 impl Client {
     /// Records one voice event with a total deadline. An uncertain response is
@@ -30,7 +16,7 @@ impl Client {
             serde_json::to_value(event).map_err(|error| Error::Invalid(error.to_string()))?;
         self.request_json_with_timeout(
             "POST",
-            &format!("/v1/sessions/{}/voice", escape(session)),
+            &format!("/v1/sessions/{}/voice-events", escape(session)),
             Some(&body),
             timeout,
         )
@@ -49,7 +35,7 @@ impl Client {
             serde_json::to_value(input).map_err(|error| Error::Invalid(error.to_string()))?;
         self.request_json_with_timeout(
             "POST",
-            &format!("/v1/sessions/{}/input", escape(session)),
+            &format!("/v1/sessions/{}/inputs", escape(session)),
             Some(&body),
             timeout,
         )
@@ -57,7 +43,10 @@ impl Client {
     }
     /// Records a voice lifecycle event on the session's executing server.
     pub fn record_voice(&self, session: &str, event: &ev_protocol::Voice) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{}/voice", escape(session)), event)
+        self.post(
+            &format!("/v1/sessions/{}/voice-events", escape(session)),
+            event,
+        )
     }
 
     /// Stops a server reached through its trusted local socket.
@@ -65,23 +54,59 @@ impl Client {
         self.post("/v1/shutdown", &serde_json::json!({}))
     }
 
-    /// Lists redacted MCP configuration and, only when requested, probes it.
+    /// Lists redacted MCP configuration and, only when `connect`, probes
+    /// each server, which only the local socket may ask.
     pub fn mcp_list(&self, cwd: &str, connect: bool) -> Result<Value, Error> {
-        self.get_json(&format!(
-            "/v1/mcp?cwd={}&connect={}",
-            escape(cwd),
-            if connect { "1" } else { "" }
-        ))
+        if connect {
+            let path = format!("/v1/mcp-servers/probe?cwd={}", escape(cwd));
+            return decode(&path, &self.post_bytes(&path, b"")?);
+        }
+        self.get_json(&format!("/v1/mcp-servers?cwd={}", escape(cwd)))
     }
 
     /// Retrieves literal MCP configuration; the server enforces local trust.
     pub fn mcp_show(&self, cwd: &str, name: &str) -> Result<Value, Error> {
-        self.get_json(&format!("/v1/mcp/{}?cwd={}", escape(name), escape(cwd)))
+        self.get_json(&mcp_path(cwd, name, ""))
     }
 
-    /// Performs one MCP change without retrying an uncertain response.
-    pub fn mcp_mutate(&self, cwd: &str, mutation: &MCPMutation) -> Result<(), Error> {
-        self.post(&format!("/v1/mcp?cwd={}", escape(cwd)), mutation)
+    /// Adds or replaces a profile server from a definition file, relative
+    /// to `cwd`.
+    pub fn mcp_add(&self, cwd: &str, name: &str, file: &str) -> Result<(), Error> {
+        self.exchange(
+            "PUT",
+            &mcp_path(cwd, name, ""),
+            &serde_json::json!({"file": file}),
+        )
+        .map(drop)
+    }
+
+    pub fn mcp_remove(&self, cwd: &str, name: &str) -> Result<(), Error> {
+        self.delete(&mcp_path(cwd, name, ""))
+    }
+
+    pub fn mcp_enable(&self, cwd: &str, name: &str, enabled: bool) -> Result<(), Error> {
+        self.exchange(
+            "PATCH",
+            &mcp_path(cwd, name, ""),
+            &serde_json::json!({"enabled": enabled}),
+        )
+        .map(drop)
+    }
+
+    /// Approves or rejects a project server's exact definition.
+    pub fn mcp_trust(
+        &self,
+        cwd: &str,
+        name: &str,
+        fingerprint: &str,
+        approved: bool,
+    ) -> Result<(), Error> {
+        self.exchange(
+            "PUT",
+            &mcp_path(cwd, name, "/trust"),
+            &serde_json::json!({"fingerprint": fingerprint, "approved": approved}),
+        )
+        .map(drop)
     }
 
     /// Sends a bounded API extension request with the client's authentication.
@@ -107,7 +132,7 @@ impl Client {
         if timeout.is_zero() {
             return Err(Error::Invalid("request timeout must be positive".into()));
         }
-        if !matches!(method, "GET" | "POST" | "PUT" | "DELETE")
+        if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
             || !path.starts_with("/v1/")
             || path.bytes().any(|byte| byte <= b' ' || byte == 0x7f)
         {
@@ -131,6 +156,14 @@ impl Client {
         )?;
         decode(path, &answer(response, path)?)
     }
+}
+
+fn mcp_path(cwd: &str, name: &str, suffix: &str) -> String {
+    format!(
+        "/v1/mcp-servers/{}{suffix}?cwd={}",
+        escape(name),
+        escape(cwd)
+    )
 }
 
 #[cfg(test)]
@@ -197,16 +230,35 @@ mod tests {
     }
 
     #[test]
-    fn mcp_mutation_keeps_exact_trust_fingerprint() {
-        let mutation = MCPMutation {
-            action: "approve".into(),
-            name: "tools".into(),
-            fingerprint: "sha256:literal".into(),
-            ..Default::default()
-        };
+    fn mcp_changes_name_the_server_and_keep_the_exact_fingerprint() {
+        let (client, task) = crate::general_tests::server(vec!["{}".into(); 5]);
+        client.mcp_add("/w s", "tools", "tools.json").unwrap();
+        client.mcp_enable("/w s", "tools", false).unwrap();
+        client
+            .mcp_trust("/w s", "tools", "sha256:literal", true)
+            .unwrap();
+        client.mcp_remove("/w s", "tools").unwrap();
+        client.mcp_list("/w s", true).unwrap();
+        let requests = task.join().unwrap();
+        let heads: Vec<_> = requests
+            .iter()
+            .map(|(head, _)| head.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
         assert_eq!(
-            serde_json::to_value(mutation).unwrap(),
-            serde_json::json!({"action":"approve", "name":"tools", "fingerprint":"sha256:literal"})
+            heads,
+            [
+                "PUT /v1/mcp-servers/tools?cwd=%2Fw%20s",
+                "PATCH /v1/mcp-servers/tools?cwd=%2Fw%20s",
+                "PUT /v1/mcp-servers/tools/trust?cwd=%2Fw%20s",
+                "DELETE /v1/mcp-servers/tools?cwd=%2Fw%20s",
+                "POST /v1/mcp-servers/probe?cwd=%2Fw%20s",
+            ]
+        );
+        assert_eq!(requests[0].1, serde_json::json!({"file":"tools.json"}));
+        assert_eq!(requests[1].1, serde_json::json!({"enabled":false}));
+        assert_eq!(
+            requests[2].1,
+            serde_json::json!({"fingerprint":"sha256:literal","approved":true})
         );
     }
 }

@@ -231,9 +231,8 @@ mod tests {
                         .join(" "),
                     expected
                 );
-                if expected.ends_with("/delete") {
-                    let body: Value = serde_json::from_slice(&body).unwrap();
-                    assert_eq!(body, json!({}));
+                if expected.starts_with("DELETE ") {
+                    assert_eq!(body, b"");
                 }
                 let reply = reply.to_string();
                 write!(
@@ -315,7 +314,7 @@ mod tests {
             p.clone(),
             vec![
                 listing(&p.targets),
-                ("POST /v1/sessions/root/delete", 200, Value::Null),
+                ("DELETE /v1/sessions/root", 200, Value::Null),
             ],
         );
         assert_eq!(out.removed.len(), 1);
@@ -418,7 +417,7 @@ mod tests {
             p.clone(),
             vec![
                 listing(&fresh),
-                ("POST /v1/sessions/safe/delete", 200, Value::Null),
+                ("DELETE /v1/sessions/safe", 200, Value::Null),
             ],
         );
         assert_eq!(out.removed, vec![p.targets[0].key.clone()]);
@@ -437,11 +436,11 @@ mod tests {
             vec![
                 listing(&p.targets),
                 (
-                    "POST /v1/sessions/child/delete",
+                    "DELETE /v1/sessions/child",
                     409,
                     json!({"code":"session_in_use", "error":"retained"}),
                 ),
-                ("POST /v1/sessions/other/delete", 200, Value::Null),
+                ("DELETE /v1/sessions/other", 200, Value::Null),
             ],
         );
         assert_eq!(out.removed, vec![p.targets[2].key.clone()]);

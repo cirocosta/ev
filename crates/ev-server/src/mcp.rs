@@ -4,10 +4,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::App;
-use crate::api::{ServerError, json_response};
+use crate::api::{ServerError, done, json_response};
 use crate::routes::{Call, Reply};
 
 /// The MCP configuration of the workspace `cwd` names, or of the server's.
@@ -37,19 +38,17 @@ fn masked(app: &App, outcome: Reply) -> Reply {
     }
 }
 
+/// The servers a workspace can use; a network caller sees no fingerprints.
 pub(crate) fn servers(call: &Call) -> Reply {
-    masked(&call.app, list(call))
+    masked(&call.app, list(call, false))
 }
-fn list(call: &Call) -> Reply {
+/// The servers with the health of each, from connecting to them.
+pub(crate) fn probe(call: &Call) -> Reply {
+    list(call, true)
+}
+fn list(call: &Call, connect: bool) -> Reply {
     let app = &call.app;
     let config = config(call);
-    let connect = call.query("connect");
-    if !connect.is_empty() && connect != "1" {
-        return Err(ServerError::invalid("connect must be 1"));
-    }
-    if connect == "1" {
-        local(app)?;
-    }
     let mut servers = config.usable()?;
     if !app.trusted {
         for server in &mut servers {
@@ -62,7 +61,7 @@ fn list(call: &Call) -> Reply {
     {
         response["problem"] = json!(error.to_string());
     }
-    if connect == "1" {
+    if connect {
         let cancel = Arc::new(AtomicBool::new(false));
         let deadline = cancel.clone();
         let timer = tokio::runtime::Handle::current().spawn(async move {
@@ -85,16 +84,36 @@ pub(crate) fn server(call: &Call) -> Reply {
         .ok_or_else(|| ServerError::not_found("MCP server not found"))?;
     Ok(json_response(json!({"entry":entry,"server":entry.server})))
 }
-pub(crate) fn mutate(call: &Call) -> Reply {
-    config(call).mutate_bytes(&call.body)?;
-    Ok(json_response(json!({})))
+pub(crate) fn add(call: &Call) -> Reply {
+    config(call).add_bytes(call.param(0), &call.body)?;
+    Ok(done())
 }
-fn local(app: &App) -> Result<(), ServerError> {
-    if app.trusted {
-        Ok(())
-    } else {
-        Err(ServerError::forbidden(
-            "manage MCP on its machine through the local Unix socket",
-        ))
+pub(crate) fn enable(call: &Call) -> Reply {
+    #[derive(Deserialize)]
+    struct Enable {
+        enabled: bool,
     }
+    let request: Enable = call.decode(&["enabled"])?;
+    config(call).enable(call.param(0), request.enabled)?;
+    Ok(done())
+}
+pub(crate) fn remove(call: &Call) -> Reply {
+    config(call).remove(call.param(0))?;
+    Ok(done())
+}
+/// Approves or rejects a project server's exact definition.
+pub(crate) fn trust(call: &Call) -> Reply {
+    #[derive(Deserialize)]
+    struct Trust {
+        fingerprint: String,
+        approved: bool,
+    }
+    let request: Trust = call.decode(&["fingerprint", "approved"])?;
+    let decision = if request.approved {
+        "approve"
+    } else {
+        "reject"
+    };
+    config(call).trust(call.param(0), &request.fingerprint, decision)?;
+    Ok(done())
 }

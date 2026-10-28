@@ -170,7 +170,7 @@ def verify(args, server):
         path = state / "sessions" / (sid + ".jsonl")
         labels = []
         for index, (title, detail) in enumerate(MILESTONES, 1):
-            api(state, "POST", f"/v1/sessions/{sid}/input", {"id": uuid.uuid4().hex, "mode": "queue", "text": f"DEMO_STEP_{index}: {title}. {detail} This is supplied synthetic demo evidence. Acknowledge without using tools."})
+            api(state, "POST", f"/v1/sessions/{sid}/inputs", {"id": uuid.uuid4().hex, "mode": "queue", "text": f"DEMO_STEP_{index}: {title}. {detail} This is supplied synthetic demo evidence. Acknowledge without using tools."})
             wait_for(lambda: sum(e.get("type") == "turn.end" for e in journal(path)) >= index, "turn completion")
             labels.append(api(state, "POST", f"/v1/sessions/{sid}/label", {}))
             time.sleep(args.spacing)

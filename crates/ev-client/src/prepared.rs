@@ -13,7 +13,7 @@ enum Frame<T> {
         #[serde(default)]
         message: String,
     },
-    Heartbeat,
+    Ping,
     Error {
         #[serde(default)]
         message: String,
@@ -77,7 +77,7 @@ pub(crate) fn read_stream<T: serde::de::DeserializeOwned, R>(
         let frame = serde_json::from_slice(&line).map_err(|e| Error::Decode(e.to_string()))?;
         let message = match frame {
             Frame::Progress { message } => Some(message),
-            Frame::Heartbeat => None,
+            Frame::Ping => None,
             Frame::Error { message } => return Err(Error::Invalid(message)),
             Frame::Result { result } => return ready(result, id),
         };
@@ -99,7 +99,7 @@ mod tests {
     fn stream_requires_bounded_complete_terminal_binding() {
         for bytes in [
             b"".to_vec(),
-            b"{\"type\":\"heartbeat\"}".to_vec(),
+            b"{\"type\":\"ping\"}".to_vec(),
             vec![b'x'; MAX_FRAME + 1],
             b"{\"type\":\"result\"}\n".to_vec(),
             b"{\"type\":\"unknown\"}\n".to_vec(),
@@ -117,7 +117,7 @@ mod tests {
     }
     #[test]
     fn stream_progress_cancel_and_ready() {
-        let bytes = b"{\"type\":\"heartbeat\"}\n{\"type\":\"result\",\"result\":true}\n";
+        let bytes = b"{\"type\":\"ping\"}\n{\"type\":\"result\",\"result\":true}\n";
         assert!(
             read_stream(
                 bytes.as_slice(),

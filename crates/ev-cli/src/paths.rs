@@ -361,6 +361,8 @@ mod tests {
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
         let fixture = std::thread::spawn(move || {
+            // an older server: info and shutdown are the routes every
+            // version keeps, so stop works across versions.
             accept(&listener, "GET /v1/info")
                 .get_mut()
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{\"api\":7}")

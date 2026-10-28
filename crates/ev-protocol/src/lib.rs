@@ -6,7 +6,7 @@
 
 /// The HTTP API version that every ev server and client speaks: `api` in
 /// `GET /v1/info`. Peers with another version refuse to talk.
-pub const API: u32 = 7;
+pub const API: u32 = 8;
 
 pub mod authority;
 pub mod machine;
