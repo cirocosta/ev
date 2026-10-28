@@ -4,6 +4,7 @@
 //! This projection checks server-only transitions and keeps complete provider
 //! messages. Journals must retain their original JSON records independently.
 mod shape;
+mod text;
 mod voice_handoff;
 mod wire;
 
@@ -338,10 +339,15 @@ impl AuthoritativeState {
         let fail = |message| AuthorityError { seq, message };
         let event: Event =
             Event::deserialize(raw).map_err(|error| fail(format!("invalid event: {error}")))?;
-        let message = self.validate(raw, &event).map_err(fail)?;
+        self.prepare_event(raw, event).map_err(fail)
+    }
+
+    /// [`Self::prepare`] for `event`, decoded from `raw`.
+    fn prepare_event<'a>(&self, raw: &'a Value, event: Event) -> Result<PreparedEvent<'a>> {
+        let message = self.validate(raw, &event)?;
         self.view
             .validate_event(&event)
-            .map_err(|error| fail(error.message))?;
+            .map_err(|error| error.message)?;
         Ok(PreparedEvent {
             raw,
             line: None,
@@ -1284,6 +1290,41 @@ impl AuthoritativeState {
         self.voice_live = None;
         self.voice_lines.clear();
     }
+}
+
+/// Whether admitting or retaining a record of `kind` reads its JSON
+/// rather than only its `Event`: every kind `validate`, `retain`, and
+/// `apply_prepared` read `raw` for, which keep in step with this.
+fn reads_raw(kind: &str) -> bool {
+    matches!(
+        kind,
+        "session"
+            | "settings"
+            | "workspace_base"
+            | "workspace_ready"
+            | "workspace_error"
+            | "message"
+            | "file.edit"
+            | "codemode.call"
+            | "codemode.result"
+            | "compact"
+            | "compact.attempt"
+            | "turn.end"
+            | "memory"
+            | "voice"
+            | "diagram.repair"
+            | "archive"
+            | "archive.review"
+            | "delete"
+            | "companion.exchange"
+            | "companion.boundary"
+            | "bug.report"
+            | "pod.restart"
+            | "mail"
+            | "mail.sent"
+            | "approval"
+            | "question"
+    )
 }
 
 fn payload<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {

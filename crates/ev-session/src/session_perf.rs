@@ -2,6 +2,7 @@
 //! preparation, measured on deterministic journals (`make server-perf`).
 use super::*;
 use crate::perf::{self, Mix, Timer};
+use bytes::Bytes;
 use ev_protocol::authority::{Any, DecodedMessages};
 use std::hint::black_box;
 use std::time::Duration;
@@ -53,6 +54,35 @@ fn payload(record: &Value) -> (&str, &str, Value) {
         .find(|(key, _)| !matches!(key.as_str(), "seq" | "time" | "type"))
         .unwrap();
     (text(record, "type"), key, value.clone())
+}
+
+/// Generated journals fold from their lines' text to the state their
+/// decoded records fold to, keeping the same lines.
+#[test]
+fn generated_journals_fold_alike_from_text() {
+    for mix in [Mix::Real, Mix::Small] {
+        let records = perf::journal(&perf::id(1), "/work", 2000, mix);
+        let bytes = Bytes::from(perf::encode(&records));
+        let (mut by_text, mut by_value) =
+            (AuthoritativeState::default(), AuthoritativeState::default());
+        for (record, text) in records
+            .iter()
+            .zip(std::str::from_utf8(&bytes).unwrap().split_inclusive('\n'))
+        {
+            let line = bytes.slice_ref(text.as_bytes());
+            by_text.apply_text(text, &line).unwrap();
+            by_value.apply_line(record, &line).unwrap();
+        }
+        // the views' hash maps print in their own orders, so compare.
+        assert!(by_text == by_value, "{mix:?}");
+        let lines = |state: &AuthoritativeState| -> Vec<_> {
+            let records = state.message_records.iter();
+            records
+                .map(|r| r.line().map(|line| line.as_ptr()))
+                .collect()
+        };
+        assert_eq!(lines(&by_text), lines(&by_value));
+    }
 }
 
 /// The generated messages the benches fold pass the authority's message
@@ -126,25 +156,7 @@ fn bench_server_session_load() {
 
         journal_open(&path, &case, count, size, budget);
 
-        let journal = Journal::open(&path).unwrap();
-        let records: Vec<_> = journal.records(0).collect();
-        let samples = perf::repeat(1, 5, budget, || {
-            let timer = Timer::start();
-            let mut state = AuthoritativeState::default();
-            let lines = records.iter().zip(journal.lines());
-            lines.for_each(|(event, line)| state.apply_line(event, line).unwrap());
-            let sample = timer.stop();
-            drop(black_box(state));
-            sample
-        });
-        drop(journal);
-        perf::report(
-            "session.load",
-            &format!("{case} authority fold"),
-            count,
-            size,
-            &samples,
-        );
+        authority_fold(&path, &case, count, size, budget);
 
         // what a listing does for a session without a cached summary.
         let samples = perf::repeat(1, 5, budget, || {
@@ -169,6 +181,50 @@ fn bench_server_session_load() {
         fs::remove_file(path).unwrap();
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+/// The authority's fold of the journal at `path`: of records already
+/// decoded, and from each line's text, as a load folds them.
+fn authority_fold(path: &Path, case: &str, count: u64, size: u64, budget: Duration) {
+    let journal = Journal::open(path).unwrap();
+    let records: Vec<_> = journal.records(0).collect();
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let mut state = AuthoritativeState::default();
+        let lines = records.iter().zip(journal.lines());
+        lines.for_each(|(event, line)| state.apply_line(event, line).unwrap());
+        let sample = timer.stop();
+        drop(black_box(state));
+        sample
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} authority fold"),
+        count,
+        size,
+        &samples,
+    );
+    let texts: Vec<_> = journal
+        .lines()
+        .iter()
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let mut state = AuthoritativeState::default();
+        let lines = texts.iter().zip(journal.lines());
+        lines.for_each(|(text, line)| state.apply_text(text, line).unwrap());
+        let sample = timer.stop();
+        drop(black_box(state));
+        sample
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} fold from text"),
+        count,
+        size,
+        &samples,
+    );
 }
 
 /// `Journal::open` of the journal at `path`, then its parts: the read
