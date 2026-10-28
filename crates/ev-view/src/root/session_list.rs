@@ -1,0 +1,329 @@
+//! A single session feed, with explicit filters and interaction-held identities.
+
+use std::collections::{BTreeMap, HashSet};
+
+use gpui::{Context, KeyDownEvent, ListOffset, Window, px};
+
+use super::Root;
+use super::ancestry::top_level;
+use super::empty::Facts;
+use super::listing::{self, Entry, archived};
+use super::session_filters::Event;
+use super::sidebar::{Side, SideRow, locate};
+use crate::crumbs::Reveal;
+
+impl Root {
+    pub(super) fn session_filter_event(&mut self, event: &Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Query(query) => self.activity.get_mut().query.clone_from(query),
+            Event::Machine(machine) => self.activity.get_mut().machine.clone_from(machine),
+            Event::Project(project) => self.activity.get_mut().project.clone_from(project),
+            Event::New => {
+                let filters = self.activity.borrow();
+                let (project, machine) = (filters.project.clone(), filters.machine.clone());
+                drop(filters);
+                self.draft_for_project(
+                    project.as_deref().unwrap_or(listing::GENERAL_KEY),
+                    machine.as_deref(),
+                    cx,
+                );
+                return;
+            }
+            Event::Directory => {
+                self.show_directory(cx);
+                return;
+            }
+            Event::Projects => {
+                self.show_work_projects(cx);
+                return;
+            }
+            Event::Settings => {
+                self.request_settings(cx);
+                return;
+            }
+            Event::Connect => {
+                self.connection_wanted = Some(false);
+                cx.notify();
+                return;
+            }
+            Event::Archive => {
+                self.show_archive(None, cx);
+                return;
+            }
+            Event::ShowMachine(machine) => {
+                self.show_machine(machine, cx);
+                return;
+            }
+        }
+        self.side_anchor = None;
+        self.side_built = None;
+        self.sidebar_cursor = None;
+        self.sidebar_list.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn sync_session_filters(&mut self, cx: &mut Context<Self>) {
+        let mut projects = BTreeMap::new();
+        let mut machines = Vec::new();
+        if let Ok(listing) = &self.machines {
+            for machine in listing {
+                let name = machine.server.machine.clone();
+                let label = if machine.stale.is_some() || machine.sessions.is_err() {
+                    format!("{name} · offline")
+                } else {
+                    name.clone()
+                };
+                machines.push((name, label));
+                for project in machine
+                    .work_projects
+                    .iter()
+                    .flatten()
+                    .filter(|p| !p.archived)
+                {
+                    projects.insert(
+                        format!("{}{}", listing::PROJECT_PREFIX, project.id),
+                        project.name.clone(),
+                    );
+                }
+                for session in machine.sessions.as_deref().into_iter().flatten() {
+                    let key = listing::project_key(session).into_owned();
+                    projects
+                        .entry(key.clone())
+                        .or_insert_with(|| self.project_label(&key));
+                }
+            }
+        }
+        projects
+            .entry(listing::GENERAL_KEY.into())
+            .or_insert_with(|| "Unassigned".into());
+        machines.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut projects: Vec<_> = projects.into_iter().collect();
+        projects.sort_by_cached_key(|(key, label)| (label.to_lowercase(), key.clone()));
+        let filters = self.activity.borrow();
+        self.session_filters.update(cx, |controls, cx| {
+            controls.set_choices(machines, projects, cx);
+            controls.set_filters(
+                &filters.query,
+                filters.machine.clone(),
+                filters.project.clone(),
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn session_list_rows(
+        &self,
+        place: Option<&Reveal>,
+    ) -> (Vec<SideRow>, Option<usize>) {
+        let mut rows: Vec<_> = self
+            .setups
+            .iter()
+            .map(|s| {
+                SideRow::new(
+                    0.,
+                    Side::Setup {
+                        id: s.id.clone(),
+                        title: s.title.clone(),
+                        state: s.state,
+                    },
+                )
+            })
+            .collect();
+        let machines = match &self.machines {
+            Ok(machines) => machines,
+            Err(why) => {
+                rows.push(SideRow::new(0., Side::Message(why.clone(), true)));
+                return (rows, None);
+            }
+        };
+        let (recent, all) = self
+            .listed_at
+            .borrow_mut()
+            .orders
+            .both(self.listing_changes, machines);
+        *self.facts.borrow_mut() = Some((
+            self.side_inputs(),
+            Facts {
+                waiting: self.needing(&recent),
+                start: self.start_of(&recent),
+            },
+        ));
+        let mut labels = BTreeMap::new();
+        for (_, session) in &all {
+            let key = listing::project_key(session).into_owned();
+            labels
+                .entry(key.clone())
+                .or_insert_with(|| self.project_label(&key));
+        }
+        let mut activity = self.activity.borrow_mut();
+        let ordered = activity.ordered(&all, Some(&self.seen));
+        let mut unique = HashSet::new();
+        let filtered: Vec<Entry> = ordered
+            .into_iter()
+            .filter(|&entry| {
+                let key = listing::project_key(entry.1);
+                activity.matches(entry, labels.get(key.as_ref()).map_or("", String::as_str))
+                    && unique.insert((entry.0, entry.1.id.as_str()))
+            })
+            .collect();
+        drop(activity);
+        let mut forest =
+            self.forests
+                .borrow_mut()
+                .forest(None, &filtered, &self.seen, self.listing_changes);
+        if let Some(forest) = &mut forest {
+            forest.unfold(&self.unfolded);
+        }
+        // The earliest member promotes its whole branch, including active children.
+        let mut roots = Vec::new();
+        let mut included = HashSet::new();
+        for &entry in &filtered {
+            let (root, gone) = forest
+                .as_ref()
+                .and_then(|f| Some(f.top(f.find(entry)?)))
+                .unwrap_or((entry, archived(entry.1)));
+            if !gone && !archived(root.1) && included.insert((root.0, root.1.id.as_str())) {
+                roots.push(root);
+            }
+        }
+        if forest.is_none() {
+            roots = top_level(None, &filtered)
+                .into_iter()
+                .filter(|e| !archived(e.1))
+                .collect();
+        }
+        let at = locate(machines);
+        for root in roots {
+            self.session_tree(root, forest.as_ref(), 0., &at, &mut rows);
+        }
+        for machine in machines {
+            if let Err(why) = &machine.sessions
+                && self
+                    .activity
+                    .borrow()
+                    .machine
+                    .as_deref()
+                    .is_none_or(|m| m == machine.server.machine)
+            {
+                rows.push(SideRow::new(
+                    0.,
+                    Side::Message(format!("{}: {why}", machine.server.machine), true),
+                ));
+            }
+        }
+        if rows.is_empty() {
+            let filters = self.activity.borrow();
+            let message = if machines.is_empty() {
+                "Looking for ev servers"
+            } else if filters.query.is_empty()
+                && filters.machine.is_none()
+                && filters.project.is_none()
+            {
+                "No sessions yet"
+            } else {
+                "No matching sessions"
+            };
+            rows.push(SideRow::new(0., Side::Message(message.into(), false)));
+        }
+        let found = match place {
+            Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
+                Side::Session { at: (mi, si), .. } => machines[mi]
+                    .sessions
+                    .as_ref()
+                    .is_ok_and(|s| listing::project_key(&s[si]) == key.as_str()),
+                _ => false,
+            }),
+            Some(Reveal::Cluster) => Some(0),
+            None => None,
+        };
+        (rows, found)
+    }
+
+    pub(super) fn hold_session_order(&mut self, pointed: bool, cx: &mut Context<Self>) {
+        self.sidebar_pointer = pointed;
+        self.update_session_hold(cx);
+    }
+
+    fn update_session_hold(&mut self, cx: &mut Context<Self>) {
+        let held = self.sidebar_pointer || self.sidebar_keyboard;
+        if self.activity.borrow().held == held {
+            return;
+        }
+        if self.side_anchor.is_none() {
+            self.side_anchor = self.top_conversation();
+        }
+        self.activity.get_mut().held = held;
+        self.side_built = None;
+        cx.notify();
+    }
+
+    pub(super) fn sync_session_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let focused = self.sidebar_focus.contains_focused(window, cx);
+        if self.sidebar_keyboard != focused {
+            self.sidebar_keyboard = focused;
+            self.update_session_hold(cx);
+        }
+    }
+
+    pub(super) fn session_list_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sidebar_focus.is_focused(window) {
+            return;
+        }
+        let keys: Vec<_> = self
+            .side
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, row)| {
+                let Side::Session { at: (mi, si), .. } = row.side else {
+                    return None;
+                };
+                let machine = self.machines.as_ref().ok()?.get(mi)?;
+                let session = machine.sessions.as_ref().ok()?.get(si)?;
+                Some((ix, (machine.server.machine.clone(), session.id.clone())))
+            })
+            .collect();
+        match event.keystroke.key.as_str() {
+            "up" | "down" if !keys.is_empty() => {
+                let current = self.sidebar_cursor.as_ref().or(self.selected.as_ref());
+                let at = keys.iter().position(|(_, key)| Some(key) == current);
+                let next = if event.keystroke.key == "up" {
+                    at.unwrap_or(1).saturating_sub(1)
+                } else {
+                    at.map_or(0, |at| (at + 1).min(keys.len() - 1))
+                };
+                self.sidebar_cursor = Some(keys[next].1.clone());
+                self.sidebar_list.scroll_to_reveal_item(keys[next].0);
+            }
+            "enter" => {
+                if let Some((machine, id)) = self
+                    .sidebar_cursor
+                    .clone()
+                    .or_else(|| self.selected.clone())
+                    && let Some(client) = self.client(&machine)
+                {
+                    self.navigate_session(machine, id, &client, cx);
+                    self.focus_composer(cx);
+                }
+            }
+            "escape" => {
+                window.focus(&self.focus);
+                self.sidebar_cursor = None;
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests;

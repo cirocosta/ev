@@ -1,0 +1,191 @@
+use super::*;
+use crate::attention::Seen;
+use crate::root::fixture;
+use gpui::{AppContext as _, TestAppContext};
+
+fn session(id: &str, project: &str, age: i64) -> ev_client::SessionInfo {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "title": id, "cwd": format!("/work/{id}"), "project_id": project,
+        "status": "idle", "created": fixture::at(age), "updated": fixture::at(age),
+    }))
+    .unwrap()
+}
+fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> gpui::Entity<Root> {
+    let (_, rx) = async_channel::bounded(1);
+    cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(sessions.into_iter()));
+        root
+    })
+}
+fn keys(root: &Root) -> Vec<super::super::Key> {
+    let machines = root.machines.as_ref().unwrap();
+    root.side_rows(None)
+        .0
+        .into_iter()
+        .filter_map(|row| {
+            let Side::Session { at: (mi, si), .. } = row.side else {
+                return None;
+            };
+            Some((
+                machines[mi].server.machine.clone(),
+                machines[mi].sessions.as_ref().unwrap()[si].id.clone(),
+            ))
+        })
+        .collect()
+}
+fn ids(root: &Root) -> Vec<String> {
+    keys(root).into_iter().map(|(_, id)| id).collect()
+}
+
+#[test]
+fn session_feed_has_one_copy_and_no_project_or_cluster_headers() {
+    let mut cx = TestAppContext::single();
+    let root = root(
+        &mut cx,
+        vec![session("old", "alpha", 90), session("new", "beta", 10)],
+    );
+    root.read_with(&cx, |root, _| assert_eq!(ids(root), ["new", "old"]));
+}
+
+#[test]
+fn filter_query_machine_and_project_are_combined_and_clearable() {
+    let mut cx = TestAppContext::single();
+    let root = root(
+        &mut cx,
+        vec![
+            session("lookup alpha", "alpha", 10),
+            session("lookup beta", "beta", 20),
+        ],
+    );
+    root.update(&mut cx, |root, cx| {
+        let mut remote = root.machines.as_ref().unwrap()[0].clone();
+        remote.server.machine = "xps".into();
+        root.machines.as_mut().unwrap().push(remote);
+        root.listing_changes += 1;
+        root.session_filter_event(&Event::Query("lookup".into()), cx);
+        root.session_filter_event(&Event::Machine(Some("xps".into())), cx);
+        root.session_filter_event(&Event::Project(Some("\0project:alpha".into())), cx);
+        assert_eq!(keys(root), [("xps".into(), "lookup alpha".into())]);
+        root.session_filter_event(&Event::Query("missing".into()), cx);
+        assert!(keys(root).is_empty());
+        assert!(root.side_rows(None).0.iter().any(
+            |row| matches!(&row.side, Side::Message(text, false) if text == "No matching sessions")
+        ));
+        root.session_filter_event(&Event::Query(String::new()), cx);
+        root.session_filter_event(&Event::Machine(None), cx);
+        root.session_filter_event(&Event::Project(None), cx);
+        assert_eq!(keys(root).len(), 4);
+    });
+}
+
+#[test]
+fn matching_child_is_reachable_when_its_parent_does_not_match() {
+    let mut cx = TestAppContext::single();
+    let mut child = session("child", "beta", 10);
+    child.parent = Some(ev_protocol::Parent {
+        session: "parent".into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    let root = root(&mut cx, vec![session("parent", "alpha", 90), child]);
+    root.update(&mut cx, |root, _| {
+        root.activity.get_mut().project = Some("\0project:beta".into());
+        assert_eq!(ids(root), ["child"]);
+        root.reveal("mac", "parent");
+        assert!(root.activity.borrow().project.is_none());
+        assert_eq!(ids(root), ["parent"]);
+    });
+}
+
+#[test]
+fn active_child_promotes_its_branch_without_duplicating_it() {
+    let mut cx = TestAppContext::single();
+    let mut child = session("child", "beta", 80);
+    child.status = "running".into();
+    child.parent = Some(ev_protocol::Parent {
+        session: "parent".into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    let root = root(
+        &mut cx,
+        vec![
+            session("parent", "alpha", 90),
+            child,
+            session("recent", "beta", 1),
+        ],
+    );
+    root.update(&mut cx, |root, _| {
+        assert_eq!(ids(root), ["parent", "recent"]);
+        root.unfolded.insert(("mac".into(), "parent".into()));
+        assert_eq!(ids(root), ["parent", "child", "recent"]);
+    });
+}
+
+#[test]
+fn held_order_remaps_refreshed_rows_and_release_promotes_activity() {
+    let mut cx = TestAppContext::single();
+    let root = root(
+        &mut cx,
+        vec![session("old", "alpha", 90), session("new", "beta", 10)],
+    );
+    root.update(&mut cx, |root, cx| {
+        assert_eq!(ids(root), ["new", "old"]);
+        root.hold_session_order(true, cx);
+        let mut replacement = root.machines.clone();
+        let sessions = replacement.as_mut().unwrap()[0].sessions_mut().unwrap();
+        sessions.iter_mut().find(|s| s.id == "old").unwrap().status = "running".into();
+        sessions.reverse();
+        root.replace_listing(replacement);
+        assert_eq!(ids(root), ["new", "old"]);
+        root.hold_session_order(false, cx);
+        assert_eq!(ids(root), ["old", "new"]);
+    });
+}
+
+#[test]
+fn keyboard_and_pointer_holds_are_independent() {
+    let mut cx = TestAppContext::single();
+    let root = root(&mut cx, vec![session("one", "alpha", 1)]);
+    root.update(&mut cx, |root, cx| {
+        root.sidebar_keyboard = true;
+        root.hold_session_order(true, cx);
+        root.hold_session_order(false, cx);
+        assert!(root.activity.borrow().held);
+        root.sidebar_keyboard = false;
+        root.update_session_hold(cx);
+        assert!(!root.activity.borrow().held);
+    });
+}
+
+#[test]
+fn anchor_follows_identity_when_another_session_is_promoted() {
+    let mut cx = TestAppContext::single();
+    let root = root(
+        &mut cx,
+        vec![
+            session("a", "alpha", 10),
+            session("b", "alpha", 20),
+            session("c", "beta", 30),
+        ],
+    );
+    root.update(&mut cx, |root, _| {
+        let rows = root.side_rows(None).0;
+        root.splice_side(rows);
+        root.sidebar_list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(7.),
+        });
+        let mut replacement = root.machines.clone();
+        let sessions = replacement.as_mut().unwrap()[0].sessions_mut().unwrap();
+        sessions.iter_mut().find(|s| s.id == "c").unwrap().status = "running".into();
+        sessions.reverse();
+        root.replace_listing(replacement);
+        let rows = root.side_rows(None).0;
+        root.splice_side(rows);
+        let top = root.sidebar_list.logical_scroll_top();
+        assert_eq!(ids(root)[top.item_ix], "b");
+        assert_eq!(top.offset_in_item, px(7.));
+    });
+}
