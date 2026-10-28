@@ -132,11 +132,13 @@ impl Discovery {
             servers.extend(discovered);
         }
         servers.sort_by(|a, b| b.self_.cmp(&a.self_).then_with(|| a.name.cmp(&b.name)));
-        for server in &servers {
-            if !server.url.is_empty() {
-                cache.last.insert(server.name.clone(), server.url.clone());
-            }
-        }
+        // keep only addresses that answered now: a remembered one that
+        // stops answering slowly would spend the whole probe budget.
+        cache.last = servers
+            .iter()
+            .filter(|server| !server.url.is_empty())
+            .map(|server| (server.name.clone(), server.url.clone()))
+            .collect();
         cache.at = Some(Instant::now());
         cache.servers.clone_from(&servers);
         cache.generation = cache.generation.wrapping_add(1);
@@ -381,6 +383,26 @@ mod tests {
         let second = discovery.snapshot(true).map(|(generation, _)| generation);
         assert_eq!(first.join().unwrap().unwrap(), 1);
         assert_eq!(second.unwrap(), 1);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refresh_forgets_addresses_that_no_longer_answer() {
+        let status = serde_json::json!({
+            "Self":{"DNSName":"self.example.","UserID":42},
+            "Peer":{"k":{"DNSName":"peer.example.","TailscaleIPs":["100.64.0.2"],"Online":false}},
+        });
+        let (_temporary, daemon, server) = fixture(vec![(200, status)]);
+        let discovery = Discovery::new(daemon);
+        discovery
+            .cache
+            .lock()
+            .unwrap()
+            .last
+            .insert("peer".into(), "http://100.64.0.2:7448".into());
+        let (_, servers) = discovery.snapshot(true).unwrap();
+        assert!(servers.iter().any(|s| s.name == "peer" && s.url.is_empty()));
+        assert!(discovery.cache.lock().unwrap().last.is_empty());
         server.join().unwrap();
     }
 
