@@ -111,8 +111,9 @@ pub struct Frame {
 struct Saved {
     version: u64,
     notifications: Vec<Notification>,
-    /// The state of each slot's notification that was dismissed or pruned
-    /// past the cap, so a refresh does not raise the same state again.
+    /// The state of each slot's notification that was dismissed, pruned
+    /// past the cap, or seen by a watcher as it happened, so a refresh does
+    /// not raise the same state again.
     dismissed: BTreeMap<String, String>,
     projection_history: BTreeMap<String, Notification>,
 }
@@ -378,8 +379,20 @@ impl Center {
         // one lock, reading the previous notification in place.
         let mut inner = self.lock()?;
         let previous = inner.file.notifications.iter().find(|n| n.id == slot);
-        let next = from_session(session, verdict, previous);
-        self.set_locked(&mut inner, &slot, next)
+        let mut seen = None;
+        let next = project(session, verdict, previous, &mut seen);
+        let Some(seen) = seen.filter(|seen| inner.file.dismissed.get(&slot) != Some(seen)) else {
+            return self.set_locked(&mut inner, &slot, next);
+        };
+        // a watcher saw this turn end: mark it delivered, as a dismissal
+        // does, so a refresh once the watcher leaves, or at startup, does
+        // not raise it unread. no watcher change wakes that refresh.
+        let mut saved = inner.file.clone();
+        let frames = set(&mut saved, &slot, next, Utc::now().fixed_offset())
+            .into_iter()
+            .collect();
+        saved.dismissed.insert(slot, seen);
+        self.commit(&mut inner, saved, frames)
     }
     pub fn proposals(&self, count: usize, newest: &str, words: &str, target: Target) -> Result<()> {
         if count == 0 {
@@ -574,6 +587,17 @@ pub fn from_session(
     verdict: Option<&Value>,
     previous: Option<&Notification>,
 ) -> Option<Notification> {
+    project(session, verdict, previous, &mut None)
+}
+
+/// [`from_session`], also setting `seen` to the state of a finished turn
+/// a watcher saw end, which is held back rather than raised.
+fn project(
+    session: &Value,
+    verdict: Option<&Value>,
+    previous: Option<&Notification>,
+    seen: &mut Option<String>,
+) -> Option<Notification> {
     let status = text(session, "status");
     if status == "closed" {
         return None;
@@ -630,7 +654,7 @@ pub fn from_session(
     }
     match text(ended, "status") {
         "error" => Some(failed_notification(notification, session, ended)),
-        "done" => finished_notification(notification, session, turn, verdict, previous),
+        "done" => finished_notification(notification, session, turn, verdict, previous, seen),
         _ => settled(previous),
     }
 }
@@ -808,6 +832,7 @@ fn finished_notification(
     turn: &str,
     verdict: Option<&Value>,
     previous: Option<&Notification>,
+    seen: &mut Option<String>,
 ) -> Option<Notification> {
     let verdict = verdict.filter(|verdict| !turn.is_empty() && text(verdict, "turn") == turn);
     if let Some(verdict) = verdict.filter(|verdict| text(verdict, "verdict") != "verified") {
@@ -845,7 +870,8 @@ fn finished_notification(
     }
     let shown = previous.is_some_and(|previous| previous.state == notification.state);
     if !shown && session.get("watchers").and_then(Value::as_u64).unwrap_or(0) > 0 {
-        return settled(previous);
+        *seen = Some(notification.state);
+        return None;
     }
     notification.kind = "finished".into();
     notification.level = "normal".into();
@@ -936,6 +962,28 @@ mod subscription_tests {
             .get(&format!("session/s{pruned:04}"))
             .unwrap()
             .unwrap();
+        assert_eq!(raised.state, "ended:t2");
+        assert!(!raised.read);
+    }
+    #[test]
+    fn a_turn_watched_to_its_end_is_not_raised_after_the_watcher_leaves() {
+        let directory = private();
+        let path = directory.path().join("notifications.json");
+        let session = |turn: &str, watchers: u64| json!({"id":"s","status":"idle","watchers":watchers,"ended":{"turn":turn,"status":"done"}});
+        let center = Center::open(&path).unwrap();
+        // an older outcome the watcher's arrival superseded.
+        center.refresh_session(&session("t0", 0), None).unwrap();
+        center.refresh_session(&session("t1", 1), None).unwrap();
+        center.refresh_session(&session("t1", 0), None).unwrap();
+        assert!(center.get("session/s").unwrap().is_none());
+        // a restart refreshes every session again.
+        drop(center);
+        let center = Center::open(&path).unwrap();
+        center.refresh_session(&session("t1", 0), None).unwrap();
+        assert!(center.get("session/s").unwrap().is_none());
+        // the next turn, ending unwatched, still notifies.
+        center.refresh_session(&session("t2", 0), None).unwrap();
+        let raised = center.get("session/s").unwrap().unwrap();
         assert_eq!(raised.state, "ended:t2");
         assert!(!raised.read);
     }
