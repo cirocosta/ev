@@ -100,7 +100,8 @@ pub struct Info {
 }
 
 struct State {
-    output: Vec<u8>,
+    // a deque so trimming the front of a full buffer does not move it.
+    output: VecDeque<u8>,
     truncated: bool,
     exit_code: Option<i64>,
     ended: Option<Instant>,
@@ -487,7 +488,7 @@ impl Process {
         let pid = Pid::from_raw(i32::try_from(child.id()).expect("Unix PID fits in pid_t"));
         let state = Arc::new((
             Mutex::new(State {
-                output: Vec::new(),
+                output: VecDeque::new(),
                 truncated: false,
                 exit_code: None,
                 ended: None,
@@ -611,13 +612,14 @@ impl Process {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .0;
         }
-        let bytes = std::mem::take(&mut state.output);
+        let bytes = Vec::from(std::mem::take(&mut state.output));
         let output_bytes = bytes.len() as u64;
         let output_lines = bytes
             .iter()
             .fold(0u64, |lines, byte| lines + u64::from(*byte == b'\n'))
             + u64::from(!bytes.is_empty() && bytes.last() != Some(&b'\n'));
-        let output = String::from_utf8_lossy(&bytes).into_owned();
+        let output = String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
         Observation {
             id: self.id.clone(),
             running: state.ended.is_none(),
@@ -719,7 +721,7 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
                     .0
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.output.extend_from_slice(&buffer[..n]);
+                state.output.extend(&buffer[..n]);
                 if state.output.len() > MAX_BUFFERED {
                     let excess = state.output.len() - MAX_BUFFERED;
                     state.output.drain(..excess);
@@ -891,6 +893,25 @@ mod construction_tests {
                 .contains("effects may have occurred")
         );
         assert!(!manager.list()[0].running);
+        manager.close();
+    }
+
+    #[test]
+    fn flooded_buffer_keeps_the_latest_output() {
+        let manager = Manager::new(BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]));
+        let observed = manager
+            .run(
+                "head -c 3200000 /dev/zero | tr '\\0' x; printf END",
+                Path::new("/"),
+                Duration::from_secs(10),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(!observed.running);
+        assert!(observed.truncated);
+        assert_eq!(observed.output.len(), MAX_BUFFERED);
+        assert!(observed.output.ends_with("xxxEND"));
+        assert_eq!(observed.facts().output_bytes, MAX_BUFFERED as u64);
         manager.close();
     }
 
