@@ -200,6 +200,14 @@ pub enum Item {
         /// annotations.
         marks: Vec<Mark>,
     },
+    Thinking {
+        segment: String,
+        text: String,
+        duration_ms: Option<u64>,
+        ended: bool,
+        truncated: bool,
+        interrupted: bool,
+    },
     Tool(ToolCallItem),
     Approval {
         time: Time,
@@ -443,15 +451,7 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
-            crate::TYPE_DIAGRAM_REPAIR => {
-                if let Some(repair) = &e.diagram_repair
-                    && let Some(turn) = self.open_turn()
-                    && turn.id == repair.turn
-                {
-                    turn.items
-                        .push(Item::Note(Note::DiagramRepair(repair.clone())));
-                }
-            }
+            crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
             crate::TYPE_FILE_EDIT => {
                 if let Some(edit) = &e.file_edit {
                     self.note(Note::FileEdit {
@@ -939,6 +939,70 @@ impl Transcript {
         self.set_source(seq, (entry, item));
     }
 
+    fn evidence(&mut self, e: &Event) {
+        if e.kind == crate::TYPE_THINKING
+            && let Some(thinking) = e.thinking.as_deref()
+        {
+            self.thinking(thinking);
+        } else if e.kind == crate::TYPE_DIAGRAM_REPAIR
+            && let Some(repair) = &e.diagram_repair
+            && let Some(turn) = self.open_turn()
+            && turn.id == repair.turn
+        {
+            turn.items
+                .push(Item::Note(Note::DiagramRepair(repair.clone())));
+        }
+    }
+
+    fn thinking(&mut self, thinking: &crate::Thinking) {
+        let Some(turn) = self.open_turn() else {
+            return;
+        };
+        let (_, segment) = thinking.identity();
+        if matches!(thinking, crate::Thinking::Delta { .. })
+            && !turn
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment))
+        {
+            turn.items.push(Item::Thinking {
+                segment: segment.into(),
+                text: String::new(),
+                duration_ms: None,
+                ended: false,
+                truncated: false,
+                interrupted: false,
+            });
+        }
+        if let Some(Item::Thinking {
+            text,
+            duration_ms,
+            ended,
+            truncated,
+            interrupted,
+            ..
+        }) = turn
+            .items
+            .iter_mut()
+            .find(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment))
+        {
+            match thinking {
+                crate::Thinking::Delta { delta, .. } => text.push_str(delta),
+                crate::Thinking::End {
+                    duration_ms: duration,
+                    truncated: cut,
+                    interrupted: stopped,
+                    ..
+                } => {
+                    *duration_ms = *duration;
+                    *ended = true;
+                    *truncated = *cut;
+                    *interrupted = *stopped;
+                }
+            }
+        }
+    }
+
     fn set_source(&mut self, seq: u64, at: (usize, usize)) {
         if let Ok(seq) = usize::try_from(seq) {
             self.sources.resize(seq + 1, None);
@@ -1144,6 +1208,16 @@ impl Transcript {
 
     fn end_turn(&mut self, time: Time, end: TurnEnd) {
         if let Some(turn) = self.open_turn() {
+            for item in &mut turn.items {
+                if let Item::Thinking {
+                    ended: false,
+                    interrupted,
+                    ..
+                } = item
+                {
+                    *interrupted = true;
+                }
+            }
             turn.end = Some((time, end));
         }
     }

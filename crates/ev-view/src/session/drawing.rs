@@ -371,6 +371,28 @@ impl SessionView {
                 }
                 card
             }
+            Some(Item::Thinking {
+                text,
+                duration_ms,
+                ended,
+                truncated,
+                interrupted,
+                ..
+            }) => {
+                let toggle = view.clone();
+                cards::thinking(
+                    ix,
+                    text,
+                    *duration_ms,
+                    *ended,
+                    *truncated,
+                    *interrupted,
+                    self.folds.calls.contains(&key),
+                    move |cx| {
+                        toggle.update(cx, |v, cx| v.toggle(key, cx));
+                    },
+                )
+            }
             Some(Item::Memory { recall, .. }) => {
                 let toggle = view.clone();
                 cards::recalled(ix, recall, self.folds.calls.contains(&key), move |cx| {

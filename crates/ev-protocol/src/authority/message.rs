@@ -168,6 +168,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         discard: None,
         turn_start: None,
         message: Some(message),
+        thinking: None,
         prompt: None,
         approval: None,
         decision: None,

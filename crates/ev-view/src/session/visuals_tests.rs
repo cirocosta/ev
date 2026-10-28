@@ -88,6 +88,66 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
 }
 
 #[gpui::test]
+fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer.");
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"thinking-turn"}}),
+    );
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":" \n"}}),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("thinking-toggle").is_none());
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":"Readable, plain **not markdown**."}}),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("thinking-toggle").is_some());
+    assert!(cx.debug_bounds("thinking-text").is_none());
+    let toggle = cx.debug_bounds("thinking-toggle").unwrap();
+    cx.simulate_click(toggle.center(), Modifiers::default());
+    draw(cx);
+    let height = cx.debug_bounds("thinking-text").unwrap().size.height;
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":"\nAnother line.\n".repeat(8)}}),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("thinking-text").unwrap().size.height > height);
+    view.read_with(cx, |view, _| {
+        assert!(view.folds.calls.contains(&Key::top(1, 0)));
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (before.item_ix, before.offset_in_item),
+            (after.item_ix, after.offset_in_item)
+        );
+        assert!(!view.at_tail.get());
+    });
+    let toggle = cx.debug_bounds("thinking-toggle").unwrap().center();
+    cx.simulate_click(toggle, Modifiers::default());
+    draw(cx);
+    assert!(cx.debug_bounds("thinking-text").is_none());
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"thinking","thinking":{"op":"end","turn":"thinking-turn","segment":"stable","duration_ms":1500,"truncated":true,"interrupted":false}}),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("thinking-text").is_none());
+    view.read_with(cx, |view, _| {
+        assert!(!view.folds.calls.contains(&Key::top(1, 0)));
+    });
+}
+
+#[gpui::test]
 fn latest_answer_is_expanded_without_disclosure_controls(cx: &mut TestAppContext) {
     let text = "A paragraph in the latest answer.\n\n".repeat(40);
     let (view, cx) = session(cx, &text);

@@ -209,6 +209,8 @@ pub struct Event {
     #[serde(default)]
     pub message: Option<Message>,
     #[serde(default)]
+    pub thinking: Option<Box<crate::Thinking>>,
+    #[serde(default)]
     pub prompt: Option<Box<Prompt>>,
     #[serde(default)]
     pub approval: Option<Box<Approval>>,

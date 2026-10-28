@@ -122,6 +122,7 @@ fn decodes_alike(e: &Event) -> bool {
         discard: _,
         turn_start: _,
         message,
+        thinking: _,
         prompt,
         approval,
         decision: _,
