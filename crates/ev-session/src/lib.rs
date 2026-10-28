@@ -1600,6 +1600,26 @@ impl Session {
         }
         Ok(())
     }
+    /// Refuse a write to a broken or unloaded session, and mark it active.
+    fn admit_append(owner: &mut Inner) -> Result<()> {
+        if let Some(error) = &owner.broken {
+            return Err(error.clone());
+        }
+        if owner.unloaded {
+            return Err(SessionError::closed());
+        }
+        owner.active = std::time::Instant::now();
+        Ok(())
+    }
+    /// The record after the state's last: a `kind` event carrying `value`
+    /// under `payload`, unless `payload` is empty.
+    fn next_event(owner: &Inner, kind: &str, payload: &str, value: Value) -> Arc<Value> {
+        let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
+        if !payload.is_empty() {
+            event[payload] = value;
+        }
+        Arc::new(event)
+    }
     fn append(
         &self,
         owner: &mut Inner,
@@ -1608,19 +1628,9 @@ impl Session {
         value: Value,
         class: AppendClass,
     ) -> Result<()> {
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
-        owner.active = std::time::Instant::now();
-        let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
-        if !payload.is_empty() {
-            event[payload] = value;
-        }
+        Self::admit_append(owner)?;
         // the journal, the retained messages, and subscribers share one value.
-        let event = Arc::new(event);
+        let event = Self::next_event(owner, kind, payload, value);
         let encoded = owner.journal.encode_checked(&event, class)?;
         let line = encoded.line().clone();
         let prepared = owner
@@ -1664,13 +1674,7 @@ impl Session {
             }
             return Ok(());
         }
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
-        owner.active = std::time::Instant::now();
+        Self::admit_append(owner)?;
         let mut admitted = Vec::with_capacity(records.len());
         let mut encoded = Vec::with_capacity(records.len());
         let mut before = 0;
@@ -1678,11 +1682,7 @@ impl Session {
         // a transition that failed after admission may have changed state.
         let mut damaged = false;
         for (kind, payload, value) in records {
-            let mut event = json!({"seq":owner.state.last_seq+1,"time":now(),"type":kind});
-            if !payload.is_empty() {
-                event[payload] = value;
-            }
-            let event = Arc::new(event);
+            let event = Self::next_event(owner, kind, payload, value);
             // the group's own bytes count against the size limit.
             let line = match journal::encode(&event).map(bytes::Bytes::from) {
                 Ok(line) => line,
