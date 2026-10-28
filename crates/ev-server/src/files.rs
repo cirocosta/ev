@@ -92,7 +92,7 @@ pub(crate) fn list(root: &str, path: &str, deferred: bool) -> Result<Value, Serv
     let states = if deferred {
         BTreeMap::new()
     } else {
-        git_status(root, path)?
+        git_status(root, path, &entries)
     };
     let entries: Vec<Value> = entries
         .into_iter()
@@ -107,8 +107,8 @@ pub(crate) fn list(root: &str, path: &str, deferred: bool) -> Result<Value, Serv
     Ok(json!({"path":path,"entries":entries,"truncated":truncated,"git_deferred":deferred}))
 }
 pub(crate) fn status(root: &str, path: &str) -> Result<Value, ServerError> {
-    let _ = open(root, path, true)?;
-    Ok(json!({"path":path,"entries":git_status(root,path)?}))
+    let entries = directory(&open(root, path, true)?)?;
+    Ok(json!({"path":path,"entries":git_status(root,path,&entries)}))
 }
 pub(crate) fn all(root: &str) -> Result<Value, ServerError> {
     let _ = open(root, "", true)?;
@@ -287,9 +287,9 @@ fn safe_parts(path: &str, directory: bool) -> Result<Vec<&str>, ServerError> {
     }
     Ok(parts)
 }
-fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, ServerError> {
-    let paths = directory(&open(root, path, true)?)?;
-    let allowed: BTreeSet<String> = paths.into_iter().map(|(name, _)| name).collect();
+/// Git states for the listed `entries` of the directory at `path`.
+fn git_status(root: &str, path: &str, entries: &[(String, bool)]) -> BTreeMap<String, String> {
+    let allowed: BTreeSet<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
     let mut result = BTreeMap::new();
     let Ok(bytes) = git(
         root,
@@ -304,18 +304,18 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
             if path.is_empty() { "." } else { path },
         ],
     ) else {
-        return Ok(result);
+        return result;
     };
     // only a listing with changes needs the workspace's place in the
     // checkout; when it cannot be read, report nothing, as before.
     if bytes.is_empty() {
-        return Ok(result);
+        return result;
     }
     let Ok(prefix) = git(root, &["rev-parse", "--show-prefix"]) else {
-        return Ok(result);
+        return result;
     };
     let Ok(prefix) = std::str::from_utf8(&prefix) else {
-        return Ok(result);
+        return result;
     };
     let prefix = prefix.strip_suffix('\n').unwrap_or_default();
     let mut records = bytes.split(|b| *b == 0);
@@ -341,7 +341,7 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
         // and listing each file would walk large untracked trees.
         if relative.is_empty() && status == "??" {
             for name in &allowed {
-                result.insert(name.clone(), status.clone());
+                result.insert((*name).to_owned(), status.clone());
             }
             continue;
         }
@@ -353,7 +353,7 @@ fn git_status(root: &str, path: &str) -> Result<BTreeMap<String, String>, Server
             let _ = records.next();
         }
     }
-    Ok(result)
+    result
 }
 pub(crate) fn git(root: &str, args: &[&str]) -> Result<Vec<u8>, ServerError> {
     git_with_timeout(root, args, Duration::from_secs(5))
@@ -511,16 +511,16 @@ mod tests {
         );
         let root = repo.path().to_str().unwrap();
         // children of a directory Git reports once are all untracked.
-        let new = git_status(root, "new").unwrap();
-        assert_eq!(new.get("deep").map(String::as_str), Some("??"));
-        assert_eq!(new.get("b").map(String::as_str), Some("??"));
+        let new = &status(root, "new").unwrap()["entries"];
+        assert_eq!(new["deep"], "??");
+        assert_eq!(new["b"], "??");
         // a name like pathspec magic is a path.
-        let notes = git_status(root, ":notes").unwrap();
-        assert_eq!(notes.get("n").map(String::as_str), Some("??"));
+        let notes = &status(root, ":notes").unwrap()["entries"];
+        assert_eq!(notes["n"], "??");
         // a workspace nested in a checkout sees its own changes.
         let nested = repo.path().join("app");
-        let nested = git_status(nested.to_str().unwrap(), "").unwrap();
-        assert_eq!(nested.get("src").map(String::as_str), Some("M"));
+        let nested = &status(nested.to_str().unwrap(), "").unwrap()["entries"];
+        assert_eq!(nested["src"], "M");
     }
 
     #[test]
