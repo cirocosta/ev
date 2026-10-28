@@ -96,6 +96,12 @@ fn detached() -> std::io::Error {
     std::io::Error::other("the session journal was closed when the session unloaded")
 }
 
+/// Just a record's sequence number, decoded without the rest of it.
+#[derive(serde::Deserialize)]
+struct Seq {
+    seq: u64,
+}
+
 pub(crate) struct Journal {
     storage: Box<dyn Storage>,
     pub size: u64,
@@ -189,10 +195,6 @@ impl Journal {
         after: u64,
         mut ended: impl FnMut(u64, u64),
     ) -> Result<(Vec<u8>, u64, u64)> {
-        #[derive(serde::Deserialize)]
-        struct Seq {
-            seq: u64,
-        }
         let mut bytes = Vec::new();
         let mut reader = file;
         reader.seek(std::io::SeekFrom::Start(offset))?;
@@ -627,10 +629,6 @@ fn scan_lines(
 /// or is a record that continues the sequence after `last`, the sequence
 /// number of the record before the hole. Anything else is damage.
 fn unsynced_hole(bytes: &[u8], start: usize, end: usize, last: Option<u64>) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Seq {
-        seq: u64,
-    }
     let Some(last) = last else {
         return false;
     };
