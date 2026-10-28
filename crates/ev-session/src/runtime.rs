@@ -1366,7 +1366,7 @@ fn question_spec() -> ToolSpec {
 }
 
 fn memory_spec() -> ToolSpec {
-    ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Search existing facts first; update duplicates, forget disproven facts. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"]},"id":{"type":"string"},"text":{"type":"string"},"query":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}}},"required":["action"]})}
+    ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Level defaults to session; update/forget must match the fact's level and current scope. Text has at most 300 characters after whitespace normalization; use at most 5 single-word tags of 32 characters each. Search existing facts first; update duplicates, forget disproven facts. Search returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"default":"session"},"id":{"type":"string"},"text":{"type":"string","maxLength":300,"description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"tags":{"type":"array","maxItems":5,"items":{"type":"string","maxLength":32,"pattern":"^\\S+$"}}},"required":["action"]})}
 }
 
 struct ToolTurn(Arc<ev_tools::ToolSet>);
@@ -1802,6 +1802,20 @@ mod compaction_tests {
         lock(&session.inner).cancel = None;
         let _ = manager.shutdown();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn memory_schema_advertises_scope_and_limits() {
+        let spec = memory_spec();
+        assert_eq!(spec.parameters["properties"]["text"]["maxLength"], 300);
+        assert_eq!(spec.parameters["properties"]["tags"]["maxItems"], 5);
+        assert_eq!(
+            spec.parameters["properties"]["tags"]["items"]["maxLength"],
+            32
+        );
+        assert_eq!(spec.parameters["properties"]["level"]["default"], "session");
+        assert!(spec.description.contains("direct-only"));
+        assert!(spec.description.contains("match the fact's level"));
     }
 
     #[test]

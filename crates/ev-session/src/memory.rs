@@ -359,8 +359,20 @@ impl Session {
             }
         };
         match outcome {
-            Ok(facts) => {
-                let evidence = json!({"action":text(&call.arguments,"action"),"facts":facts});
+            Ok(mut facts) => {
+                let action = text(&call.arguments, "action");
+                let limited =
+                    action == "search" && facts.as_array().is_some_and(|facts| facts.len() > 20);
+                if action == "search"
+                    && let Some(facts) = facts.as_array_mut()
+                {
+                    facts.truncate(20);
+                }
+                let mut evidence = json!({"action":action,"facts":facts});
+                if action == "search" {
+                    evidence["limited"] = json!(limited);
+                    evidence["limit"] = json!(20);
+                }
                 ev_tools::ToolResult {
                     text: evidence.to_string(),
                     facts: serde_json::from_value(json!({"memory":evidence})).ok(),
@@ -381,7 +393,7 @@ impl Session {
             "search" => Ok(json!(memory::search(
                 &self.memory_facts(false),
                 text(&call.arguments, "query"),
-                20
+                21
             ))),
             "add" => {
                 let draft = Draft {
@@ -405,7 +417,7 @@ impl Session {
                         .state
                         .memory
                         .get(id)
-                        .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such fact"))?
+                        .ok_or_else(|| missing_fact(call, &scope))?
                         .clone(),
                 )?;
                 let edit = Edit {
@@ -450,7 +462,7 @@ impl Session {
         match action {
             "search" => Ok(json!(
                 store
-                    .search(level, scope, text(&call.arguments, "query"), 20)
+                    .search(level, scope, text(&call.arguments, "query"), 21)
                     .map_err(store_error)?
             )),
             "add" => {
@@ -471,9 +483,11 @@ impl Session {
                 let fact = store
                     .get(id)
                     .map_err(store_error)?
-                    .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such fact"))?;
+                    .ok_or_else(|| missing_fact(call, scope))?;
                 if fact.level != level || (level == "project" && fact.scope != scope) {
-                    return Err(SessionError::invalid("fact does not belong to this scope"));
+                    return Err(SessionError::invalid(format!(
+                        "fact does not belong to requested level {level}; update/forget must match the fact's level and scope; search that level first"
+                    )));
                 }
                 let edit = Edit {
                     text: if action == "update" {
@@ -499,6 +513,20 @@ impl Session {
         }
     }
 }
+fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionError {
+    let level = match text(&call.arguments, "level") {
+        "" => "session",
+        level => level,
+    };
+    SessionError::new(
+        ErrorCode::NotFound,
+        format!(
+            "no fact {} in requested level {level} and current scope {scope:?}; level defaults to session; search the intended level, then retry with that level and returned id",
+            text(&call.arguments, "id")
+        ),
+    )
+}
+
 pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
@@ -550,6 +578,38 @@ mod tests {
     use crate::{Config, Manager, new_id};
     use ev_protocol::Recall;
     use std::fs;
+
+    #[test]
+    fn memory_search_reports_exact_limit_and_scope_recovery() {
+        let root = std::env::temp_dir().join(format!("ev-memory-limits-{}", new_id()));
+        let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+        let id = new_id();
+        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"ask"}}), Vec::new()).unwrap();
+        let call = |arguments| ev_protocol::model::ToolCall {
+            id: "memory-call".into(),
+            name: "memory".into(),
+            arguments,
+        };
+        for count in 1..=21 {
+            let mut owner = lock(&session.inner);
+            session.append(&mut owner,"memory","memory",json!({"id":format!("fact{count}"),"level":"session","scope":id,"text":format!("note {count}")}),AppendClass::Normal).unwrap();
+            drop(owner);
+            if count >= 20 {
+                let result = session.memory_tool(&call(json!({"action":"search"})));
+                assert!(!result.failed, "{}", result.text);
+                let value: Value = serde_json::from_str(&result.text).unwrap();
+                assert_eq!(value["facts"].as_array().unwrap().len(), 20);
+                assert_eq!(value["limit"], 20);
+                assert_eq!(value["limited"], count == 21);
+            }
+        }
+        let result = session.memory_tool(&call(json!({"action":"forget","id":"not-here"})));
+        assert!(result.failed);
+        assert!(result.text.contains("requested level session"));
+        assert!(result.text.contains("search the intended level"));
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn recall_reads_only_what_the_conversation_showed_since_compaction() {
