@@ -44,6 +44,27 @@ fn literals_and_collections_encode_compact_sorted_json() {
 }
 
 #[test]
+fn premature_let_close_explains_body_placement() {
+    let error = err("(let x 1 y 2) (+ x y)");
+    assert!(error.contains("keep the body inside let"), "{error}");
+    assert!(error.contains("(let x 1 y 2 (+ x y))"), "{error}");
+    assert!(err("1 2").contains("wrap several in (do ...)"));
+}
+
+#[test]
+fn instruction_examples_match_the_language() {
+    for source in [
+        r#"(let a 2 b (+ a 3) {"sum": (+ a b)})"#,
+        r#"(concat "line " (str 42))"#,
+    ] {
+        assert!(DESCRIPTION.contains(source));
+        assert!(eval(source).is_ok());
+    }
+    let source = r#"(let reply (call "read_file" {"path":"rows.json"}) rows (json (get reply "data" "content")) (sum row rows (get row "amount")))"#;
+    assert!(Program::compile(source, &Limits::default()).is_ok());
+}
+
+#[test]
 fn bindings_are_lexical_and_scoped() {
     assert_eq!(ok("(let x 1 (let y (+ x 1) (let x 10 (+ x y))))"), "12");
     assert_eq!(ok("(let x 1 (do (let x 2 x) x))"), "1");

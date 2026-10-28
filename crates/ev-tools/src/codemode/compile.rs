@@ -133,10 +133,13 @@ pub fn compile(source: &str, limits: &Limits) -> Result<Program, Error> {
         reader.space();
     }
     if reader.at != source.len() {
-        return Err(fail(
-            "one expression per program; wrap several in (do ...)".into(),
-            to_u32(reader.at),
-        ));
+        let message = if matches!(&root.node, Node::List(items) if matches!(items.first().map(|item| &item.node), Some(Node::Name(name)) if name == "let"))
+        {
+            "one expression per program; if the next expression is the let body, keep the body inside let: (let x 1 y 2 (+ x y)), not (let x 1 y 2) (+ x y). For separate expressions use (do ...)"
+        } else {
+            "one expression per program; wrap several in (do ...)"
+        };
+        return Err(fail(message.into(), to_u32(reader.at)));
     }
     let mut c = Compiler {
         ops: Vec::new(),
