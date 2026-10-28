@@ -51,6 +51,15 @@ pub const CASES: &[Case] = &[
     // the 50k root frame with 12 tabs open: the tab strip names and
     // marks each tab from the listing.
     Case::new("scale.50k.tabs", 16_667, scale_tabs),
+    // opening sessions over tens of thousands in the open sidebar.
+    Case::new("scale.10k.switch", 50_000, |cx| {
+        let root = root_with(cx, scale_machines(10_000), true);
+        switch_in(cx, &root)
+    }),
+    Case::new("scale.50k.switch", 50_000, |cx| {
+        let root = root_with(cx, scale_machines(50_000), true);
+        switch_in(cx, &root)
+    }),
     // a listing of idle machines: the same sessions heard again.
     Case::new("scale.50k.relisting", 16_667, scale_relisting),
     // stress: 16 windows, each over a session of some 800 events, with
@@ -800,6 +809,12 @@ fn window_scroll(cx: &mut App) -> Vec<Sample> {
 /// view fed the long session, as it shows once its replay arrived.
 fn switch(cx: &mut App) -> Vec<Sample> {
     let root = root(cx, true);
+    switch_in(cx, &root)
+}
+
+/// Frames that open two sessions of `root`'s open sidebar in turn, each a
+/// view fed the long session.
+fn switch_in(cx: &mut App, root: &gpui::Entity<Root>) -> Vec<Sample> {
     let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
         let machines = root.machines.as_ref().unwrap();
         machines
