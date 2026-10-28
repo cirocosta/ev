@@ -134,15 +134,18 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
 
 #[allow(clippy::too_many_lines)] // keep the route table explicit and easy to audit
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
-    let auth_app = app.clone();
-    let auth_headers = request.headers().clone();
-    let remote = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    tokio::task::spawn_blocking(move || authenticate(&auth_app, &auth_headers, remote))
-        .await
-        .map_err(|e| ServerError::internal(e.to_string()))??;
+    // the trusted socket needs no credentials, so skip the blocking hop.
+    if !app.trusted {
+        let auth_app = app.clone();
+        let auth_headers = request.headers().clone();
+        let remote = request
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|info| info.0);
+        tokio::task::spawn_blocking(move || authenticate(&auth_app, &auth_headers, remote))
+            .await
+            .map_err(|e| ServerError::internal(e.to_string()))??;
+    }
     let (head, body) = request.into_parts();
     let path = head.uri.path().to_owned();
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
@@ -306,9 +309,6 @@ fn authenticate(
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
 ) -> Result<(), ServerError> {
-    if app.trusted {
-        return Ok(());
-    }
     if headers.get("Origin").is_some_and(|h| !h.is_empty()) {
         return Err(ServerError::forbidden("browser requests are refused"));
     }
