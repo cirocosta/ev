@@ -421,10 +421,13 @@ impl Root {
         self.listing_changes += 1;
         if let Ok(machines) = &mut self.machines {
             for m in machines {
-                // the field alone, so the machine's name stays borrowable.
-                if let Ok(sessions) = m.sessions.as_mut().map(std::sync::Arc::make_mut) {
-                    let machine = m.server.machine.as_str();
-                    sessions.retain(|s| !gone.contains(&(machine, s.id.as_str())));
+                let machine = m.server.machine.as_str();
+                let listed = |s: &SessionInfo| gone.contains(&(machine, s.id.as_str()));
+                // a listing the feed shares is copied only where it loses one.
+                if m.sessions.as_deref().is_ok_and(|s| s.iter().any(listed))
+                    && let Ok(sessions) = m.sessions.as_mut().map(std::sync::Arc::make_mut)
+                {
+                    sessions.retain(|s| !listed(s));
                 }
             }
         }

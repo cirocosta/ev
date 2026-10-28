@@ -428,6 +428,9 @@ impl Root {
             // heard moves, which its card and page show.
             for (m, u) in machines.iter_mut().zip(update) {
                 m.heard = u.heard;
+                // equal sessions in another allocation: take the feed's,
+                // so the next unchanged answer settles by its address.
+                m.sessions.clone_from(&u.sessions);
             }
             self.refresh_machine_page(cx);
             if self.card.is_some() {
@@ -1056,17 +1059,25 @@ impl Root {
     }
 
     fn listed_mut(&mut self, (machine, id): &Key) -> Option<&mut SessionInfo> {
+        // find it first: changing a listing the feed shares copies it.
+        let (mi, si) = self
+            .machines
+            .as_ref()
+            .ok()?
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.server.machine == *machine)
+            .find_map(|(mi, m)| {
+                let sessions = m.sessions.as_deref().ok()?;
+                Some((mi, sessions.iter().position(|s| s.id == *id)?))
+            })?;
         // what changes in place reshapes the forests too.
         self.forests.get_mut().clear();
         self.listing_changes += 1;
-        self.machines
-            .as_mut()
+        self.machines.as_mut().ok()?[mi]
+            .sessions_mut()
             .ok()?
-            .iter_mut()
-            .filter(|m| m.server.machine == *machine)
-            .filter_map(|m| m.sessions_mut().ok())
-            .flatten()
-            .find(|s| s.id == *id)
+            .get_mut(si)
     }
 
     /// Whether a machine missed the last listing and shows what it
