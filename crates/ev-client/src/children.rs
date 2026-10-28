@@ -16,15 +16,6 @@ impl Client {
     pub fn create_child(&self, description: &Value, timeout: Duration) -> Result<Value, Error> {
         self.child_json("POST", "/v1/sessions", Some(description), timeout)
     }
-    pub fn child_claim(&self, session: &str, timeout: Duration) -> Result<(), Error> {
-        self.child_json(
-            "POST",
-            &child_path(session, "claim")?,
-            Some(&serde_json::json!({})),
-            timeout,
-        )
-        .map(drop)
-    }
     pub fn child_submit(
         &self,
         session: &str,

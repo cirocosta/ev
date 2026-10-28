@@ -487,31 +487,6 @@ impl Provisioner {
         Ok(Some((id.into(), path)))
     }
 
-    pub async fn preflight_remove(
-        &self,
-        workspace: &WorkspaceIntent,
-        recipe: &str,
-        policy: RemovalPolicy,
-        cancellation: &CancellationToken,
-    ) -> Result<()> {
-        self.binding(workspace)?;
-        let _lock = lock(&self.workspace_lock(workspace), cancellation).await?;
-        if let Some(owner) = optional_owner(&self.removal(workspace).with_extension("json"))? {
-            return match_owner(&owner, workspace, recipe);
-        }
-        match stdfs::symlink_metadata(&workspace.path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
-            Ok(_) => {
-                self.verify(workspace, recipe)?;
-                if policy == RemovalPolicy::RequireClean {
-                    clean(Path::new(&workspace.path), cancellation).await?;
-                }
-                Ok(())
-            }
-        }
-    }
-
     pub async fn removal_started(
         &self,
         workspace: &WorkspaceIntent,
