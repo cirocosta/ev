@@ -33,7 +33,7 @@ pub use image::ImageBounds;
 mod link_tests;
 #[cfg(test)]
 mod svg_tests;
-mod table;
+pub(crate) mod table;
 
 use table::TableBuild;
 pub use table::{Align, Widths, use_text_system};
@@ -871,6 +871,7 @@ pub type PreviewImages = Rc<HashMap<String, Result<Arc<gpui::RenderImage>, Strin
 pub struct Diagrams {
     pub sources: Rc<HashSet<u64>>,
     pub preview_width: Option<f32>,
+    pub(crate) preview_namespace: Option<u64>,
     pub document: bool,
     pub images: Option<PreviewImages>,
     pub highlights: Option<Rc<HashMap<u64, Vec<crate::file_editor::syntax::Span>>>>,
@@ -903,6 +904,7 @@ impl Diagrams {
         Self {
             sources,
             preview_width: None,
+            preview_namespace: None,
             document: false,
             images: None,
             highlights: None,
@@ -1103,7 +1105,9 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().flex().child(code_block(source, diagrams, None)))
+            .child(div().flex().child(diagram_source(diagrams, |diagrams| {
+                code_block(source, diagrams, None).into_any_element()
+            })))
             .child(
                 div()
                     .text_xs()
@@ -1137,6 +1141,7 @@ pub fn render_block(block: &Block, diagrams: &Diagrams) -> AnyElement {
             widths,
             diagrams.selection.as_ref(),
             diagrams.preview_width,
+            diagrams.preview_namespace,
         ),
     }
 }
@@ -1261,7 +1266,9 @@ fn visual_panel(
             .text_xs()
             .line_height(gpui::relative(1.5))
             .text_color(theme::code())
-            .child(selectable_text(source.trim_end(), diagrams, None))
+            .child(diagram_source(diagrams, |diagrams| {
+                selectable_text(source.trim_end(), diagrams, None)
+            }))
             .into_any_element()
     } else {
         visual()
@@ -1285,6 +1292,24 @@ pub(crate) fn code_hash(language: Option<&str>, text: &str) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     (language, text).hash(&mut hash);
     hash.finish()
+}
+
+/// Draws a diagram's source text. Transcript search texts leave diagram
+/// sources out, so while searching they keep a selection of their own; the
+/// document preview derives them as ordinary leaves.
+fn diagram_source(diagrams: &Diagrams, build: impl FnOnce(&Diagrams) -> AnyElement) -> AnyElement {
+    match &diagrams.selection {
+        Some(selection) if selection.searching() && !diagrams.document => {
+            selection::scope_as("search-diagram-source".into(), |selection| {
+                build(&Diagrams {
+                    selection: Some(selection),
+                    ..diagrams.clone()
+                })
+            })
+            .into_any_element()
+        }
+        _ => build(diagrams),
+    }
 }
 
 fn selectable_text(text: &str, diagrams: &Diagrams, language: Option<&str>) -> AnyElement {
@@ -1323,18 +1348,6 @@ fn selectable_text_exact(
                 )
             })
         }));
-    }
-    if source.is_none()
-        && diagrams
-            .selection
-            .as_ref()
-            .is_some_and(Selection::searching)
-    {
-        // isolate diagram source only while searching; ordinary cross-block copy stays intact.
-        return selection::scope_as("search-diagram-source".into(), |selection| {
-            selection.text(styled, text, Join::BLOCK)
-        })
-        .into_any_element();
     }
     match &diagrams.selection {
         Some(selection) => selection.text(styled, text, selection.join()),

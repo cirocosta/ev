@@ -138,7 +138,11 @@ impl Element for Footer {
         let text = window.text_system().clone();
         let left_line = text.shape_line(left.into(), TEXT, &left_runs, None);
         let right_line = text.shape_line(right.into(), TEXT, &right_runs, None);
-        let [(lx, lw), (rx, rw)] = place(bounds.size.width, left_line.width, right_line.width);
+        let [(lx, lw), (rx, rw)] = place(
+            (bounds.size.width - crate::find::LAUNCHER_WIDTH).max(px(0.)),
+            left_line.width,
+            right_line.width,
+        );
         // the hairline takes the bar's first pixel; center in the rest.
         let top = bounds.origin.y + px(1.) + (HEIGHT - px(1.) - LINE) / 2.;
         for (line, mut runs, x, w) in [

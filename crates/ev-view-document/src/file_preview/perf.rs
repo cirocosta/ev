@@ -35,6 +35,7 @@ fn scroll(cx: &mut App, source: &str) -> Vec<Sample> {
                 .map(|block| block.restore(highlights))
                 .collect();
             preview.status = None;
+            preview.rebuild_find(cx);
             preview.list.reset(preview.blocks.len());
             preview
         })

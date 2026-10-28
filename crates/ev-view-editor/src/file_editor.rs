@@ -1481,44 +1481,59 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_search(window, cx);
         let document = self.document(cx);
-        let Some(input) = self.search.prompt.clone() else {
-            // keep ordinary editor frames on their original allocation path.
-            return document.size_full().child(footer::Footer {
-                editor: cx.entity(),
-            });
+        let controls = if let Some(input) = self.search.prompt.clone() {
+            let me = cx.weak_entity();
+            crate::find::row(
+                input,
+                "SOURCE",
+                self.search.count(),
+                std::rc::Rc::new(move |event, _, cx| {
+                    let _ = me.update(cx, |editor, cx| match event {
+                        crate::find::Event::Close | crate::find::Event::Document => {
+                            editor.finish_search(true, cx);
+                        }
+                        crate::find::Event::Next | crate::find::Event::Previous => {
+                            editor.finish_search(false, cx);
+                        }
+                        crate::find::Event::Query(_) => {}
+                    });
+                }),
+            )
+            .into_any_element()
+        } else if self.search.bar_open {
+            let bar = self.search.bar.clone().unwrap();
+            bar.update(cx, |bar, cx| bar.set_count(self.search.count(), cx));
+            bar.into_any_element()
+        } else {
+            let me = cx.weak_entity();
+            div()
+                .debug_selector(|| "footer-wrapper".into())
+                .relative()
+                .flex()
+                .flex_col()
+                .h(footer::HEIGHT)
+                .flex_shrink_0()
+                .child(footer::Footer {
+                    editor: cx.entity(),
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .child(crate::find::launcher(move |window, cx| {
+                            let _ = me.update(cx, |editor, cx| editor.open_find(window, cx));
+                        })),
+                )
+                .into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .size_full()
             .overflow_hidden()
-            .font_family("Menlo")
-            .text_size(px(13.))
-            .line_height(px(20.))
-            .text_color(theme::code())
             .child(document)
-            .child(
-                div()
-                    .h(footer::HEIGHT)
-                    .flex_shrink_0()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .font_family("Menlo")
-                    .text_size(px(13.))
-                    .line_height(px(20.))
-                    .text_color(theme::code())
-                    .child("/")
-                    .child(div().flex_1().min_w_0().child(input))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .ml_2()
-                            .text_size(px(11.))
-                            .text_color(theme::muted())
-                            .child(self.search.count()),
-                    ),
-            )
+            .child(controls)
     }
 }
 

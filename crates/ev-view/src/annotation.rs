@@ -317,7 +317,9 @@ impl Editor {
         let mut button = div()
             .id(label)
             .debug_selector(move || format!("annotation-{label}"))
-            .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(control.tip())).into())
+            .when_some(control.tip(), |button, tip| {
+                button.tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(tip)).into())
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -330,8 +332,12 @@ impl Editor {
             .when(matches!(control, Control::Cancel | Control::Done), |b| {
                 b.px_2()
             })
-            .when(matches!(control, Control::Done) && enabled, |b| {
-                b.bg(theme::text())
+            .when(matches!(control, Control::Done), |b| {
+                b.bg(if enabled {
+                    theme::text()
+                } else {
+                    theme::hover()
+                })
             })
             .when(self.selected(control), |b| b.bg(theme::selected()));
         button = match control {
@@ -352,7 +358,10 @@ impl Editor {
         if enabled {
             button = button
                 .cursor_pointer()
-                .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
+                .hover(move |b| {
+                    let (fill, foreground) = control.hover_colors();
+                    b.bg(fill).text_color(foreground)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.control(control, cx)));
         }
         button
@@ -414,14 +423,23 @@ impl Control {
         }
     }
 
-    fn tip(self) -> &'static str {
-        match self {
+    fn tip(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Done => return None,
             Self::Tool(Tool::Arrow) => "Arrow (A)",
             Self::Tool(Tool::Rectangle) => "Rectangle (R)",
             Self::Undo => "Undo (Cmd/Ctrl Z)",
             Self::Redo => "Redo (Cmd/Ctrl Shift Z)",
             Self::Cancel => "Cancel (Esc)",
             _ => self.label(),
+        })
+    }
+
+    fn hover_colors(self) -> (gpui::Rgba, gpui::Rgba) {
+        if matches!(self, Self::Done) {
+            (theme::muted(), theme::ground())
+        } else {
+            (theme::hover(), theme::text())
         }
     }
 

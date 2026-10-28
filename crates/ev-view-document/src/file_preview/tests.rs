@@ -201,7 +201,217 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
         .collect();
     preview.status = None;
     preview.list.reset(preview.blocks.len());
+    preview.rebuild_find(cx);
     preview
+}
+
+#[gpui::test]
+fn find_indexes_rendered_text_and_clears_empty_query(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(
+        "---\ntitle: metadata hit\n---\n\n# **hit**\n\n[hit](https://hidden.example)\n\n<table><tr><th>hit</th></tr><tr><td>cell hit</td></tr></table>", cx));
+    preview.update(cx, |preview, cx| {
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "hit".into(),
+                visible: true,
+            },
+            cx,
+        );
+        assert_eq!(preview.find.ranges.len(), 5);
+        assert_eq!(preview.find_count(), "1/5");
+        assert!(
+            preview.find.reveal.is_none(),
+            "passive transfer never reveals"
+        );
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "hidden.example".into(),
+                visible: true,
+            },
+            cx,
+        );
+        assert_eq!(preview.find_count(), "no match");
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: String::new(),
+                visible: true,
+            },
+            cx,
+        );
+        assert!(preview.find.ranges.is_empty());
+        assert_eq!(preview.find_count(), "");
+    });
+}
+
+#[gpui::test]
+fn find_document_keys_navigate_and_escape_input(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("hit one\n\nhit two", cx));
+    cx.update(|window, cx| {
+        preview.update(cx, |preview, cx| {
+            preview.set_find_state(
+                ev_view_editor::find::State {
+                    query: "hit".into(),
+                    visible: true,
+                },
+                cx,
+            );
+            window.focus(&preview.focus);
+        });
+    });
+    preview.update(cx, |preview, _| preview.find.state.visible = false);
+    cx.simulate_keystrokes("n");
+    preview.read_with(cx, |preview, _| {
+        assert!(
+            preview.find.state.visible,
+            "repeat must show its active decoration"
+        );
+        assert_eq!(preview.find.active, Some(1));
+    });
+    cx.simulate_keystrokes("shift-n");
+    preview.read_with(cx, |preview, _| assert_eq!(preview.find.active, Some(0)));
+    cx.update(|window, cx| preview.update(cx, |preview, cx| preview.open_find(window, cx)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
+}
+
+#[gpui::test]
+fn find_input_typing_and_enter_navigate(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("hit one\n\nhit two", cx));
+    cx.update(|window, cx| preview.update(cx, |preview, cx| preview.open_find(window, cx)));
+    cx.simulate_input("hit");
+    cx.run_until_parked();
+    preview.read_with(cx, |preview, _| assert_eq!(preview.find_count(), "1/2"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    preview.read_with(cx, |preview, _| assert_eq!(preview.find_count(), "2/2"));
+    cx.simulate_keystrokes("shift-enter");
+    cx.run_until_parked();
+    preview.read_with(cx, |preview, _| assert_eq!(preview.find_count(), "1/2"));
+}
+
+#[gpui::test]
+fn duplicate_wide_tables_reveal_each_active_hit(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
+    let table = format!(
+        "| first | second |\n|---|---|\n{}| {} | needle |\n",
+        "| filler | filler |\n".repeat(0),
+        "x".repeat(120)
+    );
+    let source = format!("{table}\n{table}");
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    cx.simulate_resize(gpui::size(px(400.), px(350.)));
+    cx.update(|window, cx| {
+        preview.update(cx, |preview, cx| {
+            preview.set_find_state(
+                ev_view_editor::find::State {
+                    query: "needle".into(),
+                    visible: true,
+                },
+                cx,
+            );
+            preview.open_find(window, cx);
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let close = cx.debug_bounds("find-close").unwrap();
+    cx.simulate_click(close.center(), Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    preview.read_with(cx, |preview, _| assert!(!preview.find.state.visible));
+    for expected in [1, 0] {
+        cx.simulate_keystrokes("n");
+        for _ in 0..6 {
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.run_until_parked();
+        }
+        preview.read_with(cx, |preview, _| {
+            assert_eq!(preview.find.active, Some(expected));
+            let (leaf, range) = &preview.find.ranges[expected];
+            let selection = preview.selection.as_ref().unwrap();
+            let point = selection.position_for_test(*leaf, range.start).unwrap();
+            let viewport = preview.list.viewport_bounds();
+            assert!(
+                point.x >= viewport.left() && point.x < viewport.right(),
+                "hit {expected}: {point:?} outside {viewport:?}"
+            );
+            if expected == 1 {
+                let (other_leaf, other_range) = &preview.find.ranges[0];
+                let other = selection
+                    .position_for_test(*other_leaf, other_range.start)
+                    .unwrap();
+                assert!(
+                    other.x >= viewport.right(),
+                    "other table must keep its own scroll: {other:?} {viewport:?}"
+                );
+            }
+            assert!(
+                point.y >= viewport.top() && point.y < viewport.bottom(),
+                "hit {expected}: {point:?} outside {viewport:?}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn close_then_repeat_reveals_hit_in_tall_block(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
+    let source = format!("```\n{}needle\n```", "filler\n".repeat(80));
+    let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
+    cx.simulate_resize(gpui::size(px(400.), px(300.)));
+    cx.update(|window, cx| {
+        preview.update(cx, |preview, cx| {
+            preview.set_find_state(
+                ev_view_editor::find::State {
+                    query: "needle".into(),
+                    visible: true,
+                },
+                cx,
+            );
+            preview.open_find(window, cx);
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let close = cx.debug_bounds("find-close").unwrap().center();
+    cx.simulate_click(close, Modifiers::default());
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.simulate_keystrokes("n");
+    for _ in 0..6 {
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.run_until_parked();
+    }
+    preview.read_with(cx, |preview, _| {
+        assert!(preview.find.state.visible);
+        let (leaf, range) = &preview.find.ranges[preview.find.active.unwrap()];
+        let point = preview
+            .selection
+            .as_ref()
+            .unwrap()
+            .position_for_test(*leaf, range.start)
+            .unwrap();
+        let viewport = preview.list.viewport_bounds();
+        assert!(
+            point.y >= viewport.top() && point.y < viewport.bottom(),
+            "{point:?} outside {viewport:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn manual_scroll_cancels_pending_find_correction(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| ready("hit\n\nmore", cx));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let position = cx.debug_bounds("preview-block-0").unwrap().center();
+    preview.update(cx, |preview, _| {
+        preview.find.reveal = Some(Rc::new(std::cell::Cell::new(None)));
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        ..Default::default()
+    });
+    preview.read_with(cx, |preview, _| assert!(preview.find.reveal.is_none()));
 }
 
 #[gpui::test]

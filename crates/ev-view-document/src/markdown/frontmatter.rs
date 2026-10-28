@@ -260,16 +260,7 @@ fn snippet(value: &Value, diagrams: &Diagrams, depth: usize, item: bool) -> AnyE
 }
 
 fn scalar(value: &Value, diagrams: &Diagrams) -> AnyElement {
-    let (shown, typed) = match value {
-        Value::String(value) if value.is_empty() => ("\"\"", true),
-        Value::String(value) => (value.as_str(), false),
-        Value::Number(value) => (value.as_str(), true),
-        Value::Bool(true) => ("true", true),
-        Value::Bool(false) => ("false", true),
-        Value::Null => ("null", true),
-        Value::Sequence(_) => ("[]", true),
-        Value::Mapping(_) => ("{}", true),
-    };
+    let (shown, typed) = scalar_text(value);
     div()
         .min_w_0()
         .when(typed, |value| {
@@ -280,6 +271,101 @@ fn scalar(value: &Value, diagrams: &Diagrams) -> AnyElement {
         })
         .child(text(shown, diagrams, Join::CELL))
         .into_any_element()
+}
+
+fn scalar_text(value: &Value) -> (&str, bool) {
+    match value {
+        Value::String(value) if value.is_empty() => ("\"\"", true),
+        Value::String(value) => (value.as_str(), false),
+        Value::Number(value) => (value.as_str(), true),
+        Value::Bool(true) => ("true", true),
+        Value::Bool(false) => ("false", true),
+        Value::Null => ("null", true),
+        Value::Sequence(_) => ("[]", true),
+        Value::Mapping(_) => ("{}", true),
+    }
+}
+
+/// Display leaves in the same order and transformations as the metadata renderer.
+pub(crate) fn texts(
+    metadata: &Frontmatter,
+    sources: &std::collections::HashSet<u64>,
+    out: &mut Vec<(gpui::SharedString, Join)>,
+    pending: &mut Option<Join>,
+) {
+    fn push(
+        out: &mut Vec<(gpui::SharedString, Join)>,
+        pending: &mut Option<Join>,
+        text: String,
+        join: Join,
+    ) {
+        out.push((text.into(), pending.take().unwrap_or(join)));
+    }
+    fn fields(
+        fields: &[(String, Value)],
+        depth: usize,
+        out: &mut Vec<(gpui::SharedString, Join)>,
+        pending: &mut Option<Join>,
+    ) {
+        for (key, val) in fields {
+            push(
+                out,
+                pending,
+                format!("{}{key}", "  ".repeat(depth)),
+                Join::LINE,
+            );
+            value(val, depth, out, pending);
+        }
+    }
+    fn value(
+        val: &Value,
+        depth: usize,
+        out: &mut Vec<(gpui::SharedString, Join)>,
+        pending: &mut Option<Join>,
+    ) {
+        match val {
+            Value::Mapping(map)
+                if map
+                    .iter()
+                    .any(|(_, v)| matches!(v, Value::Mapping(_) | Value::Sequence(_))) =>
+            {
+                push(
+                    out,
+                    pending,
+                    data::snippet(val, depth + 1, false),
+                    Join::LINE,
+                );
+            }
+            Value::Mapping(map) if !map.is_empty() => fields(map, depth + 1, out, pending),
+            Value::Sequence(values) if !values.is_empty() => {
+                for (index, val) in values.iter().enumerate() {
+                    *pending = Some(Join::item(None, index == 0, depth));
+                    if matches!(val, Value::Mapping(_) | Value::Sequence(_)) {
+                        push(
+                            out,
+                            pending,
+                            data::snippet(val, depth + 1, true),
+                            Join::LINE,
+                        );
+                    } else {
+                        value(val, depth + 1, out, pending);
+                    }
+                }
+            }
+            _ => push(out, pending, scalar_text(val).0.into(), Join::CELL),
+        }
+    }
+    let hash = super::code_hash(Some("frontmatter"), &metadata.source);
+    if metadata.fields.is_err() || sources.contains(&hash) {
+        push(out, pending, metadata.source.trim_end().into(), Join::BLOCK);
+    } else {
+        fields(
+            metadata.fields.as_deref().unwrap_or_default(),
+            0,
+            out,
+            pending,
+        );
+    }
 }
 
 #[cfg(test)]

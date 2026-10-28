@@ -433,6 +433,16 @@ impl Selection {
             .collect()
     }
 
+    /// The next reserved leaf during a bounded refill, if one remains.
+    pub fn next_refill_index(&self) -> Option<usize> {
+        let frame = self.0.borrow();
+        frame
+            .refill
+            .as_ref()
+            .filter(|r| r.start < r.end)
+            .map(|r| r.start)
+    }
+
     /// Whether a join waits for the next text built.
     pub fn joining(&self) -> bool {
         self.0.borrow().next.is_some()

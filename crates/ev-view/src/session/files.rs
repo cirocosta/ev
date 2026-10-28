@@ -14,18 +14,18 @@ use gpui::{
 };
 
 #[derive(Clone)]
-pub(super) struct Target {
-    pub(super) machine: String,
-    pub(super) session: String,
-    pub(super) client: Client,
-    pub(super) skill: Option<String>,
-    path: String,
-    cwd: String,
-    line: usize,
+pub(crate) struct Target {
+    pub(crate) machine: String,
+    pub(crate) session: String,
+    pub(crate) client: Client,
+    pub(crate) skill: Option<String>,
+    pub(crate) path: String,
+    pub(crate) cwd: String,
+    pub(crate) line: usize,
 }
 
 impl Target {
-    fn absolute_path(&self) -> Option<String> {
+    pub(crate) fn absolute_path(&self) -> Option<String> {
         if self.path.starts_with('/') {
             return Some(self.path.clone());
         }
@@ -36,7 +36,7 @@ impl Target {
 
     /// Whether both name files of the same root: one session's workspace,
     /// or one of its skills.
-    pub(super) fn same_root(&self, other: &Target) -> bool {
+    pub(crate) fn same_root(&self, other: &Target) -> bool {
         self.machine == other.machine && self.session == other.session && self.skill == other.skill
     }
 
@@ -651,6 +651,26 @@ impl SessionView {
         }
     }
 
+    pub(super) fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.files.visible {
+            return false;
+        }
+        if self.files.preview {
+            if let Some(preview) = &self.files.rendered
+                && preview.read(cx).find_is_focused(window, cx)
+            {
+                preview.update(cx, |preview, cx| preview.open_find(window, cx));
+                return true;
+            }
+        } else if let Some(editor) = &self.files.editor
+            && editor.read(cx).find_is_focused(window, cx)
+        {
+            editor.update(cx, |editor, cx| editor.open_find(window, cx));
+            return true;
+        }
+        false
+    }
+
     /// The Preview and Edit control, for a Markdown file on screen.
     pub(crate) fn toggle_file_preview(&mut self, cx: &mut Context<Self>) {
         if self.files.visible
@@ -665,6 +685,17 @@ impl SessionView {
     }
 
     fn set_file_preview(&mut self, preview: bool, cx: &mut Context<Self>) {
+        let state = if self.files.preview {
+            self.files
+                .rendered
+                .as_ref()
+                .map(|view| view.read(cx).find_state())
+        } else {
+            self.files
+                .editor
+                .as_ref()
+                .map(|editor| editor.read(cx).find_state())
+        };
         self.files.preview = preview
             && self
                 .files
@@ -675,6 +706,15 @@ impl SessionView {
             self.files.rendered = None;
         }
         self.prepare_preview(cx);
+        if let Some(state) = state {
+            if self.files.preview {
+                if let Some(view) = &self.files.rendered {
+                    view.update(cx, |view, cx| view.set_find_state(state, cx));
+                }
+            } else if let Some(editor) = &self.files.editor {
+                editor.update(cx, |editor, cx| editor.set_find_state(state, cx));
+            }
+        }
         self.files.focus = true;
         cx.notify();
     }
@@ -1220,6 +1260,62 @@ mod tests {
         let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
         editor.update(cx, |_, cx| cx.emit(event));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn find_query_transfers_between_file_modes(cx: &mut gpui::TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.files.target.as_mut().unwrap().path = "draft.md".into();
+            view.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |editor, cx| {
+                    editor.set_find_state(
+                        ev_view_editor::find::State {
+                            query: "draft".into(),
+                            visible: true,
+                        },
+                        cx,
+                    );
+                });
+            view.set_file_preview(true, cx);
+            assert_eq!(
+                view.files
+                    .rendered
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .find_state()
+                    .query,
+                "draft"
+            );
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.files
+                .rendered
+                .as_ref()
+                .unwrap()
+                .update(cx, |preview, cx| {
+                    preview.set_find_state(
+                        ev_view_editor::find::State {
+                            query: "missing".into(),
+                            visible: true,
+                        },
+                        cx,
+                    );
+                });
+            view.set_file_preview(false, cx);
+            assert_eq!(
+                view.files.editor.as_ref().unwrap().read(cx).find_state(),
+                ev_view_editor::find::State {
+                    query: "missing".into(),
+                    visible: true
+                }
+            );
+        });
     }
 
     #[test]
@@ -2336,7 +2432,13 @@ mod tests {
             let footer = view.read_with(cx, |v, cx| {
                 v.files.editor.as_ref().unwrap().read(cx).footer_bounds()
             });
-            assert_eq!(footer.size.width, pane.size.width);
+            assert_eq!(
+                footer.size.width,
+                pane.size.width,
+                "pane {pane:?}; footer {footer:?}; wrapper {:?}; launcher {:?}",
+                cx.debug_bounds("footer-wrapper"),
+                cx.debug_bounds("open-document-find")
+            );
             assert_eq!(footer.bottom(), pane.bottom());
             for control in [
                 "file-header",

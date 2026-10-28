@@ -12,6 +12,7 @@ use crate::{
     selection, theme,
 };
 
+mod find;
 mod modal;
 #[cfg(feature = "perf")]
 pub mod perf;
@@ -25,6 +26,9 @@ mod tests;
 
 pub struct FilePreview {
     blocks: Vec<Block>,
+    find: find::Find,
+    table_namespace: u64,
+    find_document_focus: bool,
     highlights: Rc<syntax::Highlights>,
     status: Option<String>,
     list: ListState,
@@ -70,6 +74,7 @@ impl FilePreview {
                             .is_empty()
                             .then(|| "Empty Markdown document".into());
                         preview.list.reset(preview.blocks.len());
+                        preview.rebuild_find(cx);
                         preview.load_images(origin, cx);
                     }
                     Err(reason) => {
@@ -82,6 +87,12 @@ impl FilePreview {
         });
         Self {
             blocks: Vec::new(),
+            find: find::Find::default(),
+            table_namespace: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
+            find_document_focus: false,
             highlights: Rc::default(),
             status: Some("Preparing preview...".into()),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -110,6 +121,7 @@ impl FilePreview {
                 }
                 // a source toggle can change a row's measured height.
                 preview.invalidate_measurements();
+                preview.rebuild_find(cx);
                 cx.notify();
             });
         })
@@ -198,18 +210,27 @@ impl FilePreview {
 }
 
 impl Render for FilePreview {
+    #[allow(clippy::too_many_lines)] // keeps preview layout and its input handlers together.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.find_document_focus) {
+            window.focus(&self.focus);
+        }
+        self.prepare_find_reveal(cx);
         let mut diagrams =
             Diagrams::new(self.sources.clone(), Some(self.toggle.clone())).grouped(&[&self.blocks]);
         diagrams.document = true;
+        diagrams.preview_namespace = Some(self.table_namespace);
         diagrams.highlights = Some(self.highlights.clone());
         diagrams.images = Some(self.images.clone());
         diagrams.expand = Some(self.expand.clone());
         let me = cx.entity().downgrade();
         let state = self.list.clone();
-        let body = selection::scope(|selection| {
+        let search = Some(self.find_decoration());
+        let body = selection::scope_as_search("text-selection".into(), search, |selection| {
+            // stable leaf indexes for search: every block's texts, refilled per drawn row.
+            selection.reserve_all(&self.find.texts);
             self.selection = Some(selection.clone());
-            let diagrams = diagrams.selectable(selection);
+            let diagrams = diagrams.selectable(selection.clone());
             list(state, move |index, _, cx| {
                 me.update(cx, |preview, _| {
                     let block = &preview.blocks[index];
@@ -218,30 +239,33 @@ impl Render for FilePreview {
                         Some(preview.width.map_or(document::measure(block), |width| {
                             document::width(width, block)
                         }));
-                    div()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .px(px(document::GUTTER))
-                        .pt(px(document::space_before(
-                            block,
-                            index.checked_sub(1).map(|i| &preview.blocks[i]),
-                        )))
-                        .pb(px(if index + 1 == preview.blocks.len() {
-                            document::BOTTOM
-                        } else {
-                            0.
-                        }))
-                        .child(
-                            div()
-                                .debug_selector(move || format!("preview-block-{index}"))
-                                .w_full()
-                                .min_w_0()
-                                .max_w(px(document::measure(block)))
-                                .line_height(gpui::relative(document::LINE_HEIGHT))
-                                .child(markdown::render_block(block, &diagrams)),
-                        )
-                        .into_any_element()
+                    let leaves = preview.find.blocks.get(index).cloned().unwrap_or(0..0);
+                    selection.refill(leaves, || {
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .px(px(document::GUTTER))
+                            .pt(px(document::space_before(
+                                block,
+                                index.checked_sub(1).map(|i| &preview.blocks[i]),
+                            )))
+                            .pb(px(if index + 1 == preview.blocks.len() {
+                                document::BOTTOM
+                            } else {
+                                0.
+                            }))
+                            .child(
+                                div()
+                                    .debug_selector(move || format!("preview-block-{index}"))
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_w(px(document::measure(block)))
+                                    .line_height(gpui::relative(document::LINE_HEIGHT))
+                                    .child(markdown::render_block(block, &diagrams)),
+                            )
+                            .into_any_element()
+                    })
                 })
                 .unwrap_or_else(|_| div().into_any_element())
             })
@@ -277,6 +301,12 @@ impl Render for FilePreview {
         div()
             .id("file-preview")
             .relative()
+            .flex()
+            .flex_col()
+            .on_key_down(cx.listener(Self::find_key))
+            .capture_scroll_wheel(cx.listener(|preview, _: &gpui::ScrollWheelEvent, _, _| {
+                preview.cancel_find_reveal();
+            }))
             .child(measure)
             .size_full()
             .min_h_0()
@@ -290,7 +320,24 @@ impl Render for FilePreview {
                     .as_ref()
                     .map(|status| div().p_4().text_color(theme::muted()).child(status.clone())),
             )
-            .children(self.status.is_none().then_some(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(self.status.is_none().then_some(body)),
+            )
+            .child(if self.find.state.visible {
+                let bar = self.find.bar.clone().unwrap();
+                bar.update(cx, |bar, cx| bar.set_count(self.find_count(), cx));
+                bar.into_any_element()
+            } else {
+                let me = cx.weak_entity();
+                ev_view_editor::find::launcher(move |window, cx| {
+                    let _ = me.update(cx, |preview, cx| preview.open_find(window, cx));
+                })
+                .into_any_element()
+            })
             .children(self.modal(window, cx))
     }
 }
