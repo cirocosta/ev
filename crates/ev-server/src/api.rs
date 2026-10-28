@@ -475,7 +475,7 @@ fn dispatch(
             let since = crate::activity::since(query.get("since").map_or("", String::as_str), now)?;
             let sessions = app.activity.sessions(
                 &app.config.state_dir.join("sessions"),
-                app.sessions.list()?,
+                &app.sessions.list_shared()?,
                 since,
             )?;
             Ok(json_response(
