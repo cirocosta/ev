@@ -117,6 +117,10 @@ view-perf-baseline:
 
 # server hot paths on generated journals: append, load, stream open, live
 # fan-out, and listing. Compare runs on the same machine and profile.
+# journals go under EV_PERF_DIR, by default in the target directory: the
+# system temporary directory may be tmpfs, where fsync costs nothing.
+PERF_DIR ?= $(abspath $(CARGO_TARGET_DIR))/perf-scratch
+server-perf server-scale: export EV_PERF_DIR ?= $(PERF_DIR)
 server-perf:
 	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_ --skip bench_server_scale
 

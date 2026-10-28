@@ -169,6 +169,7 @@ fn bench_server_scale_loaded_sessions() {
          then the growth per loaded session (fd soft limit {})",
         process::fd_limit()
     );
+    perf::scratch_note();
     println!(
         "{:<28} {:>5} {:>8} {:>9} {:>9} {:>8} {:>9} {:>9} {:>7} {:>8} {:>8} {:>8} {:>6}",
         "case",
@@ -446,6 +447,7 @@ fn bench_server_scale_children() {
         ms(LATENCY),
         process::fd_limit()
     );
+    perf::scratch_note();
     println!(
         "{:<12} {:>5} {:>6} {:>9} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6} {:>8} {:>8}",
         "case",

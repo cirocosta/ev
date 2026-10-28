@@ -380,6 +380,7 @@ pub fn repeat(
 /// Print the table header once per test.
 pub fn header(title: &str) {
     println!("\n== {title}");
+    scratch_note();
     println!(
         "{:<34} {:<26} {:>5} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>8} {:>9}",
         "workload",
@@ -452,14 +453,56 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A private scratch directory: `EV_PERF_DIR` when set, so durable writes
-/// can target a chosen disk, else the system temporary directory.
+/// Where [`scratch`] directories go: `EV_PERF_DIR` when set, so durable
+/// writes can target a chosen disk, else the system temporary directory.
+fn scratch_base() -> std::path::PathBuf {
+    std::env::var_os("EV_PERF_DIR").map_or_else(std::env::temp_dir, Into::into)
+}
+
+/// A private scratch directory under [`scratch_base`].
 pub fn scratch(name: &str) -> std::path::PathBuf {
-    let base = std::env::var_os("EV_PERF_DIR").map_or_else(std::env::temp_dir, Into::into);
-    let dir = base.join(format!("ev-perf-{name}-{}", std::process::id()));
+    let dir = scratch_base().join(format!("ev-perf-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("perf scratch directory");
     dir
+}
+
+/// Print where scratch journals go and on what file system: fsync is
+/// free on tmpfs, so durable-write timings there understate a disk.
+pub fn scratch_note() {
+    let base = scratch_base();
+    let kind = file_system(&base);
+    println!("   scratch {} ({kind})", base.display());
+    if matches!(kind, "tmpfs" | "ramfs") {
+        println!(
+            "   WARNING: fsync costs nothing on {kind}; set EV_PERF_DIR to a directory on disk"
+        );
+    }
+}
+
+/// The file system type holding `path`, by its statfs magic number.
+#[cfg(target_os = "linux")]
+fn file_system(path: &std::path::Path) -> &'static str {
+    let Ok(stat) = rustix::fs::statfs(path) else {
+        return "unknown";
+    };
+    // the field's integer type varies by architecture.
+    #[allow(clippy::useless_conversion)]
+    match i128::from(stat.f_type) {
+        0x0102_1994 => "tmpfs",
+        0x8584_58f6 => "ramfs",
+        0xef53 => "ext2/3/4",
+        0x9123_683e => "btrfs",
+        0x5846_5342 => "xfs",
+        0x794c_7630 => "overlayfs",
+        0x2fc1_2fc1 => "zfs",
+        _ => "other",
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn file_system(_path: &std::path::Path) -> &'static str {
+    "unknown"
 }
 
 /// The event mix of generated journals.
