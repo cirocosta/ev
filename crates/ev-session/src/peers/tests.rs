@@ -1661,3 +1661,55 @@ fn unloaded_mail_shows_in_the_next_listing() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn unloaded_mail_leaves_loads_of_other_sessions_running() {
+    let root = std::env::temp_dir().join(format!("ev-peers-other-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Manager::open(config(&root, Arc::new(Router::default()))).unwrap();
+    let (recipient, other) = (new_id(), new_id());
+    for id in [&recipient, &other] {
+        drop(
+            manager
+                .create(
+                    id,
+                    root.to_str().unwrap(),
+                    vec![],
+                    Settings {
+                        provider: "test".into(),
+                        model: "other".into(),
+                        permissions: "full-access".into(),
+                        ..Settings::default()
+                    },
+                    None,
+                )
+                .unwrap(),
+        );
+    }
+    assert_eq!(manager.unload_idle(Duration::ZERO).len(), 2);
+    let (folded, held) = (flume::bounded(1), flume::bounded::<()>(0));
+    let paused = recipient.clone();
+    *lock(&manager.dormancy.hook) = Some(Arc::new(move |id, step| {
+        if id == paused && step == "mail folded" {
+            folded.0.send(()).unwrap();
+            let _ = held.1.recv();
+        }
+    }));
+    thread::scope(|scope| {
+        let sender = scope.spawn(|| manager.receive_mail(&mail(&new_id(), "k", &recipient, "x")));
+        folded.1.recv().unwrap();
+        // the mail holds its recipient's journal; another session loads.
+        let (loaded_tx, loaded_rx) = flume::bounded(1);
+        let (manager, other) = (&manager, &other);
+        scope.spawn(move || loaded_tx.send(manager.get(other).map(drop)).unwrap());
+        let loaded = loaded_rx.recv_timeout(Duration::from_secs(5));
+        drop(held.0);
+        assert!(matches!(loaded, Ok(Ok(()))), "{loaded:?}");
+        assert!(!sender.join().unwrap().unwrap().duplicate);
+    });
+    *lock(&manager.dormancy.hook) = None;
+    let session = manager.get(&recipient).unwrap();
+    assert_eq!(kinds(&session, "mail").len(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

@@ -1,12 +1,12 @@
 //! The manager's operation lock: per-id admissions for creates and loads,
 //! a bound on their file work, and an exclusive fence for lifecycle work.
 //!
-//! A create or load reserves its id under the lock, waits for one of
-//! `WORKERS` slots, then opens, replays, or writes the journal without the
-//! lock, so different ids proceed in parallel and the same id has one
-//! writer. Lifecycle work (archive, delete, fork, volumes, mail, shutdown)
-//! fences: it waits until no create or load runs and holds the lock for
-//! its whole operation, as before. A reservation still waiting for a slot
+//! A create, load, unload, or mail to an unloaded session reserves its id
+//! under the lock, waits for one of `WORKERS` slots, then opens, replays,
+//! or writes the journal without the lock, so different ids proceed in
+//! parallel and the same id has one writer. Lifecycle work (archive,
+//! delete, fork, volumes, shutdown) fences: it waits until no create or
+//! load runs and holds the lock for its whole operation, as before. A reservation still waiting for a slot
 //! does not hold a fence back, so a burst of queued loads cannot stall
 //! lifecycle work; once it runs, it rechecks what a fence may have created
 //! or loaded meanwhile. New admissions and runs wait while a fence waits,

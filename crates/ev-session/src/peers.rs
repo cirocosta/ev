@@ -245,7 +245,7 @@ impl Manager {
         if let Some(session) = loaded {
             return session.receive_mail(mail);
         }
-        let operation = self.operation();
+        let operation = self.admit(id);
         if self.stopped.load(Ordering::Acquire) {
             return Err(SessionError::closed());
         }
@@ -257,8 +257,22 @@ impl Manager {
         if !self.path(id).is_file() {
             return Err(SessionError::not_found());
         }
-        // the operation fence keeps loading and lifecycle work out while the
-        // journal's writer lock is held; recovery stays with the next load.
+        // a reservation of `id` keeps its loads, unloads, and lifecycle work
+        // out while the journal's writer lock is held, and lets other ids
+        // proceed; recovery stays with the next load.
+        let reservation = self.operations.reserve(operation, id);
+        let running = reservation.run();
+        // a fence (fork, shutdown) may have loaded `id` or stopped the
+        // manager while this waited for a slot.
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(SessionError::closed());
+        }
+        let loaded = lock(&self.sessions).get(id).cloned();
+        if let Some(session) = loaded {
+            drop(running);
+            drop(reservation);
+            return session.receive_mail(mail);
+        }
         // another writer holds the journal; nothing was written, so a retry is safe.
         let (mut journal, state) = crate::open_journal(&self.path(id)).map_err(|error| {
             if error.code == ErrorCode::Conflict {
@@ -276,6 +290,7 @@ impl Manager {
             return Ok(receipt);
         }
         admissible(&state)?;
+        self.dormancy.step(id, "mail folded");
         let event = json!({"seq":state.last_seq+1,"time":now(),"type":"mail","mail":mail});
         state
             .validate_event(&event)
@@ -289,13 +304,14 @@ impl Manager {
                 ))
             });
         }
-        journal.close()?;
+        // the append synced; dropping the journal releases its lock.
         drop(journal);
         // a summary kept for the journal predates the mail; a listing within
         // the restamp window would serve it unchanged.
         lock(&self.stamped).loaded.insert(id.to_owned());
         self.generation.fetch_add(1, Ordering::Release);
-        drop(operation);
+        drop(running);
+        drop(reservation);
         // viewers of the unloaded session attach again and read it.
         self.signal_changed(id);
         if let Some(callback) = &self.config.changed {

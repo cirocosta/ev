@@ -53,7 +53,8 @@ pub(crate) type Hook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub(crate) struct Dormancy {
     parked: Mutex<HashMap<String, Parked>>,
     next_watch: AtomicU64,
-    /// Calls between a dormant attach's steps, to test the windows.
+    /// Calls between the steps of a dormant attach or of mail to an
+    /// unloaded session, to test the windows.
     #[cfg(test)]
     pub(crate) hook: Mutex<Option<Hook>>,
     /// The journal syncs and bytes dormant reads made.
@@ -148,7 +149,7 @@ impl Drop for Watch {
 
 impl Dormancy {
     #[cfg(test)]
-    fn step(&self, id: &str, step: &str) {
+    pub(crate) fn step(&self, id: &str, step: &str) {
         let hook = lock(&self.hook).clone();
         if let Some(hook) = hook {
             hook(id, step);
@@ -156,7 +157,7 @@ impl Dormancy {
     }
     #[cfg(not(test))]
     #[expect(clippy::unused_self, reason = "a hook in tests")]
-    fn step(&self, _id: &str, _step: &str) {}
+    pub(crate) fn step(&self, _id: &str, _step: &str) {}
     /// Viewers waiting for `id`'s changes, connected or not yet dropped.
     pub(crate) fn watchers(&self, id: &str) -> usize {
         lock(&self.parked).get(id).map_or(0, |parked| {

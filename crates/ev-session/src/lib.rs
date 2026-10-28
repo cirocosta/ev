@@ -449,7 +449,7 @@ impl Manager {
         }
         let reservation = self.operations.reserve(operation, id);
         let running = reservation.run();
-        // a fence (mail, fork) may have loaded `id` while this waited for
+        // a fence (fork, delete) may have loaded `id` while this waited for
         // a slot.
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok(session);
