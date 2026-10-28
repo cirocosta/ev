@@ -361,7 +361,8 @@ impl App {
         let args = Args::parse(input, &[], &["keep-workspace", "discard-workspace"])?;
         if args.words.len() != 1 || args.flag("keep-workspace") && args.flag("discard-workspace") {
             return Err(Error::Usage(
-                "close requires one session ID and one workspace disposition".into(),
+                "close requires one session ID and at most one of --keep-workspace or --discard-workspace"
+                    .into(),
             ));
         }
         let (client, session, machine) = self.locate(&args, &args.words[0])?;

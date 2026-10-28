@@ -139,6 +139,27 @@ fn missing_terminal_is_a_plain_error() {
     assert!(!dir.path().join("state").exists());
 }
 
+#[test]
+fn argument_mistakes_are_usage_errors_before_any_server() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (
+            &["close"][..],
+            "close requires one session ID and at most one of --keep-workspace or --discard-workspace",
+        ),
+        (
+            &["close", "x", "--keep-workspace", "--discard-workspace"],
+            "at most one of --keep-workspace or --discard-workspace",
+        ),
+    ] {
+        let output = command(dir.path()).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+    }
+    assert!(!dir.path().join("state").exists());
+}
+
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
     fixture_provider_turns(root, answer, 1)
 }
