@@ -131,6 +131,23 @@ impl Drop for Journal {
     }
 }
 impl Journal {
+    /// A journal over `storage`, `size` bytes long, holding `lines` that
+    /// end at `ends`, with no write pending.
+    fn from_parts(storage: Box<dyn Storage>, size: u64, lines: Vec<Bytes>, ends: Vec<u64>) -> Self {
+        Self {
+            storage,
+            size,
+            lines,
+            ends,
+            pending: None,
+            #[cfg(test)]
+            fail_sync: false,
+            #[cfg(test)]
+            fail_write_after: None,
+            #[cfg(test)]
+            syncs: 0,
+        }
+    }
     pub fn create(path: &Path) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).append(true).create_new(true);
@@ -147,25 +164,8 @@ impl Journal {
             crate::perf::counters::other_sync();
             sync(&File::open(parent)?)?;
         }
-        file.try_lock().map_err(|e| {
-            SessionError::new(
-                ErrorCode::Conflict,
-                format!("session journal already has a writer: {e}"),
-            )
-        })?;
-        Ok(Self {
-            storage: Box::new(file),
-            size: 0,
-            lines: Vec::new(),
-            ends: Vec::new(),
-            pending: None,
-            #[cfg(test)]
-            fail_sync: false,
-            #[cfg(test)]
-            fail_write_after: None,
-            #[cfg(test)]
-            syncs: 0,
-        })
+        lock_writer(&file)?;
+        Ok(Self::from_parts(Box::new(file), 0, Vec::new(), Vec::new()))
     }
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
         let mut records = Vec::new();
@@ -252,18 +252,9 @@ impl Journal {
         options.read(true).write(true).append(true);
         private_options(&mut options);
         let file = options.open(path)?;
-        file.try_lock().map_err(|e| {
-            SessionError::new(
-                ErrorCode::Conflict,
-                format!("session journal already has a writer: {e}"),
-            )
-        })?;
+        lock_writer(&file)?;
         let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.len() > MAX_LOG_BYTES + ENDING_HEADROOM {
-            return Err(SessionError::invalid(
-                "session journal must be a bounded regular file",
-            ));
-        }
+        check_bounded(&metadata)?;
         let mut lines = Vec::new();
         let (ends, size) = scan(&file, |event, line| {
             each(event, &line)?;
@@ -280,19 +271,7 @@ impl Journal {
         #[cfg(feature = "perf")]
         crate::perf::counters::other_sync();
         sync(&file)?;
-        Ok(Self {
-            storage: Box::new(file),
-            size,
-            lines,
-            ends,
-            pending: None,
-            #[cfg(test)]
-            fail_sync: false,
-            #[cfg(test)]
-            fail_write_after: None,
-            #[cfg(test)]
-            syncs: 0,
-        })
+        Ok(Self::from_parts(Box::new(file), size, lines, ends))
     }
     pub fn encode_checked<'event>(
         &self,
@@ -522,13 +501,28 @@ fn open_bounded(path: &Path) -> Result<File> {
     options.read(true);
     private_options(&mut options);
     let file = options.open(path)?;
-    let metadata = file.metadata()?;
+    check_bounded(&file.metadata()?)?;
+    Ok(file)
+}
+
+/// Refuse a journal that is not a regular file within the size bound.
+fn check_bounded(metadata: &std::fs::Metadata) -> Result<()> {
     if !metadata.is_file() || metadata.len() > MAX_LOG_BYTES + ENDING_HEADROOM {
         return Err(SessionError::invalid(
             "session journal must be a bounded regular file",
         ));
     }
-    Ok(file)
+    Ok(())
+}
+
+/// Take `file`'s exclusive lock, held by the journal's one writer.
+fn lock_writer(file: &File) -> Result<()> {
+    file.try_lock().map_err(|e| {
+        SessionError::new(
+            ErrorCode::Conflict,
+            format!("session journal already has a writer: {e}"),
+        )
+    })
 }
 
 fn private_options(options: &mut OpenOptions) {
@@ -729,37 +723,22 @@ mod tests {
         }
     }
     fn memory_journal(size: u64, storage: FaultFile) -> Journal {
-        Journal {
-            storage: Box::new(storage),
-            size,
-            lines: Vec::new(),
-            ends: Vec::new(),
-            pending: None,
-            fail_sync: false,
-            fail_write_after: None,
-            syncs: 0,
-        }
+        Journal::from_parts(Box::new(storage), size, Vec::new(), Vec::new())
     }
     #[test]
     fn finalization_can_spend_only_the_reserved_headroom() {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let event = Arc::new(serde_json::json!({"seq":1,"type":"close"}));
         let record_size = u64::try_from(serde_json::to_vec(&*event).unwrap().len()).unwrap() + 1;
-        let mut journal = Journal {
-            storage: Box::new(FaultFile {
+        let mut journal = memory_journal(
+            MAX_LOG_BYTES - record_size,
+            FaultFile {
                 bytes: bytes.clone(),
                 fail_sync: false,
                 fail_write_after: None,
                 calls: Arc::default(),
-            }),
-            size: MAX_LOG_BYTES - record_size,
-            lines: Vec::new(),
-            ends: Vec::new(),
-            pending: None,
-            fail_sync: false,
-            fail_write_after: None,
-            syncs: 0,
-        };
+            },
+        );
         let encoded = journal.encode_checked(&event, AppendClass::Normal).unwrap();
         journal.append_encoded(encoded).unwrap();
         assert_eq!(journal.size, MAX_LOG_BYTES);
@@ -1059,22 +1038,15 @@ mod tests {
     #[test]
     fn uncertain_complete_write_is_replaced_before_retry() {
         let bytes = Arc::new(Mutex::new(Vec::new()));
-        let mut journal = Journal {
-            storage: Box::new(FaultFile {
+        let mut journal = memory_journal(
+            0,
+            FaultFile {
                 bytes: bytes.clone(),
                 fail_sync: true,
                 fail_write_after: None,
                 calls: Arc::default(),
-            }),
-            size: 0,
-            lines: Vec::new(),
-            ends: Vec::new(),
-            pending: None,
-            #[cfg(test)]
-            fail_sync: false,
-            fail_write_after: None,
-            syncs: 0,
-        };
+            },
+        );
         let event =
             Arc::new(serde_json::json!({"seq":1,"type":"session","future":{"secret":"preserved"}}));
         assert!(journal.append(&event, AppendClass::Normal).is_err());
@@ -1279,17 +1251,7 @@ mod ownership_tests {
         // a duplicate models the open-file description inherited by a child
         // between fork and exec, before its close-on-exec descriptor closes.
         let inherited = file.try_clone().unwrap();
-        let journal = Journal {
-            storage: Box::new(file),
-            size: 0,
-            lines: Vec::new(),
-            ends: Vec::new(),
-            pending: None,
-            #[cfg(test)]
-            fail_sync: false,
-            fail_write_after: None,
-            syncs: 0,
-        };
+        let journal = Journal::from_parts(Box::new(file), 0, Vec::new(), Vec::new());
         assert!(Journal::open(&path).is_err());
         drop(journal);
         let reopened = Journal::open(&path);
