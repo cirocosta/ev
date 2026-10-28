@@ -4,7 +4,7 @@
 //! request to the same server, and asks for gzipped answers; the local
 //! socket uses one connection per request and plain answers.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -273,6 +273,12 @@ fn send(
         }
     };
     if let Some(stream) = pool::take(addr) {
+        // a file body is read through the file's shared offset, so a
+        // retry must return to where the first attempt began.
+        let start = match body.as_ref().map(|body| &body.source) {
+            Some(&Source::File(mut file, _)) => Some((file, file.stream_position()?)),
+            _ => None,
+        };
         // a request goes again on a new connection when it never fully
         // left, and a GET when nothing of its answer came; anything else
         // may have reached the server, so its failure is the caller's.
@@ -297,6 +303,9 @@ fn send(
                 io::ErrorKind::TimedOut,
                 "the request took too long",
             ));
+        }
+        if let Some((mut file, position)) = start {
+            file.seek(SeekFrom::Start(position))?;
         }
     }
     let stream = connect(addr)?;
@@ -1057,6 +1066,39 @@ mod pool_tests {
         request(&endpoint, "PUT", "/", "test", Some(body), wait).unwrap();
         assert_eq!(server.join().unwrap(), data);
         assert_eq!(sent, data.len());
+    }
+
+    #[test]
+    fn a_file_body_retried_on_a_new_connection_is_sent_whole() {
+        let mut file = tempfile::tempfile().unwrap();
+        // more than loopback buffers hold, so the reset meets the body.
+        let data: Vec<u8> = (0..=255u8).cycle().take(32 << 20).collect();
+        file.write_all(&data).unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let (listener, endpoint) = server();
+        let task = std::thread::spawn(move || {
+            let mut conn = accept(&listener);
+            answer(&mut conn, "warm").unwrap();
+            // take the head and part of the body, then reset the connection.
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                conn.read_line(&mut line).unwrap();
+            }
+            conn.read_exact(&mut vec![0; CHUNK]).unwrap();
+            drop(conn);
+            super::echo_body_once(listener).join().unwrap()
+        });
+        assert_eq!(fetch(&endpoint), "warm");
+        let body = Body {
+            content_type: "application/x-tar",
+            source: Source::File(&file, data.len() as u64),
+            progress: &mut |_| {},
+        };
+        let wait = (Duration::from_secs(10), Duration::from_secs(10));
+        request(&endpoint, "PUT", "/", "test", Some(body), wait).unwrap();
+        let received = task.join().unwrap();
+        assert!(received == data, "received {} bytes", received.len());
     }
 
     #[test]
