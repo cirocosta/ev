@@ -463,6 +463,10 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "the microphone button is macOS-only"
+    )]
     fn recording_keeps_microphone_button_available_to_stop(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
@@ -545,8 +549,10 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        assert!(
+        // the microphone button is macOS-only.
+        assert_eq!(
             cx.debug_bounds("composer-dictation-hint").is_some(),
+            cfg!(target_os = "macos"),
             "a nonempty draft must still support dictation"
         );
     }
