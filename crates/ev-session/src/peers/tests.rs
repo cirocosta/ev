@@ -1616,3 +1616,48 @@ fn machine_pages_list_each_session_once_in_id_order() {
     assert_eq!(seen, ids);
     assert_eq!(pages, 3);
 }
+
+#[test]
+fn unloaded_mail_shows_in_the_next_listing() {
+    let root = std::env::temp_dir().join(format!("ev-peers-listed-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let manager = Manager::open(config(&root, Arc::new(Router::default()))).unwrap();
+    let id = new_id();
+    drop(
+        manager
+            .create(
+                &id,
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    provider: "test".into(),
+                    model: "listed".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        manager.unload_idle(Duration::ZERO),
+        std::slice::from_ref(&id)
+    );
+    let last_seq = |manager: &Manager| {
+        let list = manager.list().unwrap();
+        assert_eq!(list.len(), 1);
+        list[0]["last_seq"].as_u64().unwrap()
+    };
+    let before = last_seq(&manager);
+    // a second listing within the minute trusts what the first kept.
+    assert_eq!(last_seq(&manager), before);
+    let generation = manager.listing_generation();
+    manager
+        .receive_mail(&mail(&new_id(), "k", &id, "listed"))
+        .unwrap();
+    assert!(manager.listing_generation() > generation);
+    assert_eq!(last_seq(&manager), before + 1);
+    assert_eq!(lock(&manager.sessions).len(), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

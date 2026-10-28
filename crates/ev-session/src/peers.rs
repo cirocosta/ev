@@ -291,6 +291,10 @@ impl Manager {
         }
         journal.close()?;
         drop(journal);
+        // a summary kept for the journal predates the mail; a listing within
+        // the restamp window would serve it unchanged.
+        lock(&self.stamped).loaded.insert(id.to_owned());
+        self.generation.fetch_add(1, Ordering::Release);
         drop(operation);
         // viewers of the unloaded session attach again and read it.
         self.signal_changed(id);

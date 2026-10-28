@@ -2114,7 +2114,7 @@ impl Shared {
 const RESTAMP_EVERY: Duration = Duration::from_secs(60);
 
 /// When a listing last stamped every kept journal, and the sessions
-/// loaded since.
+/// loaded or sent mail since, whose kept summaries it cannot trust.
 #[derive(Default)]
 struct Stamped {
     at: Option<Instant>,
