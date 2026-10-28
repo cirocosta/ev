@@ -3,6 +3,7 @@
 //! The viewer projection remains bounded and tolerant of optional evidence.
 //! This projection checks server-only transitions and keeps complete provider
 //! messages. Journals must retain their original JSON records independently.
+mod message;
 mod shape;
 mod text;
 mod voice_handoff;
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Event, Input, State, Time, model, peer};
+use message::MessageFields;
 use shape::MessageShape;
 pub use shape::{Any, valid_json};
 
@@ -249,7 +251,7 @@ pub struct PreparedEvent<'a> {
     /// The journal line `raw` was decoded from, which retained records keep.
     line: Option<&'a Bytes>,
     event: Event,
-    message: Option<MessageShape<'a>>,
+    message: Option<MessageFields<'a>>,
     parent_seq: u64,
 }
 
@@ -339,12 +341,18 @@ impl AuthoritativeState {
         let fail = |message| AuthorityError { seq, message };
         let event: Event =
             Event::deserialize(raw).map_err(|error| fail(format!("invalid event: {error}")))?;
-        self.prepare_event(raw, event).map_err(fail)
+        self.prepare_event(raw, event, None).map_err(fail)
     }
 
-    /// [`Self::prepare`] for `event`, decoded from `raw`.
-    fn prepare_event<'a>(&self, raw: &'a Value, event: Event) -> Result<PreparedEvent<'a>> {
-        let message = self.validate(raw, &event)?;
+    /// [`Self::prepare`] for `event`, decoded from `raw`, or, for a
+    /// message read from its line, from that line with `message`.
+    fn prepare_event<'a>(
+        &self,
+        raw: &'a Value,
+        event: Event,
+        message: Option<MessageFields<'a>>,
+    ) -> Result<PreparedEvent<'a>> {
+        let message = self.validate(raw, &event, message)?;
         self.view
             .validate_event(&event)
             .map_err(|error| error.message)?;
@@ -536,7 +544,14 @@ impl AuthoritativeState {
         )
     }
 
-    fn validate<'a>(&self, raw: &'a Value, e: &Event) -> Result<Option<MessageShape<'a>>> {
+    /// Admit `e`, decoded from `raw`; a message read from its line comes
+    /// with `message`, which it was checked to hold as it decoded.
+    fn validate<'a>(
+        &self,
+        raw: &'a Value,
+        e: &Event,
+        message: Option<MessageFields<'a>>,
+    ) -> Result<Option<MessageFields<'a>>> {
         if e.seq != self.last_seq + 1 {
             return Err(format!("event {} after {}", e.seq, self.last_seq));
         }
@@ -579,7 +594,7 @@ impl AuthoritativeState {
             other => other,
         };
         wire::check(&e.kind, &raw[key])?;
-        self.check_nested_open(raw, e)?;
+        self.check_nested_open(raw, e, message.as_ref())?;
         match e.kind.as_str() {
             "session" => check_session(payload(raw, "session")?),
             "project.association" => {
@@ -588,7 +603,12 @@ impl AuthoritativeState {
                 }
                 self.view.check_project_association(e)
             }
-            "message" => return self.admit_message(payload(raw, "message")?).map(Some),
+            "message" => {
+                return match message {
+                    Some(message) => Ok(Some(message)),
+                    None => self.admit_message(payload(raw, "message")?).map(Some),
+                };
+            }
             "mail" => self.check_mail(payload(raw, "mail")?),
             "mail.sent" => self.check_mail_sent(payload(raw, "mail_sent")?),
             "codemode.call" => self.check_codemode_call(e),
@@ -910,7 +930,7 @@ impl AuthoritativeState {
         raw: &Value,
         line: Option<&Bytes>,
         e: &Event,
-        message: Option<MessageShape<'_>>,
+        message: Option<MessageFields<'_>>,
     ) {
         match e.kind.as_str() {
             "session" => {
@@ -962,18 +982,20 @@ impl AuthoritativeState {
             }
             "turn.start" => self.start_turn(),
             "message" => {
+                // null for a message folded from its line, which holds no
+                // mail or memory facts: only those are read from it.
                 let record = &raw["message"];
-                let message = message.expect("validated message shape");
+                let message = message.expect("validated message fields");
                 if message.role == "assistant" {
                     self.assistant_sequences
                         .insert(e.seq, self.message_records.len());
                 }
-                if flag(record, "voice") {
+                if message.voice {
                     self.voice_pending.clear();
                 }
-                self.remember_message(record);
-                self.index_message(record);
-                self.track_calls(record);
+                self.remember_message(record, &message);
+                self.index_message(record, &message);
+                self.track_calls(&message);
                 self.message_records.push(line.map_or_else(
                     || MessageRecord::from(record.clone()),
                     |line| MessageRecord(Retained::Line(line.clone())),
@@ -1118,12 +1140,22 @@ impl AuthoritativeState {
     }
 
     /// An open nested call blocks its program's result and the turn's end.
-    fn check_nested_open(&self, raw: &Value, e: &Event) -> Result<()> {
+    /// A message read from its line comes with `message`.
+    fn check_nested_open(
+        &self,
+        raw: &Value,
+        e: &Event,
+        message: Option<&MessageFields<'_>>,
+    ) -> Result<()> {
         let Some((_, parent)) = &self.nested else {
             return Ok(());
         };
+        let answers = message.map_or_else(
+            || text(&raw["message"], "tool_call_id"),
+            |m| &*m.tool_call_id,
+        );
         match e.kind.as_str() {
-            "message" if text(&raw["message"], "tool_call_id") == parent.as_str() => {
+            "message" if answers == parent.as_str() => {
                 Err("a code-mode call cannot finish while its nested call is open".into())
             }
             "turn.end" => Err("a turn cannot end while a code-mode nested call is open".into()),
@@ -1133,10 +1165,10 @@ impl AuthoritativeState {
 
     /// Checks a message's shape once for admission and retention, then
     /// checks mail.
-    fn admit_message<'a>(&self, message: &'a Value) -> Result<MessageShape<'a>> {
-        let shape = check_message(message)?;
+    fn admit_message<'a>(&self, message: &'a Value) -> Result<MessageFields<'a>> {
+        check_message(message)?;
         self.check_mail_delivery(message)?;
-        Ok(shape)
+        Ok(MessageFields::of(message))
     }
 
     fn check_mail_delivery(&self, m: &Value) -> Result<()> {
@@ -1165,13 +1197,14 @@ impl AuthoritativeState {
     }
 
     /// Index the record about to be retained at the end of
-    /// `message_records`. Synthetic records carry none of these fields.
-    fn index_message(&mut self, m: &Value) {
+    /// `message_records`, `message` read from `m`. Synthetic records carry
+    /// none of these fields.
+    fn index_message(&mut self, m: &Value, message: &MessageFields<'_>) {
         let index = self.message_records.len();
-        if !text(m, "input").is_empty() {
+        if !message.input.is_empty() {
             self.last_input = Some(index);
         }
-        if m["planning"] == true {
+        if message.planning {
             self.last_planning = Some(index);
         }
         if m["memory"]["facts"].is_array()
@@ -1183,21 +1216,19 @@ impl AuthoritativeState {
     }
     /// Track the tool calls and answers of a retained message, as
     /// [`Self::open_calls`] finds them among the turn's messages.
-    fn track_calls(&mut self, m: &Value) {
-        let answers = text(m, "tool_call_id");
+    fn track_calls(&mut self, m: &MessageFields<'_>) {
+        let answers = &*m.tool_call_id;
         if !answers.is_empty() {
             self.turn_call_ids.insert(answers.into());
         }
-        if text(m, "role") == "tool" {
+        if m.role == "tool" {
             self.turn_open.retain(|(id, _)| id != answers);
             self.turn_answered.insert(answers.into());
         }
-        for call in list(m, "tool_calls") {
-            let id = text(call, "id");
+        for (id, name) in m.tool_calls.iter() {
             self.turn_call_ids.insert(id.into());
             if !self.turn_answered.contains(id) {
-                self.turn_open
-                    .insert((id.into(), text(call, "name").into()));
+                self.turn_open.insert((id.into(), name.into()));
             }
         }
     }
@@ -1206,7 +1237,8 @@ impl AuthoritativeState {
             serde_json::to_value(message).expect("message is serializable"),
         ));
     }
-    fn remember_message(&mut self, m: &Value) {
+    /// Retain what `m`, with `message` read from it, delivers or records.
+    fn remember_message(&mut self, m: &Value, message: &MessageFields<'_>) {
         let mail = text(m, "mail");
         if let Some(inbound) = self
             .inbox
@@ -1215,15 +1247,14 @@ impl AuthoritativeState {
         {
             inbound.delivered = true;
         }
-        if text(m, "role") != "tool" {
+        if message.role != "tool" {
             return;
         }
-        let facts = &m["facts"];
-        if present(facts, "edit") {
-            self.touched.insert(text(&facts["edit"], "path").into());
+        if let Some(path) = &message.edit {
+            self.touched.insert(path.as_ref().into());
         }
-        let memory = &facts["memory"];
-        if flag(m, "failed") || text(memory, "action") == "search" {
+        let memory = &m["facts"]["memory"];
+        if message.failed || text(memory, "action") == "search" {
             return;
         }
         for fact in list(memory, "facts") {

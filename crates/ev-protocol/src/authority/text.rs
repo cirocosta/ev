@@ -1,28 +1,32 @@
 //! Folding a journal line from its text: records the fold needs only as
-//! an `Event` decode straight from the line, without a `Value` first.
+//! an `Event`, and messages, decode straight from the line, without a
+//! `Value` first.
 use std::borrow::Cow;
 
 use bytes::Bytes;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{AuthoritativeState, AuthorityError, PreparedEvent};
+use super::{AuthoritativeState, AuthorityError, MessageFields, PreparedEvent};
 use crate::Event;
 
 /// What a record that decodes from its text keeps as its JSON: nothing
-/// reads it, since only kinds that do not read their JSON decode so.
+/// reads it, since only kinds that do not read their JSON decode so, and
+/// messages without the fields read from it.
 static UNREAD: Value = Value::Null;
 
 impl AuthoritativeState {
     /// [`Self::apply_line`] for the journal line `line`, whose text
     /// `text` is one JSON value as `Value` decodes it, as the journal
     /// checks. A record the fold reads only as an `Event` decodes from
-    /// the text when that gives the event a `Value` of it would; any
-    /// other record, or one whose admission fails, decodes as a `Value`
-    /// first, so the state and errors are those of `apply_line`.
+    /// the text when that gives the event a `Value` of it would, and a
+    /// message when the text gives what the fold reads of it as a
+    /// `Value` would; any other record, or one whose admission fails,
+    /// decodes as a `Value` first, so the state and errors are those of
+    /// `apply_line`.
     pub fn apply_text(&mut self, text: &str, line: &Bytes) -> Result<(), AuthorityError> {
-        if let Some(event) = decode(text)
-            && let Ok(prepared) = self.prepare_event(&UNREAD, event)
+        if let Some((event, message)) = decode(text)
+            && let Ok(prepared) = self.prepare_event(&UNREAD, event, message)
         {
             return self.apply_prepared(PreparedEvent {
                 line: Some(line),
@@ -44,17 +48,26 @@ struct Kind<'a> {
     kind: Cow<'a, str>,
 }
 
-/// The event `text` holds, when the fold reads its kind only as an event
-/// and it decodes from the text as from a `Value` of the text.
-fn decode(text: &str) -> Option<Event> {
+/// The event `text` holds, with what the fold reads of a message, when
+/// the fold reads its kind only as an event, or it is a message, and it
+/// decodes from the text as from a `Value` of the text.
+fn decode(text: &str) -> Option<(Event, Option<MessageFields<'_>>)> {
     let kind = match last_kind(text) {
         Some(kind) => Cow::Borrowed(kind),
         None => serde_json::from_str::<Kind>(text).ok()?.kind,
     };
-    if super::reads_raw(&kind) || private_token(text) {
+    if private_token(text) {
         return None;
     }
-    serde_json::from_str(text).ok().filter(decodes_alike)
+    if kind == crate::TYPE_MESSAGE {
+        let (event, message) = super::message::decode(text)?;
+        return Some((event, Some(message)));
+    }
+    if super::reads_raw(&kind) {
+        return None;
+    }
+    let event = serde_json::from_str(text).ok().filter(decodes_alike)?;
+    Some((event, None))
 }
 
 /// The type of the record `text`, one JSON value, read from its end
@@ -74,13 +87,15 @@ fn last_kind(text: &str) -> Option<&str> {
 /// key: a `Value` reads an object keyed by one as a number or raw JSON,
 /// where a type decoding the text reads an object. Only a `\u00` escape
 /// of a printable character could spell one without writing it out.
-fn private_token(text: &str) -> bool {
+pub(super) fn private_token(text: &str) -> bool {
+    // `contains` searches far faster than `match_indices`.
     text.contains("$serde_json::private::")
-        || text.match_indices("\\u00").any(|(at, escape)| {
-            text.as_bytes()
-                .get(at + escape.len())
-                .is_some_and(|digit| (b'2'..=b'7').contains(digit))
-        })
+        || text.contains("\\u00")
+            && text.match_indices("\\u00").any(|(at, escape)| {
+                text.as_bytes()
+                    .get(at + escape.len())
+                    .is_some_and(|digit| (b'2'..=b'7').contains(digit))
+            })
 }
 
 /// Whether `e`, decoded from text without private tokens, is the event
@@ -297,7 +312,7 @@ mod tests {
         let line = Bytes::from(format!("{text}\n"));
         let mut by_text = state.clone();
         let decoded = decode(text);
-        if let Some(event) = &decoded {
+        if let Some((event, None)) = &decoded {
             let from_value = Event::deserialize(&raw).map(|event| format!("{event:?}"));
             assert_eq!(
                 Ok(format!("{event:?}")),

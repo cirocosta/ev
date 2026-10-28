@@ -47,7 +47,7 @@ struct ToolCallShape {
 #[derive(Debug, Deserialize)]
 #[serde(rename = "Replay", expecting = "struct Replay")]
 #[allow(dead_code)] // checked, not read.
-struct ReplayShape {
+pub(super) struct ReplayShape {
     #[serde(default, deserialize_with = "deserialize_default")]
     provider: Str,
     #[serde(default, deserialize_with = "deserialize_default")]
@@ -58,7 +58,7 @@ struct ReplayShape {
 #[derive(Debug, Deserialize)]
 #[serde(rename = "Attachment", expecting = "struct Attachment")]
 #[allow(dead_code)] // checked, not read.
-struct AttachmentShape {
+pub(super) struct AttachmentShape {
     #[serde(rename = "ref", default, deserialize_with = "deserialize_default")]
     r#ref: Str,
     #[serde(default, deserialize_with = "deserialize_default")]
@@ -140,7 +140,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Text<'a> {
 
 /// A string, as `String` checks it, without copying it.
 #[derive(Debug, Default)]
-struct Str;
+pub(super) struct Str;
 impl<'de> Deserialize<'de> for Str {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Check;
@@ -304,7 +304,7 @@ impl<'de> Deserialize<'de> for RawText {
 
 /// A sequence of `T`, as `Vec<T>` checks it, without keeping one.
 #[derive(Debug)]
-struct Each<T>(PhantomData<T>);
+pub(super) struct Each<T>(PhantomData<T>);
 impl<T> Default for Each<T> {
     fn default() -> Self {
         Self(PhantomData)

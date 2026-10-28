@@ -512,6 +512,9 @@ impl State {
         Ok(())
     }
 
+    // the authority folds a message from its line with only the fields
+    // authority::message::view_message copies; reading another here, or
+    // in check_message_event, needs it copied there too.
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {
         self.check_message_event(e)?;
         let message = e.message.as_ref().expect("validated message");
