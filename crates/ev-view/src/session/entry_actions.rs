@@ -116,10 +116,10 @@ impl SessionView {
                     .items_center()
                     .gap_2()
                     .rounded(px(5.))
-                    .text_color(if !enabled {
-                        theme::faint()
-                    } else {
+                    .text_color(if enabled {
                         theme::text()
+                    } else {
+                        theme::faint()
                     })
                     .when(enabled, |row| {
                         row.cursor_pointer()

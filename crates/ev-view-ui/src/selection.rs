@@ -780,34 +780,24 @@ impl Selection {
                 .map(|index| frame.logical(index).0)
                 .eq(state.source.iter())
         {
-            let old_len = state.source.len();
-            let new_len = frame.len();
-            let prefix = (0..old_len.min(new_len))
-                .take_while(|&index| state.source[index] == *frame.logical(index).0)
-                .count();
-            let suffix = (0..old_len.min(new_len) - prefix)
-                .take_while(|&offset| {
-                    state.source[old_len - 1 - offset] == *frame.logical(new_len - 1 - offset).0
-                })
-                .count();
+            let count = frame.len();
             let low = state.anchor.min(state.end).leaf;
             let high = state.anchor.max(state.end).leaf;
-            if high < prefix {
-                // selected leaves precede the changed span.
-            } else if low >= old_len - suffix {
-                state.anchor.leaf = new_len - (old_len - state.anchor.leaf);
-                state.end.leaf = new_len - (old_len - state.end.leaf);
+            let unchanged = frame.backing.is_some()
+                && state.source.len() == count
+                && high < count
+                && (low..=high).all(|index| state.source[index] == *frame.logical(index).0);
+            if unchanged {
+                // preview slots stay stable when images change; only selected text must match.
+                state.source = (0..count)
+                    .map(|index| frame.logical(index).0.clone())
+                    .collect();
             } else {
                 state.anchor = Position::default();
                 state.end = Position::default();
                 state.source.clear();
-                state.dragging = false;
-                return;
             }
             state.dragging = false;
-            state.source = (0..new_len)
-                .map(|index| frame.logical(index).0.clone())
-                .collect();
         }
     }
 
@@ -1448,6 +1438,20 @@ mod tests {
                 (timer.stop(), 4)
             });
         }
+    }
+
+    #[gpui::test]
+    fn dense_source_change_invalidates_unchanged_leaf_selection(cx: &mut TestAppContext) {
+        let (view, cx) = fixture(cx);
+        let selected = selection(&view, cx);
+        drag(cx, at(&selected, 1, 0), at(&selected, 1, 4));
+        view.update(cx, |view, cx| {
+            view.text = "changed".into();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        cx.simulate_keystrokes("cmd-c");
+        assert_ne!(clipboard(cx).as_deref(), Some("last"));
     }
 
     #[test]

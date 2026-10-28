@@ -244,8 +244,7 @@ impl FileEditor {
                     if editor.search.ready {
                         editor.step_search(matches!(event, Event::Previous), cx);
                     } else {
-                        editor.search.jump =
-                            Some((editor.cursor(), matches!(event, Event::Previous)));
+                        editor.queue_search_step(matches!(event, Event::Previous));
                     }
                 }
                 Event::Document => {
@@ -305,7 +304,7 @@ impl FileEditor {
                 if self.search.ready {
                     self.step_search(key == "N", cx);
                 } else {
-                    self.search.jump = Some((self.cursor(), key == "N"));
+                    self.queue_search_step(key == "N");
                     self.request_search(cx);
                 }
             }
@@ -417,10 +416,7 @@ impl FileEditor {
         if self.search.ready {
             self.step_search(reverse, cx);
         } else {
-            self.search.prompt_steps =
-                self.search
-                    .prompt_steps
-                    .saturating_add(if reverse { -1 } else { 1 });
+            self.queue_search_step(reverse);
         }
     }
 
@@ -560,6 +556,17 @@ impl FileEditor {
             self.jump_search(index, cx);
         }
         cx.notify();
+    }
+
+    fn queue_search_step(&mut self, reverse: bool) {
+        if self.search.jump.is_none() {
+            self.search.jump = Some((self.cursor(), reverse));
+        } else {
+            self.search.prompt_steps =
+                self.search
+                    .prompt_steps
+                    .saturating_add(if reverse { -1 } else { 1 });
+        }
     }
 
     fn step_search(&mut self, reverse: bool, cx: &mut Context<Self>) {
@@ -743,6 +750,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn bar_pending_query_navigation_keeps_all_moves(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| FileEditor::new("hit hit hit hit".into(), 1, cx));
+        editor.update(cx, FileEditor::ensure_find_bar);
+        let bar = editor.read_with(cx, |editor, _| editor.search.bar.clone().unwrap());
+        bar.update(cx, |_, cx| {
+            cx.emit(crate::find::Event::Query("hit".into()));
+            cx.emit(crate::find::Event::Next);
+            cx.emit(crate::find::Event::Next);
+        });
+        editor.update(cx, |editor, cx| {
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7, 8..11, 12..15],
+                    generation: editor.search.generation,
+                    revision: editor.buffer.revision(),
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 12);
+        });
+    }
+
+    #[gpui::test]
+    fn bar_pending_opposite_moves_and_close(cx: &mut gpui::TestAppContext) {
+        for (query_event, close, expected) in [(true, false, 4), (false, false, 0), (true, true, 2)]
+        {
+            let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
+            editor.update(cx, |editor, cx| {
+                editor.buffer.cursor = 2;
+                editor.selected = 2..2;
+                editor.ensure_find_bar(cx);
+                if !query_event {
+                    editor.search.query = "hit".into();
+                    editor.request_search(cx);
+                }
+            });
+            let bar = editor.read_with(cx, |editor, _| editor.search.bar.clone().unwrap());
+            bar.update(cx, |_, cx| {
+                if query_event {
+                    cx.emit(crate::find::Event::Query("hit".into()));
+                }
+                cx.emit(crate::find::Event::Next);
+                cx.emit(crate::find::Event::Previous);
+                if close {
+                    cx.emit(crate::find::Event::Close);
+                }
+            });
+            editor.update(cx, |editor, cx| {
+                editor.accept_search(
+                    ResultSet {
+                        ranges: vec![0..3, 4..7, 8..11],
+                        generation: editor.search.generation,
+                        revision: editor.buffer.revision(),
+                    },
+                    cx,
+                );
+                assert_eq!(editor.cursor(), expected);
+            });
+        }
+    }
+
+    #[gpui::test]
     fn prompt_steps_wait_for_inflight_results(cx: &mut gpui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
         editor.update(cx, |editor, cx| {
@@ -761,7 +830,7 @@ mod tests {
                 cx,
             );
             assert_eq!(editor.cursor(), 0);
-            assert!(editor.search.prompt_steps == 0);
+            assert_eq!(editor.search.prompt_steps, 0);
         });
     }
 
