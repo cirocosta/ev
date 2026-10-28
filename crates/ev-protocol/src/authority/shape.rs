@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
+use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, de};
 
 use crate::model::{self, deserialize_default};
@@ -42,7 +42,7 @@ struct ToolCallShape {
     #[serde(default, deserialize_with = "deserialize_default")]
     name: Str,
     #[serde(default, deserialize_with = "deserialize_default")]
-    arguments: IgnoredAny,
+    arguments: Any,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename = "Replay", expecting = "struct Replay")]
@@ -53,7 +53,7 @@ struct ReplayShape {
     #[serde(default, deserialize_with = "deserialize_default")]
     model: Str,
     #[serde(default, deserialize_with = "deserialize_default")]
-    items: Each<IgnoredAny>,
+    items: Each<Any>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename = "Attachment", expecting = "struct Attachment")]
@@ -157,6 +157,142 @@ impl<'de> Deserialize<'de> for Str {
     }
 }
 
+/// Any JSON value, as `serde_json::Value` checks it, without keeping
+/// one: an object whose first key is one of `serde_json`'s private tokens
+/// must hold a number or raw JSON in a string.
+#[derive(Debug, Default)]
+struct Any;
+const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+const RAW_TOKEN: &str = "$serde_json::private::RawValue";
+impl<'de> Deserialize<'de> for Any {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl<'de> Visitor<'de> for Check {
+            type Value = Any;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_i128<E: de::Error>(self, v: i128) -> Result<Any, E> {
+                serde_json::Number::deserialize(de::value::I128Deserializer::new(v)).map(|_| Any)
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_u128<E: de::Error>(self, v: u128) -> Result<Any, E> {
+                serde_json::Number::deserialize(de::value::U128Deserializer::new(v)).map(|_| Any)
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_none<E>(self) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Any, D::Error> {
+                Any::deserialize(deserializer)
+            }
+            fn visit_unit<E>(self) -> Result<Any, E> {
+                Ok(Any)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Any, A::Error> {
+                while seq.next_element::<Any>()?.is_some() {}
+                Ok(Any)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Any, A::Error> {
+                // like `Value`, read only the token's value and leave the
+                // rest of such a map to the deserializer.
+                match map.next_key::<Key>()? {
+                    None => {}
+                    Some(Key::Number) => {
+                        map.next_value::<NumberText>()?;
+                    }
+                    Some(Key::Raw) => {
+                        map.next_value::<RawText>()?;
+                    }
+                    Some(Key::Other) => {
+                        map.next_value::<Any>()?;
+                        while map.next_entry::<Str, Any>()?.is_some() {}
+                    }
+                }
+                Ok(Any)
+            }
+        }
+        deserializer.deserialize_any(Check)
+    }
+}
+/// The first key of an object, as `Value` classifies it.
+enum Key {
+    Number,
+    Raw,
+    Other,
+}
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl Visitor<'_> for Check {
+            type Value = Key;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string key")
+            }
+            fn visit_str<E: de::Error>(self, key: &str) -> Result<Key, E> {
+                Ok(match key {
+                    NUMBER_TOKEN => Key::Number,
+                    RAW_TOKEN => Key::Raw,
+                    _ => Key::Other,
+                })
+            }
+        }
+        deserializer.deserialize_str(Check)
+    }
+}
+/// A number token's value: a string holding a number.
+struct NumberText;
+impl<'de> Deserialize<'de> for NumberText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl Visitor<'_> for Check {
+            type Value = NumberText;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("string containing a number")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<NumberText, E> {
+                v.parse::<serde_json::Number>()
+                    .map(|_| NumberText)
+                    .map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(Check)
+    }
+}
+/// A raw value token's value: a string holding JSON, which `Value`
+/// decodes; only a crafted value holds one, so decoding it is rare.
+struct RawText;
+impl<'de> Deserialize<'de> for RawText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl Visitor<'_> for Check {
+            type Value = RawText;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("raw value")
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<RawText, E> {
+                serde_json::from_str::<serde_json::Value>(v)
+                    .map(|_| RawText)
+                    .map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(Check)
+    }
+}
+
 /// A sequence of `T`, as `Vec<T>` checks it, without keeping one.
 #[derive(Debug)]
 struct Each<T>(PhantomData<T>);
@@ -200,6 +336,15 @@ mod tests {
     fn assert_same(message: &Value) {
         let (old, new) = verdicts(message);
         assert_eq!(old, new, "{message}");
+        // a journal line is checked from its text.
+        let line = message.to_string();
+        let old = serde_json::from_str::<model::Message>(&line)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        let new = serde_json::from_str::<MessageShape>(&line)
+            .map(drop)
+            .map_err(|e| e.to_string());
+        assert_eq!(old, new, "{line}");
     }
     /// One value of every JSON type, with numbers an i64 takes and
     /// numbers it refuses, as `arbitrary_precision` parses them.
@@ -231,6 +376,25 @@ mod tests {
             "1e-1000",
         ] {
             values.push(serde_json::from_str(number).unwrap());
+        }
+        // serde_json's private tokens, which `Value` checks as the first
+        // key of an object at any depth.
+        let number = "$serde_json::private::Number";
+        let raw = "$serde_json::private::RawValue";
+        for token in [
+            json!({number: "x"}),
+            json!({number: "1"}),
+            json!({number: 1}),
+            json!({number: "1", "b": 2}),
+            json!({"b": 2, number: "x"}),
+            json!({raw: "[1"}),
+            json!({raw: "[1]"}),
+            json!({raw: 1}),
+            json!({raw: format!(r#"{{"{number}":"x"}}"#)}),
+        ] {
+            values.push(json!({"a": token}));
+            values.push(json!([[token]]));
+            values.push(token);
         }
         values
     }
