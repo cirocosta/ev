@@ -1610,3 +1610,23 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
         );
     }
 }
+
+#[gpui::test]
+fn whitespace_live_keeps_previous_answer_latest(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"meaningful answer ".repeat(500));
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+    );
+    view.update(cx, |view, cx| {
+        let previous = view.folds.latest.unwrap();
+        view.streamed.text = " \n\t".into();
+        view.replayed = false;
+        let event = serde_json::from_value(json!({"seq":view.transcript.state.last_seq + 1,"time":"2026-10-25T15:00:00Z","type":"live","live":{}})).unwrap();
+        view.apply(vec![Followed::Signal(ev_client::Signal::Event(Box::new(event)))], cx);
+        assert!(!view.rows.iter().any(|row| matches!(row.0, rows::Row::Stream(..))));
+        assert_eq!(view.folds.latest, Some(previous));
+        assert!(view.folds.text_full(previous));
+    });
+}

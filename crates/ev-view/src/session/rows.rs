@@ -1154,7 +1154,7 @@ pub(super) fn shape_with_originals(
 fn stream_entry(t: &Transcript, folds: &Folds, streamed: &Streamed) -> Option<usize> {
     let entry = t.entries.len().checked_sub(1)?;
     let running = matches!(t.entries.get(entry), Some(Entry::Turn(turn)) if turn.end.is_none());
-    (running && !streamed.text.is_empty() && folds.open.contains(&entry)).then_some(entry)
+    (running && !streamed.text.trim().is_empty() && folds.open.contains(&entry)).then_some(entry)
 }
 
 /// The streaming rows with their shapes, after parsing what the text
@@ -2890,6 +2890,31 @@ mod tests {
         assert_eq!(stream_entry(&running, &folds, &Streamed::default()), None);
         folds.open.clear();
         assert_eq!(stream_entry(&running, &folds, &streamed), None, "folded");
+    }
+
+    #[test]
+    fn whitespace_stream_reserves_no_rows_and_preserves_chunks() {
+        let mut events = events("plan");
+        events.pop();
+        let running = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        open_all(&running, &mut folds);
+        let mut growing = Growing::default();
+        let mut streamed = Streamed {
+            text: " \n\t".into(),
+            gap: false,
+        };
+        assert_eq!(stream_entry(&running, &folds, &streamed), None);
+        assert_eq!(
+            stream_rows(&running, &folds, &streamed, &mut growing),
+            [] as [(Row, u64); 0]
+        );
+        streamed.text.push_str("hello ");
+        assert_ne!(
+            stream_rows(&running, &folds, &streamed, &mut growing),
+            [] as [(Row, u64); 0]
+        );
+        assert_eq!(streamed.text, " \n\thello ");
     }
 
     #[test]
