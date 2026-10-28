@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use axum::response::Response;
 use ev_protocol::{Answer, Decision, Input};
+use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::api::{ServerError, json_response};
+use crate::api::{ServerError, done, json_response};
 use crate::routes::{Call, Pending, Reply};
 
 pub(crate) struct Queue {
@@ -215,7 +216,7 @@ pub(crate) fn read(call: &Call) -> Reply {
     call.app
         .notifications
         .mark_read(&request.ids, request.all)?;
-    Ok(json_response(json!({})))
+    Ok(done())
 }
 /// Marks one notification read; marking it unread is not offered.
 pub(crate) fn mark(call: &Call) -> Reply {
@@ -232,40 +233,42 @@ pub(crate) fn mark(call: &Call) -> Reply {
     call.app
         .notifications
         .mark_read(&[call.param(0).to_owned()], false)?;
-    Ok(json_response(json!({})))
+    Ok(done())
 }
 pub(crate) fn dismiss(call: &Call) -> Reply {
     call.app.notifications.dismiss(call.param(0))?;
-    Ok(json_response(json!({})))
+    Ok(done())
 }
 /// Runs a notification's action: its own effects, or a command on the
 /// session it is about. The client's `key` makes a retry after a lost
-/// answer succeed without running the action twice.
+/// answer succeed without running the action twice: the key and its
+/// action are kept before the command runs, so a retry finishes it.
 pub(crate) fn act(call: &Call) -> Reply {
     let app = &call.app;
     let request: Act = call.decode(&["state", "action", "key", "claim"])?;
-    let id = call.param(0).to_owned();
     if !ev_session::valid_id(&request.key) {
         return Err(ServerError::invalid(
             "an action key is 32 lowercase hex characters",
         ));
     }
-    let acted = ev_store::notify::Acted {
-        id: id.clone(),
-        state: request.state.clone(),
-        action: request.action.clone(),
+    let id = call.param(0);
+    let named = |acted: &Acted| {
+        acted.id == id && acted.state == request.state && acted.action.id == request.action
     };
-    if let Some(done) = app.notifications.acted(&request.key)? {
-        if done == acted {
-            return Ok(json_response(json!({})));
+    let reused =
+        || ServerError::conflict("the action key was used for another action; use a new key");
+    if let Some(kept) = app.notifications.acted(&request.key)? {
+        if !named(&kept) {
+            return Err(reused());
         }
-        return Err(ServerError::conflict(
-            "the action key was used for another action; use a new key",
-        ));
+        if !kept.done {
+            finish(call, &request, kept)?;
+        }
+        return Ok(done());
     }
     let notification = app
         .notifications
-        .get(&id)?
+        .get(id)?
         .ok_or_else(|| ServerError::not_found("no such notification"))?;
     // a slot's next state may offer the same action for something else.
     if notification.state != request.state {
@@ -275,30 +278,46 @@ pub(crate) fn act(call: &Call) -> Reply {
     }
     let action = notification
         .actions
-        .iter()
+        .into_iter()
         .find(|a| a.id == request.action)
         .ok_or_else(|| ServerError::invalid("the notification offers no such action"))?;
-    match action.effect.as_str() {
-        "dismiss" => {
-            app.notifications
-                .dismiss_acting(&id, Some((&request.key, acted)))?;
-            return Ok(json_response(json!({})));
-        }
-        "open" => {
-            app.notifications.mark_read(&[id], false)?;
-            return Ok(json_response(json!({})));
-        }
-        _ => {}
+    let acted = Acted {
+        id: id.to_owned(),
+        state: request.state.clone(),
+        action,
+        session: notification.target.session,
+        ..Acted::default()
+    };
+    let settle = match acted.action.effect.as_str() {
+        "dismiss" => Some(Settle::Dismissed),
+        "open" => Some(Settle::Read),
+        _ => None,
+    };
+    if let Some(settle) = settle {
+        app.notifications.settle(id, &request.key, acted, &settle)?;
+        return Ok(done());
     }
-    let session = app.sessions.get(&notification.target.session)?;
+    let kept = app.notifications.pend(&request.key, acted)?;
+    if !named(&kept) {
+        return Err(reused());
+    }
+    if !kept.done {
+        finish(call, &request, kept)?;
+    }
+    Ok(done())
+}
+/// Runs a kept action's command on its session, then records it done.
+/// Each command is safe to run again with the same key.
+fn finish(call: &Call, request: &Act, acted: Acted) -> Result<(), ServerError> {
+    let session = call.app.sessions.get(&acted.session)?;
     if request.claim {
         session.claim(&call.client)?;
     }
-    // each command below is itself safe to repeat, should the server stop
-    // before the resolution records the key.
+    let client = &call.client;
+    let action = &acted.action;
     match action.effect.as_str() {
         "approve" | "deny" => session.decide(
-            &call.client,
+            client,
             Decision {
                 approval: action.approval.clone(),
                 approved: action.effect == "approve",
@@ -306,7 +325,7 @@ pub(crate) fn act(call: &Call) -> Reply {
             },
         )?,
         "answer" => session.answer(
-            &call.client,
+            client,
             Answer {
                 question: action.question.clone(),
                 answers: vec![ev_protocol::Reply {
@@ -317,7 +336,7 @@ pub(crate) fn act(call: &Call) -> Reply {
             },
         )?,
         "steer" | "retry" => session.submit(
-            &call.client,
+            client,
             Input {
                 id: request.key.clone(),
                 text: action.text.clone(),
@@ -325,17 +344,20 @@ pub(crate) fn act(call: &Call) -> Reply {
                 ..Input::default()
             },
         )?,
-        "resume_goal" => session.goal(&call.client, json!({"action":"resume"}))?,
-        "clear_goal" => session.goal(&call.client, json!({"action":"clear"}))?,
+        "resume_goal" => session.goal(client, json!({"action":"resume","input":request.key}))?,
+        "clear_goal" => session.goal(client, json!({"action":"clear"}))?,
         _ => {
             return Err(ServerError::invalid(
                 "the action has an effect this server does not run",
             ));
         }
     }
-    app.notifications
-        .resolve(&id, &action.done(), &request.key, acted)?;
-    Ok(json_response(json!({})))
+    let settled = Settle::Done(action.done());
+    let id = acted.id.clone();
+    call.app
+        .notifications
+        .settle(&id, &request.key, acted, &settled)?;
+    Ok(())
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]

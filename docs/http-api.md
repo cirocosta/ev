@@ -110,9 +110,10 @@ A 200 from `POST /inputs` or a goal route, or a 202 from `/ssh/operations`,
 means the server accepted the work; `/interrupt` only requests cancellation.
 Follow the session event stream or poll the operation for the outcome.
 
-A lost response does not prove failure. Send the same request again: `PUT` and
-`DELETE` are safe to repeat, and so is each `POST` below with the same ID.
-Reusing an ID for different content returns 409 `conflict`.
+A lost response does not prove failure. Send the same request again: each
+operation below answers a repeat as it answered the first, and reusing an ID
+for different content returns 409 `conflict`. Any other `PUT` or `DELETE`
+has no second effect, but a `DELETE` of what is already gone answers 404.
 
 | Operation | A repeat |
 | --- | --- |
@@ -123,9 +124,10 @@ Reusing an ID for different content returns 409 `conflict`.
 | `PUT /sessions/{id}/goal` | with the same goal `id` starts no second goal |
 | `PATCH /sessions/{id}/goal` | pausing a paused goal, or resuming one at work, changes nothing |
 | `DELETE /sessions/{id}`, `/inputs/{i}`, `/goal` | succeeds when already gone or delivered |
+| `PUT /memory/proposals/{id}/decision` | returns the decided proposal; the other decision is 409 |
 | `PUT /sessions/{id}/project` | with the same `request_id` returns the recorded result |
 | `POST /peers/{id}/mail` | returns `"duplicate": true` |
-| `POST /notifications/{id}/act` | with the same `key` returns `{}` even after the notification moved on |
+| `POST /notifications/{id}/act` | with the same `key` returns `{}` even after the notification moved on; the server keeps the key before the session command runs, so a repeat after a restart finishes the action |
 | `POST /ssh/operations` | with the same `id` returns the operation |
 | `PUT /volumes/{handle}` | to a live handle returns that volume |
 | `POST /volume-sessions` | resumes the preparation |

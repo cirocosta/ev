@@ -1982,6 +1982,110 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
+    async fn an_action_kept_before_a_restart_finishes_on_retry() {
+        let (_root, app) = fixture(true);
+        let session = "e".repeat(32);
+        let create = json!({"id":session,"general":true}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        let slot = format!("session/{session}");
+        let retry = ev_store::notify::Action {
+            id: "retry".into(),
+            label: "Retry".into(),
+            effect: "retry".into(),
+            text: "try again".into(),
+            ..ev_store::notify::Action::default()
+        };
+        let key = "f".repeat(32);
+        // the server kept the action, then stopped before running it; the
+        // notification moved on meanwhile.
+        app.notifications
+            .pend(
+                &key,
+                ev_store::notify::Acted {
+                    id: slot.clone(),
+                    state: "failed".into(),
+                    action: retry,
+                    session: session.clone(),
+                    ..ev_store::notify::Acted::default()
+                },
+            )
+            .unwrap();
+        let route = format!("/v1/notifications/session%2F{session}/act");
+        let body = json!({"state":"failed","action":"retry","key":key}).to_string();
+        for _ in 0..2 {
+            let response = request(app.clone(), "POST", &route, &body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let inputs = app
+            .sessions
+            .get(&session)
+            .unwrap()
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count();
+        assert_eq!(inputs, 1);
+        assert!(app.notifications.acted(&key).unwrap().unwrap().done);
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn an_open_action_keeps_its_key() {
+        let (_root, app) = fixture(true);
+        let slot = "machine/m";
+        let notification = ev_store::notify::Notification {
+            id: slot.into(),
+            kind: "machine".into(),
+            state: "down".into(),
+            actions: vec![ev_store::notify::Action {
+                id: "open".into(),
+                effect: "open".into(),
+                ..ev_store::notify::Action::default()
+            }],
+            ..ev_store::notify::Notification::default()
+        };
+        app.notifications.set(slot, Some(notification)).unwrap();
+        let body = json!({"state":"down","action":"open","key":"a".repeat(32)}).to_string();
+        let route = "/v1/notifications/machine%2Fm/act";
+        let response = request(app.clone(), "POST", route, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(app.notifications.get(slot).unwrap().unwrap().read);
+        app.notifications.set(slot, None).unwrap();
+        let response = request(app.clone(), "POST", route, &body).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn the_same_proposal_decision_again_answers_the_recorded_one() {
+        let (_root, app) = fixture(true);
+        let response = request(
+            app.clone(),
+            "POST",
+            "/v1/memory/facts",
+            r#"{"level":"machine","text":"Run the checks before pushing"}"#,
+        )
+        .await;
+        let fact = value(response).await["id"].as_str().unwrap().to_owned();
+        let (proposal, _) = app
+            .memory
+            .propose(ev_store::memory::Proposal {
+                kind: "forget".into(),
+                fact,
+                text: "Run the checks before pushing".into(),
+                reason: "no longer true".into(),
+                ..ev_store::memory::Proposal::default()
+            })
+            .unwrap();
+        let path = format!("/v1/memory/proposals/{}/decision", proposal.id);
+        for _ in 0..2 {
+            let response = request(app.clone(), "PUT", &path, r#"{"accept":false}"#).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(value(response).await["status"], "rejected");
+        }
+        let response = request(app.clone(), "PUT", &path, r#"{"accept":true}"#).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
     async fn missing_files_and_blobs_are_not_found() {
         let (root, app) = fixture(true);
         let id = "f".repeat(32);

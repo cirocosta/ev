@@ -177,3 +177,32 @@ fn a_retried_create_must_ask_for_the_same_session() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_resume_that_names_its_prompt_queues_it_once() {
+    let (root, manager, session) = goal_fixture();
+    let set = json!({"action":"set","id":new_id(),"objective":"Run the check"});
+    session.goal("client", set).unwrap();
+    session.goal("client", json!({"action":"pause"})).unwrap();
+    done(&session);
+    let input = new_id();
+    let resume = json!({"action":"resume","input":input});
+    session.goal("client", resume.clone()).unwrap();
+    done(&session);
+    session.goal("client", resume).unwrap();
+    let events = session.events();
+    let resumes = events
+        .iter()
+        .filter(|e| text(e, "type") == "goal" && e["goal"]["action"] == "resume")
+        .count();
+    assert_eq!(resumes, 1);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| text(e, "type") == "input" && e["input"]["id"] == json!(input))
+            .count(),
+        1
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
