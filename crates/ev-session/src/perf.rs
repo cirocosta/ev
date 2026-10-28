@@ -467,11 +467,12 @@ pub fn scratch(name: &str) -> std::path::PathBuf {
 pub enum Mix {
     /// Sizes after local journals: a 25 KB prompt record per turn, assistant
     /// tool calls with encrypted reasoning, tool results from 200 B to 70 KB
-    /// (about 5 KB on average). About 4.5 KB per record; the 64 MiB journal
+    /// (about 5 KB on average) carrying facts, and a companion observation
+    /// for about 8% of records. About 4.5 KB per record; the 64 MiB journal
     /// limit allows about 14 000 of them.
     Real,
-    /// The same record kinds with short texts, about 600 B per record, so
-    /// 100 000 records fit in one journal.
+    /// The same record kinds with short texts and no tool facts, about
+    /// 600 B per record, so 100 000 records fit in one journal.
     Small,
 }
 
@@ -483,6 +484,8 @@ pub fn journal(id: &str, cwd: &str, events: usize, mix: Mix) -> Vec<Value> {
         mix,
         records: Vec::with_capacity(events + 8),
         clock: 0,
+        companion: ev_protocol::companion_id(id),
+        observed: 0,
     };
     let instructions = g.text(if mix == Mix::Real { 20 << 10 } else { 512 }, Style::Prose);
     g.push(
@@ -506,6 +509,20 @@ pub fn encode(records: &[Value]) -> Vec<u8> {
     for record in records {
         serde_json::to_writer(&mut bytes, record).expect("encodable record");
         bytes.push(b'\n');
+    }
+    bytes
+}
+
+/// `tail`, records of session `from` as [`encode`] wrote them, as the
+/// records of session `to`: each observation names its session's companion.
+pub fn retarget(tail: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (
+        ev_protocol::companion_id(from),
+        ev_protocol::companion_id(to),
+    );
+    let mut bytes = tail.to_vec();
+    for at in memchr::memmem::find_iter(tail, from.as_bytes()) {
+        bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
     }
     bytes
 }
@@ -619,20 +636,28 @@ struct Generator {
     mix: Mix,
     records: Vec<Value>,
     clock: u64,
+    /// The session's companion, which publishes observations of it.
+    companion: String,
+    /// The sequence number the last observation covered.
+    observed: u64,
 }
 impl Generator {
-    fn push(&mut self, kind: &str, key: &str, payload: Value) {
-        let seq = self.records.len() as u64 + 1;
-        // a monotonic server-shaped timestamp, 1.7 s apart.
-        self.clock += 1700;
-        let (s, ms) = (self.clock / 1000, self.clock % 1000);
-        let time = format!(
+    /// A server-shaped timestamp `clock` milliseconds into the month.
+    fn time(clock: u64) -> String {
+        let (s, ms) = (clock / 1000, clock % 1000);
+        format!(
             "2026-10-{:02}T{:02}:{:02}:{:02}.{ms:03}417+02:00",
             1 + (s / 86400) % 28,
             (s / 3600) % 24,
             (s / 60) % 60,
             s % 60
-        );
+        )
+    }
+    fn push(&mut self, kind: &str, key: &str, payload: Value) {
+        let seq = self.records.len() as u64 + 1;
+        // a monotonic timestamp, 1.7 s apart.
+        self.clock += 1700;
+        let time = Self::time(self.clock);
         let mut record = json!({"seq": seq, "time": time, "type": kind});
         record[key] = payload;
         self.records.push(record);
@@ -755,11 +780,15 @@ impl Generator {
                 64 + self.rng.below(448)
             };
             let output = self.text(output, Style::Shell);
-            self.push(
-                "message",
-                "message",
-                json!({"role": "tool", "tool_call_id": id, "text": output}),
-            );
+            let tool = if real {
+                self.tool_result(&id, &output)
+            } else {
+                json!({"role": "tool", "tool_call_id": id, "text": output})
+            };
+            self.push("message", "message", tool);
+            if self.rng.below(5) == 0 {
+                self.observe();
+            }
         }
         let answer = if real {
             self.sized(500, 3500, Style::Prose)
@@ -780,6 +809,35 @@ impl Generator {
                 "usage": {"input_tokens": 1_200_000, "cached_input_tokens": 1_000_000,
                     "output_tokens": 9000, "reasoning_tokens": 4000}}),
         );
+    }
+    /// A tool result as tools report it: every fact kind named, one of
+    /// them set, and when the call ran for about a third of them.
+    fn tool_result(&mut self, id: &str, output: &str) -> Value {
+        let duration = self.rng.below(20_000);
+        let mut facts = json!({"diff": null, "edit": null, "memory": null, "plan": null,
+            "read": null, "search": null, "shell": null, "subagent": null, "tests": null});
+        facts["shell"] = json!({"id": format!("{}", self.rng.below(100)), "exit_code": 0,
+            "duration_ms": duration, "output_bytes": output.len(),
+            "output_lines": output.lines().count()});
+        let mut tool = json!({"role": "tool", "tool_call_id": id, "text": output,
+            "failed": false, "attachments": [], "facts": facts});
+        if self.rng.below(3) == 0 {
+            tool["run"] = json!({"start": Self::time(self.clock), "duration_ms": duration});
+        }
+        tool
+    }
+    /// A companion's observation of the records since the last one.
+    fn observe(&mut self) {
+        let through = self.records.len() as u64;
+        let (exchange, summary) = (self.hex(), self.sized(60, 120, Style::Prose));
+        let observation = json!({"companion": self.companion, "exchange": exchange,
+            "base": self.observed, "through": through,
+            "label": {"title": "journal load study", "description": "measure the journal load",
+                "summary": summary, "state": "working", "next": "compare the scans",
+                "through": 0, "timeline": []},
+            "milestones": []});
+        self.observed = through;
+        self.push("observation", "observation", observation);
     }
 }
 

@@ -283,7 +283,7 @@ fn loaded(mix: Mix, events: usize, sessions: u64) {
         let id = perf::id(n);
         records[0]["session"]["id"] = json!(id);
         let mut bytes = perf::encode(&records[..1]);
-        bytes.extend_from_slice(&tail);
+        bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
         each = bytes.len() as u64;
         perf::write(&directory, &id, &bytes);
         ids.push(id);

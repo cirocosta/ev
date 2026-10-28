@@ -124,20 +124,7 @@ fn bench_server_session_load() {
             "load wrote records"
         );
 
-        let samples = perf::repeat(1, 5, budget, || {
-            let timer = Timer::start();
-            let journal = Journal::open(&path).unwrap();
-            let sample = timer.stop();
-            drop(journal);
-            sample
-        });
-        perf::report(
-            "session.load",
-            &format!("{case} Journal::open"),
-            count,
-            size,
-            &samples,
-        );
+        journal_open(&path, &case, count, size, budget);
 
         let journal = Journal::open(&path).unwrap();
         let records: Vec<_> = journal.records(0).collect();
@@ -184,12 +171,59 @@ fn bench_server_session_load() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// `Journal::open` of the journal at `path`, then its parts: the read
+/// with one UTF-8 check, and checking each line as one JSON value.
+fn journal_open(path: &Path, case: &str, count: u64, size: u64, budget: Duration) {
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let journal = Journal::open(path).unwrap();
+        let sample = timer.stop();
+        drop(journal);
+        sample
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} Journal::open"),
+        count,
+        size,
+        &samples,
+    );
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let text = String::from_utf8(fs::read(path).unwrap()).unwrap();
+        let sample = timer.stop();
+        drop(black_box(text));
+        sample
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} read+UTF-8"),
+        count,
+        size,
+        &samples,
+    );
+    let text = fs::read_to_string(path).unwrap();
+    let samples = perf::repeat(1, 5, budget, || {
+        let timer = Timer::start();
+        let values = serde_json::Deserializer::from_str(&text).into_iter::<Value>();
+        values.for_each(|value| drop(black_box(value.unwrap())));
+        timer.stop()
+    });
+    perf::report(
+        "session.load",
+        &format!("{case} Value parse+drop"),
+        count,
+        size,
+        &samples,
+    );
+}
+
 #[test]
 #[ignore = "manual scoped performance comparison"]
 fn bench_server_session_append() {
     let root = perf::scratch("session-append");
     let manager = Manager::open(config(&root)).unwrap();
-    let records = perf::journal(&perf::id(1), root.to_str().unwrap(), 420, Mix::Real);
+    let records = perf::journal(&perf::id(2), root.to_str().unwrap(), 420, Mix::Real);
     perf::header(&format!(
         "Session::append (admission, encode, write, sync, apply, publish to 0 subscribers): {}",
         perf::describe(&records)

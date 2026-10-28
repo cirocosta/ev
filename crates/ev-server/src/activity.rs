@@ -526,7 +526,7 @@ mod tests {
             let records = perf::journal(&perf::id(1), "/tmp", 250, perf::Mix::Real);
             let bytes = perf::encode(&records);
             let spans = decoded(&bytes);
-            assert_eq!(spans.len(), 116);
+            assert_eq!(spans.len(), 106);
             assert!(spans.iter().all(|span| span["end"].is_string()));
             journals.push(bytes);
         }

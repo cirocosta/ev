@@ -31,7 +31,7 @@ fn bench_server_session_listing() {
             let id = perf::id(written);
             records[0]["session"]["id"] = serde_json::json!(id);
             let mut bytes = perf::encode(&records[..1]);
-            bytes.extend_from_slice(&tail);
+            bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
             perf::write(&directory, &id, &bytes);
         }
         let size = sessions * each;
@@ -263,7 +263,7 @@ fn bench_server_startup() {
         let id = perf::id(n);
         records[0]["session"]["id"] = serde_json::json!(id);
         let mut bytes = perf::encode(&records[..1]);
-        bytes.extend_from_slice(&tail);
+        bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
         perf::write(&directory, &id, &bytes);
     }
     let size = sessions * each;
@@ -360,7 +360,7 @@ fn bench_server_notifications() {
             records[0]["session"]["id"] = serde_json::json!(id);
             let mut bytes = perf::encode(&records[..1]);
             if n % every == 0 {
-                bytes.extend_from_slice(&tail);
+                bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
             }
             size += bytes.len() as u64;
             perf::write(&directory, &id, &bytes);
@@ -463,7 +463,7 @@ fn bench_server_activity() {
             let id = perf::id(written);
             records[0]["session"]["id"] = serde_json::json!(id);
             let mut bytes = perf::encode(&records[..1]);
-            bytes.extend_from_slice(&tail);
+            bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
             perf::write(&directory, &id, &bytes);
         }
         let size = sessions * each;
@@ -552,7 +552,7 @@ fn bench_server_listing_scale() {
             let id = perf::id(written);
             records[0]["session"]["id"] = serde_json::json!(id);
             let mut bytes = perf::encode(&records[..1]);
-            bytes.extend_from_slice(&tail);
+            bytes.extend_from_slice(&perf::retarget(&tail, &perf::id(0), &id));
             perf::write(&directory, &id, &bytes);
         }
         let size = sessions * each;
