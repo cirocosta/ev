@@ -640,12 +640,8 @@ impl Session {
         let owner = lock(&self.inner);
         owner
             .state
-            .message_records
-            .iter()
-            .rev()
-            .map(MessageRecord::value)
-            .find(|message| !text(message, "input").is_empty())
-            .map(|message| text(&message, "text").to_owned())
+            .last_input()
+            .map(|message| text(&message.value(), "text").to_owned())
             .unwrap_or_default()
     }
     pub(crate) fn capture_prompt(&self, request: &Request, scope: &str) -> Result<()> {

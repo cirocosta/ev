@@ -102,24 +102,14 @@ impl Session {
             )?;
         }
         let planning = owner.state.view.planning.as_ref();
-        if planning.is_none()
-            && !owner
-                .state
-                .message_records
-                .iter()
-                .any(|message| message.value()["planning"] == true)
-        {
+        if planning.is_none() && !owner.state.had_planning() {
             return Ok(());
         }
         let body = planning.filter(|planning| planning.enabled).map_or_else(
             || NORMAL_PLANNING.into(),
             |planning| planning_context(&planning.path),
         );
-        let latest = owner.state.message_records[start.min(owner.state.message_records.len())..]
-            .iter()
-            .rev()
-            .map(MessageRecord::value)
-            .find(|message| message["planning"] == true);
+        let latest = owner.state.last_planning(start).map(MessageRecord::value);
         if latest.as_deref().map(|message| text(message, "text")) != Some(body.as_str()) {
             check_cancel(cancel)?;
             self.append(

@@ -252,7 +252,7 @@ impl Session {
             let mut seen = BTreeMap::new();
             let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
                 .unwrap_or(usize::MAX);
-            for message in owner.state.message_records.iter().skip(start) {
+            for message in owner.state.memory_records(start) {
                 let message = message.value();
                 if let Some(facts) = message["memory"]["facts"]
                     .as_array()
@@ -542,4 +542,108 @@ fn validate_session_fact(owner: &Inner, fact: &Fact) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, Manager, new_id};
+    use ev_protocol::Recall;
+    use std::fs;
+
+    #[test]
+    fn recall_reads_only_what_the_conversation_showed_since_compaction() {
+        let root = std::env::temp_dir().join(format!("ev-recall-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = Config::new(root.join("sessions"));
+        config.memory = Some(Arc::new(
+            ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
+        ));
+        let manager = Manager::open(config).unwrap();
+        let id = new_id();
+        let session = manager.create_raw(json!({"id":id,"cwd":root,"instructions":"test","settings":{"permissions":"ask","provider":"codex","model":"test-model"}}), Vec::new()).unwrap();
+        let fact =
+            |fact: &str, text: &str| json!({"id":fact,"level":"session","scope":id,"text":text});
+        let record = |kind: &str, key: &str, value: Value| {
+            let mut owner = lock(&session.inner);
+            session
+                .append(&mut owner, kind, key, value, AppendClass::Normal)
+                .unwrap();
+        };
+        let call = |name: &str, facts: Value| {
+            let call = new_id();
+            record(
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":call,"name":name,"arguments":{}}]}),
+            );
+            record(
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":call,"text":"ok","facts":{"memory":{"action":"save","facts":facts}}}),
+            );
+        };
+        for (key, text) in [
+            ("a", "alpha current"),
+            ("b", "bravo note"),
+            ("d", "delta note"),
+        ] {
+            record("memory", "memory", fact(key, text));
+        }
+        let input = new_id();
+        record(
+            "input",
+            "input",
+            json!({"id":input,"text":"bravo please","mode":"queue"}),
+        );
+        record("turn.start", "turn_start", json!({"id":new_id()}));
+        record(
+            "message",
+            "message",
+            json!({"role":"user","text":"bravo please","input":input}),
+        );
+        // before the compaction start: none of this counts as seen.
+        record(
+            "message",
+            "message",
+            json!({"role":"user","text":"r1","memory":{"facts":[fact("a","alpha old"),fact("b","bravo note")],"forgotten":["d"]}}),
+        );
+        call("memory", json!([fact("c", "charlie note")]));
+        let start = lock(&session.inner).state.message_records.len();
+        record(
+            "compact",
+            "compact",
+            json!({"start":start,"summary":"earlier"}),
+        );
+        // after it: a stale a, b then forgotten, an unknown e, and d.
+        record(
+            "message",
+            "message",
+            json!({"role":"user","text":"r2","memory":{"facts":[fact("a","alpha old"),fact("b","bravo note"),fact("e","echo note")],"forgotten":["b"]}}),
+        );
+        call("memory", json!([fact("d", "delta note")]));
+        let query = session.recall_query();
+        assert_eq!(query, "bravo please");
+        session.recall(&query, false).unwrap();
+        let owner = lock(&session.inner);
+        let last = owner.state.message_records.last().unwrap().value();
+        let recall: Recall = serde_json::from_value(last["memory"].clone()).unwrap();
+        let ids = recall
+            .facts
+            .iter()
+            .map(|fact| (fact.id.as_str(), fact.text.as_str()))
+            .collect::<Vec<_>>();
+        // a changed, b unseen and matching, c unseen without a match.
+        assert_eq!(ids, [("a", "alpha current"), ("b", "bravo note")]);
+        assert_eq!(recall.forgotten, ["e"]);
+        assert_eq!(recall.more, 1);
+        let body = text(&last, "text").split_once("\n\n").unwrap().1;
+        assert_eq!(
+            body,
+            "This session:\n- a: alpha current (changed)\n- b: bravo note\n\nForgotten since you saw them: e.\n\n1 more fact is not shown; search memory when it could help."
+        );
+        drop(owner);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }

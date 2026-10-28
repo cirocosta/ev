@@ -94,18 +94,7 @@ impl Session {
             if let Err(error) = self.steer().and_then(|_| self.prepare_context(cancel)) {
                 return (usage, Some(error.to_string()));
             }
-            let query = {
-                let owner = lock(&self.inner);
-                owner
-                    .state
-                    .message_records
-                    .iter()
-                    .rev()
-                    .map(ev_protocol::authority::MessageRecord::value)
-                    .find(|message| !text(message, "input").is_empty())
-                    .map(|message| text(&message, "text").to_owned())
-                    .unwrap_or_default()
-            };
+            let query = self.recall_query();
             if let Err(error) = self.recall(&query, false) {
                 return (usage, Some(error.to_string()));
             }

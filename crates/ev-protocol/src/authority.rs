@@ -57,6 +57,13 @@ pub struct AuthoritativeState {
     pub outbox: Vec<peer::MailSent>,
     voice_lines: Vec<String>,
     turn_messages: usize,
+    /// Indices of the latest record with user input and the latest with
+    /// planning guidance, and of every record carrying memory facts or
+    /// forgotten ids, in order: derived from `message_records` as they
+    /// are retained, so a provider call reads them without a scan.
+    last_input: Option<usize>,
+    last_planning: Option<usize>,
+    memory_records: Vec<usize>,
     /// The open nested call of a code-mode call, with its parent call id.
     nested: Option<(model::ToolCall, String)>,
     /// Every nested call id of the current turn, which must stay unique.
@@ -411,6 +418,33 @@ impl AuthoritativeState {
     /// Every retained model message, decoded from its record.
     pub fn messages(&self) -> Vec<model::Message> {
         self.message_records.iter().map(decode).collect()
+    }
+
+    /// The latest retained record with user input.
+    pub fn last_input(&self) -> Option<&MessageRecord> {
+        self.last_input.map(|index| &self.message_records[index])
+    }
+
+    /// The latest retained record with planning guidance, when it is at
+    /// or after `start`.
+    pub fn last_planning(&self, start: usize) -> Option<&MessageRecord> {
+        self.last_planning
+            .filter(|index| *index >= start)
+            .map(|index| &self.message_records[index])
+    }
+
+    /// Whether any retained record carries planning guidance.
+    pub fn had_planning(&self) -> bool {
+        self.last_planning.is_some()
+    }
+
+    /// The retained records at or after `start` that carry memory facts
+    /// or forgotten ids, in order.
+    pub fn memory_records(&self, start: usize) -> impl Iterator<Item = &MessageRecord> {
+        let first = self.memory_records.partition_point(|index| *index < start);
+        self.memory_records[first..]
+            .iter()
+            .map(|index| &self.message_records[*index])
     }
 
     /// The model messages of the open turn, or since the last turn.
@@ -929,6 +963,7 @@ impl AuthoritativeState {
                     self.voice_pending.clear();
                 }
                 self.remember_message(record);
+                self.index_message(record);
                 self.message_records.push(line.map_or_else(
                     || MessageRecord::from(record.clone()),
                     |line| MessageRecord(Retained::Line(line.clone())),
@@ -1116,6 +1151,23 @@ impl AuthoritativeState {
         }
     }
 
+    /// Index the record about to be retained at the end of
+    /// `message_records`. Synthetic records carry none of these fields.
+    fn index_message(&mut self, m: &Value) {
+        let index = self.message_records.len();
+        if !text(m, "input").is_empty() {
+            self.last_input = Some(index);
+        }
+        if m["planning"] == true {
+            self.last_planning = Some(index);
+        }
+        if m["memory"]["facts"].is_array()
+            || m["facts"]["memory"]["facts"].is_array()
+            || m["memory"]["forgotten"].is_array()
+        {
+            self.memory_records.push(index);
+        }
+    }
     fn push_synthetic(&mut self, message: &model::Message) {
         self.message_records.push(MessageRecord::from(
             serde_json::to_value(message).expect("message is serializable"),
@@ -2223,6 +2275,150 @@ mod tests {
         }
         check(&reloaded, &mut decoded);
         assert_eq!(decoded.messages.len(), 2);
+    }
+
+    /// A state folded from journal lines it keeps, checking its message
+    /// indices against a scan after each event.
+    struct Lined {
+        s: AuthoritativeState,
+        lines: Vec<Bytes>,
+    }
+    impl Lined {
+        fn kept(&mut self, kind: &str, key: &str, p: Value) {
+            let raw = event(&self.s, kind, key, p);
+            let mut line = serde_json::to_vec(&raw).unwrap();
+            line.push(b'\n');
+            let line = Bytes::from(line);
+            self.s.apply_line(&raw, &line).unwrap();
+            self.lines.push(line);
+            check_indices(&self.s);
+        }
+        fn begin(&mut self, input: &str) {
+            self.kept(
+                "input",
+                "input",
+                json!({"id":input,"text":input,"mode":"queue"}),
+            );
+            self.kept("turn.start", "turn_start", json!({"id":"turn"}));
+        }
+        fn user(&mut self, text: &str, extra: Value) {
+            let mut message = json!({"role":"user","text":text});
+            let Value::Object(extra) = extra else {
+                panic!("extra fields are an object");
+            };
+            message.as_object_mut().unwrap().extend(extra);
+            self.kept("message", "message", message);
+        }
+    }
+    fn check_indices(s: &AuthoritativeState) {
+        let values: Vec<_> = s.message_records.iter().map(|r| r.value()).collect();
+        let latest = |f: &dyn Fn(&Value) -> bool| values.iter().rposition(|v| f(v));
+        assert_eq!(s.last_input, latest(&|v| !text(v, "input").is_empty()));
+        assert_eq!(s.last_planning, latest(&|v| v["planning"] == true));
+        let memory: Vec<_> = (0..values.len())
+            .filter(|i| {
+                let v = &values[*i];
+                v["memory"]["facts"].is_array()
+                    || v["facts"]["memory"]["facts"].is_array()
+                    || v["memory"]["forgotten"].is_array()
+            })
+            .collect();
+        assert_eq!(s.memory_records, memory);
+        for start in 0..=values.len() {
+            let planning = values[start..]
+                .iter()
+                .rev()
+                .find(|v| v["planning"] == true)
+                .map(|v| (**v).clone());
+            assert_eq!(
+                s.last_planning(start).map(|r| r.value().into_owned()),
+                planning
+            );
+            let memory: Vec<_> = memory[memory.partition_point(|i| *i < start)..]
+                .iter()
+                .map(|i| (*values[*i]).clone())
+                .collect();
+            let indexed: Vec<_> = s
+                .memory_records(start)
+                .map(|r| r.value().into_owned())
+                .collect();
+            assert_eq!(indexed, memory);
+        }
+    }
+
+    #[test]
+    fn message_indices_match_a_scan_of_the_records() {
+        let mut j = Lined {
+            s: state(),
+            lines: Vec::new(),
+        };
+        check_indices(&j.s);
+        j.begin("i1");
+        j.user("i1", json!({"input":"i1"}));
+        j.user("plan", json!({"planning":true}));
+        j.user(
+            "recall",
+            json!({"memory":{"facts":[{"id":"f","level":"project","text":"x"}],"forgotten":[]}}),
+        );
+        j.kept(
+            "message",
+            "message",
+            json!({"role":"assistant","text":"diagram"}),
+        );
+        // a repair request adds a synthetic record; its outcome edits it.
+        let target = format!("{:x}", Sha256::digest(b"diagram"));
+        let repair = json!({"turn":"turn","target":target,"message_seq":j.s.last_seq,"block":1,"language":"svg","attempt":1,"status":"requested"});
+        j.kept("diagram.repair", "diagram_repair", repair.clone());
+        j.kept(
+            "message",
+            "message",
+            json!({"role":"assistant","text":"fixed"}),
+        );
+        let mut done = repair;
+        done["status"] = json!("corrected");
+        done["replacement_seq"] = json!(j.s.last_seq);
+        j.kept("diagram.repair", "diagram_repair", done);
+        j.kept("turn.end", "turn_end", json!({"id":"turn","status":"done"}));
+        j.kept(
+            "file.edit",
+            "file_edit",
+            json!({"client":"human","edit":{"path":"/work/a.rs","added":1,"removed":0,"before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}),
+        );
+        j.kept("compact", "compact", json!({"start":3,"summary":"earlier"}));
+        j.begin("i2");
+        j.user("i2", json!({"input":"i2"}));
+        j.kept(
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"c","name":"memory","arguments":{}}]}),
+        );
+        j.kept(
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"c","text":"ok","facts":{"memory":{"action":"save","facts":[]}}}),
+        );
+        j.user("forget", json!({"memory":{"forgotten":["f"]}}));
+        j.user("plan off", json!({"planning":true}));
+        let s = &j.s;
+        assert_eq!(
+            (s.last_input, s.last_planning, s.memory_records.len()),
+            (Some(7), Some(11), 3)
+        );
+        // a reload folds the same lines into the same indices.
+        let mut folded = state();
+        for line in &j.lines {
+            let raw: Value = serde_json::from_slice(line).unwrap();
+            folded.apply_line(&raw, line).unwrap();
+        }
+        check_indices(&folded);
+        assert_eq!(
+            (
+                folded.last_input,
+                folded.last_planning,
+                &folded.memory_records
+            ),
+            (s.last_input, s.last_planning, &s.memory_records)
+        );
     }
 
     #[test]
