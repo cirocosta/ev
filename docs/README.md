@@ -1,9 +1,9 @@
 # Documentation
 
-These guides describe the code in this checkout. They currently cover the
-desktop side of ev: the `ev-view` application and `ev-gui`, the UI framework it
-draws with. Server, CLI, and provider guides are not written yet; run
-`ev --help` and read the source under `crates/` for those.
+These guides describe the code in this checkout. They cover the server HTTP API,
+the `ev-view` application, and `ev-gui`, the UI framework it draws with. CLI and
+provider guides are not written yet; run `ev --help` and read the source under
+`crates/` for those.
 
 ```mermaid
 flowchart LR
@@ -14,6 +14,12 @@ flowchart LR
   Components --> Gui
   Gui --> Metal["macOS: AppKit, CoreText, Metal"]
 ```
+
+## Server HTTP API
+
+Start with the [HTTP API overview](http-api.md) for connections, trust,
+streams, and server routes, then use the [route inventory](http-api-routes.md)
+for session and service operations.
 
 ## ev-view: the desktop viewer
 
