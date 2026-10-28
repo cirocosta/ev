@@ -32,6 +32,7 @@ sysinfo = { version = "0.31.4", default-features = false, features = ["system"] 
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros", "process", "io-util"] }
 tokio-stream = { version = "0.1", features = ["time"] }
 tokio-util = { version = "0.7", features = ["rt", "io", "io-util"] }
+percent-encoding = "2"
 url = "2"
 mimalloc = { version = "0.1", default-features = false, optional = true }
 

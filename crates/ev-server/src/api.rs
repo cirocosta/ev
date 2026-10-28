@@ -1,23 +1,26 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ev_protocol::{Answer, Change, Decision, Input, MetaChange, Parent, Settings};
+use ev_protocol::Settings;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 
 use crate::App;
+use crate::routes::{self, Call, Handler, Reply};
 
 #[derive(Debug)]
 pub struct ServerError {
     pub status: StatusCode,
     pub code: String,
     pub message: String,
+    /// The `Allow` header of a 405.
+    pub allow: Option<String>,
 }
 impl ServerError {
     pub(crate) fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
@@ -25,6 +28,17 @@ impl ServerError {
             status,
             code: code.into(),
             message: message.into(),
+            allow: None,
+        }
+    }
+    pub(crate) fn method_not_allowed(allowed: &[&str]) -> Self {
+        Self {
+            allow: Some(allowed.join(", ")),
+            ..Self::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "invalid",
+                "the route does not take this method",
+            )
         }
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -113,11 +127,18 @@ impl From<ev_mcp::Error> for ServerError {
 }
 impl IntoResponse for ServerError {
     fn into_response(self) -> Response {
-        (
+        let mut response = (
             self.status,
             axum::Json(json!({"error":self.message,"code":self.code})),
         )
-            .into_response()
+            .into_response();
+        if let Some(allow) = self
+            .allow
+            .and_then(|allow| HeaderValue::from_str(&allow).ok())
+        {
+            response.headers_mut().insert("Allow", allow);
+        }
+        response
     }
 }
 
@@ -128,7 +149,6 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
     }
 }
 
-#[allow(clippy::too_many_lines)] // keep the route table explicit and easy to audit
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
     // the trusted socket needs no credentials, so skip the blocking hop.
     if !app.trusted {
@@ -143,154 +163,34 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             .map_err(|e| ServerError::internal(e.to_string()))??;
     }
     let (head, body) = request.into_parts();
-    let path = head.uri.path().to_owned();
-    let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
-        url::form_urlencoded::parse(query.as_bytes())
-            .into_owned()
-            .collect()
-    });
+    let (route, params) = routes::find(&head.method, head.uri.path())?;
     let client = head
         .headers
         .get("X-Ev-Client")
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    if !app.memory_enabled && (path == "/v1/memory" || path.starts_with("/v1/memory/")) {
-        require_client(&client)?;
-        return Err(ServerError::not_found("memory is off on this server"));
-    }
-    let method = head.method;
-    let fields: Vec<_> = path.trim_matches('/').split('/').collect();
-    if method == Method::GET && (path == "/v1/voice" || path == "/v1/voice/events") {
-        require_client(&client)?;
-        require_trusted(&app)?;
-        let voice = app.voice.get_or_init(|| crate::voice::Service::new(&app));
-        if path.ends_with("/events") {
-            return Ok(crate::voice::events(app.clone(), voice));
-        }
-        return Ok(json_response(json!(voice.state())));
-    }
-    if method == Method::GET && path == "/v1/memory/watch" {
-        require_client(&client)?;
-        let after = query
-            .get("after")
-            .map_or(Ok(0), |s| s.parse::<u64>())
-            .map_err(|_| ServerError::invalid("after must be a sequence number"))?;
-        return crate::stream::memory(app, after).await;
-    }
-    if method == Method::GET && path == "/v1/notifications/events" {
-        require_client(&client)?;
-        return crate::notifications::events(app).await;
-    }
-    if method == Method::GET
-        && let ["v1", "sessions", id, "events"] = fields.as_slice()
-    {
-        require_client(&client)?;
-        let after = query
-            .get("after")
-            .map_or(Ok(0), |s| s.parse::<u64>())
-            .map_err(|_| ServerError::invalid("after must be a sequence number"))?;
-        let claim = (query.get("claim").is_some_and(|v| v == "1")).then_some(client);
-        return crate::stream::events(app, (*id).to_owned(), after, claim).await;
-    }
-    if method == Method::GET
-        && let ["v1", "volumes", handle, "stream"] = fields.as_slice()
-    {
-        require_client(&client)?;
-        return crate::volumes::export(app, (*handle).to_owned()).await;
-    }
-    if method == Method::PUT
-        && let ["v1", "volumes", handle] = fields.as_slice()
-    {
-        require_client(&client)?;
-        return crate::volumes::upload(app, (*handle).to_owned(), body).await;
-    }
-    // a blob body is the raw attachment, so its cap is the session's.
-    let limit = if path.ends_with("/blobs") {
-        ev_session::MAX_BLOB
-    } else if path.ends_with("/file") {
-        (6 << 20) + (64 << 10)
-    } else {
-        2 << 20
+    routes::admit(&app, route, &client)?;
+    let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .into_owned()
+            .collect()
+    });
+    let (body, stream) = routes::body(route, body).await?;
+    let call = Call {
+        app,
+        params,
+        query,
+        headers: head.headers,
+        client,
+        body,
+        stream,
     };
-    let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), to_bytes(body, limit))
-        .await
-        .map_err(|_| {
-            ServerError::new(
-                StatusCode::REQUEST_TIMEOUT,
-                "invalid",
-                "request body timed out",
-            )
-        })?
-        .map_err(|_| {
-            ServerError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "invalid",
-                "request body exceeds its size limit",
-            )
-        })?;
-    if method == Method::POST && path == "/v1/voice" {
-        require_client(&client)?;
-        require_trusted(&app)?;
-        let control: ev_voice::owner::Control = decode(&bytes, &["action", "machine", "session"])?;
-        let voice = app.voice.get_or_init(|| crate::voice::Service::new(&app));
-        return Ok(json_response(json!(voice.control(&client, control).await?)));
-    }
-    if method == Method::POST && path == "/v1/volume-sessions" {
-        require_client(&client)?;
-        if bytes.len() > 64 << 10 {
-            return Err(ServerError::invalid(
-                "volume session request must be at most 64 KiB",
-            ));
-        }
-        let mut request: Value = decode(
-            &bytes,
-            &["id", "project_id", "inputs", "settings", "env", "pod"],
-        )?;
-        // a network caller must not read server directories, whether named
-        // as one or as a local Git repository; the session admits its pool.
-        if !app.trusted
-            && request["inputs"]
-                .as_array()
-                .is_some_and(|inputs| inputs.iter().any(reads_server_files))
-        {
-            return Err(ServerError::forbidden(
-                "directory and local repository inputs are only for the server's own machine",
-            ));
-        }
-        let environment = request_environment(&app, &mut request)?;
-        return Ok(crate::stream::volumes(app, request, environment));
-    }
-    let response = tokio::task::spawn_blocking(move || {
-        dispatch(&app, &method, &path, &query, &head.headers, &client, &bytes)
-    })
-    .await
-    .map_err(|e| ServerError::internal(e.to_string()))??;
-    Ok(response)
-}
-
-/// Whether a volume input copies the server's own files: a directory, or
-/// a Git repository at a local path.
-fn reads_server_files(input: &Value) -> bool {
-    input.get("directory").is_some()
-        || input["repository"].as_str().is_some_and(|repository| {
-            std::path::Path::new(repository).is_absolute()
-                || repository
-                    .get(..7)
-                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
-        })
-}
-
-/// A trusted caller may supply the session environment; others get the
-/// server's.
-fn request_environment(app: &App, request: &mut Value) -> Result<Vec<String>, ServerError> {
-    let supplied = request
-        .as_object_mut()
-        .and_then(|object| object.remove("env"));
-    match supplied {
-        Some(env) if app.trusted => serde_json::from_value(env)
-            .map_err(|_| ServerError::invalid("env must be an array of strings")),
-        _ => Ok(std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()),
+    match route.handler {
+        Handler::Blocking(handler) => tokio::task::spawn_blocking(move || handler(&call))
+            .await
+            .map_err(|e| ServerError::internal(e.to_string()))?,
+        Handler::Async(handler) => handler(call).await,
     }
 }
 
@@ -325,528 +225,147 @@ fn authenticate(
     }
     Ok(())
 }
-fn require_client(client: &str) -> Result<(), ServerError> {
-    if client.is_empty() {
-        Err(ServerError::invalid("missing client header"))
-    } else {
-        Ok(())
-    }
-}
-fn require_trusted(app: &App) -> Result<(), ServerError> {
-    if app.trusted {
-        Ok(())
-    } else {
-        Err(ServerError::forbidden(
-            "perform this operation on the executing machine",
-        ))
-    }
-}
 
-#[allow(clippy::too_many_lines)] // keep the route table explicit and easy to audit
-fn dispatch(
-    app: &App,
-    method: &Method,
-    path: &str,
-    query: &HashMap<String, String>,
-    headers: &HeaderMap,
-    client: &str,
-    body: &[u8],
-) -> Result<Response, ServerError> {
-    let fields: Vec<_> = path.trim_matches('/').split('/').collect();
-    match (method.as_str(), fields.as_slice()) {
-        ("GET", ["v1", "volumes"]) => crate::volumes::list(app),
-        ("POST", ["v1", "volumes", "pull"]) => {
-            require_client(client)?;
-            require_trusted(app)?;
-            crate::volumes::pull(app.clone(), body)
-        }
-        ("GET", ["v1", "volumes", handle]) => Ok(json_response(json!(crate::volumes::describe(
-            &app.sessions.get_volume(handle)?
-        )))),
-        ("DELETE", ["v1", "volumes", handle]) => {
-            require_client(client)?;
-            app.sessions.destroy_volume(handle)?;
-            Ok(done())
-        }
-        ("GET", ["v1", "info"]) => {
-            let defaults = app.providers.defaults()?;
-            let snapshot = app.providers.read()?;
-            // every server serves every route; only goals depend on a
-            // configured decisions provider.
-            let mut capabilities = Vec::new();
-            if app
-                .providers
-                .resolve("decisions")
-                .is_ok_and(|(connection, _)| app.providers.key_for(&connection).is_ok())
-            {
-                capabilities.push("goals");
-            }
-            Ok(json_response(json!({
-                "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
-                "capabilities":capabilities,
-                "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
-                "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
-            })))
-        }
-        ("GET", ["v1", "provider-metrics"]) => {
-            let window = match query.get("window").map_or("15m", String::as_str) {
-                "15m" => 900,
-                "1h" => 3600,
-                _ => {
-                    return Err(ServerError::invalid(
-                        "provider metrics window must be 15m or 1h",
-                    ));
-                }
-            };
-            Ok(json_response(json!(ev_provider::metrics::snapshot(window))))
-        }
-        ("GET", ["v1", "models"]) => Ok(json_response(app.providers.catalog()?)),
-        ("GET", ["v1", "sessions"]) => {
-            require_client(client)?;
-            let (body, tag) = crate::listing::listing(app)?;
-            tagged_response(body, &tag, headers)
-        }
-        ("POST", ["v1", "sessions"]) => create(app, client, body),
-        ("POST", ["v1", "shutdown"]) => {
-            require_trusted(app)?;
-            app.shutdown.send_replace(true);
-            Ok(done())
-        }
-        ("GET", ["v1", "provider-settings"]) => {
-            Ok(json_response(provider_snapshot(app, app.providers.read()?)))
-        }
-        ("PUT", ["v1", "provider-settings"]) => {
-            require_trusted(app)?;
-            let request: ProviderSave<ev_provider::config::Config> = decode_secret(body)?;
-            Ok(json_response(provider_snapshot(
-                app,
-                app.providers.save(&request.revision, request.config)?,
-            )))
-        }
-        ("PUT", ["v1", "provider-defaults"]) => {
-            let request: DefaultsSave = decode_secret(body)?;
-            Ok(json_response(provider_snapshot(
-                app,
-                app.providers
-                    .save_defaults(&request.revision, request.defaults)?,
-            )))
-        }
-        ("POST" | "DELETE", ["v1", "provider-settings", id, "key"]) => {
-            require_trusted(app)?;
-            let request: KeySave = decode_secret(body)?;
-            let source = if method == Method::DELETE {
-                "logged-out"
-            } else {
-                request.source.as_str()
-            };
-            app.providers
-                .set_auth(&request.revision, id, source, &request.key)?;
-            Ok(json_response(provider_snapshot(app, app.providers.read()?)))
-        }
-        ("GET", ["v1", "machines"]) => {
-            require_client(client)?;
-            require_trusted(app)?;
-            let machines = app.targets.machines(
-                query
-                    .get("refresh")
-                    .is_some_and(|value| value == "true" || value == "1"),
-            )?;
-            Ok(json_response(json!(machines)))
-        }
-        ("GET", ["v1", "compute"]) => {
-            require_client(client)?;
-            // checks reach the owner's clusters and machines, and the
-            // listing names them: the server's own machine only.
-            require_trusted(app)?;
-            let pools = app.sessions.compute_pools(
-                query
-                    .get("refresh")
-                    .is_some_and(|value| value == "true" || value == "1"),
-            )?;
-            Ok(json_response(json!({ "pools": pools })))
-        }
-        ("GET", ["v1", "machine"]) => {
-            require_client(client)?;
-            Ok(json_response(app.machine.report(app)?))
-        }
-        ("GET", ["v1", "activity"]) => {
-            require_client(client)?;
-            let now = chrono::Utc::now().fixed_offset();
-            let since = crate::activity::since(query.get("since").map_or("", String::as_str), now)?;
-            let sessions = app.activity.sessions(
-                &app.config.state_dir.join("sessions"),
-                &app.sessions.list_shared()?,
-                since,
-            )?;
-            Ok(json_response(
-                json!({"now":now,"since":since,"sessions":sessions}),
-            ))
-        }
-        (_, ["v1", "project-catalog" | "memory", ..]) => {
-            require_client(client)?;
-            crate::stores::dispatch(app, method, &fields, query, client, body)
-        }
-        (_, ["v1", "mcp", ..]) => crate::mcp::dispatch(app, method, &fields, query, body),
-        (_, ["v1", "notifications", ..]) => {
-            require_client(client)?;
-            crate::notifications::dispatch(app, method, &fields, client, body)
-        }
-        (_, ["v1", "peers", ..]) => {
-            require_client(client)?;
-            crate::peers::dispatch(app, method, &fields, query, body)
-        }
-        ("GET", ["v1", "ssh", "aliases"]) => {
-            require_client(client)?;
-            require_trusted(app)?;
-            let home = std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .ok_or_else(|| ServerError::invalid("HOME is required"))?;
-            Ok(json_response(json!(ev_remote::ssh::scan_aliases(
-                &[
-                    home.join(".ssh/config"),
-                    std::path::PathBuf::from("/etc/ssh/ssh_config")
-                ],
-                &home
-            ))))
-        }
-        ("POST", ["v1", "ssh", "operations"]) => {
-            require_client(client)?;
-            require_trusted(app)?;
-            let request: ev_remote::ssh::Request = decode(
-                body,
-                &["id", "host", "config", "socket", "action", "previous"],
-            )?;
-            Ok((
-                StatusCode::ACCEPTED,
-                axum::Json(json!(app.ssh.begin(request)?)),
-            )
-                .into_response())
-        }
-        ("GET" | "DELETE", ["v1", "ssh", "operations", id]) => {
-            require_client(client)?;
-            require_trusted(app)?;
-            let operation = if method == Method::DELETE {
-                app.ssh.cancel(id)
-            } else {
-                app.ssh.get(id)
-            };
-            Ok(json_response(json!(operation.ok_or_else(|| {
-                ServerError::not_found("unknown SSH operation")
-            })?)))
-        }
-        (_, ["v1", "sessions", id, tail @ ..]) => {
-            session_route(app, method, id, tail, query, client, body)
-        }
-        _ => Err(ServerError::not_found("unknown API route")),
+pub(crate) fn info(call: &Call) -> Reply {
+    let app = &call.app;
+    let defaults = app.providers.defaults()?;
+    let snapshot = app.providers.read()?;
+    // every server serves every route; only goals depend on a
+    // configured decisions provider.
+    let mut capabilities = Vec::new();
+    if app
+        .providers
+        .resolve("decisions")
+        .is_ok_and(|(connection, _)| app.providers.key_for(&connection).is_ok())
+    {
+        capabilities.push("goals");
     }
+    Ok(json_response(json!({
+        "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
+        "capabilities":capabilities,
+        "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
+        "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
+    })))
 }
-
-fn create(app: &App, client: &str, body: &[u8]) -> Result<Response, ServerError> {
-    require_client(client)?;
-    let request: Create = decode(
-        body,
-        &[
-            "id",
-            "cwd",
-            "general",
-            "project_id",
-            "env",
-            "provider",
-            "model",
-            "effort",
-            "permissions",
-            "parent",
-        ],
+#[allow(clippy::unnecessary_wraps)] // every route handler has this type
+pub(crate) fn shutdown(call: &Call) -> Reply {
+    call.app.shutdown.send_replace(true);
+    Ok(done())
+}
+pub(crate) fn models(call: &Call) -> Reply {
+    Ok(json_response(call.app.providers.catalog()?))
+}
+pub(crate) fn provider_metrics(call: &Call) -> Reply {
+    let window = match call.query.get("window").map_or("15m", String::as_str) {
+        "15m" => 900,
+        "1h" => 3600,
+        _ => {
+            return Err(ServerError::invalid(
+                "provider metrics window must be 15m or 1h",
+            ));
+        }
+    };
+    Ok(json_response(json!(ev_provider::metrics::snapshot(window))))
+}
+pub(crate) fn provider_settings(call: &Call) -> Reply {
+    let app = &call.app;
+    Ok(json_response(provider_snapshot(app, app.providers.read()?)))
+}
+pub(crate) fn save_provider_settings(call: &Call) -> Reply {
+    let app = &call.app;
+    let request: ProviderSave<ev_provider::config::Config> = decode_secret(&call.body)?;
+    Ok(json_response(provider_snapshot(
+        app,
+        app.providers.save(&request.revision, request.config)?,
+    )))
+}
+pub(crate) fn save_provider_defaults(call: &Call) -> Reply {
+    let app = &call.app;
+    let request: DefaultsSave = decode_secret(&call.body)?;
+    Ok(json_response(provider_snapshot(
+        app,
+        app.providers
+            .save_defaults(&request.revision, request.defaults)?,
+    )))
+}
+pub(crate) fn set_provider_key(call: &Call) -> Reply {
+    let request: KeySave = decode_secret(&call.body)?;
+    provider_auth(call, &request, &request.source)
+}
+pub(crate) fn log_out_provider(call: &Call) -> Reply {
+    let request: KeySave = decode_secret(&call.body)?;
+    provider_auth(call, &request, "logged-out")
+}
+fn provider_auth(call: &Call, request: &KeySave, source: &str) -> Reply {
+    let app = &call.app;
+    app.providers
+        .set_auth(&request.revision, call.param(0), source, &request.key)?;
+    Ok(json_response(provider_snapshot(app, app.providers.read()?)))
+}
+fn refresh(call: &Call) -> bool {
+    matches!(call.query("refresh"), "true" | "1")
+}
+pub(crate) fn machine(call: &Call) -> Reply {
+    Ok(json_response(call.app.machine.report(&call.app)?))
+}
+pub(crate) fn machines(call: &Call) -> Reply {
+    Ok(json_response(json!(
+        call.app.targets.machines(refresh(call))?
+    )))
+}
+pub(crate) fn compute(call: &Call) -> Reply {
+    // checks reach the owner's clusters and machines, and the listing
+    // names them: the server's own machine only.
+    let pools = call.app.sessions.compute_pools(refresh(call))?;
+    Ok(json_response(json!({ "pools": pools })))
+}
+pub(crate) fn activity(call: &Call) -> Reply {
+    let app = &call.app;
+    let now = chrono::Utc::now().fixed_offset();
+    let since = crate::activity::since(call.query("since"), now)?;
+    let sessions = app.activity.sessions(
+        &app.config.state_dir.join("sessions"),
+        &app.sessions.list_shared()?,
+        since,
     )?;
-    let mut settings = app.providers.defaults()?;
-    let catalog = app.providers.catalog()?;
-    select_model(&mut settings, &catalog, &request.provider, &request.model)?;
-    if !request.effort.is_empty() {
-        settings.effort = request.effort;
-    }
-    if !request.permissions.is_empty() {
-        settings.permissions = request.permissions;
-    }
-    if !matches!(settings.permissions.as_str(), "ask" | "full-access") {
-        return Err(ServerError::invalid(
-            "permissions must be full-access or ask",
-        ));
-    }
-    let cwd = if request.cwd.is_empty() {
-        app.config.cwd.to_string_lossy().into_owned()
-    } else {
-        expand_home(&request.cwd)?
-    };
-    let environment = if app.trusted && !request.env.is_empty() {
-        request.env
-    } else {
-        std::env::vars().map(|(k, v)| format!("{k}={v}")).collect()
-    };
-    if request.general {
-        if !request.cwd.is_empty() || request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "general sessions cannot specify cwd or parent",
-            ));
-        }
-        return Ok(json_response(
-            app.sessions
-                .create_general_in_project(
-                    &request.id,
-                    environment,
-                    settings,
-                    request.project_id.as_deref(),
-                )?
-                .info(),
-        ));
-    }
-    if let Some(project_id) = request.project_id.as_deref() {
-        if request.parent.is_some() {
-            return Err(ServerError::invalid(
-                "a child inherits its project association",
-            ));
-        }
-        return Ok(json_response(
-            app.sessions
-                .create_in_project(&request.id, &cwd, environment, &settings, project_id)?
-                .info(),
-        ));
-    }
     Ok(json_response(
-        app.sessions
-            .create(&request.id, &cwd, environment, settings, request.parent)?
-            .info(),
+        json!({"now":now,"since":since,"sessions":sessions}),
     ))
 }
-
-#[allow(clippy::too_many_lines)] // keep the route table explicit and easy to audit
-fn session_route(
-    app: &App,
-    method: &Method,
-    id: &str,
-    tail: &[&str],
-    query: &HashMap<String, String>,
-    client: &str,
-    body: &[u8],
-) -> Result<Response, ServerError> {
-    require_client(client)?;
-    // a retried delete finds no session; deleting is idempotent.
-    if method == Method::POST && tail == ["delete"] {
-        app.sessions.delete(id)?;
-        remove_companion(app, id);
-        return Ok(done());
-    }
-    let session = app.sessions.get(id)?;
-    if matches!(tail.first(), Some(&"file" | &"files" | &"image" | &"skill")) {
-        session.verify_workspace()?;
-    }
-    if let Some(tail) = tail.strip_prefix(&["skill"]) {
-        let skill = query
-            .get("skill")
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ServerError::invalid("skill is required; provide the installed skill location")
-            })?;
-        let root = session.skill_root(skill)?;
-        let path = query.get("path").map_or("", String::as_str);
-        return match (method.as_str(), tail) {
-            ("GET", ["file"]) => Ok(json_response(crate::files::read(&root, path)?)),
-            ("POST", ["file"]) => {
-                let request: Value = decode(body, &["path", "content", "version", "git_head"])?;
-                Ok(json_response(
-                    session.save_skill_file(client, skill, request)?,
-                ))
-            }
-            ("GET", ["image"]) => {
-                let (data, mime) = crate::files::image(&root, path)?;
-                Ok(bytes_response(data, mime, "no-store"))
-            }
-            ("GET", ["files"]) => Ok(json_response(crate::files::list(
-                &root,
-                path,
-                query.get("git").is_some_and(|v| v == "defer"),
-            )?)),
-            ("GET", ["files", "status"]) => Ok(json_response(crate::files::status(&root, path)?)),
-            _ => Err(ServerError::not_found("unknown skill file route")),
-        };
-    }
-    match (method.as_str(), tail) {
-        ("POST", ["claim"]) => {
-            session.claim(client)?;
-            Ok(done())
-        }
-        ("POST", ["input"]) => {
-            let input: InputRequest = decode(
-                body,
-                &[
-                    "id",
-                    "text",
-                    "mode",
-                    "review",
-                    "attachments",
-                    "voice",
-                    "resume",
-                ],
-            )?;
-            session.submit(client, input.into())?;
-            Ok(done())
-        }
-        ("POST", ["discard"]) => {
-            let request: Discard = decode(body, &["input"])?;
-            session.discard(client, &request.input)?;
-            Ok(done())
-        }
-        ("POST", ["interrupt"]) => {
-            let request: Interrupt = decode(body, &["turn"])?;
-            session.interrupt(client, &request.turn)?;
-            Ok(done())
-        }
-        ("POST", ["decide"]) => {
-            let request: Decision = decode(body, &["approval", "approved", "reason"])?;
-            session.decide(client, request)?;
-            Ok(done())
-        }
-        ("POST", ["answer"]) => {
-            let request: Answer = decode(body, &["question", "answers", "reason"])?;
-            session.answer(client, request)?;
-            Ok(done())
-        }
-        ("POST", ["settings"]) => {
-            let mut change: Change = decode(body, &["provider", "model", "effort"])?;
-            if !change.provider.is_empty() {
-                let mut settings = Settings::default();
-                select_model(
-                    &mut settings,
-                    &app.providers.catalog()?,
-                    &change.provider,
-                    &change.model,
-                )?;
-                change.model = settings.model;
-            }
-            session.configure(client, change)?;
-            Ok(done())
-        }
-        ("POST", ["archive-cleanup"]) => {
-            let _: Value = decode(body, &[])?;
-            app.sessions.confirm_archive_cleanup(id)?;
-            Ok(done())
-        }
-        ("POST", ["project-association"]) => {
-            let request: ev_protocol::ProjectAssociation =
-                decode(body, &["request_id", "expected_revision", "project_id"])?;
-            Ok(json_response(json!(
-                app.sessions.associate_project(id, client, request)?
-            )))
-        }
-        ("POST", ["meta"]) => {
-            let request: MetaRequest =
-                decode(body, &["title", "description", "client", "if_title"])?;
-            let change = MetaChange {
-                title: request.title,
-                description: request.description,
-                client: client.into(),
-            };
-            session.set_meta_if_title(client, change, request.if_title.as_ref())?;
-            Ok(done())
-        }
-        ("POST", ["close"]) => {
-            let request: Close = if body.is_empty() {
-                Close::default()
-            } else {
-                decode(body, &["keep_workspace", "force", "review"])?
-            };
-            if let Some(review) = request.review {
-                app.sessions
-                    .archive_reviewed(id, client, review, request.force)?;
-            } else {
-                app.sessions
-                    .archive(id, client, request.keep_workspace, request.force)?;
-            }
-            Ok(done())
-        }
-        ("POST", ["fork"]) => {
-            let request: Fork = decode(body, &["id", "seq"])?;
-            Ok(json_response(
-                app.sessions.fork(id, &request.id, request.seq)?.info(),
-            ))
-        }
-        ("POST", ["side-question"]) => {
-            let request: SideQuestion = decode(body, &["question"])?;
-            Ok(json_response(session.side_question(&request.question)?))
-        }
-        ("POST", ["voice"]) => {
-            let value: Value = decode(body, &["action", "role", "text", "by"])?;
-            session.record_voice(client, value)?;
-            Ok(done())
-        }
-        ("POST", ["label"]) => Ok(json_response(
-            app.background
-                .refresh_label(id, &std::sync::atomic::AtomicBool::new(false))?,
-        )),
-        ("GET", ["verdicts"]) => Ok(json_response(
-            json!({"verdicts":app.background.verdicts(id)?}),
-        )),
-        ("POST", ["goal"]) => {
-            let request: Value = decode(body, &["action", "objective", "budget"])?;
-            session.goal(client, request)?;
-            Ok(done())
-        }
-        ("POST", ["planning"]) => {
-            let request: Planning = decode(body, &["enabled"])?;
-            session.planning(client, request.enabled)?;
-            Ok(done())
-        }
-        ("GET", ["changes"]) => Ok(json_response(session.changes()?)),
-        ("POST", ["file"]) => {
-            let request: Value = decode(body, &["path", "content", "version", "git_head"])?;
-            Ok(json_response(session.save_file(client, request)?))
-        }
-        ("GET", ["file"]) => Ok(json_response(crate::files::read(
-            &session.cwd(),
-            query.get("path").map_or("", String::as_str),
-        )?)),
-        ("GET", ["files"]) => Ok(json_response(crate::files::list(
-            &session.cwd(),
-            query.get("path").map_or("", String::as_str),
-            query.get("git").is_some_and(|v| v == "defer"),
-        )?)),
-        ("GET", ["files", "status"]) => Ok(json_response(crate::files::status(
-            &session.cwd(),
-            query.get("path").map_or("", String::as_str),
-        )?)),
-        ("GET", ["files", "all"]) => Ok(json_response(crate::files::all(&session.cwd())?)),
-        ("GET", ["image"]) => {
-            let (data, mime) =
-                crate::files::image(&session.cwd(), query.get("path").map_or("", String::as_str))?;
-            Ok(bytes_response(data, mime, "no-store"))
-        }
-        ("POST", ["blobs"]) => Ok(json_response(session.put_blob(body)?)),
-        ("GET", ["blobs", reference]) => {
-            let data = session.blob(reference)?;
-            let mime = crate::files::image_type(&data).unwrap_or("application/octet-stream");
-            Ok(bytes_response(
-                data,
-                mime,
-                "private, max-age=31536000, immutable",
-            ))
-        }
-        _ => Err(ServerError::not_found("unknown session route")),
-    }
+pub(crate) fn ssh_aliases(_: &Call) -> Reply {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| ServerError::invalid("HOME is required"))?;
+    Ok(json_response(json!(ev_remote::ssh::scan_aliases(
+        &[
+            home.join(".ssh/config"),
+            std::path::PathBuf::from("/etc/ssh/ssh_config")
+        ],
+        &home
+    ))))
+}
+pub(crate) fn begin_ssh(call: &Call) -> Reply {
+    let request: ev_remote::ssh::Request =
+        call.decode(&["id", "host", "config", "socket", "action", "previous"])?;
+    Ok((
+        StatusCode::ACCEPTED,
+        axum::Json(json!(call.app.ssh.begin(request)?)),
+    )
+        .into_response())
+}
+pub(crate) fn ssh_operation(call: &Call) -> Reply {
+    ssh_answer(call.app.ssh.get(call.param(0)))
+}
+pub(crate) fn cancel_ssh(call: &Call) -> Reply {
+    ssh_answer(call.app.ssh.cancel(call.param(0)))
+}
+fn ssh_answer(operation: Option<ev_remote::ssh::Operation>) -> Reply {
+    Ok(json_response(json!(operation.ok_or_else(|| {
+        ServerError::not_found("unknown SSH operation")
+    })?)))
 }
 
-/// Removes a deleted session's companion once any background pass ends;
-/// the delete has already succeeded, so the response does not wait.
-fn remove_companion(app: &App, id: &str) {
-    let background = app.background.clone();
-    let id = id.to_owned();
-    tokio::runtime::Handle::current().spawn_blocking(move || {
-        let cancel = std::sync::atomic::AtomicBool::new(false);
-        if let Err(error) = background.remove_companion(&id, &cancel) {
-            eprintln!("ev: companion cleanup for session {id}: {error}");
-        }
-    });
-}
-
-fn select_model(
+pub(crate) fn select_model(
     settings: &mut Settings,
     catalog: &Value,
     provider: &str,
@@ -880,7 +399,7 @@ fn select_model(
     }
     Ok(())
 }
-fn expand_home(path: &str) -> Result<String, ServerError> {
+pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
     if path != "~" && !path.starts_with("~/") {
         return Ok(path.into());
     }
@@ -911,7 +430,7 @@ fn decode_secret<T: DeserializeOwned>(body: &[u8]) -> Result<T, ServerError> {
 pub(crate) fn json_response(value: Value) -> Response {
     axum::Json(value).into_response()
 }
-fn done() -> Response {
+pub(crate) fn done() -> Response {
     json_response(json!({}))
 }
 fn provider_snapshot(app: &App, mut snapshot: Value) -> Value {
@@ -919,7 +438,7 @@ fn provider_snapshot(app: &App, mut snapshot: Value) -> Value {
     snapshot["can_set_defaults"] = json!(true);
     snapshot
 }
-fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
+pub(crate) fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
     (
         [
             ("Content-Type", mime),
@@ -930,7 +449,7 @@ fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Res
     )
         .into_response()
 }
-fn tagged_response(
+pub(crate) fn tagged_response(
     body: axum::body::Bytes,
     tag: &str,
     headers: &HeaderMap,
@@ -956,81 +475,6 @@ fn tagged_response(
     Ok(response)
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Create {
-    id: String,
-    cwd: String,
-    general: bool,
-    project_id: Option<String>,
-    env: Vec<String>,
-    provider: String,
-    model: String,
-    effort: String,
-    permissions: String,
-    parent: Option<Parent>,
-}
-#[derive(Deserialize)]
-struct Discard {
-    input: String,
-}
-#[derive(Deserialize)]
-struct Interrupt {
-    turn: String,
-}
-#[derive(Deserialize)]
-struct Fork {
-    id: String,
-    seq: u64,
-}
-// persisted viewer inputs use lenient decoding; incoming requests must reject
-// malformed attachments and voice markers before any input is accepted.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct InputRequest {
-    id: String,
-    text: String,
-    mode: String,
-    resume: Option<Box<str>>,
-    review: Option<ev_protocol::Review>,
-    attachments: Vec<ev_protocol::Attachment>,
-    voice: Option<ev_protocol::VoiceInput>,
-}
-impl From<InputRequest> for Input {
-    fn from(value: InputRequest) -> Self {
-        Self {
-            id: value.id,
-            text: value.text,
-            mode: value.mode,
-            resume: value.resume,
-            review: value.review,
-            attachments: value.attachments,
-            voice: value.voice,
-        }
-    }
-}
-#[derive(Deserialize)]
-struct SideQuestion {
-    question: String,
-}
-#[derive(Deserialize)]
-struct Planning {
-    enabled: bool,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Close {
-    keep_workspace: bool,
-    force: bool,
-    review: Option<Value>,
-}
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct MetaRequest {
-    title: Option<String>,
-    description: Option<String>,
-    if_title: Option<ev_protocol::Edited>,
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProviderSave<T> {
@@ -1054,6 +498,7 @@ struct KeySave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::to_bytes;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -1437,6 +882,17 @@ mod tests {
             .uri(path)
             .header("X-Ev-Client", "test")
             .body(Body::from(body.to_owned()))
+            .unwrap();
+        crate::router(app).oneshot(request).await.unwrap()
+    }
+    /// A request from the network, with the server's token.
+    async fn remote_request(app: App, method: &str, path: &str) -> Response {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("X-Ev-Client", "test")
+            .header("Authorization", "Bearer secret")
+            .body(Body::empty())
             .unwrap();
         crate::router(app).oneshot(request).await.unwrap()
     }
@@ -2037,6 +1493,7 @@ mod tests {
             .method("PUT")
             .uri("/v1/provider-settings")
             .header("Authorization", "Bearer secret")
+            .header("X-Ev-Client", "remote")
             .body(Body::from("{}".to_owned()))
             .unwrap();
         let response = crate::router(remote).oneshot(req).await.unwrap();
@@ -2104,6 +1561,7 @@ mod tests {
             .method("PUT")
             .uri("/v1/provider-defaults")
             .header("Authorization", "Bearer secret")
+            .header("X-Ev-Client", "remote")
             .body(Body::from(body))
             .unwrap();
         let response = crate::router(remote).oneshot(req).await.unwrap();
@@ -2321,23 +1779,61 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]
-    async fn unknown_routes_and_methods_are_not_found() {
+    async fn unknown_routes_are_not_found_and_other_methods_not_allowed() {
         let (_root, app) = fixture(true);
         let id = "f".repeat(32);
         let create = json!({"id":id,"general":true}).to_string();
         request(app.clone(), "POST", "/v1/sessions", &create).await;
         for (method, path) in [
-            ("DELETE", format!("/v1/sessions/{id}")),
-            ("GET", format!("/v1/sessions/{id}/claim")),
             ("POST", format!("/v1/sessions/{id}/nothing")),
             ("GET", "/v1/voice/nothing".into()),
             ("GET", "/v1/ssh/nothing".into()),
-            ("POST", "/v1/activity".into()),
         ] {
             let response = request(app.clone(), method, &path, "").await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {path}");
             assert_eq!(value(response).await["code"], "not_found");
         }
+        for (method, path, allow) in [
+            ("DELETE", format!("/v1/sessions/{id}/claim"), "POST"),
+            ("GET", format!("/v1/sessions/{id}/claim"), "POST"),
+            ("POST", "/v1/activity".into(), "GET"),
+        ] {
+            let response = request(app.clone(), method, &path, "").await;
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {path}"
+            );
+            assert_eq!(response.headers()["Allow"], allow, "{method} {path}");
+            assert_eq!(value(response).await["code"], "invalid");
+        }
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn network_callers_see_no_mcp_fingerprints_or_diagnostics() {
+        let (root, app) = fixture(true);
+        let servers = json!({"servers":{"local":{"transport":"stdio","command":"/bin/cat"}}});
+        std::fs::write(root.path().join(".mcp.json"), servers.to_string()).unwrap();
+        let cwd: String =
+            url::form_urlencoded::byte_serialize(root.path().to_string_lossy().as_bytes())
+                .collect();
+        let path = format!("/v1/mcp?cwd={cwd}");
+        let local = value(request(app.clone(), "GET", &path, "").await).await;
+        assert_ne!(local["servers"][0]["fingerprint"].as_str(), Some(""));
+        assert!(local["servers"][0]["fingerprint"].is_string());
+        let mut remote = app.clone();
+        remote.trusted = false;
+        let listed = value(remote_request(remote.clone(), "GET", &path).await).await;
+        assert_eq!(listed["servers"][0]["name"], "local");
+        assert_eq!(listed["servers"][0]["fingerprint"], "");
+        let probe = remote_request(remote.clone(), "GET", &format!("{path}&connect=1")).await;
+        assert_eq!(probe.status(), StatusCode::FORBIDDEN);
+        let refused = remote_request(remote, "GET", &format!("{path}&connect=2")).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            value(refused).await["error"],
+            "MCP configuration unavailable on the executing machine"
+        );
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]

@@ -15,6 +15,8 @@ mod notifications;
 mod peers;
 mod procs;
 mod repositories;
+mod routes;
+mod sessions;
 mod stores;
 mod stream;
 mod targets;
