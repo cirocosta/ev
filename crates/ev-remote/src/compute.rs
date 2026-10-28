@@ -141,8 +141,6 @@ impl Providers {
     }
 }
 
-/// Create the pod if it is missing, wait for it to run, and place the
-/// worker in it. Returns the pod's UID; each step is safe to repeat.
 /// A started pod: its UID, and whether its workspace was already filled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
@@ -150,6 +148,8 @@ pub struct Started {
     pub unpacked: bool,
 }
 
+/// Create the pod if it is missing, wait for it to run, and place the
+/// worker in it. Returns the pod's UID; each step is safe to repeat.
 pub fn start(
     provider: &dyn Provider,
     worker: &Worker,
