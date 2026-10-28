@@ -23,6 +23,7 @@ impl GitHub {
             command: "gh".into(),
         }
     }
+    #[cfg(test)]
     #[must_use]
     pub fn with_command(mut self, command: PathBuf) -> Self {
         self.command = command;

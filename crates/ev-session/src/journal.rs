@@ -167,6 +167,7 @@ impl Journal {
         lock_writer(&file)?;
         Ok(Self::from_parts(Box::new(file), 0, Vec::new(), Vec::new()))
     }
+    #[cfg(test)]
     pub fn snapshot(path: &Path) -> Result<Vec<Value>> {
         let mut records = Vec::new();
         scan(&open_bounded(path)?, |event, _| {

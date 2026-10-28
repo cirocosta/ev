@@ -664,6 +664,7 @@ impl Manager {
         Ok((stamp, watched(summary, self.dormancy.watchers(id))))
     }
     /// A session's durable records.
+    #[cfg(test)]
     pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
