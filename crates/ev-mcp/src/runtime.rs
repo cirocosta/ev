@@ -802,6 +802,28 @@ done
         manager.close();
         assert!(start.elapsed() < Duration::from_secs(2));
     }
+    #[test]
+    fn close_is_prompt_while_a_detached_grandchild_keeps_stdout_open() {
+        let (dir, config) = fixture();
+        let mut server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let body = fs::read_to_string(&script).unwrap();
+        // the new session escapes the group kill and holds the pipe open.
+        fs::write(&script, format!("setsid sleep 3 &\n{body}")).unwrap();
+        server.args = vec![script.to_string_lossy().into()];
+        config.save("local", server).unwrap();
+        let mut manager = Manager::new(config, BTreeMap::new());
+        assert_eq!(
+            manager
+                .search("echo", &AtomicBool::new(false))
+                .unwrap()
+                .len(),
+            1
+        );
+        let start = Instant::now();
+        manager.close();
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
     fn request(stream: &mut std::net::TcpStream) -> Value {
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))

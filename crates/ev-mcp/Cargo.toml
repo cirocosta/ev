@@ -14,7 +14,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 url = "2"
 tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
 fs2 = "0.4"
-nix = { version = "0.30", features = ["signal", "process", "fs"] }
+nix = { version = "0.30", features = ["signal", "process", "fs", "poll"] }
 libc = "0.2"
 base64 = "0.22"
 getrandom = "0.3"

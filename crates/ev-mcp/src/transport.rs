@@ -1,5 +1,7 @@
 use crate::{Config, Entry, MAX_MESSAGE, Result, check_cancel, err, oauth::Auth};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use serde_json::{Value, json};
+use std::os::fd::AsFd;
 #[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::{
@@ -410,14 +412,12 @@ fn read_stdio(
                     }
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                thread::sleep(Duration::from_millis(5));
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                // sleep until output arrives, waking only to check `stop`.
+                let mut ready = [PollFd::new(output.as_fd(), PollFlags::POLLIN)];
+                let _ = poll(&mut ready, PollTimeout::from(100u8));
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => {
                 let _ = sender.try_send(Err(err("MCP stdio read failed")));
                 break;
@@ -677,6 +677,52 @@ mod stream_tests {
         assert_eq!(
             decoder.push(bytes.as_bytes(), Some(3)).unwrap().unwrap()["result"]["ok"],
             true
+        );
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_stdio_reader_sleeps_until_output_or_stop() {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "sleep 10"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stdout.take().unwrap();
+        fcntl(&output, FcntlArg::F_SETFL(OFlag::O_NONBLOCK)).unwrap();
+        let (sender, _receiver) = mpsc::sync_channel(16);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_reader = Arc::clone(&stop);
+        let (tid_sender, tid) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            tid_sender.send(nix::unistd::gettid()).unwrap();
+            read_stdio(output, &sender, &stop_reader);
+        });
+        let status = format!("/proc/self/task/{}/status", tid.recv().unwrap());
+        let switches = || -> u64 {
+            std::fs::read_to_string(&status)
+                .unwrap()
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        thread::sleep(Duration::from_millis(100));
+        let before = switches();
+        thread::sleep(Duration::from_secs(1));
+        let woke = switches() - before;
+        let stopping = Instant::now();
+        stop.store(true, Ordering::Release);
+        reader.join().unwrap();
+        let stopped = stopping.elapsed();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(woke < 30, "idle reader woke {woke} times in 1 s");
+        assert!(
+            stopped < Duration::from_millis(500),
+            "stop took {stopped:?}"
         );
     }
 }
