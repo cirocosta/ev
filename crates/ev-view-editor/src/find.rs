@@ -96,7 +96,7 @@ impl Render for Bar {
                         Event::Next
                     } else {
                         event
-                    })
+                    });
                 });
             }),
         )

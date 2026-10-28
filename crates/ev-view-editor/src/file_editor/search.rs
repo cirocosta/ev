@@ -136,7 +136,7 @@ pub(super) struct Search {
     generation: u64,
     ready: bool,
     jump: Option<(usize, bool)>,
-    prompt_steps: Vec<bool>,
+    prompt_steps: i64,
     focus: Option<Focus>,
 }
 
@@ -179,7 +179,7 @@ impl FileEditor {
 
     /// Install a mode transfer without borrowing its active match or reveal intent.
     pub fn set_find_state(&mut self, state: crate::find::State, cx: &mut Context<Self>) {
-        self.search.prompt_steps.clear();
+        self.search.prompt_steps = 0;
         self.search.prompt = None;
         self.search.subscriptions.clear();
         self.search.origin = None;
@@ -234,6 +234,7 @@ impl FileEditor {
             use crate::find::Event;
             match event {
                 Event::Query(query) if *query != editor.search.query => {
+                    editor.search.prompt_steps = 0;
                     editor.search.query.clone_from(query);
                     editor.search.committed.clone_from(query);
                     editor.search.jump = Some((editor.cursor(), false));
@@ -255,6 +256,7 @@ impl FileEditor {
                     editor.search.bar_open = false;
                     editor.search.visible = false;
                     editor.search.jump = None;
+                    editor.search.prompt_steps = 0;
                     editor.search.focus = Some(Focus::Document);
                     cx.notify();
                 }
@@ -322,7 +324,7 @@ impl FileEditor {
     }
 
     fn begin_search(&mut self, cx: &mut Context<Self>) {
-        self.search.prompt_steps.clear();
+        self.search.prompt_steps = 0;
         self.buffer.clear_visual();
         self.search.origin = Some(Origin {
             cursor: self.cursor(),
@@ -359,7 +361,7 @@ impl FileEditor {
             return;
         }
         self.search.query = query;
-        self.search.prompt_steps.clear();
+        self.search.prompt_steps = 0;
         // a failed or empty preview must not keep the preceding query's jump.
         if let Some(origin) = self.search.origin {
             self.restore_search_origin(origin);
@@ -382,13 +384,14 @@ impl FileEditor {
         self.search.subscriptions.clear();
         self.search.focus = Some(Focus::Document);
         if cancel {
-            self.search.prompt_steps.clear();
+            self.search.prompt_steps = 0;
             self.search.query = self.search.committed.clone();
             self.search.jump = None;
             self.request_search(cx);
             self.restore_search_origin(origin);
         } else {
             if self.search.query.is_empty() {
+                self.search.prompt_steps = 0;
                 self.search.query = self.search.committed.clone();
                 self.search.jump = Some((origin.cursor, false));
                 self.request_search(cx);
@@ -408,10 +411,16 @@ impl FileEditor {
 
     pub(super) fn navigate_prompt(&mut self, reverse: bool, cx: &mut Context<Self>) {
         self.preview_search(cx);
+        if self.search.query.is_empty() {
+            return;
+        }
         if self.search.ready {
             self.step_search(reverse, cx);
         } else {
-            self.search.prompt_steps.push(reverse);
+            self.search.prompt_steps =
+                self.search
+                    .prompt_steps
+                    .saturating_add(if reverse { -1 } else { 1 });
         }
     }
 
@@ -434,7 +443,7 @@ impl FileEditor {
         }
         self.search.source = None;
         self.search.jump = None;
-        self.search.prompt_steps.clear();
+        self.search.prompt_steps = 0;
         self.search.invalidate();
     }
 
@@ -449,7 +458,7 @@ impl FileEditor {
         {
             self.search.source = None;
             self.search.jump = None;
-            self.search.prompt_steps.clear();
+            self.search.prompt_steps = 0;
             self.request_search(cx);
         }
     }
@@ -529,8 +538,26 @@ impl FileEditor {
                 .iter()
                 .position(|range| range.start == self.cursor());
         }
-        for reverse in std::mem::take(&mut self.search.prompt_steps) {
-            self.step_search(reverse, cx);
+        let steps = std::mem::take(&mut self.search.prompt_steps);
+        if steps != 0 && !self.search.ranges.is_empty() {
+            let remaining = if self.search.active.is_none() {
+                self.step_search(steps < 0, cx);
+                steps - steps.signum()
+            } else {
+                steps
+            };
+            let count = self.search.ranges.len();
+            let offset = usize::try_from(
+                u128::from(remaining.unsigned_abs()) % u128::try_from(count).unwrap(),
+            )
+            .unwrap();
+            let active = self.search.active.unwrap();
+            let index = if remaining < 0 {
+                (active + count - offset) % count
+            } else {
+                (active + offset) % count
+            };
+            self.jump_search(index, cx);
         }
         cx.notify();
     }
@@ -734,7 +761,80 @@ mod tests {
                 cx,
             );
             assert_eq!(editor.cursor(), 0);
-            assert!(editor.search.prompt_steps.is_empty());
+            assert!(editor.search.prompt_steps == 0);
+        });
+    }
+
+    #[gpui::test]
+    fn empty_prompt_navigation_does_not_leak_to_committed_query(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            editor.search.committed = "hit".into();
+            editor.begin_search(cx);
+            editor.navigate_prompt(false, cx);
+            editor.finish_search(false, cx);
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7, 8..11],
+                    generation: editor.search.generation,
+                    revision: editor.buffer.revision(),
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 4);
+        });
+    }
+
+    #[gpui::test]
+    fn closing_bar_discards_pending_prompt_navigation(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            editor.begin_search(cx);
+            let input = editor.search.prompt.clone().unwrap();
+            input.update(cx, |input, cx| input.set_text("hit", cx));
+            editor.preview_search(cx);
+            editor.navigate_prompt(false, cx);
+            editor.finish_search(false, cx);
+            let bar = editor.search.bar.clone().unwrap();
+            bar.update(cx, |_, cx| cx.emit(crate::find::Event::Close));
+        });
+        editor.update(cx, |editor, cx| {
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7, 8..11],
+                    generation: editor.search.generation,
+                    revision: editor.buffer.revision(),
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn many_pending_prompt_moves_are_bounded(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            editor.begin_search(cx);
+            let input = editor.search.prompt.clone().unwrap();
+            input.update(cx, |input, cx| input.set_text("hit", cx));
+            editor.preview_search(cx);
+            for _ in 0..100_000 {
+                editor.navigate_prompt(false, cx);
+            }
+            for _ in 0..99_999 {
+                editor.navigate_prompt(true, cx);
+            }
+            assert!(std::mem::size_of_val(&editor.search.prompt_steps) <= 8);
+            editor.accept_search(
+                ResultSet {
+                    ranges: vec![0..3, 4..7, 8..11],
+                    generation: editor.search.generation,
+                    revision: editor.buffer.revision(),
+                },
+                cx,
+            );
+            assert_eq!(editor.cursor(), 8);
         });
     }
 

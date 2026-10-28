@@ -780,10 +780,34 @@ impl Selection {
                 .map(|index| frame.logical(index).0)
                 .eq(state.source.iter())
         {
-            state.anchor = Position::default();
-            state.end = Position::default();
+            let old_len = state.source.len();
+            let new_len = frame.len();
+            let prefix = (0..old_len.min(new_len))
+                .take_while(|&index| state.source[index] == *frame.logical(index).0)
+                .count();
+            let suffix = (0..old_len.min(new_len) - prefix)
+                .take_while(|&offset| {
+                    state.source[old_len - 1 - offset] == *frame.logical(new_len - 1 - offset).0
+                })
+                .count();
+            let low = state.anchor.min(state.end).leaf;
+            let high = state.anchor.max(state.end).leaf;
+            if high < prefix {
+                // selected leaves precede the changed span.
+            } else if low >= old_len - suffix {
+                state.anchor.leaf = new_len - (old_len - state.anchor.leaf);
+                state.end.leaf = new_len - (old_len - state.end.leaf);
+            } else {
+                state.anchor = Position::default();
+                state.end = Position::default();
+                state.source.clear();
+                state.dragging = false;
+                return;
+            }
             state.dragging = false;
-            state.source.clear();
+            state.source = (0..new_len)
+                .map(|index| frame.logical(index).0.clone())
+                .collect();
         }
     }
 
