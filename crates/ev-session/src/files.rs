@@ -32,9 +32,11 @@ struct OpenFile {
 impl OpenFile {
     fn open(root: &str, path: &str) -> Result<Self> {
         let parts = components(path)?;
+        // the session directory itself may be a link, as listing allows;
+        // only components under it must not follow links.
         let mut parent = open(
             root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(io_error)?;
@@ -467,6 +469,20 @@ mod tests {
         for path in ["link", "../file", ".git/config", "/etc/passwd"] {
             assert!(read_file(dir.to_str().unwrap(), path).is_err(), "{path}");
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn editor_follows_a_linked_root_but_not_links_under_it() {
+        let dir = std::env::temp_dir().join(format!("ev-nativefile-root-{}", new_id()));
+        fs::create_dir_all(dir.join("real/sub")).unwrap();
+        fs::write(dir.join("real/sub/file"), "text").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("root")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real/sub"), dir.join("real/linked")).unwrap();
+        let root = dir.join("root");
+        let root = root.to_str().unwrap();
+        assert_eq!(read_file(root, "sub/file").unwrap()["content"], "text");
+        assert!(read_file(root, "linked/file").is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }
