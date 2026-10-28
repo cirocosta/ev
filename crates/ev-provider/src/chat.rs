@@ -473,6 +473,13 @@ impl<'a> Stream<'a> {
             self.thinking = true;
             (self.progress)(Progress::Thinking);
         }
+        // aliases describe the same readable stream; prefer reasoning_content.
+        let readable = [content, reasoning]
+            .into_iter()
+            .find(|text| !text.is_empty());
+        if let Some(readable) = readable {
+            (self.progress)(Progress::Reasoning(readable.into()));
+        }
         if let Some(calls) = calls {
             for delta in calls {
                 self.record_call(delta)?;
@@ -736,7 +743,10 @@ mod tests {
             "hidden"
         );
         assert_eq!(response.usage.input_tokens, 4);
-        assert_eq!(progress, vec![Progress::Thinking]);
+        assert_eq!(
+            progress,
+            vec![Progress::Thinking, Progress::Reasoning("hidden".into())]
+        );
     }
     #[test]
     fn terminal_response_transfers_owned_buffers_in_tool_index_order() {
@@ -821,6 +831,14 @@ mod tests {
             let mut expected = Vec::new();
             if !reasoning.is_empty() || !reasoning_content.is_empty() {
                 expected.push(Progress::Thinking);
+                expected.push(Progress::Reasoning(
+                    if reasoning_content.is_empty() {
+                        reasoning
+                    } else {
+                        reasoning_content
+                    }
+                    .into(),
+                ));
             }
             expected.extend([
                 Progress::Text("hé!".into()),

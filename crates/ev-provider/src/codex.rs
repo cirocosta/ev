@@ -556,6 +556,12 @@ impl<'a> Stream<'a> {
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
                 self.thinking();
+                if !self.compact
+                    && let Some(delta) = value["delta"].as_str()
+                    && !delta.is_empty()
+                {
+                    (self.progress)(Progress::Reasoning(delta.into()));
+                }
             }
             "response.output_item.added" | "response.output_item.done" => {
                 let index = value["output_index"]
@@ -888,6 +894,32 @@ mod tests {
         }
         stream.response()
     }
+    #[test]
+    fn readable_reasoning_deltas_exclude_opaque_and_terminal_replay() {
+        let mut progress = Vec::new();
+        {
+            let mut callback = |p| progress.push(p);
+            let mut stream = Stream::new("test-model", &mut callback, Instant::now(), false);
+            for event in [
+                json!({"type":"response.reasoning_summary_text.delta","delta":"summary "}),
+                json!({"type":"response.reasoning_text.delta","delta":"readable"}),
+                json!({"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","encrypted_content":"PRIVATE_OPAQUE","summary":[{"text":"do not duplicate"}]}}),
+            ] {
+                stream
+                    .consume(&serde_json::to_vec(&event).unwrap())
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            progress,
+            vec![
+                Progress::Thinking,
+                Progress::Reasoning("summary ".into()),
+                Progress::Reasoning("readable".into())
+            ]
+        );
+    }
+
     #[test]
     fn explicit_empty_and_null_terminal_output_discard_streamed_work() {
         for terminal in [Value::Null, json!([])] {

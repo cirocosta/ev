@@ -550,6 +550,15 @@ impl Session {
             let start = Instant::now();
             let response =
                 provider.complete(&request, cancel, &mut |progress| self.progress(progress));
+            if let Err(error) =
+                self.finish_thinking(cancel.load(Ordering::Acquire) || response.is_err())
+            {
+                usage.add(match &response {
+                    Ok(response) => response.usage,
+                    Err(error) => error.usage(),
+                });
+                return (usage, Some(error.to_string()));
+            }
             // approvals and tools that follow do not wait for the model.
             self.activity("");
             if let Err(error) = &response {
@@ -1003,6 +1012,7 @@ impl Session {
     }
     pub(crate) fn record_with_sequence(&self, message: Value) -> Result<u64> {
         let mut owner = lock(&self.inner);
+        self.finish_thinking_locked(&mut owner, false)?;
         let assistant = text(&message, "role") == "assistant";
         self.append(
             &mut owner,
@@ -1104,8 +1114,18 @@ impl Session {
     fn progress(&self, progress: Progress) {
         match progress {
             Progress::Thinking => self.activity("thinking"),
+            Progress::Reasoning(delta) => {
+                let mut owner = lock(&self.inner);
+                if let Err(error) = self.capture_thinking(&mut owner, &delta) {
+                    self.latch_thinking_error(&mut owner, error);
+                }
+            }
             Progress::Text(delta) => {
                 let mut owner = lock(&self.inner);
+                if let Err(error) = self.finish_thinking_locked(&mut owner, false) {
+                    self.latch_thinking_error(&mut owner, error);
+                    return;
+                }
                 let offset = owner.partial.len();
                 owner.partial.push_str(&delta);
                 let turn = owner.state.turn.clone().unwrap_or_default();
@@ -1117,6 +1137,98 @@ impl Session {
                         json!({"turn":turn,"offset":offset,"delta":delta}),
                     ),
                 );
+            }
+        }
+    }
+    fn latch_thinking_error(&self, owner: &mut Inner, error: SessionError) {
+        owner.broken.get_or_insert(error);
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changed.notify_all();
+    }
+    fn capture_thinking(&self, owner: &mut Inner, delta: &str) -> Result<()> {
+        Self::admit_append(owner)?;
+        if delta.is_empty() || owner.state.turn.is_none() {
+            return Ok(());
+        }
+        if owner.state.view.thinking.is_none() && owner.state.view.thinking_budget.exhausted() {
+            return Ok(());
+        }
+        let turn = owner.state.turn.clone().unwrap();
+        let (segment, _, truncated) = owner
+            .thinking
+            .get_or_insert_with(|| (new_id(), Instant::now(), false));
+        let segment = segment.clone();
+        if *truncated {
+            return Ok(());
+        }
+        let mut rest = delta;
+        while !rest.is_empty() {
+            let state = owner.state.view.thinking.as_ref();
+            let remaining = (ev_protocol::THINKING_BYTES - state.map_or(0, |s| s.bytes))
+                .min(ev_protocol::THINKING_TURN_BYTES - owner.state.view.thinking_budget.bytes);
+            if remaining == 0
+                || state.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
+                || owner.state.view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
+            {
+                owner.thinking.as_mut().unwrap().2 = true;
+                break;
+            }
+            let mut end = rest
+                .len()
+                .min(ev_protocol::THINKING_DELTA_BYTES)
+                .min(remaining);
+            while !rest.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end == 0 {
+                owner.thinking.as_mut().unwrap().2 = true;
+                break;
+            }
+            self.append(
+                owner,
+                "thinking",
+                "thinking",
+                json!({"op":"delta","turn":turn,"segment":segment,"delta":&rest[..end]}),
+                AppendClass::Normal,
+            )?;
+            rest = &rest[end..];
+        }
+        Ok(())
+    }
+    fn finish_thinking_locked(&self, owner: &mut Inner, interrupted: bool) -> Result<()> {
+        Self::admit_append(owner)?;
+        let Some(open) = owner.state.view.thinking.as_ref() else {
+            owner.thinking = None;
+            return Ok(());
+        };
+        let segment = open.segment.clone();
+        let runtime = owner.thinking.as_ref().filter(|(id, _, _)| id == &segment);
+        let truncated = runtime.is_some_and(|(_, _, truncated)| *truncated)
+            || owner.state.view.thinking_budget.exhausted();
+        let turn = owner.state.turn.clone().unwrap_or_default();
+        let interrupted = interrupted
+            || runtime.is_none()
+            || owner
+                .cancel
+                .as_ref()
+                .is_some_and(|cancel| cancel.load(Ordering::Acquire));
+        let duration = runtime
+            .filter(|_| !interrupted)
+            .map(|(_, start, _)| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
+        self.append(owner, "thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted}), AppendClass::Finalization)?;
+        owner.thinking = None;
+        Ok(())
+    }
+
+    fn finish_thinking(&self, interrupted: bool) -> Result<()> {
+        let mut owner = lock(&self.inner);
+        match self.finish_thinking_locked(&mut owner, interrupted) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.latch_thinking_error(&mut owner, error.clone());
+                Err(error)
             }
         }
     }
@@ -1140,6 +1252,7 @@ impl Session {
         let Some(id) = owner.state.turn.clone() else {
             return Ok(());
         };
+        self.finish_thinking_locked(owner, interrupted || error.is_some())?;
         // a nested call closes before the code-mode call that made it.
         if let Some((call, parent)) = owner.state.open_nested_call() {
             let text = if interrupted {
@@ -1366,6 +1479,331 @@ mod compaction_tests {
             Err(ev_provider::Error::Protocol("fixture unavailable".into()))
         }
     }
+    #[test]
+    fn exact_turn_capture_limits_are_visible_before_later_reasoning() {
+        for (chunk, per_segment, segments) in [
+            ("x".repeat(ev_protocol::THINKING_BYTES), 1, 4),
+            ("x".into(), ev_protocol::THINKING_EVENTS, 4),
+            ("界".repeat(ev_protocol::THINKING_BYTES / 3), 1, 5),
+        ] {
+            let root = std::env::temp_dir().join(format!("ev-thinking-exact-{}", new_id()));
+            let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+            let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+            session
+                .append(
+                    &mut lock(&session.inner),
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            for _ in 0..segments {
+                for _ in 0..per_segment {
+                    session.progress(Progress::Reasoning(chunk.clone()));
+                }
+                session.progress(Progress::Text("answer".into()));
+            }
+            let events = session.events();
+            assert_eq!(events.last().unwrap()["thinking"]["truncated"], true);
+            for _ in 0..100 {
+                session.progress(Progress::Reasoning("later".into()));
+                session.progress(Progress::Text("answer".into()));
+            }
+            assert_eq!(session.events().len(), events.len());
+            assert!(lock(&session.inner).thinking.is_none());
+            session
+                .record(json!({"role":"assistant","text":"answer"}))
+                .unwrap();
+            manager.shutdown().unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn alternating_thinking_is_bounded_without_stopping_work() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-turn-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        for _ in 0..200 {
+            session.progress(Progress::Reasoning("evidence".into()));
+            session.progress(Progress::Text("answer".into()));
+        }
+        session
+            .record(json!({"role":"assistant","text":"answer"}))
+            .unwrap();
+        let events = session.events();
+        let ends = events
+            .iter()
+            .filter(|e| e["type"] == "thinking" && e["thinking"]["op"] == "end")
+            .collect::<Vec<_>>();
+        assert!(ends.len() <= 64);
+        assert_eq!(ends.last().unwrap()["thinking"]["truncated"], true);
+        assert!(lock(&session.inner).broken.is_none());
+        session
+            .end_turn(&mut lock(&session.inner), Usage::default(), None, false)
+            .unwrap();
+        assert!(lock(&session.inner).state.turn.is_none());
+        assert_eq!(lock(&session.inner).state.view.thinking_budget.segments, 64);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thinking_capacity_refusal_repairs_partial_answer_and_reopens() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-capacity-{}", new_id()));
+        let id = new_id();
+        let config = crate::Config::new(root.join("sessions"));
+        let manager = crate::Manager::open(config.clone()).unwrap();
+        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.progress(Progress::Text("prefix".into()));
+        session.progress(Progress::Reasoning("evidence".into()));
+        // exercise the same capacity gate without writing 64 MiB of filler.
+        lock(&session.inner).journal.size = crate::journal::MAX_LOG_BYTES;
+        session.progress(Progress::Reasoning("refused".into()));
+        assert!(lock(&session.inner).broken.is_some());
+        session.repair_storage(&mut lock(&session.inner)).unwrap();
+        assert!(lock(&session.inner).state.turn.is_none());
+        assert!(lock(&session.inner).state.view.thinking.is_none());
+        assert!(
+            session
+                .events()
+                .iter()
+                .any(|e| e["message"]["text"] == "prefix")
+        );
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        let manager = crate::Manager::open(config).unwrap();
+        let session = manager.get(&id).unwrap();
+        assert!(lock(&session.inner).state.turn.is_none());
+        assert!(lock(&session.inner).state.view.thinking.is_none());
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thinking_end_uses_finalization_headroom_without_runtime_clock() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-headroom-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.progress(Progress::Reasoning("evidence".into()));
+        {
+            let mut owner = lock(&session.inner);
+            owner.journal.size = crate::journal::MAX_LOG_BYTES;
+            owner.thinking = None;
+        }
+        session.finish_thinking(false).unwrap();
+        let events = session.events();
+        let end = &events.last().unwrap()["thinking"];
+        assert_eq!(end["interrupted"], true);
+        assert!(end["duration_ms"].is_null());
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_thinking_end_retains_identity_for_storage_repair() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-repair-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session.progress(Progress::Text("prefix".into()));
+        session.progress(Progress::Reasoning("evidence".into()));
+        lock(&session.inner).journal.fail_next_sync();
+        assert!(session.finish_thinking(false).is_err());
+        assert!(lock(&session.inner).thinking.is_some());
+        session.repair_storage(&mut lock(&session.inner)).unwrap();
+        assert!(lock(&session.inner).state.turn.is_none());
+        assert!(lock(&session.inner).thinking.is_none());
+        assert_eq!(
+            session
+                .events()
+                .iter()
+                .filter(|e| e["type"] == "thinking" && e["thinking"]["op"] == "end")
+                .count(),
+            1
+        );
+        assert!(
+            session
+                .events()
+                .iter()
+                .any(|e| e["message"]["text"] == "prefix")
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thinking_lifecycle_is_durable_bounded_and_excluded_from_context() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        session.progress(Progress::Reasoning(" \n".into()));
+        session.progress(Progress::Reasoning("readable reasoning".into()));
+        session.progress(Progress::Text("answer".into()));
+        session
+            .record(json!({"role":"assistant","text":"answer"}))
+            .unwrap();
+        let events = session.events();
+        let thinking = events
+            .iter()
+            .filter(|e| e["type"] == "thinking")
+            .collect::<Vec<_>>();
+        assert_eq!(thinking.len(), 3);
+        assert_eq!(thinking[0]["thinking"]["delta"], " \n");
+        assert_eq!(
+            thinking[0]["thinking"]["segment"],
+            thinking[2]["thinking"]["segment"]
+        );
+        assert_eq!(thinking[2]["thinking"]["op"], "end");
+        assert!(thinking[2]["thinking"]["duration_ms"].is_u64());
+        let owner = lock(&session.inner);
+        assert_eq!(owner.state.message_records.len(), 1);
+        assert!(!format!("{:?}", owner.state.message_records).contains("readable reasoning"));
+        drop(owner);
+        session.progress(Progress::Reasoning(
+            "界".repeat(ev_protocol::THINKING_BYTES),
+        ));
+        session.finish_thinking(false).unwrap();
+        let events = session.events();
+        let end = &events.last().unwrap()["thinking"];
+        assert_eq!(end["truncated"], true);
+        assert!(lock(&session.inner).broken.is_none());
+        let decoded = events
+            .iter()
+            .map(|v| serde_json::from_value::<ev_protocol::Event>(v.clone()).unwrap())
+            .collect::<Vec<_>>();
+        let t = ev_protocol::Transcript::from_events(&decoded);
+        assert!(
+            t.entries
+                .iter()
+                .all(|e| !matches!(e, ev_protocol::Entry::Note(ev_protocol::Note::Error(_))))
+        );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reopened_thinking_segment_is_interrupted_without_invented_duration() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-reopen-{}", new_id()));
+        let id = new_id();
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":id,"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"ask"}}), Vec::new()).unwrap();
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        session.progress(Progress::Reasoning("unfinished readable evidence".into()));
+        manager.shutdown().unwrap();
+        drop(session);
+        drop(manager);
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.get(&id).unwrap();
+        let events = session
+            .events()
+            .iter()
+            .map(|e| serde_json::from_value::<ev_protocol::Event>(e.clone()).unwrap())
+            .collect::<Vec<_>>();
+        let transcript = ev_protocol::Transcript::from_events(&events);
+        let turn = transcript.turns().next().unwrap();
+        assert!(turn.end.is_some());
+        assert!(matches!(
+            &turn.items[0],
+            ev_protocol::Item::Thinking {
+                interrupted: true,
+                duration_ms: None,
+                ..
+            }
+        ));
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn thinking_append_failure_latches_and_fences_recording() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-error-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+            owner.cancel = Some(cancel.clone());
+            owner.journal.fail_next_sync();
+        }
+        session.progress(Progress::Reasoning("reasoning".into()));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(lock(&session.inner).broken.is_some());
+        assert!(session.record(json!({"role":"assistant","tool_calls":[{"id":"unsafe","name":"shell","arguments":{}}]})).is_err());
+        lock(&session.inner).cancel = None;
+        let _ = manager.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn failed_compaction_persists_attempt_and_pause_identity_across_restart() {
         let root = std::env::temp_dir().join(format!("ev-compaction-{}", new_id()));

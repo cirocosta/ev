@@ -182,7 +182,9 @@ impl Protocol<'_> {
             return;
         }
         let delta = &event["delta"];
-        if let Some(text) = delta["text"].as_str() {
+        if delta["type"] == "text_delta"
+            && let Some(text) = delta["text"].as_str()
+        {
             self.streamed
                 .entry((
                     self.message_id.clone(),
@@ -192,8 +194,11 @@ impl Protocol<'_> {
                 .push_str(text);
             self.host.progress(Progress::Text(text.into()));
         }
-        if delta["type"] == "thinking_delta" || delta["type"] == "signature_delta" {
-            self.host.progress(Progress::Thinking);
+        if delta["type"] == "thinking_delta"
+            && let Some(thinking) = delta["thinking"].as_str()
+            && !thinking.is_empty()
+        {
+            self.host.progress(Progress::Reasoning(thinking.into()));
         }
     }
     fn message(&mut self, kind: &str, message: &Value) -> Result<(), Error> {
@@ -391,9 +396,13 @@ mod tests {
         approvals: usize,
         deny: bool,
         failures: Vec<bool>,
+        reasoning: Vec<String>,
     }
     impl Host for TestHost {
         fn progress(&mut self, p: Progress) {
+            if let Progress::Reasoning(text) = &p {
+                self.reasoning.push(text.clone());
+            }
             if let Progress::Text(text) = p {
                 self.text.push_str(&text);
             }
@@ -442,6 +451,18 @@ mod tests {
         drop(p);
         (host, writer, result)
     }
+    #[test]
+    fn readable_thinking_deltas_never_export_signatures() {
+        let (host, _) = run(vec![
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":" \n"}}}),
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"readable"}}}),
+            json!({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"PRIVATE_SIGNATURE"}}}),
+        ]);
+        assert_eq!(host.reasoning, [" \n", "readable"]);
+        assert_eq!(host.messages, [] as [Message; 0]);
+        assert_eq!(host.text, "");
+    }
+
     #[test]
     fn split_message_envelopes_keep_stream_block_identity_after_thinking() {
         let (host, _) = run(vec![

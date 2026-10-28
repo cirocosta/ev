@@ -46,6 +46,12 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         call: &ToolCall,
         cancel: &AtomicBool,
     ) -> std::result::Result<bool, ev_provider::Error> {
+        self.session
+            .finish_thinking(false)
+            .map_err(|error| ev_provider::Error::Protocol(error.to_string()))?;
+        if self.turn.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         if self.settings.permissions == "full-access" {
             return Ok(true);
         }
@@ -105,7 +111,17 @@ impl Session {
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
                 return (usage, Some(error.to_string()));
             }
-            match runtime.run(&request, &cwd, &environment, cancel, &mut host) {
+            let result = runtime.run(&request, &cwd, &environment, cancel, &mut host);
+            if let Err(error) =
+                self.finish_thinking(result.is_err() || cancel.load(Ordering::Acquire))
+            {
+                usage.add(match &result {
+                    Ok(spent) => *spent,
+                    Err(error) => error.usage(),
+                });
+                return (usage, Some(error.to_string()));
+            }
+            match result {
                 Ok(spent) => usage.add(spent),
                 Err(error) => {
                     usage.add(error.usage());
@@ -122,5 +138,58 @@ impl Session {
                 Err(error) => return (usage, Some(error.to_string())),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_provider::claude::Host;
+    #[test]
+    fn full_access_claude_approval_is_fenced_after_thinking_write_failure() {
+        let root = std::env::temp_dir().join(format!("ev-thinking-claude-{}", crate::new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":crate::new_id(),"cwd":root,"settings":{"provider":"claude","model":"claude-test","permissions":"full-access"}}), Vec::new()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut owner = lock(&session.inner);
+            session
+                .append(
+                    &mut owner,
+                    "turn.start",
+                    "turn_start",
+                    json!({"id":"t"}),
+                    crate::journal::AppendClass::Normal,
+                )
+                .unwrap();
+            owner.cancel = Some(cancel.clone());
+            owner.journal.fail_next_sync();
+        }
+        let settings = Settings {
+            permissions: "full-access".into(),
+            ..Default::default()
+        };
+        let mut host = ClaudeHost {
+            session: &session,
+            settings: &settings,
+            sources: Vec::new(),
+            turn: &cancel,
+        };
+        host.progress(Progress::Reasoning("readable".into()));
+        assert!(
+            host.approve(
+                &ToolCall {
+                    id: "unsafe".into(),
+                    name: "Bash".into(),
+                    arguments: json!({"command":"false"})
+                },
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert!(cancel.load(Ordering::Acquire));
+        lock(&session.inner).cancel = None;
+        let _ = manager.shutdown();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
