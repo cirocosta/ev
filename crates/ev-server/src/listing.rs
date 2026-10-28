@@ -4,8 +4,9 @@ use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
 use ev_store::routine::RunResult;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::hash::Hasher as _;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long one listing answers requests while its generations stand.
@@ -17,9 +18,28 @@ const CHECKING: chrono::Duration = chrono::Duration::minutes(10);
 
 /// The last listing's body and tag, derived from the sessions and kept
 /// while nothing it shows changed, so an unchanged poll costs no
-/// session locks, encoding, or hashing.
+/// session locks, encoding, or hashing; and each session's entry in it,
+/// which the next listing reuses while the session's summary and
+/// decoration stand, so a change costs the sessions it changed.
 #[derive(Default)]
-pub(crate) struct Cache(Mutex<Option<Listed>>);
+pub(crate) struct Cache(Mutex<Kept>);
+#[derive(Default)]
+struct Kept {
+    listed: Option<Listed>,
+    entries: HashMap<String, Entry>,
+}
+/// A session's encoded entry and what it was decorated from. It holds
+/// the summary, so an unchanged one keeps its address.
+struct Entry {
+    summary: Arc<Value>,
+    repo: Option<String>,
+    results: u64,
+    decisions: bool,
+    /// When a checking verdict in it lapses.
+    lapses: Option<Instant>,
+    bytes: Vec<u8>,
+    hash: u64,
+}
 struct Listed {
     key: Key,
     until: Instant,
@@ -50,25 +70,63 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
         decisions,
     };
     // one listing at a time; the others wait for it and reuse it.
-    let mut listed = app
+    let mut kept = app
         .listing
         .0
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(listed) = listed
+    if let Some(listed) = kept
+        .listed
         .as_ref()
         .filter(|listed| listed.key == key && Instant::now() < listed.until)
     {
         return Ok((listed.body.clone(), listed.tag.clone()));
     }
-    let (infos, until) = sessions(app, decisions)?;
-    // encode the summaries as they are: a `Value` of them all would copy
-    // every one first.
-    let mut body = serde_json::to_vec(&infos).map_err(|e| ServerError::internal(e.to_string()))?;
-    body.push(b'\n');
-    let tag = format!("\"{:x}\"", Sha256::digest(&body));
+    let started = Instant::now();
+    let now = chrono::Utc::now().fixed_offset();
+    let infos = app.sessions.list_shared()?;
+    let mut until = started + MAX_AGE;
+    if let Some(due) = app.repositories.refresh(infos.iter().map(|info| &**info)) {
+        until = until.min(due);
+    }
+    let mut entries = HashMap::with_capacity(infos.len());
+    let mut body = Vec::with_capacity(kept.listed.as_ref().map_or(0, |l| l.body.len()));
+    body.push(b'[');
+    // the tag sums the entries' hashes: kept up per entry, with no pass
+    // over the whole body.
+    let mut tag = 0u64;
+    for info in &infos {
+        let id = info["id"].as_str().unwrap_or_default();
+        let repo = app.repositories.origin(info);
+        let reused = kept.entries.remove_entry(id).filter(|(_, entry)| {
+            Arc::ptr_eq(&entry.summary, info)
+                && entry.repo == repo
+                && entry.results == key.results
+                && entry.decisions == decisions
+                && entry.lapses.is_none_or(|at| started < at)
+        });
+        let (id, entry) = match reused {
+            Some(reused) => reused,
+            None => (
+                id.to_owned(),
+                decorate(app, info, repo, key.results, decisions, now, started)?,
+            ),
+        };
+        if let Some(at) = entry.lapses {
+            until = until.min(at);
+        }
+        if body.len() > 1 {
+            body.push(b',');
+        }
+        body.extend_from_slice(&entry.bytes);
+        tag = tag.wrapping_add(entry.hash);
+        entries.insert(id, entry);
+    }
+    body.extend_from_slice(b"]\n");
+    let tag = format!("\"{:x}-{tag:016x}\"", entries.len());
     let body = Bytes::from(body);
-    *listed = Some(Listed {
+    kept.entries = entries;
+    kept.listed = Some(Listed {
         key,
         until,
         body: body.clone(),
@@ -76,8 +134,48 @@ pub(crate) fn listing(app: &App) -> Result<(Bytes, String), ServerError> {
     });
     Ok((body, tag))
 }
+
+/// The entry of `info` as `sessions` decorates it, encoded.
+fn decorate(
+    app: &App,
+    info: &Arc<Value>,
+    repo: Option<String>,
+    results: u64,
+    decisions: bool,
+    now: Time,
+    started: Instant,
+) -> Result<Entry, ServerError> {
+    let mut decorated = (**info).clone();
+    if let Some(repo) = &repo {
+        decorated["repo"] = json!(repo);
+    }
+    let id = decorated["id"].as_str().unwrap_or_default();
+    let result = app.results.get("jev", id).ok().flatten();
+    if let Some(verdict) = verdict(&decorated, result.as_ref(), decisions, now) {
+        decorated["jev"] = verdict;
+    }
+    let lapses = decorated["ended"]["time"]
+        .as_str()
+        .and_then(|time| Time::parse_from_rfc3339(time).ok())
+        .and_then(|ended| (ended + CHECKING - now).to_std().ok())
+        .map(|left| started + left);
+    let bytes = serde_json::to_vec(&decorated).map_err(|e| ServerError::internal(e.to_string()))?;
+    let mut hash = std::hash::DefaultHasher::new();
+    hash.write(&bytes);
+    Ok(Entry {
+        summary: info.clone(),
+        repo,
+        results,
+        decisions,
+        lapses,
+        bytes,
+        hash: hash.finish(),
+    })
+}
 /// The decorated summaries, and when the same sessions could list
-/// differently by time alone.
+/// differently by time alone: what `listing` keeps up, built afresh, which
+/// tests hold it to.
+#[cfg(test)]
 pub(crate) fn sessions(app: &App, enabled: bool) -> Result<(Vec<Value>, Instant), ServerError> {
     let started = Instant::now();
     let now = chrono::Utc::now().fixed_offset();

@@ -1,5 +1,5 @@
 //! Bounded display-only origin refresh. Managed session identities stay durable.
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,17 +10,52 @@ const REFRESH: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<HashMap<String, (Instant, String)>>);
 impl Cache {
+    #[cfg(test)]
     /// Set each info's `repo` from its cwd's origin. Returns when the
     /// next decoration of the same infos may differ: once an origin is
     /// due, or now when some were left for a later one.
     pub fn decorate(&self, infos: &mut [Value]) -> Option<Instant> {
+        let next = self.refresh(infos.iter());
+        let cache = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for info in infos
+            .iter_mut()
+            .filter(|info| !info["workspace"].is_object())
+        {
+            if let Some((_, repo)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
+                info["repo"] = serde_json::json!(repo);
+            }
+        }
+        next
+    }
+
+    /// The origin `decorate` gives `info`, from the cache as it stands.
+    pub fn origin(&self, info: &Value) -> Option<String> {
+        if info["workspace"].is_object() {
+            return None;
+        }
+        let cache = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_, repo) = cache.get(info["cwd"].as_str()?)?;
+        Some(repo.clone())
+    }
+
+    /// Reads the origins of the infos' cwds that are due, at most 16 at
+    /// a time. Returns when the next decoration of the same infos may
+    /// differ: once an origin is due, or now when some were left for a
+    /// later one.
+    pub fn refresh<'a>(&self, infos: impl Iterator<Item = &'a Value> + Clone) -> Option<Instant> {
         let mut cache = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut unique = BTreeSet::new();
         let mut due = infos
-            .iter()
+            .clone()
             .filter(|info| !info["workspace"].is_object())
             .filter_map(|info| info["cwd"].as_str())
             .filter(|cwd| !cwd.is_empty())
@@ -75,12 +110,8 @@ impl Cache {
             cache.insert(cwd, (Instant::now(), repo));
         }
         let mut next = deferred.then(Instant::now);
-        for info in infos
-            .iter_mut()
-            .filter(|info| !info["workspace"].is_object())
-        {
-            if let Some((at, repo)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
-                info["repo"] = json!(repo);
+        for info in infos.filter(|info| !info["workspace"].is_object()) {
+            if let Some((at, _)) = info["cwd"].as_str().and_then(|cwd| cache.get(cwd)) {
                 let due = *at + REFRESH;
                 next = Some(next.map_or(due, |next| next.min(due)));
             }
@@ -91,6 +122,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn refreshes_origin_after_expiry_without_changing_managed_identity() {
         let root = tempfile::tempdir().unwrap();
