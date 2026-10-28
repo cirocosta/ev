@@ -17,9 +17,8 @@ flowchart LR
 
 ## Server HTTP API
 
-Start with the [HTTP API overview](http-api.md) for connections, trust,
-streams, and server routes, then use the [route inventory](http-api-routes.md)
-for session and service operations.
+The [HTTP API reference](http-api.md) covers connecting and authenticating,
+errors and retry safety, event streams, and every route.
 
 ## ev-view: the desktop viewer
 
