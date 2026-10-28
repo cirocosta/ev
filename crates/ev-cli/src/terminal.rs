@@ -1512,16 +1512,15 @@ fn stream_preview(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    let mut tail = text
-        .rsplit('\n')
-        .next()
-        .unwrap_or_default()
-        .chars()
+    // scan back at most 72 characters, however long the last line is.
+    let start = text
+        .char_indices()
         .rev()
+        .take_while(|(_, character)| *character != '\n')
         .take(72)
-        .collect::<Vec<_>>();
-    tail.reverse();
-    format!("[{}] ", display_text(&tail.into_iter().collect::<String>()))
+        .last()
+        .map_or(text.len(), |(index, _)| index);
+    format!("[{}] ", display_text(&text[start..]))
 }
 
 fn display_text(text: &str) -> String {
@@ -1960,6 +1959,7 @@ mod tests {
     #[test]
     fn streamed_preview_is_bounded_by_characters_and_last_line() {
         assert_eq!(stream_preview("first\nsecond"), "[second] ");
+        assert_eq!(stream_preview("first\n"), "[] ");
         assert_eq!(
             stream_preview(&"é".repeat(100)),
             format!("[{}] ", "é".repeat(72))
