@@ -111,6 +111,8 @@ pub struct Frame {
 struct Saved {
     version: u64,
     notifications: Vec<Notification>,
+    /// The state of each slot's notification that was dismissed or pruned
+    /// past the cap, so a refresh does not raise the same state again.
     dismissed: BTreeMap<String, String>,
     projection_history: BTreeMap<String, Notification>,
 }
@@ -272,15 +274,29 @@ impl Center {
                     "no such notification; it may have been answered or dismissed".into(),
                 )
             })?;
-        if notification.kind == "subagents" {
-            let mut hidden = notification.clone();
-            hidden.read = true;
-            saved.projection_history.insert(id.into(), hidden);
-        }
-        saved.dismissed.insert(id.into(), notification.state);
+        hide(&mut saved, notification);
         let frame =
             set(&mut saved, id, None, Utc::now().fixed_offset()).expect("notification existed");
         self.commit(&mut inner, saved, vec![frame])
+    }
+    /// Drop everything kept for `slot`, as when its session is deleted:
+    /// its notification and the marker that keeps a delivered state away.
+    pub fn forget(&self, slot: &str) -> Result<()> {
+        let mut inner = self.lock()?;
+        let file = &inner.file;
+        if !file.dismissed.contains_key(slot)
+            && !file.projection_history.contains_key(slot)
+            && !file.notifications.iter().any(|n| n.id == slot)
+        {
+            return Ok(());
+        }
+        let mut saved = inner.file.clone();
+        saved.dismissed.remove(slot);
+        saved.projection_history.remove(slot);
+        let frames = set(&mut saved, slot, None, Utc::now().fixed_offset())
+            .into_iter()
+            .collect();
+        self.commit(&mut inner, saved, frames)
     }
     pub fn resolve(&self, id: &str, done: &str) -> Result<()> {
         let mut inner = self.lock()?;
@@ -305,12 +321,21 @@ impl Center {
         saved
             .notifications
             .sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
-        saved.notifications.retain(|notification| {
-            notification
-                .updated
-                .is_some_and(|updated| updated >= cutoff)
-        });
-        saved.notifications.truncate(200);
+        // newest first, so the stale ones and those past the cap are a
+        // suffix. they were delivered: a refresh must not raise them anew.
+        let kept = saved
+            .notifications
+            .iter()
+            .take_while(|notification| {
+                notification
+                    .updated
+                    .is_some_and(|updated| updated >= cutoff)
+            })
+            .count()
+            .min(200);
+        for notification in saved.notifications.split_off(kept) {
+            hide(&mut saved, notification);
+        }
         if saved.projection_history.len() > 200 {
             let mut oldest = saved
                 .projection_history
@@ -323,13 +348,10 @@ impl Center {
                 saved.projection_history.remove(&id);
             }
         }
-        if saved.dismissed.len() > 500 {
-            saved.dismissed.retain(|id, _| {
-                saved
-                    .notifications
-                    .iter()
-                    .any(|notification| notification.id == *id)
-            });
+        // forgetting a deleted session drops its marker; this bound only
+        // keeps leaked ones from growing the file without limit.
+        while saved.dismissed.len() > 10_000 {
+            saved.dismissed.pop_first();
         }
         let bytes = serde_json::to_vec(&saved)?;
         if bytes.len() > 4 << 20 {
@@ -390,6 +412,17 @@ impl Center {
             }),
         )
     }
+}
+/// Keep a removed notification's state, so the same state stays away.
+fn hide(saved: &mut Saved, notification: Notification) {
+    if notification.kind == "subagents" {
+        let mut hidden = notification.clone();
+        hidden.read = true;
+        saved
+            .projection_history
+            .insert(notification.id.clone(), hidden);
+    }
+    saved.dismissed.insert(notification.id, notification.state);
 }
 fn list(saved: &Saved) -> List {
     let mut notifications = saved.notifications.clone();
@@ -827,6 +860,12 @@ fn finished_notification(
 #[cfg(test)]
 mod subscription_tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+    fn private() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        directory
+    }
     #[test]
     fn a_corrupt_file_is_kept_aside_and_the_center_starts_empty() {
         let directory = tempfile::tempdir().unwrap();
@@ -856,6 +895,63 @@ mod subscription_tests {
             drop(subscription);
             assert_eq!(center.lock().unwrap().subscribers.len(), 0);
         }
+    }
+    #[test]
+    fn notifications_pruned_past_the_cap_are_not_raised_again() {
+        let directory = private();
+        let path = directory.path().join("notifications.json");
+        let session = |n: usize, turn: &str| json!({"id":format!("s{n:04}"),"status":"idle","ended":{"turn":turn,"status":"done"}});
+        let refresh = |center: &Center| {
+            for n in 0..250 {
+                center.refresh_session(&session(n, "t1"), None).unwrap();
+            }
+        };
+        let center = Center::open(&path).unwrap();
+        refresh(&center);
+        assert_eq!(center.list().unwrap().notifications.len(), 200);
+        center.mark_read(&[], true).unwrap();
+        let version = center.version().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        refresh(&center);
+        assert_eq!(center.version().unwrap(), version);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drop(center);
+        let center = Center::open(&path).unwrap();
+        refresh(&center);
+        assert_eq!(center.version().unwrap(), version);
+        let listed = center.list().unwrap().notifications;
+        assert!(listed.iter().all(|notification| notification.read));
+        // a new outcome of a pruned session still notifies.
+        let pruned = (0..250)
+            .find(|n| {
+                !listed
+                    .iter()
+                    .any(|l| l.target.session == format!("s{n:04}"))
+            })
+            .unwrap();
+        center
+            .refresh_session(&session(pruned, "t2"), None)
+            .unwrap();
+        let raised = center
+            .get(&format!("session/s{pruned:04}"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(raised.state, "ended:t2");
+        assert!(!raised.read);
+    }
+    #[test]
+    fn forgetting_a_slot_drops_its_delivery_marker() {
+        let directory = private();
+        let center = Center::open(directory.path().join("notifications.json")).unwrap();
+        let session = json!({"id":"gone","status":"idle","ended":{"turn":"t1","status":"done"}});
+        center.refresh_session(&session, None).unwrap();
+        center.dismiss("session/gone").unwrap();
+        center.refresh_session(&session, None).unwrap();
+        assert!(center.get("session/gone").unwrap().is_none());
+        center.forget("session/gone").unwrap();
+        assert!(center.lock().unwrap().file.dismissed.is_empty());
+        center.refresh_session(&session, None).unwrap();
+        assert!(center.get("session/gone").unwrap().is_some());
     }
     #[test]
     fn subscription_does_not_keep_its_owner_alive() {

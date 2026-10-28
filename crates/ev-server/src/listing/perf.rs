@@ -338,88 +338,97 @@ fn bench_server_notifications() {
     perf::header("notification refresh of every session at start, on N journals");
     let rt = runtime();
     let _context = rt.enter();
-    let root = perf::scratch("notifications");
-    let directory = root.join("state").join("sessions");
-    std::fs::create_dir_all(&directory).unwrap();
-    // the notification file's directory must be private.
-    std::fs::set_permissions(
-        root.join("state"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let cwd = root.to_str().unwrap();
-    let mut records = perf::journal(&perf::id(0), cwd, 24, Mix::Real);
-    let tail = perf::encode(&records[1..]);
     let sessions = 1000;
-    // one session in eight ran a turn and notifies: the center keeps 200
-    // notifications, and past that every refresh would replace one.
-    let mut size = 0;
-    for n in 1..=sessions {
-        let id = perf::id(n);
-        records[0]["session"]["id"] = serde_json::json!(id);
-        let mut bytes = perf::encode(&records[..1]);
-        if n % 8 == 0 {
-            bytes.extend_from_slice(&tail);
+    // one session in eight ran a turn and notifies, within the 200 the
+    // center keeps; then all do, past it.
+    for (every, case) in [(8, "1 in 8 notify"), (1, "all notify")] {
+        let root = perf::scratch("notifications");
+        let directory = root.join("state").join("sessions");
+        std::fs::create_dir_all(&directory).unwrap();
+        // the notification file's directory must be private.
+        std::fs::set_permissions(
+            root.join("state"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let cwd = root.to_str().unwrap();
+        let mut records = perf::journal(&perf::id(0), cwd, 24, Mix::Real);
+        let tail = perf::encode(&records[1..]);
+        let mut size = 0;
+        for n in 1..=sessions {
+            let id = perf::id(n);
+            records[0]["session"]["id"] = serde_json::json!(id);
+            let mut bytes = perf::encode(&records[..1]);
+            if n % every == 0 {
+                bytes.extend_from_slice(&tail);
+            }
+            size += bytes.len() as u64;
+            perf::write(&directory, &id, &bytes);
         }
-        size += bytes.len() as u64;
-        perf::write(&directory, &id, &bytes);
-    }
-    let budget = Duration::from_secs(2);
-    // the first start writes the notifications; later ones find them.
-    let first = app(&root);
-    crate::notifications::refresh_all(&first);
-    println!(
-        "-- notifications: {}",
-        first.notifications.list().unwrap().notifications.len()
-    );
-    for fact in 0..20 {
-        first
-            .memory
-            .propose(ev_store::memory::Proposal {
-                kind: "forget".into(),
-                fact: format!("m{fact:010x}"),
-                text: format!("proposal {fact} about a fact to forget"),
-                ..Default::default()
-            })
-            .unwrap();
-    }
-    drop(first);
-    let samples = perf::repeat(0, 5, budget, || {
+        let budget = Duration::from_secs(2);
+        // the first start writes the notifications; later ones find them.
+        let first = app(&root);
+        crate::notifications::refresh_all(&first);
+        println!(
+            "-- {case}: {} notifications",
+            first.notifications.list().unwrap().notifications.len()
+        );
+        for fact in 0..20 {
+            first
+                .memory
+                .propose(ev_store::memory::Proposal {
+                    kind: "forget".into(),
+                    fact: format!("m{fact:010x}"),
+                    text: format!("proposal {fact} about a fact to forget"),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        drop(first);
+        let samples = perf::repeat(0, 5, budget, || {
+            let app = app(&root);
+            app.sessions.list().unwrap();
+            let timer = Timer::start();
+            black_box(crate::notifications::refresh_all(&app));
+            timer.stop()
+        });
+        perf::report(
+            "notifications.refresh",
+            &format!("{sessions} restart, {case}"),
+            sessions,
+            size,
+            &samples,
+        );
         let app = app(&root);
-        app.sessions.list().unwrap();
-        let timer = Timer::start();
-        black_box(crate::notifications::refresh_all(&app));
-        timer.stop()
-    });
-    perf::report(
-        "notifications.refresh",
-        &format!("{sessions} restart"),
-        sessions,
-        size,
-        &samples,
-    );
-    let app = app(&root);
-    crate::notifications::refresh_all(&app);
-    let samples = perf::repeat(1, 5, budget, || {
-        let timer = Timer::start();
-        black_box(crate::notifications::refresh_all(&app));
-        timer.stop()
-    });
-    perf::report(
-        "notifications.refresh",
-        &format!("{sessions} warm"),
-        sessions,
-        size,
-        &samples,
-    );
-    let mut tick = crate::notifications::Tick::default();
-    let samples = perf::repeat(10, 100, budget, || {
-        let timer = Timer::start();
-        tick.proposals(&app).unwrap();
-        timer.stop()
-    });
-    perf::report("notifications.proposals", "20 open, idle", 1, 0, &samples);
-    std::fs::remove_dir_all(root).unwrap();
+        crate::notifications::refresh_all(&app);
+        let samples = perf::repeat(1, 5, budget, || {
+            let timer = Timer::start();
+            black_box(crate::notifications::refresh_all(&app));
+            timer.stop()
+        });
+        perf::report(
+            "notifications.refresh",
+            &format!("{sessions} warm, {case}"),
+            sessions,
+            size,
+            &samples,
+        );
+        let mut tick = crate::notifications::Tick::default();
+        let samples = perf::repeat(10, 100, budget, || {
+            let timer = Timer::start();
+            tick.proposals(&app).unwrap();
+            timer.stop()
+        });
+        perf::report(
+            "notifications.proposals",
+            &format!("20 open, idle, {case}"),
+            1,
+            0,
+            &samples,
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[test]
