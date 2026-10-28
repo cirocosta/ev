@@ -177,9 +177,10 @@ fn float_free() {
 
 /// Whether `json`, one JSON value, is written as `serde_json` writes the
 /// `Value` it decodes to: no blank between tokens; each object's keys in
-/// order, without repeats or escapes; strings escaped as `serde_json`
-/// escapes them; and exponents as `e` and a sign. A `Value` keeps the
-/// other digits of a number as written.
+/// order, without repeats or escapes, which a `Value` writes so whether
+/// or not `preserve_order` keeps its keys as they came; strings escaped
+/// as `serde_json` escapes them; and exponents as `e` and a sign. A
+/// `Value` keeps the other digits of a number as written.
 fn canonical(json: &str) -> bool {
     enum Open<'a> {
         Array,
@@ -595,27 +596,34 @@ mod tests {
 
     #[test]
     fn canonical_json_is_what_serde_json_writes() {
-        for text in [
-            r#"{"a":2,"b":1}"#,
-            r#"[-0,1.50,1e+5,1e-5,"\u001f\n\"\\","é",{"":{"a":[]}}]"#,
-            r#"{"a":"\/"}"#,
-            r#"{"b":1,"a":2}"#,
-            r#"{"a":1,"a":1}"#,
-            "[1E+5]",
-            "[1e5]",
-            "[ 1]",
-            r#"{"a" :1}"#,
-            r#"["\u00e9"]"#,
-            r#"["\u000a"]"#,
-            r#"["\u001F"]"#,
-            r#"{"\u0061":1}"#,
-            r#"{"a\n":1,"a\t":2}"#,
-            "[true,false,null]",
-        ] {
-            let written = serde_json::from_str::<Value>(text).unwrap().to_string();
+        for (text, expected) in [
+            (r#"{"a":2,"b":1}"#, true),
+            (
+                r#"[-0,1.50,1e+5,1e-5,"\u001f\n\"\\","é",{"":{"a":[]}}]"#,
+                true,
+            ),
+            ("[true,false,null]", true),
+            (r#"{"a":"\/"}"#, false),
+            // a Value with preserve_order, which workspace builds enable, keeps
+            // these keys as written; one without sorts them.
+            (r#"{"b":1,"a":2}"#, false),
+            (r#"{"a":1,"a":1}"#, false),
+            ("[1E+5]", false),
+            ("[1e5]", false),
+            ("[ 1]", false),
+            (r#"{"a" :1}"#, false),
+            (r#"["\u00e9"]"#, false),
+            (r#"["\u000a"]"#, false),
+            (r#"["\u001F"]"#, false),
+            (r#"{"\u0061":1}"#, false),
             // escaped keys are refused even when written alike.
-            let expected = written == text && !text.contains(r#"{"a\n""#);
+            (r#"{"a\n":1,"a\t":2}"#, false),
+        ] {
             assert_eq!(canonical(text), expected, "{text}");
+            if expected {
+                let written = serde_json::from_str::<Value>(text).unwrap().to_string();
+                assert_eq!(written, text);
+            }
         }
     }
 }
