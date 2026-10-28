@@ -420,3 +420,52 @@ async fn heartbeats_carry_the_time_each_is_sent() {
     }
     app.sessions.shutdown().unwrap();
 }
+
+/// `prepared` work that runs until its cancel, then reports through `stopped`.
+fn until_cancelled(
+    app: &App,
+    limit: Duration,
+    stopped: tokio::sync::oneshot::Sender<()>,
+) -> Response {
+    prepared(app.clone(), "working", limit, move |cancel, _| {
+        while !cancel.is_cancelled() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = stopped.send(());
+        Err(ev_session::SessionError::invalid("cancelled"))
+    })
+}
+
+#[tokio::test]
+async fn prepared_work_stops_when_its_client_leaves() {
+    let (_root, app, session) = fixture();
+    drop(session);
+    let (stopped, seen) = tokio::sync::oneshot::channel();
+    let mut body = until_cancelled(&app, Duration::from_secs(60), stopped).into_body();
+    read(&mut body, &mut Vec::new(), 1).await;
+    drop(body);
+    tokio::time::timeout(Duration::from_secs(5), seen)
+        .await
+        .expect("the work saw its cancel")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn prepared_work_out_of_time_stops_before_its_error() {
+    let (_root, app, session) = fixture();
+    drop(session);
+    let (stopped, mut seen) = tokio::sync::oneshot::channel();
+    let body = until_cancelled(&app, Duration::from_millis(50), stopped).into_body();
+    let bytes = tokio::time::timeout(Duration::from_secs(5), body.collect())
+        .await
+        .expect("the stream ends")
+        .unwrap()
+        .to_bytes();
+    let last = bytes.trim_ascii_end().rsplit(|byte| *byte == b'\n').next();
+    let last: Value = serde_json::from_slice(last.unwrap()).unwrap();
+    assert_eq!(
+        last["message"], "the work timed out; retry the same request",
+        "{last}"
+    );
+    assert!(seen.try_recv().is_ok());
+}

@@ -156,14 +156,7 @@ pub(crate) fn values(
             }
         }
     });
-    let mut response = (
-        [
-            ("Content-Type", "application/x-ndjson"),
-            ("Cache-Control", "no-store"),
-        ],
-        Body::from_stream(ReceiverStream::new(receiver)),
-    )
-        .into_response();
+    let mut response = ndjson(receiver);
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
 }
@@ -261,14 +254,7 @@ fn follow(app: App, id: String, attached: ev_session::Attached) -> Response {
             };
         }
     });
-    let mut response = (
-        [
-            ("Content-Type", "application/x-ndjson"),
-            ("Cache-Control", "no-store"),
-        ],
-        Body::from_stream(ReceiverStream::new(receiver)),
-    )
-        .into_response();
+    let mut response = ndjson(receiver);
     response.extensions_mut().insert(crate::gzip::ReplayStream);
     response
 }
@@ -413,52 +399,51 @@ pub(crate) fn prepared(
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
-        let initial = json!({"type":"progress","message":message});
-        if sender
-            .send(Ok(Bytes::from(line(&initial).unwrap_or_default())))
-            .await
-            .is_err()
-        {
-            cancel.cancel();
-            let _ = (&mut worker).await;
-            return;
+        // whether the worker still runs when the stream ends.
+        let running = async {
+            let initial = json!({"type":"progress","message":message});
+            if !send(&sender, line(&initial).unwrap_or_default()).await {
+                return true;
+            }
+            loop {
+                let next = tokio::select! {
+                    result=&mut worker=>{
+                        let frame=match result {
+                            Ok(Ok(result))=>json!({"type":"result","result":result}),
+                            Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code.as_str()}),
+                            Err(_)=>json!({"type":"error","message":"the worker failed","code":"unavailable"}),
+                        };
+                        if let Ok(bytes)=line(&frame){let _=send(&sender,bytes).await;}
+                        return false;
+                    },
+                    ()=sender.closed()=>return true,
+                    _=shutdown.changed()=>return true,
+                    ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"the work timed out; retry the same request","code":"unavailable"})},
+                    Some(message)=step.recv()=>json!({"type":"progress","message":message}),
+                    _=heartbeat.tick()=>json!({"type":"heartbeat"}),
+                };
+                // the timeout's error is the only terminal frame; its worker
+                // has already stopped.
+                let terminal = next["type"] == "error";
+                let sent = match line(&next) {
+                    Ok(bytes) => send(&sender, bytes).await,
+                    Err(_) => false,
+                };
+                if !sent || terminal {
+                    return !terminal;
+                }
+            }
         }
-        loop {
-            let next = tokio::select! {
-                result=&mut worker=>{
-                    let frame=match result {
-                        Ok(Ok(result))=>json!({"type":"result","result":result}),
-                        Ok(Err(error))=>json!({"type":"error","message":error.to_string(),"code":error.code.as_str()}),
-                        Err(_)=>json!({"type":"error","message":"the worker failed","code":"unavailable"}),
-                    };
-                    if let Ok(bytes)=line(&frame){let _=tokio::time::timeout(WRITE_TIMEOUT,sender.send(Ok(Bytes::from(bytes)))).await;}
-                    return;
-                },
-                ()=sender.closed()=>{cancel.cancel();let _=(&mut worker).await;return;},
-                _=shutdown.changed()=>{cancel.cancel();let _=(&mut worker).await;return;},
-                ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"the work timed out; retry the same request","code":"unavailable"})},
-                Some(message)=step.recv()=>json!({"type":"progress","message":message}),
-                _=heartbeat.tick()=>json!({"type":"heartbeat"}),
-            };
-            let terminal = next["type"] == "error";
-            let Ok(bytes) = line(&next) else {
-                cancel.cancel();
-                let _ = (&mut worker).await;
-                return;
-            };
-            if !tokio::time::timeout(WRITE_TIMEOUT, sender.send(Ok(Bytes::from(bytes))))
-                .await
-                .is_ok_and(|r| r.is_ok())
-            {
-                cancel.cancel();
-                let _ = (&mut worker).await;
-                return;
-            }
-            if terminal {
-                return;
-            }
+        .await;
+        if running {
+            cancel.cancel();
+            let _ = worker.await;
         }
     });
+    ndjson(receiver)
+}
+/// An uncached NDJSON response carrying `receiver`'s frames.
+fn ndjson(receiver: tokio::sync::mpsc::Receiver<Result<Bytes, Infallible>>) -> Response {
     (
         [
             ("Content-Type", "application/x-ndjson"),
