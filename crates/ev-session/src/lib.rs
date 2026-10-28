@@ -1157,18 +1157,7 @@ impl Session {
             return Err(SessionError::invalid("a client identity is required"));
         }
         let mut owner = lock(&self.inner);
-        // a closed pod session whose workspace has not come back is claimed
-        // to close it again; nothing else runs in it. closing left it
-        // stopping, so that alone does not refuse.
-        let unfinished = owner.state.closed
-            && owner.state.delete.is_none()
-            && owner.state.session["pod"].is_object()
-            && owner
-                .state
-                .archive
-                .as_ref()
-                .is_none_or(|archive| archive["complete"].as_bool() != Some(true));
-        if (!unfinished && (owner.stopping || owner.state.closed)) || owner.unloaded {
+        if !claimable(&owner) {
             return Err(SessionError::closed());
         }
         client.clone_into(&mut owner.controller);
@@ -1214,7 +1203,8 @@ impl Session {
         let replay = owner.journal.lines()
             [usize::try_from(after).expect("validated replay cursor")..]
             .to_vec();
-        if !claim.is_empty() {
+        // a closed session still replays to a claiming viewer, unclaimed.
+        if !claim.is_empty() && claimable(&owner) {
             claim.clone_into(&mut owner.controller);
             self.broadcast(
                 &mut owner,
@@ -2031,6 +2021,22 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
 
 /// Open the journal at `path` and fold its records into a new authority,
 /// which keeps message records as the journal's lines.
+/// Whether a client may claim the session.
+fn claimable(owner: &Inner) -> bool {
+    // a closed pod session whose workspace has not come back is claimed
+    // to close it again; nothing else runs in it. closing left it
+    // stopping, so that alone does not refuse.
+    let unfinished = owner.state.closed
+        && owner.state.delete.is_none()
+        && owner.state.session["pod"].is_object()
+        && owner
+            .state
+            .archive
+            .as_ref()
+            .is_none_or(|archive| archive["complete"].as_bool() != Some(true));
+    !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
+}
+
 fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
     let mut state = AuthoritativeState::default();
     let journal = Journal::open_with(path, |event, line| {

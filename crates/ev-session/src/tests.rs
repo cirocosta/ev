@@ -429,6 +429,23 @@ fn discarding_delivered_input_succeeds_without_a_record() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn subscribing_to_a_closed_session_does_not_claim_it() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    session.claim("owner").unwrap();
+    manager.archive(&id, "owner", true, false).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_eq!(session.claim("other").unwrap_err().code, ErrorCode::Closed);
+    let subscription = session.subscribe(0, "other").unwrap();
+    // it still replays, and the controller stays as it was.
+    assert_eq!(subscription.replay, fs::read(manager.path(&id)).unwrap());
+    assert_eq!(subscription.live["live"]["controller"], "owner");
+    assert_eq!(session.info()["controller"], "owner");
+    drop(subscription);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
 fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let first = session.subscribe(0, "").unwrap();
