@@ -583,7 +583,7 @@ impl Manager {
             // read before the summary: a change between them re-describes
             // the session next time rather than going unseen.
             let source = Source::Loaded {
-                session: Arc::as_ptr(&session) as usize,
+                session: Arc::downgrade(&session),
                 version: session.summary_version.load(Ordering::Acquire),
                 shells: session.shells().iter().filter(|s| s.running).count(),
             };
@@ -632,6 +632,10 @@ impl Manager {
     }
     /// Fold the journal of `id` into its summary, and keep it.
     fn describe_folded(&self, id: &str) -> Result<Value> {
+        self.fold_summary(id).map(|(_, summary)| summary)
+    }
+    /// [`Self::describe_folded`], with the stamp of the journal it folded.
+    fn fold_summary(&self, id: &str) -> Result<(String, Value)> {
         let stamp = journal_stamp(&self.path(id))?;
         let mut state = AuthoritativeState::default();
         Journal::fold(&self.path(id), |event, _| {
@@ -647,11 +651,13 @@ impl Manager {
         }
         let mut summary = summarize(&state, "", 0, "", false);
         let mut peeks = lock(&self.peeks);
-        peeks.map.insert(id.to_owned(), (stamp, summary.clone()));
+        peeks
+            .map
+            .insert(id.to_owned(), (stamp.clone(), summary.clone()));
         peeks.changed = true;
         drop(peeks);
         summary["watchers"] = json!(self.dormancy.watchers(id));
-        Ok(summary)
+        Ok((stamp, summary))
     }
     /// A session's durable records.
     pub fn raw_events(&self, id: &str) -> Result<Vec<Value>> {
@@ -671,8 +677,20 @@ impl Manager {
     /// The listing as `list` gives it, with each summary shared: one that
     /// did not change since the last listing is the same allocation.
     pub fn list_shared(&self) -> Result<Vec<Arc<Value>>> {
+        self.list_with(false)
+    }
+    /// The listing as `list` gives it, built without the summaries the
+    /// last one shared: what a shared listing must equal, for checks.
+    pub fn list_fresh(&self) -> Result<Vec<Value>> {
+        Ok(self
+            .list_with(true)?
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect())
+    }
+    fn list_with(&self, fresh: bool) -> Result<Vec<Arc<Value>>> {
         let mut list = Vec::new();
-        for described in self.describe_journals()?.1 {
+        for described in self.describe_journals_with(fresh)?.1 {
             match described {
                 Ok(summary) => list.push(summary),
                 Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
@@ -685,6 +703,11 @@ impl Manager {
     /// Describe every journal in the directory, by id, and keep the
     /// summaries for the next start.
     fn describe_journals(&self) -> Result<(Vec<String>, Described)> {
+        self.describe_journals_with(false)
+    }
+    /// [`Self::describe_journals`], sharing nothing from the last listing
+    /// when `fresh`.
+    fn describe_journals_with(&self, fresh: bool) -> Result<(Vec<String>, Described)> {
         let ids = self.journal_ids()?;
         let mut listing = lock(&self.listing);
         let started = Instant::now();
@@ -697,7 +720,9 @@ impl Manager {
             HashSet::new()
         };
         drop(stamped);
-        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id), &mut listing);
+        let mut unshared = Shared::default();
+        let shared = if fresh { &mut unshared } else { &mut *listing };
+        let described = self.describe_all(&ids, |id| trusted && !loaded.contains(id), shared);
         let mut stamped = lock(&self.stamped);
         if trusted {
             stamped.loaded.extend(loaded);
@@ -754,7 +779,7 @@ impl Manager {
         let fold = || {
             let mut folded = Vec::new();
             while let Some(&index) = cold.get(next.fetch_add(1, Ordering::Relaxed)) {
-                folded.push((index, self.describe(&ids[index]).map(Arc::new)));
+                folded.push((index, self.describe_cold(&ids[index])));
             }
             folded
         };
@@ -767,21 +792,16 @@ impl Manager {
             }
             folded
         });
-        let peeks = lock(&self.peeks);
         for (index, result) in folded {
-            // a fold kept its summary: share it as a kept one from now on.
-            if let Ok(summary) = &result
-                && let Some((stamp, _)) = peeks.map.get(&ids[index])
-            {
-                let source = Source::Kept {
-                    stamp: stamp.clone(),
-                    watchers: summary["watchers"].as_u64().unwrap_or(0),
-                };
-                shared.put(&ids[index], source, summary);
-            }
+            let result = result.map(|(source, summary)| {
+                // a fold shares its summary as kept from the stamp it read.
+                if let Some(source) = source {
+                    shared.put(&ids[index], source, &summary);
+                }
+                summary
+            });
             described[index] = Some(result);
         }
-        drop(peeks);
         // a journal gone from the directory leaves no summary behind.
         let pass = shared.pass;
         shared.summaries.retain(|_, (seen, _, _)| *seen == pass);
@@ -789,6 +809,20 @@ impl Manager {
             .into_iter()
             .map(|result| result.expect("every journal described"))
             .collect()
+    }
+    /// A journal nothing is kept for: the loaded session's summary, which
+    /// is not shared, or a fold of it, shared as kept at the stamp it
+    /// read rather than at whatever another thread kept since.
+    fn describe_cold(&self, id: &str) -> Result<(Option<Source>, Arc<Value>)> {
+        if let Some(session) = lock(&self.sessions).get(id).cloned() {
+            return Ok((None, Arc::new(session.info())));
+        }
+        let (stamp, summary) = self.fold_summary(id)?;
+        let source = Source::Kept {
+            stamp,
+            watchers: summary["watchers"].as_u64().unwrap_or(0),
+        };
+        Ok((Some(source), Arc::new(summary)))
     }
     /// Keep the listing summary of loaded session `id` for when it is
     /// not loaded: `state` is folded from the journal as it is now, so
@@ -1997,11 +2031,11 @@ fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
 
 /// What a shared summary was made from: a loaded session at a version
 /// with some shells running, or a kept summary of a journal as stamped,
-/// with some viewers watching it.
-#[derive(PartialEq, Eq)]
+/// with some viewers watching it. A loaded session is held weakly, so a
+/// session loaded again later cannot take its address.
 enum Source {
     Loaded {
-        session: usize,
+        session: std::sync::Weak<Session>,
         version: u64,
         shells: usize,
     },
@@ -2009,6 +2043,36 @@ enum Source {
         stamp: String,
         watchers: u64,
     },
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Loaded {
+                    session: a,
+                    version: av,
+                    shells: ash,
+                },
+                Self::Loaded {
+                    session: b,
+                    version: bv,
+                    shells: bsh,
+                },
+            ) => std::sync::Weak::ptr_eq(a, b) && av == bv && ash == bsh,
+            (
+                Self::Kept {
+                    stamp: a,
+                    watchers: aw,
+                },
+                Self::Kept {
+                    stamp: b,
+                    watchers: bw,
+                },
+            ) => a == b && aw == bw,
+            _ => false,
+        }
+    }
 }
 
 /// Each journal's shared summary, in the order of its id, or why not.

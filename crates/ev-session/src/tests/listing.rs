@@ -18,13 +18,28 @@ fn fresh(session: &Session) -> Value {
     info
 }
 
-/// `change` moves the generation, and `info` then shows what it did.
+/// `change` moves the generation, and `info` then shows what it did, as
+/// does a listing that shares what the one before it listed.
 fn moves(manager: &Manager, session: &Session, change: impl FnOnce()) {
     session.info();
+    manager.list_shared().unwrap();
     let before = manager.listing_generation();
     change();
     assert_ne!(manager.listing_generation(), before);
     assert_eq!(session.info(), fresh(session));
+    shares_what_it_would_build(manager);
+}
+
+/// A listing that shares what the one before it listed shows what one
+/// built afresh does.
+fn shares_what_it_would_build(manager: &Manager) {
+    let shared: Vec<Value> = manager
+        .list_shared()
+        .unwrap()
+        .into_iter()
+        .map(Arc::unwrap_or_clone)
+        .collect();
+    assert_eq!(shared, manager.list_fresh().unwrap());
 }
 
 #[test]
@@ -75,11 +90,13 @@ fn kept_summaries_follow_every_change_a_listing_shows() {
     });
     // the shell outlives the turn; its exit appends nothing.
     assert_eq!(session.info()["shells"], 1);
+    shares_what_it_would_build(&manager);
     let running = manager.listing_generation();
     wait(|| fresh(&session)["shells"] == 0);
     assert_ne!(manager.listing_generation(), running);
     assert_eq!(session.info()["shells"], 0);
     assert_eq!(session.info(), fresh(&session));
+    shares_what_it_would_build(&manager);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -94,11 +111,15 @@ fn loading_and_unloading_move_the_generation() {
     wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
     let unloaded = manager.listing_generation();
     assert_ne!(unloaded, loaded);
+    shares_what_it_would_build(&manager);
     // listing an unloaded session leaves the generation alone.
     manager.list().unwrap();
     assert_eq!(manager.listing_generation(), unloaded);
-    manager.get(&id).unwrap();
+    let session = manager.get(&id).unwrap();
     assert_ne!(manager.listing_generation(), unloaded);
+    shares_what_it_would_build(&manager);
+    session.claim("viewer").unwrap();
+    shares_what_it_would_build(&manager);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
