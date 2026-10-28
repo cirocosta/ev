@@ -116,6 +116,17 @@ struct Saved {
     /// not raise the same state again.
     dismissed: BTreeMap<String, String>,
     projection_history: BTreeMap<String, Notification>,
+    /// The actions clients ran, by the key each chose, so a retry after a
+    /// lost answer finds its action done even once the slot moved on.
+    acted: BTreeMap<String, Acted>,
+}
+/// An action a client ran on one state of a notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Acted {
+    pub id: String,
+    pub state: String,
+    pub action: String,
 }
 struct Inner {
     file: Saved,
@@ -263,8 +274,20 @@ impl Center {
             .cloned())
     }
     pub fn dismiss(&self, id: &str) -> Result<()> {
+        self.dismiss_acting(id, None)
+    }
+    /// The action a client ran under `key`, if the store still keeps it.
+    pub fn acted(&self, key: &str) -> Result<Option<Acted>> {
+        Ok(self.lock()?.file.acted.get(key).cloned())
+    }
+    /// Dismisses `id` as the action `acted` asked, recorded under its key
+    /// in the same write.
+    pub fn dismiss_acting(&self, id: &str, acted: Option<(&str, Acted)>) -> Result<()> {
         let mut inner = self.lock()?;
         let mut saved = inner.file.clone();
+        if let Some((key, acted)) = acted {
+            saved.acted.insert(key.into(), acted);
+        }
         let notification = saved
             .notifications
             .iter()
@@ -299,15 +322,18 @@ impl Center {
             .collect();
         self.commit(&mut inner, saved, frames)
     }
-    pub fn resolve(&self, id: &str, done: &str) -> Result<()> {
+    /// Marks `id` done by the action `acted`, recorded under `key` in the
+    /// same write, so a retry with that key finds it done.
+    pub fn resolve(&self, id: &str, done: &str, key: &str, acted: Acted) -> Result<()> {
         let mut inner = self.lock()?;
         let mut saved = inner.file.clone();
+        saved.acted.insert(key.into(), acted);
         let Some(notification) = saved
             .notifications
             .iter_mut()
             .find(|notification| notification.id == id)
         else {
-            return Ok(());
+            return self.commit(&mut inner, saved, Vec::new());
         };
         notification.read = true;
         notification.done = done.into();
@@ -353,6 +379,11 @@ impl Center {
         // keeps leaked ones from growing the file without limit.
         while saved.dismissed.len() > 10_000 {
             saved.dismissed.pop_first();
+        }
+        // keys are random, so this drops arbitrary old ones; a retry comes
+        // within seconds, long before a thousand more actions.
+        while saved.acted.len() > 1_000 {
+            saved.acted.pop_first();
         }
         let bytes = serde_json::to_vec(&saved)?;
         if bytes.len() > 4 << 20 {

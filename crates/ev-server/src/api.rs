@@ -120,6 +120,16 @@ impl From<ev_remote::Error> for ServerError {
         Self::invalid(error.to_string())
     }
 }
+impl From<ev_remote::ssh::Refusal> for ServerError {
+    fn from(refusal: ev_remote::ssh::Refusal) -> Self {
+        match refusal {
+            ev_remote::ssh::Refusal::Conflict => {
+                Self::conflict("the operation id was used for another request; use a new id")
+            }
+            ev_remote::ssh::Refusal::Invalid(error) => error.into(),
+        }
+    }
+}
 impl From<ev_mcp::Error> for ServerError {
     fn from(error: ev_mcp::Error) -> Self {
         Self::invalid(error.to_string())
@@ -1834,6 +1844,79 @@ mod tests {
             value(refused).await["error"],
             "MCP configuration unavailable on the executing machine"
         );
+        app.sessions.shutdown().unwrap();
+    }
+    #[tokio::test]
+    async fn a_retried_notification_action_runs_once() {
+        let (_root, app) = fixture(true);
+        let session = "a".repeat(32);
+        let create = json!({"id":session,"general":true}).to_string();
+        request(app.clone(), "POST", "/v1/sessions", &create).await;
+        let slot = format!("session/{session}");
+        let offer = |state: &str| ev_store::notify::Notification {
+            id: slot.clone(),
+            kind: "session".into(),
+            state: state.into(),
+            target: ev_store::notify::Target {
+                session: session.clone(),
+                ..ev_store::notify::Target::default()
+            },
+            actions: vec![ev_store::notify::Action {
+                id: "retry".into(),
+                label: "Retry".into(),
+                effect: "retry".into(),
+                text: "try again".into(),
+                ..ev_store::notify::Action::default()
+            }],
+            ..ev_store::notify::Notification::default()
+        };
+        app.notifications.set(&slot, Some(offer("failed"))).unwrap();
+        let key = "b".repeat(32);
+        let act = |state: &str, action: &str, key: &str| {
+            json!({"id":slot,"state":state,"action":action,"key":key}).to_string()
+        };
+        for _ in 0..2 {
+            let response = request(
+                app.clone(),
+                "POST",
+                "/v1/notifications/act",
+                &act("failed", "retry", &key),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let inputs = |app: &App| {
+            app.sessions
+                .get(&session)
+                .unwrap()
+                .events()
+                .iter()
+                .filter(|e| e["type"] == "input")
+                .map(|e| e["input"]["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(inputs(&app), [json!(key)]);
+        let reused = request(
+            app.clone(),
+            "POST",
+            "/v1/notifications/act",
+            &act("failed", "dismiss", &key),
+        )
+        .await;
+        assert_eq!(reused.status(), StatusCode::CONFLICT);
+        // the slot's next state offers the same action for something else.
+        app.notifications
+            .set(&slot, Some(offer("failed again")))
+            .unwrap();
+        let stale = request(
+            app.clone(),
+            "POST",
+            "/v1/notifications/act",
+            &act("failed", "retry", &"c".repeat(32)),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert_eq!(inputs(&app).len(), 1);
         app.sessions.shutdown().unwrap();
     }
     #[tokio::test]

@@ -115,7 +115,7 @@ impl Manager {
                 || header["parent"].is_object()
                 || header["fork"].is_object()
             {
-                return Err(SessionError::invalid(
+                return Err(SessionError::conflict(
                     "session id belongs to a different creation request",
                 ));
             }
@@ -153,12 +153,12 @@ impl Manager {
         if let Some(existing) = self.existing_lifecycle(id)? {
             let info = lock(&existing.inner).state.session.clone();
             if info["project_id"].as_str() != project_id {
-                return Err(SessionError::invalid(
+                return Err(SessionError::conflict(
                     "session id belongs to a different project association",
                 ));
             }
             if !info["general"].as_bool().unwrap_or(false) {
-                return Err(SessionError::invalid(
+                return Err(SessionError::conflict(
                     "session id belongs to a different creation mode",
                 ));
             }
@@ -206,7 +206,7 @@ impl Manager {
         if let Some(existing) = self.existing_lifecycle(target)? {
             let header = lock(&existing.inner).state.session.clone();
             if header["fork"] != json!({"session":source,"seq":seq}) {
-                return Err(SessionError::invalid(
+                return Err(SessionError::conflict(
                     "target belongs to a different request",
                 ));
             }

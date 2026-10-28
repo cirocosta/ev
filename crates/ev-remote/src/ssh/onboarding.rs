@@ -119,6 +119,19 @@ impl Default for Onboarding {
     }
 }
 
+/// Why an operation did not begin.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The id names an operation that ran a different request.
+    Conflict,
+    Invalid(Error),
+}
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        Self::Invalid(error)
+    }
+}
+
 impl Onboarding {
     pub fn new(bundle_id: String, bin_dir: PathBuf) -> Self {
         Self {
@@ -131,7 +144,9 @@ impl Onboarding {
         }
     }
 
-    pub fn begin(&self, request: Request) -> Result<Operation, Error> {
+    /// Starts `request`, or returns the operation its id already names
+    /// when it ran the same request, as a retry after a lost answer does.
+    pub fn begin(&self, request: Request) -> Result<Operation, Refusal> {
         request.validate()?;
         let mut state = self
             .inner
@@ -139,13 +154,16 @@ impl Onboarding {
             .lock()
             .map_err(|_| Error("SSH operation lock poisoned".into()))?;
         if state.closed {
-            return Err(Error("server is stopping".into()));
+            return Err(Error("server is stopping".into()).into());
         }
-        if state.records.contains_key(&request.id) {
-            return Err(Error("operation id already used".into()));
+        if let Some(record) = state.records.get(&request.id) {
+            if record.request == request {
+                return Ok(record.operation.clone());
+            }
+            return Err(Refusal::Conflict);
         }
         if state.records.values().any(|record| record.active) {
-            return Err(Error("another SSH operation is running".into()));
+            return Err(Error("another SSH operation is running".into()).into());
         }
         confirm(&mut state, &request)?;
         let operation = Operation {
@@ -632,6 +650,40 @@ mod tests {
         setup.host = "host".into();
         assert!(confirm(&mut state, &setup).is_ok());
         assert!(confirm(&mut state, &setup).is_err());
+    }
+
+    #[test]
+    fn a_resent_begin_returns_its_operation_and_another_request_conflicts() {
+        let onboarding = Onboarding::new("bundle".into(), PathBuf::new());
+        let check = Request {
+            id: "check".into(),
+            host: "host".into(),
+            action: "check".into(),
+            ..Request::default()
+        };
+        let operation = Operation {
+            id: "check".into(),
+            state: "running".into(),
+            ..Operation::default()
+        };
+        onboarding.inner.state.lock().unwrap().records.insert(
+            check.id.clone(),
+            Record {
+                request: check.clone(),
+                operation: operation.clone(),
+                discovery: None,
+                consumed: false,
+                active: true,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        let resent = onboarding.begin(check.clone()).unwrap();
+        assert_eq!((resent.id, resent.state), (operation.id, operation.state));
+        let other = Request {
+            host: "other".into(),
+            ..check
+        };
+        assert!(matches!(onboarding.begin(other), Err(Refusal::Conflict)));
     }
 
     fn local_install(home: &Path, digest: &str, token: &str, data: &[u8]) -> std::process::Output {

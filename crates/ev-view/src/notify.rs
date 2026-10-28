@@ -457,7 +457,7 @@ impl Inbox {
             self.open(key, cx);
             return;
         }
-        let id = n.id.clone();
+        let (id, state) = (n.id.clone(), n.state.clone());
         let name = action_name(key, action);
         let Some(client) = self.client(&key.0) else {
             return;
@@ -465,15 +465,21 @@ impl Inbox {
         if !self.sending.insert(name.clone()) {
             return;
         }
-        let claim = self.armed.as_ref().is_some_and(|(n, _)| *n == name);
+        let act = ev_client::Act {
+            id,
+            state,
+            action: action.to_owned(),
+            key: ev_client::new_input_id(),
+            claim: self.armed.as_ref().is_some_and(|(n, _)| *n == name),
+        };
         self.armed = None;
         self.notice = None;
-        let (key, action) = (key.clone(), action.to_string());
+        let key = key.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let sent = cx
                 .background_executor()
-                .spawn(async move { client.act(&id, &action, claim) })
+                .spawn(async move { client.act(&act) })
                 .await;
             let _ = this.update(cx, |inbox, cx| {
                 inbox.sending.remove(&name);

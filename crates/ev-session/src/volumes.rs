@@ -187,7 +187,7 @@ impl Manager {
             "request_hash",
         ) != hash
         {
-            return Err(SessionError::invalid(
+            return Err(SessionError::conflict(
                 "session id belongs to a different request",
             ));
         }
