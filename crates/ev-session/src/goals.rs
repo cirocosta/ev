@@ -342,16 +342,19 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
     match action {
         "set" => {
             let id = text(change, "id");
-            let current = goal.filter(|goal| goal.id == id && goal.status != "cleared");
-            if current.is_some_and(|goal| goal.objective == text(change, "objective")) {
-                return Ok(true);
-            }
-            if current.is_some()
-                || owner
-                    .journal
-                    .mentioning(id)
-                    .any(|e| text(&e, "type") == "goal" && text(&e["goal"], "id") == id)
-            {
+            let original = owner.journal.mentioning(id).find(|e| {
+                text(e, "type") == "goal"
+                    && text(&e["goal"], "id") == id
+                    && text(&e["goal"], "action") == "set"
+            });
+            if let Some(original) = original {
+                // compare the command, since edits and audits change the live goal.
+                let original = Goal::set(&serde_json::from_value(original["goal"].clone())?, 0);
+                let requested = Goal::set(&serde_json::from_value(change.clone())?, 0);
+                if original.objective == requested.objective && original.budget == requested.budget
+                {
+                    return Ok(true);
+                }
                 return Err(SessionError::conflict(
                     "this goal id was already used; set a new goal with a new id",
                 ));
