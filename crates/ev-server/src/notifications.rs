@@ -223,14 +223,39 @@ pub(crate) fn dismiss(call: &Call) -> Reply {
     Ok(json_response(json!({})))
 }
 /// Runs a notification's action: its own effects, or a command on the
-/// session it is about.
+/// session it is about. The client's `key` makes a retry after a lost
+/// answer succeed without running the action twice.
 pub(crate) fn act(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Act = call.decode(&["id", "action", "claim"])?;
+    let request: Act = call.decode(&["id", "state", "action", "key", "claim"])?;
+    if !ev_session::valid_id(&request.key) {
+        return Err(ServerError::invalid(
+            "an action key is 32 lowercase hex characters",
+        ));
+    }
+    let acted = ev_store::notify::Acted {
+        id: request.id.clone(),
+        state: request.state.clone(),
+        action: request.action.clone(),
+    };
+    if let Some(done) = app.notifications.acted(&request.key)? {
+        if done == acted {
+            return Ok(json_response(json!({})));
+        }
+        return Err(ServerError::conflict(
+            "the action key was used for another action; use a new key",
+        ));
+    }
     let notification = app
         .notifications
         .get(&request.id)?
         .ok_or_else(|| ServerError::not_found("no such notification"))?;
+    // a slot's next state may offer the same action for something else.
+    if notification.state != request.state {
+        return Err(ServerError::conflict(
+            "the notification changed; act on its current state",
+        ));
+    }
     let action = notification
         .actions
         .iter()
@@ -238,7 +263,8 @@ pub(crate) fn act(call: &Call) -> Reply {
         .ok_or_else(|| ServerError::invalid("the notification offers no such action"))?;
     match action.effect.as_str() {
         "dismiss" => {
-            app.notifications.dismiss(&request.id)?;
+            app.notifications
+                .dismiss_acting(&request.id, Some((&request.key, acted)))?;
             return Ok(json_response(json!({})));
         }
         "open" => {
@@ -251,6 +277,8 @@ pub(crate) fn act(call: &Call) -> Reply {
     if request.claim {
         session.claim(&call.client)?;
     }
+    // each command below is itself safe to repeat, should the server stop
+    // before the resolution records the key.
     match action.effect.as_str() {
         "approve" | "deny" => session.decide(
             &call.client,
@@ -274,7 +302,7 @@ pub(crate) fn act(call: &Call) -> Reply {
         "steer" | "retry" => session.submit(
             &call.client,
             Input {
-                id: ev_session::new_id(),
+                id: request.key.clone(),
                 text: action.text.clone(),
                 mode: "queue".into(),
                 ..Input::default()
@@ -288,7 +316,8 @@ pub(crate) fn act(call: &Call) -> Reply {
             ));
         }
     }
-    app.notifications.resolve(&request.id, &action.done())?;
+    app.notifications
+        .resolve(&request.id, &action.done(), &request.key, acted)?;
     Ok(json_response(json!({})))
 }
 #[derive(Default, Deserialize)]
@@ -304,7 +333,9 @@ struct Dismiss {
 #[derive(Deserialize)]
 struct Act {
     id: String,
+    state: String,
     action: String,
+    key: String,
     #[serde(default)]
     claim: bool,
 }

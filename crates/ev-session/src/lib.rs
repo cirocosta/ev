@@ -217,20 +217,36 @@ impl Manager {
         settings: Settings,
         parent: Option<Parent>,
     ) -> Result<Arc<Session>> {
-        let inherits_project = parent.is_some();
+        let requested = parent
+            .as_ref()
+            .map(|parent| (parent.session.clone(), parent.call.clone()));
         let session = self.create_raw(
             json!({"id":id,"cwd":cwd,"settings":serde_json::to_value(settings)?,"parent":serde_json::to_value(parent)?}),
             environment,
         )?;
-        if !inherits_project
-            && lock(&session.inner).state.session["project_id"]
-                .as_str()
-                .is_some()
+        // the session a retry or a concurrent request created must be this
+        // one; a child inherits its parent's project.
+        let owner = lock(&session.inner);
+        let header = &owner.state.session;
+        let parent = header["parent"].is_object().then(|| {
+            (
+                text(&header["parent"], "session").to_owned(),
+                text(&header["parent"], "call").to_owned(),
+            )
+        });
+        if text(header, "cwd") != cwd
+            || parent != requested
+            || (requested.is_none() && header["project_id"].is_string())
+            || header["general"].as_bool().unwrap_or(false)
+            || header["workspace"].is_object()
+            || header["volume"].is_object()
+            || header["fork"].is_object()
         {
-            return Err(SessionError::invalid(
-                "session id belongs to a different project association",
+            return Err(SessionError::conflict(
+                "session id belongs to a different creation request",
             ));
         }
+        drop(owner);
         Ok(session)
     }
     /// Create a session, or return the one `id` already names. Discovery,
@@ -1274,14 +1290,15 @@ impl Session {
         }
         self.resolve_attachments(&mut input)?;
         let mut owner = lock(&self.inner);
-        if owner.state.seen(&input.id) {
-            return Ok(());
+        if let Some(seq) = owner.state.view.input_source(&input.id) {
+            return resubmitted(&owner, seq, &input);
         }
         self.action(&owner, client)?;
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
-        if owner.state.seen(&input.id) {
+        if let Some(seq) = owner.state.view.input_source(&input.id) {
+            resubmitted(&owner, seq, &input)?;
             drop(owner);
             self.start_turn();
             return Ok(());
@@ -1483,7 +1500,19 @@ impl Session {
     pub fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(text(&answer, "question")) {
+        let question = text(&answer, "question");
+        if owner.state.question.as_ref().map(|q| text(q, "id")) != Some(question) {
+            // a retry of a recorded answer succeeds; question ids are random,
+            // so few records mention one.
+            if !question.is_empty()
+                && owner.journal.mentioning(question).any(|e| {
+                    text(&e, "type") == "answer"
+                        && text(&e["answer"], "question") == question
+                        && e["answer"]["answers"] == answer["answers"]
+                })
+            {
+                return Ok(());
+            }
             return Err(SessionError::conflict(
                 "answer for a question that does not wait",
             ));
@@ -2043,6 +2072,44 @@ fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
 }
 
 /// Whether a client may claim the session.
+/// A retry of the input recorded at `seq` succeeds without a second turn;
+/// reusing its id for other content is a conflict.
+fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
+    let recorded = usize::try_from(seq - 1)
+        .ok()
+        .and_then(|index| owner.journal.records(index).next())
+        .unwrap_or_default();
+    let recorded = &recorded["input"];
+    let references = |attachments: &Value| -> Vec<String> {
+        attachments
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|a| text(a, "reference").to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let submitted: Vec<&str> = input
+        .attachments
+        .iter()
+        .map(|a| a.reference.as_str())
+        .collect();
+    if text(recorded, "id") != input.id {
+        // an input the journal holds elsewhere, as one a goal queued.
+        return Ok(());
+    }
+    if text(recorded, "text") != input.text
+        || text(recorded, "mode") != input.mode
+        || references(&recorded["attachments"]) != submitted
+    {
+        return Err(SessionError::conflict(
+            "this input id was already submitted with other content; use a new id",
+        ));
+    }
+    Ok(())
+}
+
 fn claimable(owner: &Inner) -> bool {
     // a closed pod session whose workspace has not come back is claimed
     // to close it again; nothing else runs in it. closing left it

@@ -78,6 +78,18 @@ pub struct Action {
 
 pub use ev_protocol::{Verdict, VerdictEvidence, VerdictUsage};
 
+/// An action to run on one state of a notification. `key` is the
+/// client's own id for this attempt; a retry sends the same one.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Act {
+    pub id: String,
+    pub state: String,
+    pub action: String,
+    pub key: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub claim: bool,
+}
+
 /// What following a server's notifications reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotifySignal {
@@ -163,16 +175,10 @@ impl Client {
     }
 
     /// Runs one action of a notification on its session, taking control
-    /// first when `claim`.
-    pub fn act(&self, id: &str, action: &str, claim: bool) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            id: &'a str,
-            action: &'a str,
-            #[serde(skip_serializing_if = "std::ops::Not::not")]
-            claim: bool,
-        }
-        self.post("/v1/notifications/act", &Body { id, action, claim })
+    /// first when `claim`. Sending the same `act` again, as after a lost
+    /// answer, succeeds without running it twice.
+    pub fn act(&self, act: &Act) -> Result<(), Error> {
+        self.post("/v1/notifications/act", act)
     }
 
     /// Jev's verdicts on a session's turns, oldest first; none from a

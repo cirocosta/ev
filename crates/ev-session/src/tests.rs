@@ -7,6 +7,7 @@ mod origins;
 mod prefix;
 mod provider_calls;
 mod requests;
+mod retries;
 mod shell_lifecycle;
 mod unload;
 

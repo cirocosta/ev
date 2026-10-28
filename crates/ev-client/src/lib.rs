@@ -48,7 +48,7 @@ pub use follow::{Signal, read_events, read_events_pipelined};
 pub use http::Endpoint;
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{
-    Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
+    Act, Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
 };
 pub use voice::*;
 

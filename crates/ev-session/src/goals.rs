@@ -1,6 +1,7 @@
 use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, Inner, Result, Session, SessionError, Value, json, lock, new_id, text,
+    validate_id,
 };
 use ev_protocol::{Goal, Verdict};
 
@@ -37,8 +38,19 @@ impl Session {
                 "a goal budget cannot exceed 100 turns",
             ));
         }
+        if action == "set" {
+            let id = text(&change, "id");
+            if id.is_empty() {
+                change["id"] = json!(new_id());
+            } else {
+                validate_id(id)?;
+            }
+        }
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
+        if repeats(&owner, &action, &change)? {
+            return Ok(());
+        }
         if matches!(action.as_str(), "set" | "resume")
             && owner
                 .state
@@ -51,9 +63,7 @@ impl Session {
                 "leave planning mode before starting a goal",
             ));
         }
-        if action == "set" {
-            change["id"] = json!(new_id());
-        } else {
+        if action != "set" {
             change["id"] = json!(
                 owner
                     .state
@@ -323,4 +333,38 @@ fn goal_revision(owner: &Inner) -> u64 {
         .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
         .and_then(|e| e["seq"].as_u64())
         .unwrap_or(0)
+}
+
+/// Whether `change` repeats what the session already did, as a retry after
+/// a lost response does; it then succeeds without a second effect.
+fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
+    let goal = owner.state.view.goal.as_ref();
+    match action {
+        "set" => {
+            let id = text(change, "id");
+            let current = goal.filter(|goal| goal.id == id && goal.status != "cleared");
+            if current.is_some_and(|goal| goal.objective == text(change, "objective")) {
+                return Ok(true);
+            }
+            if current.is_some()
+                || owner
+                    .journal
+                    .mentioning(id)
+                    .any(|e| text(&e, "type") == "goal" && text(&e["goal"], "id") == id)
+            {
+                return Err(SessionError::conflict(
+                    "this goal id was already used; set a new goal with a new id",
+                ));
+            }
+            Ok(false)
+        }
+        // a goal that is already being worked on needs no second prompt;
+        // one that stalled with nothing running still resumes.
+        "resume" => Ok(goal
+            .is_some_and(|goal| matches!(goal.status.as_str(), "working" | "auditing"))
+            && (owner.state.turn.is_some() || owner.auditing || !owner.state.queue().is_empty())),
+        "pause" => Ok(goal.is_some_and(|goal| goal.status == "paused")),
+        "clear" => Ok(goal.is_none_or(|goal| goal.status == "cleared")),
+        _ => Ok(false),
+    }
 }
