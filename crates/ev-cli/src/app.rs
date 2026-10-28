@@ -245,17 +245,8 @@ impl App {
     }
 
     fn sessions(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &["status"], &["top-level"])?;
+        let args = Args::plain(input, &["remote", "status"], &["top-level"])?;
         no_words(&args)?;
-        if ["input", "id", "pod", "on", "image"]
-            .iter()
-            .any(|flag| args.has(flag))
-        {
-            return Err(Error::Usage(
-                "--input, --pod, --on, --image and --id create sessions; ev sessions only lists them"
-                    .into(),
-            ));
-        }
         let statuses = args.get("status").split(',').collect::<Vec<_>>();
         if args.has("status")
             && statuses.iter().any(|status| {
@@ -358,7 +349,12 @@ impl App {
     }
 
     fn close(&self, input: &[String]) -> Result<()> {
-        let args = Args::parse(input, &[], &["keep-workspace", "discard-workspace"])?;
+        // --cwd chooses the directory whose last session `last` names.
+        let args = Args::plain(
+            input,
+            &["remote", "cwd"],
+            &["keep-workspace", "discard-workspace"],
+        )?;
         if args.words.len() != 1 || args.flag("keep-workspace") && args.flag("discard-workspace") {
             return Err(Error::Usage(
                 "close requires one session ID and at most one of --keep-workspace or --discard-workspace"

@@ -142,6 +142,9 @@ fn missing_terminal_is_a_plain_error() {
 #[test]
 fn argument_mistakes_are_usage_errors_before_any_server() {
     let dir = tempfile::tempdir().unwrap();
+    // a file where the state directory belongs keeps a regression from
+    // leaving a server behind; it would fail to start rather than run.
+    fs::write(dir.path().join("state"), "").unwrap();
     for (args, expected) in [
         (
             &["close"][..],
@@ -151,13 +154,23 @@ fn argument_mistakes_are_usage_errors_before_any_server() {
             &["close", "x", "--keep-workspace", "--discard-workspace"],
             "at most one of --keep-workspace or --discard-workspace",
         ),
+        (&["sessions", "--cwd", "/tmp"], "unknown option --cwd"),
+        (&["sessions", "--model", "m"], "unknown option --model"),
+        (
+            &["sessions", "--input", "a=dir:/tmp"],
+            "unknown option --input",
+        ),
+        (
+            &["close", "x", "--effort", "high"],
+            "unknown option --effort",
+        ),
+        (&["close", "x", "--pod", "p"], "unknown option --pod"),
     ] {
         let output = command(dir.path()).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
     }
-    assert!(!dir.path().join("state").exists());
 }
 
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
