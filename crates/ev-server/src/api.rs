@@ -183,13 +183,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         return crate::notifications::events(app).await;
     }
     if method == Method::GET
-        && fields.as_slice()
-            == [
-                "v1",
-                "sessions",
-                fields.get(2).copied().unwrap_or_default(),
-                "events",
-            ]
+        && let ["v1", "sessions", id, "events"] = fields.as_slice()
     {
         require_client(&client)?;
         let after = query
@@ -197,8 +191,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             .map_or(Ok(0), |s| s.parse::<u64>())
             .map_err(|_| ServerError::invalid("after must be a sequence number"))?;
         let claim = (query.get("claim").is_some_and(|v| v == "1")).then_some(client);
-        let id = fields[2].to_owned();
-        return crate::stream::events(app, id, after, claim).await;
+        return crate::stream::events(app, (*id).to_owned(), after, claim).await;
     }
     if method == Method::GET
         && let ["v1", "volumes", handle, "stream"] = fields.as_slice()
