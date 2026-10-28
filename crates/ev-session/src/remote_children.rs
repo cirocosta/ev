@@ -887,7 +887,7 @@ mod tests {
         assert_eq!(
             calls
                 .iter()
-                .filter(|(head, _)| head.lines().next().unwrap().contains("/input "))
+                .filter(|(head, _)| head.lines().next().unwrap().contains("/inputs "))
                 .count(),
             1
         );

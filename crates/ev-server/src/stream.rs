@@ -90,13 +90,13 @@ pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError
         .into_iter()
         .map(|version| json!(version))
         .collect::<Vec<_>>();
-    replay.push(json!({"seq":0}));
+    replay.push(json!({"type":"ready"}));
     Ok(values(
         app,
         Vec::new(),
         replay,
         Source::Memory(watcher),
-        || json!({"seq":0}),
+        || json!({"type":"ping"}),
     ))
 }
 /// Stream `journaled` NDJSON bytes as they are, then `replay`, then live
@@ -418,7 +418,7 @@ pub(crate) fn prepared(
                     _=shutdown.changed()=>return true,
                     ()=&mut deadline=>{cancel.cancel();let _=(&mut worker).await;json!({"type":"error","message":"the work timed out; retry the same request","code":"unavailable"})},
                     Some(message)=step.recv()=>json!({"type":"progress","message":message}),
-                    _=heartbeat.tick()=>json!({"type":"heartbeat"}),
+                    _=heartbeat.tick()=>json!({"type":"ping"}),
                 };
                 // the timeout's error is the only terminal frame; its worker
                 // has already stopped.

@@ -1,5 +1,5 @@
 //! Session-rooted file reads and optimistic saves. Saves are never retried.
-use crate::{Client, Error, escape};
+use crate::{Client, Error, decode, escape};
 use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
 use std::time::Duration;
 
@@ -86,7 +86,10 @@ impl Client {
             escape(session),
             escape(skill)
         );
-        self.send(&route, &SaveFile::from(file))
+        decode(
+            &route,
+            &self.exchange("PUT", &route, &SaveFile::from(file))?,
+        )
     }
 
     pub fn skill_files(
@@ -134,9 +137,10 @@ impl Client {
     }
 
     pub fn save_file(&self, session: &str, file: &FileContent) -> Result<FileContent, Error> {
-        self.send(
-            &format!("/v1/sessions/{}/file", escape(session)),
-            &SaveFile::from(file),
+        let route = format!("/v1/sessions/{}/file", escape(session));
+        decode(
+            &route,
+            &self.exchange("PUT", &route, &SaveFile::from(file))?,
         )
     }
 }
@@ -218,7 +222,7 @@ mod tests {
             }
             let requests = task.join().unwrap();
             for index in [1, 3] {
-                assert!(requests[index].0.starts_with("POST "));
+                assert!(requests[index].0.starts_with("PUT "));
                 assert_eq!(
                     requests[index].1,
                     serde_json::json!({"path":"note.txt", "content":"after\n", "version":"v1"})
@@ -362,7 +366,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             for expected in [
                 "GET /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md&path=SKILL.md ",
-                "POST /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md ",
+                "PUT /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md ",
                 "GET /v1/sessions/s/skill/files?skill=%2Fs%2FSKILL.md&path=&git=defer ",
                 "GET /v1/sessions/s/skill/files/status?skill=%2Fs%2FSKILL.md&path= ",
             ] {

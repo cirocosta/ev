@@ -2131,14 +2131,14 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let (status, answer) = if request.starts_with("GET /v1/memory/proposals") {
                     (200, r#"{"proposals":[]}"#)
-                } else if request.starts_with("GET /v1/memory?") {
+                } else if request.starts_with("GET /v1/memory/facts?") {
                     (
                         200,
                         r#"{"seq":1,"facts":[
                             {"id":"m1","level":"project","scope":"github.com/x/y","text":"Tests run with make test."},
                             {"id":"m2","level":"project","scope":"github.com/x/y","text":"The build runs with make build."}]}"#,
                     )
-                } else if request.starts_with("POST ") {
+                } else if request.starts_with("PATCH ") {
                     let _ = tx.send(request.clone());
                     (
                         409,
@@ -2262,7 +2262,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         settle(cx);
         let post = posts.try_recv().expect("Enter sent the change");
-        assert!(post.starts_with("POST /v1/memory/facts/m1 "), "{post}");
+        assert!(post.starts_with("PATCH /v1/memory/facts/m1 "), "{post}");
         panel.read_with(cx, |p, cx| {
             let editing = p.editing.as_ref().expect("the editor stays open");
             assert!(!editing.saving);

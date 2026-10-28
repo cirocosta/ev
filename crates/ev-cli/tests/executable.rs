@@ -135,7 +135,7 @@ fn an_export_cut_short_by_its_reader_fails() {
     fs::create_dir(dir.path().join("state")).unwrap();
     let listener = UnixListener::bind(dir.path().join("state/ev.sock")).unwrap();
     let fixture = std::thread::spawn(move || {
-        for expected in ["GET /v1/info ", "GET /v1/volumes/h/stream "] {
+        for expected in ["GET /v1/info ", "GET /v1/volumes/h/archive "] {
             let (socket, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(socket);
             let mut head = String::new();

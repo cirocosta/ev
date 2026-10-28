@@ -1498,7 +1498,7 @@ mod tests {
             worker
                 .join()
                 .unwrap()
-                .starts_with("POST /v1/sessions/session/file")
+                .starts_with("PUT /v1/sessions/session/file")
         );
         view.read_with(&cx, |v, cx| {
             assert!(v.dirty_file(cx));
@@ -1619,7 +1619,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(worker.join().unwrap().starts_with(
-            "POST /v1/sessions/delegated/skill/file?skill=%2Finstalled%2Fa%20skill%2FSKILL.md HTTP/1.1"
+            "PUT /v1/sessions/delegated/skill/file?skill=%2Finstalled%2Fa%20skill%2FSKILL.md HTTP/1.1"
         ));
     }
 
@@ -1870,7 +1870,7 @@ mod tests {
         });
         cx.run_until_parked();
         let request = worker.join().unwrap();
-        assert!(request.starts_with("POST /v1/sessions/session/file HTTP/1.1"));
+        assert!(request.starts_with("PUT /v1/sessions/session/file HTTP/1.1"));
         assert!(request.contains("\"content\":\"draft\""));
         assert!(request.contains("\"version\":\"v1\""));
         view.update(&mut cx, |v, cx| {

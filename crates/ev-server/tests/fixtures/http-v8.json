@@ -79,7 +79,7 @@
   },
   {
     "name": "foreign_settings",
-    "method": "POST",
+    "method": "PATCH",
     "path": "/v1/sessions/22222222222222222222222222222222/settings",
     "body": {
       "model": "fixture"
@@ -94,7 +94,7 @@
   {
     "name": "invalid_input",
     "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/input",
+    "path": "/v1/sessions/22222222222222222222222222222222/inputs",
     "body": {
       "id": "44444444444444444444444444444444",
       "mode": "queue",
@@ -106,7 +106,7 @@
   },
   {
     "name": "invalid_permissions",
-    "method": "POST",
+    "method": "PATCH",
     "path": "/v1/sessions/22222222222222222222222222222222/settings",
     "body": {
       "permissions": "invalid"
@@ -120,7 +120,7 @@
   },
   {
     "name": "settings",
-    "method": "POST",
+    "method": "PATCH",
     "path": "/v1/sessions/22222222222222222222222222222222/settings",
     "body": {
       "effort": "high"
@@ -131,7 +131,7 @@
   },
   {
     "name": "meta",
-    "method": "POST",
+    "method": "PATCH",
     "path": "/v1/sessions/22222222222222222222222222222222/meta",
     "body": {
       "title": "Fixture title"
@@ -153,11 +153,9 @@
   },
   {
     "name": "discard_missing",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/discard",
-    "body": {
-      "input": "55555555555555555555555555555555"
-    },
+    "method": "DELETE",
+    "path": "/v1/sessions/22222222222222222222222222222222/inputs/55555555555555555555555555555555",
+    "body": null,
     "client": "owner",
     "status": 400,
     "response": {
@@ -198,7 +196,7 @@
   {
     "name": "closed_input",
     "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/input",
+    "path": "/v1/sessions/22222222222222222222222222222222/inputs",
     "body": {
       "id": "66666666666666666666666666666666",
       "mode": "queue",
@@ -213,9 +211,9 @@
   },
   {
     "name": "delete",
-    "method": "POST",
-    "path": "/v1/sessions/22222222222222222222222222222222/delete",
-    "body": {},
+    "method": "DELETE",
+    "path": "/v1/sessions/22222222222222222222222222222222",
+    "body": null,
     "client": "owner",
     "status": 200,
     "response": {}

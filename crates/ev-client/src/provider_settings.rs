@@ -1,5 +1,5 @@
 //! Machine-owned nonsecret configuration. Credentials are write-only.
-use crate::{Client, Error, HEAD_TIMEOUT, answer, decode, encode, http};
+use crate::{Client, Error, decode};
 use serde::Serialize;
 
 pub use ev_protocol::providers::{
@@ -8,7 +8,7 @@ pub use ev_protocol::providers::{
 
 impl Client {
     pub fn provider_settings(&self) -> Result<Snapshot, Error> {
-        self.get_json("/v1/provider-settings")
+        self.get_json("/v1/providers/settings")
     }
     pub fn put_provider_settings(
         &self,
@@ -20,7 +20,7 @@ impl Client {
             revision: &'a str,
             config: &'a Config,
         }
-        self.provider_put("/v1/provider-settings", &Body { revision, config })
+        self.provider_send("PUT", "/v1/providers/settings", &Body { revision, config })
     }
     pub fn put_provider_defaults(
         &self,
@@ -32,7 +32,11 @@ impl Client {
             revision: &'a str,
             defaults: &'a Defaults,
         }
-        self.provider_put("/v1/provider-defaults", &Body { revision, defaults })
+        self.provider_send(
+            "PUT",
+            "/v1/providers/defaults",
+            &Body { revision, defaults },
+        )
     }
     pub fn set_provider_auth(
         &self,
@@ -48,8 +52,9 @@ impl Client {
             key: &'a str,
         }
         validate_id(id)?;
-        self.send(
-            &format!("/v1/provider-settings/{id}/key"),
+        self.provider_send(
+            "PUT",
+            &format!("/v1/providers/{id}/credentials"),
             &Body {
                 revision,
                 source,
@@ -60,37 +65,19 @@ impl Client {
     /// Selects logged-out credentials without changing external CLI login files.
     pub fn delete_provider_auth(&self, revision: &str, id: &str) -> Result<Snapshot, Error> {
         validate_id(id)?;
-        let path = format!("/v1/provider-settings/{id}/key");
-        let bytes = encode(&serde_json::json!({"revision": revision}))?;
-        let response = http::request(
-            &self.endpoint,
+        self.provider_send(
             "DELETE",
-            &path,
-            &self.id,
-            Some(http::Body {
-                content_type: "application/json",
-                source: http::Source::Bytes(&bytes),
-                progress: &mut |_| {},
-            }),
-            (HEAD_TIMEOUT, HEAD_TIMEOUT),
-        )?;
-        decode(&path, &answer(response, &path)?)
+            &format!("/v1/providers/{id}/credentials"),
+            &serde_json::json!({"revision": revision}),
+        )
     }
-    fn provider_put<T: Serialize>(&self, path: &str, body: &T) -> Result<Snapshot, Error> {
-        let bytes = encode(body)?;
-        let response = http::request(
-            &self.endpoint,
-            "PUT",
-            path,
-            &self.id,
-            Some(http::Body {
-                content_type: "application/json",
-                source: http::Source::Bytes(&bytes),
-                progress: &mut |_| {},
-            }),
-            (HEAD_TIMEOUT, HEAD_TIMEOUT),
-        )?;
-        decode(path, &answer(response, path)?)
+    fn provider_send<T: Serialize>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &T,
+    ) -> Result<Snapshot, Error> {
+        decode(path, &self.exchange(method, path, body)?)
     }
 }
 fn validate_id(id: &str) -> Result<(), Error> {
@@ -121,16 +108,16 @@ mod tests {
             .unwrap();
         client.delete_provider_auth("rev-four", "router").unwrap();
         let requests = task.join().unwrap();
-        assert!(requests[0].0.starts_with("GET /v1/provider-settings "));
-        assert!(requests[1].0.starts_with("PUT /v1/provider-settings "));
+        assert!(requests[0].0.starts_with("GET /v1/providers/settings "));
+        assert!(requests[1].0.starts_with("PUT /v1/providers/settings "));
         assert_eq!(requests[1].1["revision"], "rev-one");
-        assert!(requests[2].0.starts_with("PUT /v1/provider-defaults "));
+        assert!(requests[2].0.starts_with("PUT /v1/providers/defaults "));
         assert!(requests[2].1.get("config").is_none());
         assert_eq!(requests[2].1["revision"], "rev-two");
         assert!(
             requests[3]
                 .0
-                .starts_with("POST /v1/provider-settings/router/key ")
+                .starts_with("PUT /v1/providers/router/credentials ")
         );
         assert_eq!(requests[3].1["revision"], "rev-three");
         assert_eq!(requests[4].1["revision"], "rev-four");
@@ -139,7 +126,7 @@ mod tests {
         assert!(
             requests[4]
                 .0
-                .starts_with("DELETE /v1/provider-settings/router/key ")
+                .starts_with("DELETE /v1/providers/router/credentials ")
         );
     }
     #[test]
@@ -152,7 +139,7 @@ mod tests {
     }
     #[test]
     fn older_discovery_defaults_are_empty() {
-        let info: crate::Info = serde_json::from_str(r#"{"api":7}"#).unwrap();
+        let info: crate::Info = serde_json::from_str(r#"{"api":8}"#).unwrap();
         assert_eq!(info.service_providers, Vec::<ProviderInfo>::new());
         assert!(info.service_defaults.is_none());
     }

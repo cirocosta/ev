@@ -18,7 +18,7 @@ impl Client {
             ));
         }
         // polling workers must retire even when the body keeps an idle socket alive.
-        let path = format!("/v1/provider-metrics?window={}", escape(window));
+        let path = format!("/v1/providers/metrics?window={}", escape(window));
         self.get_json_with_timeout(&path, timeout)
     }
 }
@@ -79,7 +79,7 @@ mod tests {
         assert!(
             task.join().unwrap()[0]
                 .0
-                .starts_with("GET /v1/provider-metrics?window=15m ")
+                .starts_with("GET /v1/providers/metrics?window=15m ")
         );
     }
 }

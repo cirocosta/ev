@@ -87,12 +87,12 @@ impl Mock {
         }
     }
 
-    fn posts(&self) -> Vec<String> {
+    fn writes(&self) -> Vec<String> {
         self.requests
             .lock()
             .unwrap()
             .iter()
-            .filter(|line| line.starts_with("POST "))
+            .filter(|line| !line.starts_with("GET "))
             .cloned()
             .collect()
     }
@@ -129,7 +129,7 @@ fn recovery_blocks_paste_bound_send_and_explicit_send(cx: &mut TestAppContext) {
     cx.dispatch_action(crate::editor::Send);
     cx.dispatch_action(crate::editor::Queue);
     cx.run_until_parked();
-    assert_eq!(mock.posts(), Vec::<String>::new());
+    assert_eq!(mock.writes(), Vec::<String>::new());
     root.read_with(cx, |root, cx| {
         assert_eq!(
             root.session.as_ref().unwrap().read(cx).box_text(cx),
@@ -140,12 +140,12 @@ fn recovery_blocks_paste_bound_send_and_explicit_send(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(
-        mock.posts().len(),
+        mock.writes().len(),
         1,
         "positive bound Send must reach loopback: {:?}",
-        mock.posts()
+        mock.writes()
     );
-    assert!(mock.posts()[0].contains("/input "));
+    assert!(mock.writes()[0].contains("/inputs "));
 }
 
 #[gpui::test]
@@ -175,7 +175,7 @@ fn recovery_blocks_file_save_and_restores_actual_editor_focus(cx: &mut TestAppCo
     cx.cx
         .update(|cx| cx.dispatch_action(&crate::file_editor::Save));
     cx.run_until_parked();
-    assert_eq!(mock.posts(), Vec::<String>::new());
+    assert_eq!(mock.writes(), Vec::<String>::new());
     session.read_with(cx, |view, cx| {
         assert!(view.dirty_file(cx));
         assert_eq!(view.file_editor().unwrap().read(cx).text(), "unsaved file");
@@ -186,9 +186,9 @@ fn recovery_blocks_file_save_and_restores_actual_editor_focus(cx: &mut TestAppCo
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert_eq!(
-        mock.posts().len(),
+        mock.writes().len(),
         1,
         "positive file Save must reach loopback"
     );
-    assert!(mock.posts()[0].contains("/file "));
+    assert!(mock.writes()[0].contains("/file "));
 }

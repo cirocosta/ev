@@ -217,9 +217,25 @@ pub(crate) fn read(call: &Call) -> Reply {
         .mark_read(&request.ids, request.all)?;
     Ok(json_response(json!({})))
 }
+/// Marks one notification read; marking it unread is not offered.
+pub(crate) fn mark(call: &Call) -> Reply {
+    #[derive(Deserialize)]
+    struct Mark {
+        read: bool,
+    }
+    let request: Mark = call.decode(&["read"])?;
+    if !request.read {
+        return Err(ServerError::invalid(
+            "a notification can only be marked read",
+        ));
+    }
+    call.app
+        .notifications
+        .mark_read(&[call.param(0).to_owned()], false)?;
+    Ok(json_response(json!({})))
+}
 pub(crate) fn dismiss(call: &Call) -> Reply {
-    let request: Dismiss = call.decode(&["id"])?;
-    call.app.notifications.dismiss(&request.id)?;
+    call.app.notifications.dismiss(call.param(0))?;
     Ok(json_response(json!({})))
 }
 /// Runs a notification's action: its own effects, or a command on the
@@ -227,14 +243,15 @@ pub(crate) fn dismiss(call: &Call) -> Reply {
 /// answer succeed without running the action twice.
 pub(crate) fn act(call: &Call) -> Reply {
     let app = &call.app;
-    let request: Act = call.decode(&["id", "state", "action", "key", "claim"])?;
+    let request: Act = call.decode(&["state", "action", "key", "claim"])?;
+    let id = call.param(0).to_owned();
     if !ev_session::valid_id(&request.key) {
         return Err(ServerError::invalid(
             "an action key is 32 lowercase hex characters",
         ));
     }
     let acted = ev_store::notify::Acted {
-        id: request.id.clone(),
+        id: id.clone(),
         state: request.state.clone(),
         action: request.action.clone(),
     };
@@ -248,7 +265,7 @@ pub(crate) fn act(call: &Call) -> Reply {
     }
     let notification = app
         .notifications
-        .get(&request.id)?
+        .get(&id)?
         .ok_or_else(|| ServerError::not_found("no such notification"))?;
     // a slot's next state may offer the same action for something else.
     if notification.state != request.state {
@@ -264,11 +281,11 @@ pub(crate) fn act(call: &Call) -> Reply {
     match action.effect.as_str() {
         "dismiss" => {
             app.notifications
-                .dismiss_acting(&request.id, Some((&request.key, acted)))?;
+                .dismiss_acting(&id, Some((&request.key, acted)))?;
             return Ok(json_response(json!({})));
         }
         "open" => {
-            app.notifications.mark_read(&[request.id], false)?;
+            app.notifications.mark_read(&[id], false)?;
             return Ok(json_response(json!({})));
         }
         _ => {}
@@ -317,7 +334,7 @@ pub(crate) fn act(call: &Call) -> Reply {
         }
     }
     app.notifications
-        .resolve(&request.id, &action.done(), &request.key, acted)?;
+        .resolve(&id, &action.done(), &request.key, acted)?;
     Ok(json_response(json!({})))
 }
 #[derive(Default, Deserialize)]
@@ -327,12 +344,7 @@ struct Read {
     all: bool,
 }
 #[derive(Deserialize)]
-struct Dismiss {
-    id: String,
-}
-#[derive(Deserialize)]
 struct Act {
-    id: String,
     state: String,
     action: String,
     key: String,

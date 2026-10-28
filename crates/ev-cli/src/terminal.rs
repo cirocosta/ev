@@ -1318,12 +1318,28 @@ impl<'a> Ui<'a> {
         let action = action.to_owned();
         let sender = self.sender.clone();
         let generation = self.generation;
-        self.action(move|_,_|{
-            let local=paths.local(&client_id,true)?;
-            let state=if action=="status"{local.request_json("GET","/v1/voice",None)?}else{local.request_json("POST","/v1/voice",Some(&serde_json::json!({"action":if action=="off"||action=="stop"{"stop"}else{&action},"machine":machine,"session":session})))?};
-            let state:ev_client::VoiceState=serde_json::from_value(state)?;
-            let _=sender.send(Envelope{generation,update:Update::Voice(Box::new(ev_client::VoiceSignal::Frame(ev_client::VoiceFrame::State(state))))});
-            let _=sender.send(Envelope{generation,update:Update::WatchVoice(local)});Ok(None)
+        self.action(move |_, _| {
+            let local = paths.local(&client_id, true)?;
+            let state: ev_client::VoiceState = match action.as_str() {
+                "status" => {
+                    serde_json::from_value(local.request_json("GET", "/v1/voice", None)?)?
+                }
+                "off" | "stop" => local.voice_action(&ev_client::VoiceAction::Stop)?,
+                "mute" => local.voice_action(&ev_client::VoiceAction::Mute)?,
+                "unmute" => local.voice_action(&ev_client::VoiceAction::Unmute)?,
+                _ => local.voice_action(&ev_client::VoiceAction::Start { machine, session })?,
+            };
+            let _ = sender.send(Envelope {
+                generation,
+                update: Update::Voice(Box::new(ev_client::VoiceSignal::Frame(
+                    ev_client::VoiceFrame::State(state),
+                ))),
+            });
+            let _ = sender.send(Envelope {
+                generation,
+                update: Update::WatchVoice(local),
+            });
+            Ok(None)
         });
     }
 

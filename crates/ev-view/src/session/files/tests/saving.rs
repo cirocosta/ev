@@ -57,7 +57,7 @@ fn save_server(
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
             request.push_str(&String::from_utf8(body).unwrap());
-            let saving = request.starts_with("POST ");
+            let saving = request.starts_with("PUT ");
             let (status, response) = if saving && conflict {
                 (
                     "409 Conflict",
@@ -211,13 +211,13 @@ fn dispatch_save_selected(
     cx.run_until_parked();
     stop.send(()).unwrap();
     let requests = worker.join().unwrap();
-    let saves: Vec<_> = requests.iter().filter(|r| r.starts_with("POST ")).collect();
+    let saves: Vec<_> = requests.iter().filter(|r| r.starts_with("PUT ")).collect();
     assert_eq!(
         saves.len(),
         1,
-        "Cmd-S must issue exactly one POST: {requests:?}"
+        "Cmd-S must issue exactly one save: {requests:?}"
     );
-    assert!(saves[0].starts_with("POST /v1/sessions/session/file "));
+    assert!(saves[0].starts_with("PUT /v1/sessions/session/file "));
     let body: serde_json::Value =
         serde_json::from_str(saves[0].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["content"], DRAFT);

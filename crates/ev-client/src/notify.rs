@@ -82,6 +82,7 @@ pub use ev_protocol::{Verdict, VerdictEvidence, VerdictUsage};
 /// client's own id for this attempt; a retry sends the same one.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Act {
+    #[serde(skip)]
     pub id: String,
     pub state: String,
     pub action: String,
@@ -178,7 +179,10 @@ impl Client {
     /// first when `claim`. Sending the same `act` again, as after a lost
     /// answer, succeeds without running it twice.
     pub fn act(&self, act: &Act) -> Result<(), Error> {
-        self.post("/v1/notifications/act", act)
+        self.post(
+            &format!("/v1/notifications/{}/act", crate::escape(&act.id)),
+            act,
+        )
     }
 
     /// Jev's verdicts on a session's turns, oldest first; none from a

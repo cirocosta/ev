@@ -1458,7 +1458,7 @@ mod tests {
             });
             cx.run_until_parked();
             let (request, body) = worker.join().unwrap();
-            assert_eq!(request, "POST /v1/sessions/session/planning HTTP/1.1\r\n");
+            assert_eq!(request, "PUT /v1/sessions/session/planning HTTP/1.1\r\n");
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
                 json!({"enabled":enabled})

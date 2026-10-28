@@ -23,8 +23,13 @@ impl Client {
         timeout: Duration,
     ) -> Result<(), Error> {
         let body = serde_json::to_value(input).map_err(|e| Error::Decode(e.to_string()))?;
-        self.child_json("POST", &child_path(session, "input")?, Some(&body), timeout)
-            .map(drop)
+        self.child_json(
+            "POST",
+            &child_path(session, "inputs")?,
+            Some(&body),
+            timeout,
+        )
+        .map(drop)
     }
     pub fn child_decide(
         &self,
@@ -32,10 +37,12 @@ impl Client {
         decision: &Decision,
         timeout: Duration,
     ) -> Result<(), Error> {
-        let body = serde_json::to_value(decision).map_err(|e| Error::Decode(e.to_string()))?;
+        let body = serde_json::to_value(crate::Approved::from(decision))
+            .map_err(|e| Error::Decode(e.to_string()))?;
+        let approval = format!("approvals/{}", crate::escape(&decision.approval));
         self.child_json(
-            "POST",
-            &child_path(session, "decide")?,
+            "PUT",
+            &child_path(session, &approval)?,
             Some(&body),
             timeout,
         )

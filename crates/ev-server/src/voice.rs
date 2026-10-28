@@ -552,9 +552,34 @@ fn service(app: &App) -> &Service {
 pub(crate) fn state(call: &Call) -> Reply {
     Ok(json_response(json!(service(&call.app).state())))
 }
+/// Starts or stops the voice, or mutes or unmutes it: one per request.
 pub(crate) fn control(call: Call) -> Pending {
     Box::pin(async move {
-        let control: Control = call.decode(&["action", "machine", "session"])?;
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Change {
+            active: Option<bool>,
+            muted: Option<bool>,
+            machine: String,
+            session: String,
+        }
+        let change: Change = call.decode(&["active", "muted", "machine", "session"])?;
+        let action = match (change.active, change.muted) {
+            (Some(true), None) => "start",
+            (Some(false), None) => "stop",
+            (None, Some(true)) => "mute",
+            (None, Some(false)) => "unmute",
+            _ => {
+                return Err(ServerError::invalid(
+                    "change either active or muted, one per request",
+                ));
+            }
+        };
+        let control = Control {
+            action: action.into(),
+            machine: change.machine,
+            session: change.session,
+        };
         let voice = service(&call.app);
         Ok(json_response(json!(
             voice.control(&call.client, control).await?

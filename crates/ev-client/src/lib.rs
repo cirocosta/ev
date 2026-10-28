@@ -28,7 +28,6 @@ pub mod provider_metrics;
 pub mod provider_settings;
 pub use provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
 mod raw_follow;
-pub use management::MCPMutation;
 pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
@@ -556,7 +555,7 @@ pub struct Machine {
     pub build: String,
 }
 
-/// `GET /v1/machine`: what runs under ev on a server's machine.
+/// `GET /v1/server/machine`: what runs under ev on a server's machine.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct MachineReport {
     #[serde(default)]
@@ -724,7 +723,7 @@ impl Client {
     /// Sends input. The server accepts an input id once, so a request
     /// that failed in transit is sent again with the same id.
     pub fn submit(&self, session: &str, input: &Input) -> Result<(), Error> {
-        let path = format!("/v1/sessions/{session}/input");
+        let path = format!("/v1/sessions/{session}/inputs");
         let body = encode(input)?;
         let mut tries = 0;
         loop {
@@ -738,16 +737,13 @@ impl Client {
     /// Removes accepted input that has not yet been delivered. Already
     /// delivered or discarded input succeeds without changing the session.
     pub fn discard(&self, session: &str, input: &str) -> Result<(), Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            input: &'a str,
-        }
-        self.post(&format!("/v1/sessions/{session}/discard"), &Body { input })
+        self.delete(&format!("/v1/sessions/{session}/inputs/{}", escape(input)))
     }
 
     /// Switches the model or the effort from the next turn on.
     pub fn configure(&self, session: &str, change: &Change) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/settings"), change)
+        self.exchange("PATCH", &format!("/v1/sessions/{session}/settings"), change)
+            .map(drop)
     }
 
     /// Changes organizational grouping with session-controller admission.
@@ -757,14 +753,15 @@ impl Client {
         session: &str,
         request: &ev_protocol::ProjectAssociation,
     ) -> Result<ev_protocol::ProjectAssociationAck, Error> {
-        let path = format!("/v1/sessions/{}/project-association", escape(session));
-        decode(&path, &self.post_bytes(&path, &encode(request)?)?)
+        let path = format!("/v1/sessions/{}/project", escape(session));
+        decode(&path, &self.exchange("PUT", &path, request)?)
     }
 
     /// Sets a session's title or description, which needs no control:
     /// `None` keeps a field and an empty one clears it.
     pub fn set_meta(&self, session: &str, change: &MetaChange) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/meta"), change)
+        self.exchange("PATCH", &format!("/v1/sessions/{session}/meta"), change)
+            .map(drop)
     }
 
     /// Returns a custom title to auto only if no newer edit replaced it.
@@ -778,7 +775,12 @@ impl Client {
             title: "",
             if_title: expected,
         };
-        self.post(&format!("/v1/sessions/{}/meta", escape(session)), &reset)
+        self.exchange(
+            "PATCH",
+            &format!("/v1/sessions/{}/meta", escape(session)),
+            &reset,
+        )
+        .map(drop)
     }
 
     /// Asks a side question from the session's recorded context: the server
@@ -875,10 +877,7 @@ impl Client {
 
     /// Permanently removes archived history.
     pub fn delete_session(&self, session: &str) -> Result<(), Error> {
-        self.post(
-            &format!("/v1/sessions/{session}/delete"),
-            &serde_json::json!({}),
-        )
+        self.delete(&format!("/v1/sessions/{session}"))
     }
 
     /// Ends and archives a session: its turn stops, it takes no more
@@ -899,10 +898,10 @@ impl Client {
     /// Confirms teardown already committed by archive, preserving its decisions.
     /// This cannot archive an open session, change retention, or approve a review.
     pub fn confirm_archive_cleanup(&self, session: &str) -> Result<(), Error> {
-        self.post(
-            &format!("/v1/sessions/{}/archive-cleanup", escape(session)),
-            &serde_json::json!({}),
-        )
+        self.delete(&format!(
+            "/v1/sessions/{}/archive/workspace",
+            escape(session)
+        ))
     }
 
     /// Stops a turn, if it still runs.
@@ -916,12 +915,60 @@ impl Client {
 
     /// Answers an approval, if it still waits.
     pub fn decide(&self, session: &str, decision: &Decision) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/decide"), decision)
+        let path = format!(
+            "/v1/sessions/{session}/approvals/{}",
+            escape(&decision.approval)
+        );
+        self.exchange("PUT", &path, &Approved::from(decision))
+            .map(drop)
     }
 
-    /// Sets, edits, pauses, resumes, or clears the session's goal.
+    /// Sets, edits, pauses, resumes, or clears the session's goal. A set
+    /// without an id gets one, so sending it again starts no second goal.
     pub fn goal(&self, session: &str, change: &ev_protocol::GoalChange) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/goal"), change)
+        #[derive(Serialize)]
+        struct Set<'a> {
+            id: &'a str,
+            objective: &'a str,
+            #[serde(skip_serializing_if = "is_zero")]
+            budget: u32,
+        }
+        #[derive(Serialize)]
+        struct Edit<'a> {
+            #[serde(skip_serializing_if = "str::is_empty")]
+            objective: &'a str,
+            #[serde(skip_serializing_if = "is_zero")]
+            budget: u32,
+        }
+        let path = format!("/v1/sessions/{session}/goal");
+        let (objective, budget) = (change.objective.as_str(), change.budget);
+        match change.action.as_str() {
+            "set" => {
+                let id = if change.id.is_empty() {
+                    new_input_id()
+                } else {
+                    change.id.clone()
+                };
+                let set = Set {
+                    id: &id,
+                    objective,
+                    budget,
+                };
+                self.exchange("PUT", &path, &set).map(drop)
+            }
+            "edit" => self
+                .exchange("PATCH", &path, &Edit { objective, budget })
+                .map(drop),
+            action @ ("pause" | "resume") => self
+                .exchange(
+                    "PATCH",
+                    &path,
+                    &serde_json::json!({"paused": action == "pause"}),
+                )
+                .map(drop),
+            "clear" => self.delete(&path),
+            action => Err(Error::Invalid(format!("unknown goal action {action:?}"))),
+        }
     }
 
     /// Changes planning mode without sending input or creating the document.
@@ -930,15 +977,31 @@ impl Client {
         struct Body {
             enabled: bool,
         }
-        self.post(
+        self.exchange(
+            "PUT",
             &format!("/v1/sessions/{session}/planning"),
             &Body { enabled },
         )
+        .map(drop)
     }
 
     /// Answers a question, if it still waits.
     pub fn answer(&self, session: &str, answer: &Answer) -> Result<(), Error> {
-        self.post(&format!("/v1/sessions/{session}/answer"), answer)
+        #[derive(Serialize)]
+        struct Body<'a> {
+            answers: &'a [ev_protocol::Reply],
+            #[serde(skip_serializing_if = "str::is_empty")]
+            reason: &'a str,
+        }
+        let path = format!(
+            "/v1/sessions/{session}/questions/{}",
+            escape(&answer.question)
+        );
+        let body = Body {
+            answers: &answer.answers,
+            reason: &answer.reason,
+        };
+        self.exchange("PUT", &path, &body).map(drop)
     }
 
     /// Uploads an image to a session, for an input to name, and answers
@@ -1022,7 +1085,7 @@ impl Client {
 
     /// What runs on the server's machine.
     pub fn machine(&self) -> Result<MachineReport, Error> {
-        self.get_json("/v1/machine")
+        self.get_json("/v1/server/machine")
     }
 
     pub(crate) fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
@@ -1045,6 +1108,42 @@ impl Client {
             Some(timeout),
         )?;
         decode(path, &answer(response, path)?)
+    }
+
+    /// Sends `body` as JSON with `method` and answers the response body.
+    pub(crate) fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<Vec<u8>, Error> {
+        let bytes = encode(body)?;
+        let response = http::request(
+            &self.endpoint,
+            method,
+            path,
+            &self.id,
+            Some(http::Body {
+                content_type: "application/json",
+                source: http::Source::Bytes(&bytes),
+                progress: &mut |_| {},
+            }),
+            (HEAD_TIMEOUT, HEAD_TIMEOUT),
+        )?;
+        answer(response, path)
+    }
+
+    /// Sends a DELETE with no body.
+    pub(crate) fn delete(&self, path: &str) -> Result<(), Error> {
+        let response = http::request(
+            &self.endpoint,
+            "DELETE",
+            path,
+            &self.id,
+            None,
+            (HEAD_TIMEOUT, HEAD_TIMEOUT),
+        )?;
+        answer(response, path).map(drop)
     }
 
     /// Posts `body` as JSON and drops the answer.
@@ -1086,6 +1185,27 @@ impl Client {
         }
         Ok(response.body)
     }
+}
+
+/// A decision on an approval the route names: whether, and why.
+#[derive(Serialize)]
+pub(crate) struct Approved<'a> {
+    approved: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    reason: &'a str,
+}
+impl<'a> From<&'a Decision> for Approved<'a> {
+    fn from(decision: &'a Decision) -> Self {
+        Self {
+            approved: decision.approved,
+            reason: &decision.reason,
+        }
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes references to skip predicates.
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// The body of a response of status 200, else the refusal it carries.
@@ -1309,12 +1429,12 @@ mod tests {
 
     #[test]
     fn host_disk_is_optional_for_older_servers_and_decodes_byte_capacity() {
-        for body in [r#"{"api":7}"#, r#"{"api":7,"host":{}}"#] {
+        for body in [r#"{"api":8}"#, r#"{"api":8,"host":{}}"#] {
             let info: Info = serde_json::from_str(body).unwrap();
             assert!(info.host.and_then(|host| host.disk).is_none());
         }
         let info: Info = serde_json::from_str(
-            r#"{"api":7,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
+            r#"{"api":8,"host":{"disk":{"path":"/server/state","total":1000,"available":250}}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -1395,13 +1515,13 @@ mod tests {
     #[test]
     fn discover_fresh_reports_failure_and_allows_retry() {
         let (client, server) = serve_discovery(vec![
-            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
             (
                 "/v1/machines?refresh=true",
                 503,
                 r#"{"error":"tailnet unavailable","code":"unavailable"}"#,
             ),
-            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
             (
                 "/v1/machines?refresh=true",
                 200,
@@ -1424,13 +1544,13 @@ mod tests {
     #[test]
     fn discovery_preserves_local_without_a_tailnet() {
         let (client, server) = serve_discovery(vec![
-            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
             (
                 "/v1/machines",
                 503,
                 r#"{"error":"unavailable","code":"unavailable"}"#,
             ),
-            ("/v1/info", 200, r#"{"api":7,"name":"fixture"}"#),
+            ("/v1/info", 200, r#"{"api":8,"name":"fixture"}"#),
             (
                 "/v1/machines?refresh=true",
                 404,
@@ -1451,7 +1571,7 @@ mod tests {
             )
         };
         let (endpoint, server) = serve(vec![
-            answer(r#"{"api":7,"name":"local"}"#),
+            answer(r#"{"api":8,"name":"local"}"#),
             answer(r#"[{"name":"ssh:mini","unix":"/tmp/private/s","online":true}]"#),
         ]);
         let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
@@ -1498,7 +1618,7 @@ mod tests {
                 body.len()
             )
         };
-        let (endpoint, server) = serve(vec![answer(r#"{"api":7,"name":"fixture"}"#), answer("[]")]);
+        let (endpoint, server) = serve(vec![answer(r#"{"api":8,"name":"fixture"}"#), answer("[]")]);
         let servers = discover(&Client::new(endpoint, "viewer")).unwrap();
         assert_eq!(servers.len(), 1);
         assert!(servers[0].local);
@@ -1571,7 +1691,7 @@ mod tests {
     }
 
     #[test]
-    fn discard_posts_the_input_id_without_claiming_control() {
+    fn discard_deletes_the_input_without_claiming_control() {
         use std::io::{BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1604,19 +1724,16 @@ mod tests {
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
         client.discard("session-1", "input-1").unwrap();
         let (head, body) = server.join().unwrap();
-        assert!(head.starts_with("POST /v1/sessions/session-1/discard HTTP/1.1\r\n"));
+        assert!(head.starts_with("DELETE /v1/sessions/session-1/inputs/input-1 HTTP/1.1\r\n"));
         assert!(
             head.to_ascii_lowercase()
                 .contains("x-ev-client: viewer\r\n")
         );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({"input": "input-1"})
-        );
+        assert_eq!(body, b"");
     }
 
     #[test]
-    fn planning_posts_only_mode_with_client_identity() {
+    fn planning_puts_only_mode_with_client_identity() {
         use std::io::{BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1649,7 +1766,7 @@ mod tests {
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
         client.set_planning("session-1", true).unwrap();
         let (head, body) = server.join().unwrap();
-        assert!(head.starts_with("POST /v1/sessions/session-1/planning HTTP/1.1\r\n"));
+        assert!(head.starts_with("PUT /v1/sessions/session-1/planning HTTP/1.1\r\n"));
         assert!(
             head.to_ascii_lowercase()
                 .contains("x-ev-client: viewer\r\n")
@@ -1791,7 +1908,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_posts_explicit_workspace_and_force_without_claiming_control() {
+    fn delete_session_sends_a_bare_delete_without_claiming_control() {
         use std::io::{BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1824,15 +1941,12 @@ mod tests {
         let client = Client::new(Endpoint::Tcp(addr.to_string()), "viewer");
         client.delete_session("session-1").unwrap();
         let (head, body) = server.join().unwrap();
-        assert!(head.starts_with("POST /v1/sessions/session-1/delete HTTP/1.1\r\n"));
+        assert!(head.starts_with("DELETE /v1/sessions/session-1 HTTP/1.1\r\n"));
         assert!(
             head.to_ascii_lowercase()
                 .contains("x-ev-client: viewer\r\n")
         );
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            serde_json::json!({})
-        );
+        assert_eq!(body, b"");
     }
 
     #[test]
