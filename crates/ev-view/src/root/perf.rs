@@ -60,6 +60,9 @@ pub const CASES: &[Case] = &[
         let root = root_with(cx, scale_machines(50_000), true);
         switch_in(cx, &root)
     }),
+    // a frame after the reader saw an unread session among 50k, as
+    // opening one in an active window marks it.
+    Case::new("scale.50k.seen", 16_667, scale_seen),
     // a listing of idle machines: the same sessions heard again.
     Case::new("scale.50k.relisting", 16_667, scale_relisting),
     // stress: 16 windows, each over a session of some 800 events, with
@@ -1458,4 +1461,27 @@ fn scale_tabs(cx: &mut App) -> Vec<Sample> {
         bench::draw(cx, window);
     }
     frames(cx, window, |_, _| {})
+}
+
+fn scale_seen(cx: &mut App) -> Vec<Sample> {
+    let root = root_with(cx, scale_machines(50_000), true);
+    let unread: Vec<(String, ev_client::SessionInfo)> = root.read_with(cx, |root, _| {
+        let machines = root.machines.as_ref().unwrap();
+        let mut unread = Vec::new();
+        for m in machines {
+            let name = &m.server.machine;
+            for s in m.sessions.as_deref().unwrap() {
+                if unread.len() < FRAMES && root.seen.unread(name, s) {
+                    unread.push((name.clone(), s.clone()));
+                }
+            }
+        }
+        unread
+    });
+    let window = bench::window(cx, |_, _| root.clone());
+    frames(cx, window, |root, i| {
+        if let Some((machine, session)) = unread.get(i) {
+            root.seen.mark(machine, session);
+        }
+    })
 }
