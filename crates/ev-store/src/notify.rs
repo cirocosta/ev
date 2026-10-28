@@ -225,10 +225,17 @@ impl Center {
     }
     pub fn mark_read(&self, ids: &[String], all: bool) -> Result<()> {
         let mut inner = self.lock()?;
+        // most calls change nothing; copy the file only for a change.
+        let unread = |notification: &Notification| {
+            !notification.read && (all || ids.contains(&notification.id))
+        };
+        if !inner.file.notifications.iter().any(unread) {
+            return Ok(());
+        }
         let mut saved = inner.file.clone();
         let mut frames = Vec::new();
         for notification in &mut saved.notifications {
-            if !notification.read && (all || ids.contains(&notification.id)) {
+            if unread(notification) {
                 notification.read = true;
                 saved.version += 1;
                 notification.version = saved.version;

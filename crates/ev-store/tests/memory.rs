@@ -154,6 +154,27 @@ fn peer_merge_is_idempotent_and_converges_with_ties() {
     assert_eq!(alpha.steward("github.com/cirocosta/ev").unwrap(), "alpha");
 }
 #[test]
+fn project_digests_count_versions_added_after_a_read() {
+    let directory = private_temp().unwrap();
+    let store = Store::open(directory.path(), "local").unwrap();
+    let add = |text: &str| {
+        store
+            .add(draft("project", text), FactSource::default(), false)
+            .unwrap();
+    };
+    add("Digests follow every project version.");
+    let first = store.digests().unwrap();
+    assert_eq!(store.digests().unwrap(), first);
+    assert_eq!(first["github.com/cirocosta/ev"].count, 1);
+    add("A second version moves the digest.");
+    let second = store.digests().unwrap();
+    assert_eq!(second["github.com/cirocosta/ev"].count, 2);
+    assert_ne!(second, first);
+    drop(store);
+    let reopened = Store::open(directory.path(), "local").unwrap();
+    assert_eq!(reopened.digests().unwrap(), second);
+}
+#[test]
 fn project_digest_has_canonical_history_bytes_and_survives_replay() {
     let directory = private_temp().unwrap();
     let store = Store::open(directory.path(), "local").unwrap();

@@ -165,6 +165,9 @@ struct Inner {
     proposals: Vec<Proposal>,
     /// Bumped when a proposal is added or decided.
     proposed: u64,
+    /// The project digests as of the version count they were summed at;
+    /// versions are only appended, so a new count invalidates them.
+    digests: Option<(usize, BTreeMap<String, Digest>)>,
     failed: bool,
 }
 pub struct Watcher {
@@ -498,30 +501,16 @@ impl Store {
         Ok(merged)
     }
     pub fn digests(&self) -> Result<BTreeMap<String, Digest>> {
-        let inner = self.lock()?;
-        let mut digests: BTreeMap<&str, (usize, [u8; 16])> = BTreeMap::new();
-        for version in &inner.versions {
-            if version.fact.level == "project" {
-                let digest = digests.entry(version.fact.scope.as_str()).or_default();
-                let hash = Sha256::digest(version_key(version));
-                for (sum, byte) in digest.1.iter_mut().zip(hash) {
-                    *sum ^= byte;
-                }
-                digest.0 += 1;
-            }
+        let mut inner = self.lock()?;
+        let count = inner.versions.len();
+        if let Some((summed, digests)) = &inner.digests
+            && *summed == count
+        {
+            return Ok(digests.clone());
         }
-        Ok(digests
-            .into_iter()
-            .map(|(key, (count, sum))| {
-                (
-                    key.to_owned(),
-                    Digest {
-                        count,
-                        sum: hex(&sum),
-                    },
-                )
-            })
-            .collect())
+        let digests = digests(&inner.versions);
+        inner.digests = Some((count, digests.clone()));
+        Ok(digests)
     }
     pub fn steward(&self, key: &str) -> Result<String> {
         Ok(self
@@ -657,6 +646,32 @@ fn newer(a: &Version, b: &Version) -> bool {
         .then_with(|| a.by.machine.cmp(&b.by.machine))
         .then_with(|| a.change.cmp(&b.change))
         .is_gt()
+}
+/// Each project's version count and the XOR of its versions' hashes.
+fn digests(versions: &[Version]) -> BTreeMap<String, Digest> {
+    let mut digests: BTreeMap<&str, (usize, [u8; 16])> = BTreeMap::new();
+    for version in versions {
+        if version.fact.level == "project" {
+            let digest = digests.entry(version.fact.scope.as_str()).or_default();
+            let hash = Sha256::digest(version_key(version));
+            for (sum, byte) in digest.1.iter_mut().zip(hash) {
+                *sum ^= byte;
+            }
+            digest.0 += 1;
+        }
+    }
+    digests
+        .into_iter()
+        .map(|(key, (count, sum))| {
+            (
+                key.to_owned(),
+                Digest {
+                    count,
+                    sum: hex(&sum),
+                },
+            )
+        })
+        .collect()
 }
 fn version_key(version: &Version) -> String {
     let time = version.fact.updated.map_or_else(String::new, |time| {
