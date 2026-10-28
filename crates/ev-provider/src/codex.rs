@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -365,7 +365,9 @@ fn items(
 /// equal. A message with images has none: its parts depend on the images
 /// after it and on the blob store.
 struct Encoded {
-    message: Message,
+    /// Shared with the request that sent it, so a later request holding the
+    /// same `Arc` reuses it without comparing.
+    message: Arc<Message>,
     /// Its input items, encoded and joined by commas.
     items: Vec<u8>,
 }
@@ -407,7 +409,7 @@ fn encode(
             let reused = sent
                 .get(index)
                 .and_then(Option::as_ref)
-                .filter(|sent| sent.message == *message);
+                .filter(|sent| Arc::ptr_eq(&sent.message, &message) || *sent.message == *message);
             if let Some(sent) = reused {
                 join(&mut json, start, &sent.items);
             } else {
@@ -422,7 +424,7 @@ fn encode(
                 }
                 join(&mut json, start, &encoded);
                 let entry = message.attachments.is_empty().then(|| Encoded {
-                    message: message.into_owned(),
+                    message: Arc::clone(&message),
                     items: encoded,
                 });
                 if index < sent.len() {
@@ -828,13 +830,15 @@ mod tests {
         let mut request = Request {
             session: "s".into(),
             instructions: "be brief".into(),
-            messages: vec![
+            messages: [
                 text("user", "hello"),
                 call.clone(),
                 result.clone(),
                 replayed,
                 text("user", "next"),
-            ],
+            ]
+            .map(Arc::new)
+            .into(),
             ..Request::default()
         };
         let mut sent = Vec::new();
@@ -848,22 +852,24 @@ mod tests {
         check(&request, false);
         check(&request, false);
         // a call appends results; compaction sends the same history.
-        request.messages.push(call.clone());
-        request.messages.push(result);
+        request.messages.push(Arc::new(call.clone()));
+        request.messages.push(Arc::new(result));
         check(&request, false);
         check(&request, true);
-        // an earlier message changes in place, keeping its size.
-        request.messages[0].text = "hallo".into();
+        // an earlier message changes in place, keeping its size; the
+        // encoder's shared copy makes this a new message.
+        Arc::make_mut(&mut request.messages[0]).text = "hallo".into();
         check(&request, false);
-        request.messages[1].tool_calls[0].arguments = json!({"command":"la","é":"\u{0}"});
+        Arc::make_mut(&mut request.messages[1]).tool_calls[0].arguments =
+            json!({"command":"la","é":"\u{0}"});
         check(&request, false);
         // messages shift, and enough images arrive to age the first.
         request.messages.remove(0);
         for n in 0..9 {
-            request.messages.push(Message {
+            request.messages.push(Arc::new(Message {
                 attachments: vec![image(&format!("i{n}"))],
                 ..text("user", "look")
-            });
+            }));
         }
         check(&request, false);
         request.messages.truncate(2);
@@ -926,7 +932,7 @@ mod tests {
                 .is_none()
         );
         let request = Request {
-            messages: vec![response.message],
+            messages: vec![Arc::new(response.message)],
             ..Request::default()
         };
         let wire = body("test-model", "high", &request).unwrap();
@@ -947,7 +953,7 @@ mod tests {
             ..Message::default()
         };
         let request = Request {
-            messages: vec![message],
+            messages: vec![Arc::new(message)],
             ..Request::default()
         };
         let same = body("a", "", &request).unwrap();

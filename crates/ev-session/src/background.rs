@@ -904,28 +904,28 @@ fn companion_request(state: &AuthoritativeState, input: &str) -> Request {
         ..Request::default()
     };
     if !state.companion_grounding.is_empty() {
-        request.messages.push(model::Message {
+        request.messages.push(Arc::new(model::Message {
             role: "user".into(),
             text: state.companion_grounding.clone(),
             ..Default::default()
-        });
+        }));
     }
     for x in &state.companion_exchanges[state.companion_context..] {
-        request.messages.push(model::Message {
+        request.messages.push(Arc::new(model::Message {
             role: "user".into(),
             text: text(x, "input").into(),
             ..Default::default()
-        });
-        request
-            .messages
-            .push(serde_json::from_value(x["reply"].clone()).expect("validated companion reply"));
+        }));
+        request.messages.push(Arc::new(
+            serde_json::from_value(x["reply"].clone()).expect("validated companion reply"),
+        ));
     }
     if !input.is_empty() {
-        request.messages.push(model::Message {
+        request.messages.push(Arc::new(model::Message {
             role: "user".into(),
             text: input.into(),
             ..Default::default()
-        });
+        }));
     }
     request
 }

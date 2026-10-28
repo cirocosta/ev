@@ -650,7 +650,7 @@ mod tests {
         tool.tool_call_id = "c".into();
         let request = Request {
             instructions: "system".into(),
-            messages: vec![message("user", "first"), call, tool],
+            messages: [message("user", "first"), call, tool].map(Arc::new).into(),
             ..Request::default()
         };
         let mut config = Config::new(
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(body["messages"][2]["content"], Value::Null);
         let mut many = request.clone();
         for _ in 0..10 {
-            many.messages.push(message("user", "more"));
+            many.messages.push(Arc::new(message("user", "more")));
         }
         let body = Chat::new(Config {
             cache_control: true,

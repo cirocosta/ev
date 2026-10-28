@@ -433,11 +433,11 @@ impl BugBackend for NativeBackend {
             })?;
         let request = ev_provider::Request {
             instructions: evidence::INSTRUCTIONS.into(),
-            messages: vec![Message {
+            messages: vec![Arc::new(Message {
                 role: "user".into(),
                 text: input.into(),
                 ..Message::default()
-            }],
+            })],
             single_attempt: true,
             max_output_tokens: Some(4096),
             ..Default::default()

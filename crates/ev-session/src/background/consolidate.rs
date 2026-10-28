@@ -210,11 +210,11 @@ impl Background {
         let request = ev_provider::Request {
             session: format!("consolidate/{}", scope.target),
             instructions: INSTRUCTIONS.into(),
-            messages: vec![model::Message {
+            messages: vec![Arc::new(model::Message {
                 role: "user".into(),
                 text: scope.prompt()?,
                 ..Default::default()
-            }],
+            })],
             single_attempt: true,
             ..Default::default()
         };

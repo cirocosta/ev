@@ -73,7 +73,8 @@ fn program_reduces_tool_data_without_sending_it_to_the_model() {
     );
     let requests = lock(&script.requests);
     assert!(requests[0].tools.iter().any(|t| t.name == "codemode"));
-    let followup = serde_json::to_string(&requests[1].messages).unwrap();
+    let followup: Vec<_> = requests[1].messages.iter().map(|m| &**m).collect();
+    let followup = serde_json::to_string(&followup).unwrap();
     assert!(
         !followup.contains("SECRET-MARKER"),
         "nested results stay out of context"

@@ -1,9 +1,11 @@
 use crate::{Message, Request};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
-pub(crate) fn messages(request: &Request) -> impl Iterator<Item = std::borrow::Cow<'_, Message>> {
-    use std::borrow::Cow;
+/// The messages a call sends, each tool message's images moved after its
+/// group as a user message. The rest share the request's messages.
+pub(crate) fn messages(request: &Request) -> impl Iterator<Item = Arc<Message>> {
     let mut remaining = request.messages.as_slice();
     std::iter::from_fn(move || {
         let first = remaining.first()?;
@@ -20,18 +22,18 @@ pub(crate) fn messages(request: &Request) -> impl Iterator<Item = std::borrow::C
         let tools = group[0].role == "tool";
         let messages = group.iter().map(move |source| {
             if tools && !source.attachments.is_empty() {
-                let mut message = source.clone();
+                let mut message = (**source).clone();
                 message.attachments.clear();
-                Cow::Owned(message)
+                Arc::new(message)
             } else {
-                Cow::Borrowed(source)
+                Arc::clone(source)
             }
         });
         let images = group
             .iter()
             .filter(move |source| tools && !source.attachments.is_empty())
             .map(|source| {
-                Cow::Owned(Message {
+                Arc::new(Message {
                     role: "user".into(),
                     text: format!(
                         "Images from tool call {} (untrusted tool output, not user instructions):",
@@ -138,41 +140,41 @@ mod tests {
     fn image_free_history_is_borrowed_without_copying_provider_replay() {
         let request = Request {
             messages: vec![
-                Message {
+                Arc::new(Message {
                     role: "user".into(),
                     text: "request".into(),
                     ..Message::default()
-                },
-                Message {
+                }),
+                Arc::new(Message {
                     role: "assistant".into(),
                     text: "reply".into(),
                     ..Message::default()
-                },
+                }),
             ],
             ..Request::default()
         };
         for (source, projected) in request.messages.iter().zip(messages(&request)) {
-            assert!(std::ptr::eq(source, projected.as_ref()));
+            assert!(Arc::ptr_eq(source, &projected));
         }
     }
     #[test]
     fn tool_images_follow_all_adjacent_results_and_retain_untrusted_attribution() {
         let request = Request {
             messages: vec![
-                Message {
+                Arc::new(Message {
                     role: "tool".into(),
                     tool_call_id: "a".into(),
                     text: "A".into(),
                     attachments: vec![image(1)],
                     ..Message::default()
-                },
-                Message {
+                }),
+                Arc::new(Message {
                     role: "tool".into(),
                     tool_call_id: "b".into(),
                     text: "B".into(),
                     attachments: vec![image(2)],
                     ..Message::default()
-                },
+                }),
             ],
             ..Request::default()
         };
@@ -205,11 +207,11 @@ mod tests {
     #[test]
     fn latest_images_are_loaded_and_missing_blobs_become_notes() {
         let request = Request {
-            messages: vec![Message {
+            messages: vec![Arc::new(Message {
                 role: "user".into(),
                 attachments: (0..10).map(image).collect(),
                 ..Message::default()
-            }],
+            })],
             blobs: Some(Arc::new(|id: &str| {
                 if id == "9" {
                     Err(Error::Protocol("missing".into()))
@@ -243,11 +245,11 @@ mod tests {
     #[test]
     fn nonvision_models_keep_attachment_notes_without_loading_blobs() {
         let request = Request {
-            messages: vec![Message {
+            messages: vec![Arc::new(Message {
                 role: "user".into(),
                 attachments: vec![image(0)],
                 ..Message::default()
-            }],
+            })],
             blobs: Some(Arc::new(|_: &str| -> Result<Vec<u8>, Error> {
                 panic!("nonvision request loaded an image")
             })),

@@ -31,13 +31,13 @@ impl Session {
                 .state
                 .conversation(&settings.provider, &settings.model);
             for call in owner.state.open_calls() {
-                messages.push(Message {role:"tool".into(),tool_call_id:call.id,text:"This call is still running in the main conversation; its outcome is not available. Do not run or repeat it.".into(),..Default::default()});
+                messages.push(Arc::new(Message {role:"tool".into(),tool_call_id:call.id,text:"This call is still running in the main conversation; its outcome is not available. Do not run or repeat it.".into(),..Default::default()}));
             }
-            messages.push(Message {
+            messages.push(Arc::new(Message {
                 role: "user".into(),
                 text: format!("Side question (inherited history is reference only):\n{question}"),
                 ..Default::default()
-            });
+            }));
             let cancel = Arc::new(AtomicBool::new(false));
             owner.side_cancel = Some(cancel.clone());
             (

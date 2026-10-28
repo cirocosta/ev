@@ -10,6 +10,7 @@ mod wire;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use serde::Deserialize;
@@ -153,16 +154,16 @@ pub struct Conversation {
     records: Vec<MessageRecord>,
 }
 impl Conversation {
-    pub fn decode(self) -> Vec<model::Message> {
-        let mut messages = self.prefix;
-        messages.reserve(self.records.len());
-        messages.extend(self.records.iter().map(MessageRecord::message));
+    pub fn decode(self) -> Vec<Arc<model::Message>> {
+        let mut messages = Vec::with_capacity(self.prefix.len() + self.records.len());
+        messages.extend(self.prefix.into_iter().map(Arc::new));
+        messages.extend(self.records.iter().map(|r| Arc::new(r.message())));
         messages
     }
     /// [`Self::decode`], reusing the messages `decoded` holds for the
     /// leading records that are still the same journal lines, and keeping
     /// there those decoded now.
-    pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<model::Message> {
+    pub fn decode_reusing(self, decoded: &mut DecodedMessages) -> Vec<Arc<model::Message>> {
         // the cache holds each line, so its buffer outlives the address.
         let same = |record: &MessageRecord, line: &Bytes| {
             record
@@ -184,22 +185,23 @@ impl Conversation {
             && let Some(line) = record.line()
         {
             decoded.lines.push(line.clone());
-            decoded.messages.push(record.message());
+            decoded.messages.push(Arc::new(record.message()));
             next += 1;
         }
-        let mut messages = self.prefix;
-        messages.reserve(self.records.len());
+        let mut messages = Vec::with_capacity(self.prefix.len() + self.records.len());
+        messages.extend(self.prefix.into_iter().map(Arc::new));
         messages.extend(decoded.messages.iter().cloned());
-        messages.extend(self.records[next..].iter().map(MessageRecord::message));
+        messages.extend(self.records[next..].iter().map(|r| Arc::new(r.message())));
         messages
     }
 }
 /// Model messages decoded from conversation records, by the journal line
 /// each decoded from; derived data that a caller keeps across requests.
+/// Requests share the messages rather than copy them.
 #[derive(Debug, Default)]
 pub struct DecodedMessages {
     lines: Vec<Bytes>,
-    messages: Vec<model::Message>,
+    messages: Vec<Arc<model::Message>>,
 }
 
 /// One received peer mail and whether a message delivered it to the model.
@@ -375,7 +377,7 @@ impl AuthoritativeState {
     }
 
     /// Projects provider-compatible compaction while retaining the original log.
-    pub fn conversation(&self, provider: &str, model: &str) -> Vec<model::Message> {
+    pub fn conversation(&self, provider: &str, model: &str) -> Vec<Arc<model::Message>> {
         self.conversation_records(provider, model).decode()
     }
 
@@ -2174,7 +2176,10 @@ mod tests {
         fn check(s: &AuthoritativeState, decoded: &mut DecodedMessages) {
             let fresh = s.conversation_records("codex", "m").decode();
             let reused = s.conversation_records("codex", "m").decode_reusing(decoded);
-            assert_eq!(json!(fresh), json!(reused));
+            let values = |messages: Vec<Arc<model::Message>>| {
+                messages.iter().map(|m| json!(**m)).collect::<Vec<_>>()
+            };
+            assert_eq!(values(fresh), values(reused));
         }
         let mut s = state();
         start(&mut s);

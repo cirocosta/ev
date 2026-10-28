@@ -384,7 +384,7 @@ pub fn history(request: &Request) -> Result<Value, Error> {
         for message in group {
             let quoted = Message {
                 replay: None,
-                ..message.clone()
+                ..(**message).clone()
             };
             lines.push_str(&serde_json::to_string(&quoted)?);
             lines.push('\n');

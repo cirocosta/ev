@@ -133,11 +133,11 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     config.cache_control = true;
     let request = Request {
         instructions: "system".into(),
-        messages: vec![Message {
+        messages: vec![Arc::new(Message {
             role: "user".into(),
             text: "hello".into(),
             ..Message::default()
-        }],
+        })],
         ..Request::default()
     };
     for _ in 0..2 {
@@ -541,7 +541,7 @@ fn claude_cannot_record_unapproved_native_tool_work() {
 #[test]
 fn claude_history_excludes_native_replay_and_quotes_original_roles() {
     let request = Request {
-        messages: vec![Message {
+        messages: vec![Arc::new(Message {
             role: "user".into(),
             text: "request".into(),
             replay: Some(Replay {
@@ -550,7 +550,7 @@ fn claude_history_excludes_native_replay_and_quotes_original_roles() {
                 items: vec![json!({"encrypted":"secret"})],
             }),
             ..Message::default()
-        }],
+        })],
         ..Request::default()
     };
     let history = claude::history(&request).unwrap().to_string();
@@ -576,16 +576,19 @@ fn claude_history_of_a_later_turn_repeats_the_earlier_blocks() {
         ..Message::default()
     };
     let mut request = Request {
-        messages: vec![message("user", "first", 1)],
+        messages: vec![Arc::new(message("user", "first", 1))],
         blobs: Some(Arc::new(move |_: &str| Ok(gif.to_vec()))),
         ..Request::default()
     };
     let first = claude::history(&request).unwrap();
-    request.messages.extend([
-        message("assistant", "answer", 0),
-        message("tool", "seen", 2),
-        message("user", "second", 0),
-    ]);
+    request.messages.extend(
+        [
+            message("assistant", "answer", 0),
+            message("tool", "seen", 2),
+            message("user", "second", 0),
+        ]
+        .map(Arc::new),
+    );
     let second = claude::history(&request).unwrap();
     let (first, second) = (first.as_array().unwrap(), second.as_array().unwrap());
     // intro, first input and its image; then the turn and its images.

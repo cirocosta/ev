@@ -119,11 +119,11 @@ fn serve(mut stream: TcpStream, reply: Reply, stop: &AtomicBool) {
 }
 fn request() -> Request {
     Request {
-        messages: vec![Message {
+        messages: vec![Arc::new(Message {
             role: "user".into(),
             text: "hello".into(),
             ..Message::default()
-        }],
+        })],
         single_attempt: true,
         ..Request::default()
     }

@@ -829,8 +829,9 @@ impl Session {
                 if cancel.load(Ordering::Acquire) || turn_cancel.load(Ordering::Acquire) {
                     return Err(SessionError::conflict("compaction cancelled"));
                 }
-                let transcript = serde_json::to_string(&prefix.messages)?;
-                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()}],single_attempt:true,..Request::default()};
+                let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
+                let transcript = serde_json::to_string(&quoted)?;
+                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],single_attempt:true,..Request::default()};
                 provider
                     .complete(&summary, cancel, &mut |_| {})
                     .map_err(|e| {
@@ -1304,7 +1305,7 @@ impl Drop for WorkerCompletion {
         }
     }
 }
-fn keep_boundary(messages: &[Message], minimum: usize) -> usize {
+fn keep_boundary(messages: &[Arc<Message>], minimum: usize) -> usize {
     let mut start = messages.len().saturating_sub(minimum);
     loop {
         let mut expanded = start;
@@ -1399,14 +1400,16 @@ mod compaction_tests {
                 .unwrap();
         }
         let messages: Vec<_> = (0..6)
-            .map(|index| Message {
-                role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
-                text: format!("message{index}"),
-                ..Default::default()
+            .map(|index| {
+                Arc::new(Message {
+                    role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                    text: format!("message{index}"),
+                    ..Default::default()
+                })
             })
             .collect();
         for message in &messages {
-            session.record(json!(message)).unwrap();
+            session.record(json!(**message)).unwrap();
         }
         let request = Request {
             messages,
@@ -1475,16 +1478,18 @@ mod compaction_tests {
             .unwrap();
         let request = Request {
             messages: (0..6)
-                .map(|index| Message {
-                    role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
-                    text: format!("message{index}"),
-                    ..Default::default()
+                .map(|index| {
+                    Arc::new(Message {
+                        role: if index % 2 == 0 { "user" } else { "assistant" }.into(),
+                        text: format!("message{index}"),
+                        ..Default::default()
+                    })
                 })
                 .collect(),
             ..Default::default()
         };
         for message in &request.messages {
-            session.record(json!(message)).unwrap();
+            session.record(json!(**message)).unwrap();
         }
         check(&session, &request);
         manager.shutdown().unwrap();
@@ -1713,17 +1718,17 @@ mod compaction_tests {
     #[test]
     fn suffix_keeps_the_assistant_that_issued_each_tool_call() {
         let messages = vec![
-            Message {
+            Arc::new(Message {
                 role: "user".into(),
                 text: "old".into(),
                 ..Default::default()
-            },
-            Message {
+            }),
+            Arc::new(Message {
                 role: "assistant".into(),
                 text: "old answer".into(),
                 ..Default::default()
-            },
-            Message {
+            }),
+            Arc::new(Message {
                 role: "assistant".into(),
                 tool_calls: vec![
                     ToolCall {
@@ -1736,19 +1741,19 @@ mod compaction_tests {
                     },
                 ],
                 ..Default::default()
-            },
-            Message {
+            }),
+            Arc::new(Message {
                 role: "tool".into(),
                 tool_call_id: "one".into(),
                 text: "first".into(),
                 ..Default::default()
-            },
-            Message {
+            }),
+            Arc::new(Message {
                 role: "tool".into(),
                 tool_call_id: "two".into(),
                 text: "second".into(),
                 ..Default::default()
-            },
+            }),
         ];
         assert_eq!(keep_boundary(&messages, 2), 2);
     }

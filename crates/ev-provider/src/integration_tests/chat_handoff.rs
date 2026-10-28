@@ -124,11 +124,11 @@ fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     let mut progress = Vec::new();
     let request = Request {
         instructions: "instructions".into(),
-        messages: vec![Message {
+        messages: vec![Arc::new(Message {
             role: "user".into(),
             text: "question".into(),
             ..Message::default()
-        }],
+        })],
         max_output_tokens: Some(128),
         ..Request::default()
     };

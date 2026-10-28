@@ -34,7 +34,9 @@ pub struct Request {
     pub session: String,
     pub cache_key: String,
     pub instructions: String,
-    pub messages: Vec<Message>,
+    /// Shared with the session's decoded history, so a request copies no
+    /// message; change one by replacing its `Arc`.
+    pub messages: Vec<Arc<Message>>,
     pub tools: Vec<ToolSpec>,
     pub blobs: Option<Arc<dyn BlobReader>>,
     pub single_attempt: bool,
