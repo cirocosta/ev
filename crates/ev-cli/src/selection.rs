@@ -1,4 +1,6 @@
 //! Session selection and bounded cross-machine reads shared by CLI commands.
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use ev_client::{Server, SessionInfo};
 
 use crate::{Error, Result};
@@ -37,27 +39,43 @@ pub fn select(
     Ok(first)
 }
 
+/// How many servers are listed at once.
+const LISTERS: usize = 4;
+
 pub fn lists(
     servers: &[Server],
 ) -> Vec<(
     Server,
     std::result::Result<Vec<SessionInfo>, ev_client::Error>,
 )> {
-    let mut rows = Vec::new();
-    for batch in servers.chunks(4) {
-        std::thread::scope(|scope| {
-            let handles = batch
-                .iter()
-                .map(|server| scope.spawn(move || (server.clone(), server.client.list())))
-                .collect::<Vec<_>>();
-            for handle in handles {
-                if let Ok(row) = handle.join() {
-                    rows.push(row);
-                }
-            }
-        });
-    }
-    rows
+    // each worker takes the next server once it is done, so a slow server
+    // holds up only its own worker rather than every server after it.
+    let next = AtomicUsize::new(0);
+    let mut rows: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..LISTERS.min(servers.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut rows = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(server) = servers.get(index) else {
+                            return rows;
+                        };
+                        rows.push((index, server.clone(), server.client.list()));
+                    }
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .filter_map(|worker| worker.join().ok())
+            .flatten()
+            .collect()
+    });
+    rows.sort_unstable_by_key(|(index, ..)| *index);
+    rows.into_iter()
+        .map(|(_, server, sessions)| (server, sessions))
+        .collect()
 }
 
 pub fn single_line(text: &str) -> String {
@@ -199,6 +217,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_slow_server_holds_up_only_its_own_listing() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::time::{Duration, Instant};
+        const SLOW: Duration = Duration::from_millis(1500);
+        // the first and the fifth are slow, as hung peers would be.
+        let servers: Vec<_> = (0..6)
+            .map(|index| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap().to_string();
+                std::thread::spawn(move || {
+                    let (socket, _) = listener.accept().unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    let mut line = String::new();
+                    while line != "\r\n" {
+                        line.clear();
+                        reader.read_line(&mut line).unwrap();
+                    }
+                    if index % 4 == 0 {
+                        std::thread::sleep(SLOW);
+                    }
+                    (&socket)
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                        .unwrap();
+                });
+                Server {
+                    machine: index.to_string(),
+                    client: ev_client::Client::new(ev_client::Endpoint::Tcp(address), "test"),
+                    local: false,
+                    host: None,
+                    build: String::new(),
+                }
+            })
+            .collect();
+        let start = Instant::now();
+        let rows = lists(&servers);
+        let elapsed = start.elapsed();
+        let machines: Vec<_> = rows.iter().map(|(server, _)| &server.machine).collect();
+        assert_eq!(machines, ["0", "1", "2", "3", "4", "5"]);
+        assert!(rows.iter().all(|(_, sessions)| sessions.is_ok()));
+        assert!(elapsed < SLOW * 2, "{elapsed:?}");
     }
 
     #[test]
