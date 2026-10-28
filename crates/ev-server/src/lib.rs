@@ -129,7 +129,9 @@ where
     let _lock = prepare_state(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
-    let unix = tokio::net::UnixListener::bind(&socket).map_err(ServerError::from)?;
+    // the OS error alone does not say which path, e.g. one longer than sun_path.
+    let unix = tokio::net::UnixListener::bind(&socket)
+        .map_err(|error| ServerError::internal(format!("{}: {error}", socket.display())))?;
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
     let _socket_guard = SocketGuard(socket);
     let tcp = match config.listen {

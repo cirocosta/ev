@@ -7,7 +7,7 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,23 @@ struct Head<'a> {
 /// within `CONNECT_TIMEOUT`.
 const REUSED_WAIT: Duration = CONNECT_TIMEOUT;
 
+/// The OS rejects a socket path longer than `sun_path` without naming it,
+/// which leaves the user guessing which directory to move.
+fn connect_socket(path: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(path).map_err(|error| {
+        if error.kind() != io::ErrorKind::InvalidInput {
+            return error;
+        }
+        io::Error::new(
+            error.kind(),
+            format!(
+                "{}: {error}; set EV_STATE to a shorter directory",
+                path.display()
+            ),
+        )
+    })
+}
+
 fn send(
     endpoint: &Endpoint,
     head: &Head,
@@ -244,7 +261,7 @@ fn send(
     let until = total.map(|d| Instant::now() + d);
     let addr = match endpoint {
         Endpoint::Socket(path) => {
-            let conn = Conn::Unix(UnixStream::connect(path)?);
+            let conn = Conn::Unix(connect_socket(path)?);
             let exchange = Exchange::new(conn, None, until, (wait, idle));
             return exchange
                 .run(head, body.as_mut())
@@ -820,6 +837,16 @@ mod tests {
     fn decodes_chunks_and_trailers() {
         let body = chunked("5\r\nhello\r\n7;ext=1\r\n world\n\r\n0\r\nTrailer: x\r\n\r\n").unwrap();
         assert_eq!(body, "hello world\n");
+    }
+
+    #[test]
+    fn a_too_long_socket_path_names_the_path() {
+        let path = PathBuf::from(format!("/tmp/{}/ev.sock", "x".repeat(200)));
+        let error = connect_socket(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let message = error.to_string();
+        assert!(message.contains(&*path.to_string_lossy()), "{message}");
+        assert!(message.contains("EV_STATE"), "{message}");
     }
 
     #[test]
