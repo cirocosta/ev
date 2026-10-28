@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::AtomicUsize,
 };
 
@@ -289,7 +289,7 @@ impl claude::Host for ClaudeHost {
         self.approvals += 1;
         if self.wait_cancel {
             let start = Instant::now();
-            while !cancel.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(2) {
+            while !cancel.load(Ordering::Acquire) && start.elapsed() < STARTUP {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(cancel.load(Ordering::Acquire));
@@ -377,6 +377,22 @@ printf '%s\n' '{"type":"result","subtype":"success"}'
         .unwrap();
     assert_eq!(host.approvals, 1);
 }
+/// How long a test waits for a scripted Claude Code to come up; generous
+/// because a loaded machine can take seconds to start a shell.
+const STARTUP: Duration = Duration::from_secs(60);
+/// Waits until the script creates `marker`. A run that ends first stops the
+/// wait, so the caller's assertion on its result shows why it never started.
+fn wait_for_marker<T>(marker: &Path, run: &std::thread::ScopedJoinHandle<'_, T>) {
+    let until = Instant::now() + STARTUP;
+    while !marker.exists() && !run.is_finished() {
+        assert!(
+            Instant::now() < until,
+            "Claude Code did not create {}",
+            marker.display()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
 /// How long a Claude run takes to return after `cancel` sets its flag,
 /// while Claude Code is still working on its answer.
 fn claude_cancel_latency(cancel: fn(&AtomicBool)) -> Duration {
@@ -395,11 +411,7 @@ fn claude_cancel_latency(cancel: fn(&AtomicBool)) -> Duration {
             );
             (result, Instant::now())
         });
-        let until = Instant::now() + Duration::from_secs(5);
-        while !started.exists() {
-            assert!(Instant::now() < until, "Claude Code did not start");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for_marker(&started, &caller);
         let start = Instant::now();
         cancel(&flag);
         let (result, returned) = caller.join().unwrap();
@@ -495,14 +507,7 @@ sleep 30"#,
             );
             (result, Instant::now())
         });
-        let until = Instant::now() + Duration::from_secs(5);
-        while !started.exists() {
-            assert!(
-                Instant::now() < until,
-                "Claude Code did not write its frames"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for_marker(&started, &caller);
         let start = Instant::now();
         flag.store(true, Ordering::Release);
         crate::wake_cancelled();
