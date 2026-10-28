@@ -885,14 +885,14 @@ fn unloads_racing_mail_keep_every_receipt() {
             .unwrap(),
     );
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let unloaded = thread::scope(|scope| {
-        let unloads = scope.spawn(|| {
-            let mut unloaded = 0;
+    let unloaded = std::sync::atomic::AtomicUsize::new(0);
+    thread::scope(|scope| {
+        scope.spawn(|| {
             while !stop.load(Ordering::Acquire) {
-                unloaded += manager.unload_idle(Duration::ZERO).len();
+                let count = manager.unload_idle(Duration::ZERO).len();
+                unloaded.fetch_add(count, Ordering::AcqRel);
                 thread::yield_now();
             }
-            unloaded
         });
         for n in 0..100 {
             // loaded or not, the recipient's journal is never busy.
@@ -900,13 +900,20 @@ fn unloads_racing_mail_keep_every_receipt() {
                 .receive_mail(&mail(&new_id(), &format!("k{n}"), &id, "racing"))
                 .unwrap();
             if n % 5 == 0 {
+                let before = unloaded.load(Ordering::Acquire);
                 drop(manager.get(&id).unwrap());
+                // on one core the unloader may never run between mails;
+                // every other load waits for it, and the rest race it.
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while n % 10 == 0 && unloaded.load(Ordering::Acquire) == before {
+                    assert!(std::time::Instant::now() < deadline, "never unloaded");
+                    thread::yield_now();
+                }
             }
         }
         stop.store(true, Ordering::Release);
-        unloads.join().unwrap()
     });
-    assert!(unloaded > 0, "the race never unloaded");
+    assert!(unloaded.into_inner() >= 10);
     let session = manager.get(&id).unwrap();
     assert_eq!(kinds(&session, "mail").len(), 100);
     assert_eq!(lock(&session.inner).state.inbox.len(), 100);
