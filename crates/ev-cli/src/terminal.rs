@@ -1031,6 +1031,8 @@ impl<'a> Ui<'a> {
             }
             KeyCode::Char('z') if ctrl => {
                 self.print("")?;
+                // the shell would wrap pastes in markers while this is stopped.
+                execute!(io::stdout(), DisableBracketedPaste)?;
                 disable_raw_mode()?;
                 rustix::process::kill_process(
                     rustix::process::getpid(),
@@ -1038,6 +1040,7 @@ impl<'a> Ui<'a> {
                 )
                 .map_err(std::io::Error::from)?;
                 enable_raw_mode()?;
+                execute!(io::stdout(), EnableBracketedPaste)?;
             }
             KeyCode::Char('l') if ctrl => {}
             KeyCode::Esc => self.interrupt(),
