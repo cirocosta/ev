@@ -493,10 +493,16 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         changes(root, &|root| {
             root.unfolded.remove(&("mac".into(), "root".into()));
         });
-        changes(root, &|root| {
-            let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
-            root.seen.mark("mac", &fork);
-        });
+        // seeing a session moves its marks and keeps the trees.
+        let before = rows(root);
+        let trees = shape(root);
+        let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
+        root.seen.mark("mac", &fork);
+        let kept = rows(root);
+        assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
+        root.forests.get_mut().clear();
+        assert_eq!(kept, rows(root));
+        assert_ne!(kept, before);
         changes(root, &|root| {
             let mut machines = root.machines.clone();
             machines.as_mut().unwrap()[0].sessions_mut().unwrap()[2].status = "approval".into();

@@ -46,8 +46,11 @@ pub(super) struct Cache(Vec<Kept>);
 struct Kept {
     /// Projects, or the machine whose list it is.
     scope: Option<String>,
-    seen: u64,
     shape: Rc<Shape>,
+    /// The marks over `shape`, and the change of the seen record they
+    /// were made at.
+    seen: u64,
+    marks: Rc<Marks>,
 }
 
 impl Cache {
@@ -65,28 +68,34 @@ impl Cache {
         seen: &Seen,
     ) -> Option<Forest<'a>> {
         let kept = self.0.iter().position(|k| k.scope.as_deref() == scope);
-        if let Some(k) = kept.map(|i| &self.0[i])
-            && k.seen == seen.generation()
+        if let Some(k) = kept.map(|i| &mut self.0[i])
             && k.shape.fits(entries)
         {
-            return Some(Forest::of(entries, k.shape.clone()));
+            // marking a session seen moves the marks, not the trees.
+            if k.seen != seen.generation() {
+                k.marks = Rc::new(Marks::new(entries, &k.shape, seen));
+                k.seen = seen.generation();
+            }
+            return Some(Forest::of(entries, k.shape.clone(), k.marks.clone()));
         }
-        let Some(shape) = Shape::new(entries, seen).map(Rc::new) else {
+        let Some(shape) = Shape::new(entries).map(Rc::new) else {
             if let Some(i) = kept {
                 self.0.swap_remove(i);
             }
             return None;
         };
+        let marks = Rc::new(Marks::new(entries, &shape, seen));
         let k = Kept {
             scope: scope.map(str::to_string),
-            seen: seen.generation(),
             shape: shape.clone(),
+            seen: seen.generation(),
+            marks: marks.clone(),
         };
         match kept {
             Some(i) => self.0[i] = k,
             None => self.0.push(k),
         }
-        Some(Forest::of(entries, shape))
+        Some(Forest::of(entries, shape, marks))
     }
 }
 
@@ -97,6 +106,7 @@ impl Cache {
 pub(super) struct Forest<'a> {
     entries: &'a [Entry<'a>],
     shape: Rc<Shape>,
+    marks: Rc<Marks>,
     /// The unfolded branches, sorted.
     open: Vec<usize>,
 }
@@ -116,15 +126,49 @@ pub(super) struct Shape {
     roots: Vec<usize>,
     /// Archived, or delegated by a conversation that is.
     gone: Vec<bool>,
-    marks: Vec<Mark>,
     descendants: Vec<usize>,
+    /// Over each subtree, its root included: how many are not gone.
+    live: Vec<usize>,
+    /// Every conversation after its parent.
+    order: Vec<usize>,
+}
+
+/// What the conversations of a [`Shape`] need from the reader, which
+/// moves as the seen record does while the trees stand.
+pub(super) struct Marks {
+    marks: Vec<Mark>,
     /// The most pressing mark among each conversation's descendants.
     hidden: Vec<Mark>,
-    /// Over each subtree, its root included: how many are not gone, how
-    /// many need the reader, and whether one runs.
-    live: Vec<usize>,
+    /// Over each subtree, its root included: how many need the reader,
+    /// and whether one runs.
     needing: Vec<usize>,
     running: Vec<bool>,
+}
+
+impl Marks {
+    fn new(entries: &[Entry], shape: &Shape, seen: &Seen) -> Self {
+        let marks: Vec<Mark> = entries
+            .iter()
+            .map(|&(m, s)| attention::mark(m, s, Some(seen)))
+            .collect();
+        let mut hidden = vec![Mark::Quiet; marks.len()];
+        let mut needing: Vec<usize> = marks.iter().map(|m| usize::from(m.needs_you())).collect();
+        let mut running: Vec<bool> = marks.iter().map(|&m| m == Mark::Running).collect();
+        for &i in shape.order.iter().rev() {
+            if let Some(p) = shape.parent[i] {
+                // marks order most pressing first.
+                hidden[p] = hidden[p].min(hidden[i]).min(marks[i]);
+                needing[p] += needing[i];
+                running[p] |= running[i];
+            }
+        }
+        Self {
+            marks,
+            hidden,
+            needing,
+            running,
+        }
+    }
 }
 
 /// A conversation as a branch shows it.
@@ -154,7 +198,7 @@ fn key_hash(machine: &str, id: &str) -> u64 {
 
 impl Shape {
     /// The trees of `entries`, or `None` when none came from another.
-    fn new(entries: &[Entry], seen: &Seen) -> Option<Self> {
+    fn new(entries: &[Entry]) -> Option<Self> {
         if entries.iter().all(|(_, s)| origin(s).is_none()) {
             return None;
         }
@@ -217,23 +261,12 @@ impl Shape {
             }
         }
         let roots = (0..n).filter(|&i| parent[i].is_none()).collect();
-        let marks: Vec<Mark> = entries
-            .iter()
-            .map(|&(m, s)| attention::mark(m, s, Some(seen)))
-            .collect();
         let mut descendants = vec![0; n];
-        let mut hidden = vec![Mark::Quiet; n];
         let mut live: Vec<usize> = gone.iter().map(|&g| usize::from(!g)).collect();
-        let mut needing: Vec<usize> = marks.iter().map(|m| usize::from(m.needs_you())).collect();
-        let mut running: Vec<bool> = marks.iter().map(|&m| m == Mark::Running).collect();
         for &i in order.iter().rev() {
             if let Some(p) = parent[i] {
                 descendants[p] += descendants[i] + 1;
-                // marks order most pressing first.
-                hidden[p] = hidden[p].min(hidden[i]).min(marks[i]);
                 live[p] += live[i];
-                needing[p] += needing[i];
-                running[p] |= running[i];
             }
         }
         Some(Self {
@@ -245,12 +278,9 @@ impl Shape {
             kids,
             roots,
             gone,
-            marks,
             descendants,
-            hidden,
             live,
-            needing,
-            running,
+            order,
         })
     }
 
@@ -268,14 +298,18 @@ impl Shape {
 impl<'a> Forest<'a> {
     /// The trees of `entries`, or `None` when none came from another.
     pub(super) fn new(entries: &'a [Entry<'a>], seen: &Seen) -> Option<Self> {
-        Shape::new(entries, seen).map(|shape| Self::of(entries, Rc::new(shape)))
+        let shape = Shape::new(entries)?;
+        let marks = Marks::new(entries, &shape, seen);
+        Some(Self::of(entries, Rc::new(shape), Rc::new(marks)))
     }
 
-    /// The trees of `entries` as `shape`, which was made from them.
-    fn of(entries: &'a [Entry<'a>], shape: Rc<Shape>) -> Self {
+    /// The trees of `entries` as `shape`, which was made from them, with
+    /// `marks` over it.
+    fn of(entries: &'a [Entry<'a>], shape: Rc<Shape>, marks: Rc<Marks>) -> Self {
         Self {
             entries,
             shape,
+            marks,
             open: Vec::new(),
         }
     }
@@ -338,8 +372,8 @@ impl<'a> Forest<'a> {
             (0, false),
             |(needing, running), i| {
                 (
-                    needing + self.shape.needing[i],
-                    running || self.shape.running[i],
+                    needing + self.marks.needing[i],
+                    running || self.marks.running[i],
                 )
             },
         )
@@ -356,14 +390,14 @@ impl<'a> Forest<'a> {
             let open = !kids.is_empty() && self.open.binary_search(&i).is_ok();
             visit(Node {
                 entry,
-                mark: self.shape.marks[i],
+                mark: self.marks.marks[i],
                 depth: u8::try_from(depth).unwrap_or(u8::MAX).min(DEPTH),
                 descendants: self.shape.descendants[i],
                 open,
                 hidden: if open {
                     Mark::Quiet
                 } else {
-                    self.shape.hidden[i]
+                    self.marks.hidden[i]
                 },
                 origin_gone: self.shape.gone[i] && !archived(entry.1),
             });
