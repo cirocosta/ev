@@ -23,7 +23,7 @@ pub(super) struct Find {
     pub state: find::State,
     pub bar: Option<Entity<Bar>>,
     subscription: Option<Subscription>,
-    /// Every displayed text leaf, in reading order, with its copy join.
+    /// logical text slots in reading order; loaded images keep an empty slot.
     pub texts: selection::Texts,
     /// Each top-level block's leaves.
     pub blocks: Vec<Range<usize>>,
@@ -341,7 +341,7 @@ struct Derived {
     tables: Vec<(Range<usize>, u64)>,
 }
 
-/// The selectable leaves the renderer draws, in its order and with its transformations.
+/// logical text slots reserved by the renderer, including empty loaded-image slots.
 fn display_texts(
     blocks: &[Block],
     sources: &HashSet<u64>,
@@ -441,6 +441,9 @@ fn walk(
         Block::Image { source, alt, .. } => {
             if let Some(text) = markdown::image::fallback(source, alt, images) {
                 push(&text);
+            } else {
+                // keep nested text identities stable without consuming the next copy marker.
+                out.texts.push((SharedString::default(), Join::BLOCK));
             }
         }
         Block::Rule | Block::Diagram { .. } | Block::Svg { .. } => {}

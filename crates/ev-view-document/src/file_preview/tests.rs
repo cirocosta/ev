@@ -206,6 +206,157 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
 }
 
 #[gpui::test]
+fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
+    for source in [
+        "> first Loading\n>\n> ![alt](image.png)\n>\n> alt (Loading image...)\n>\n> last Loading",
+        "- first Loading\n\n  ![alt](image.png)\n\n  alt (Loading image...)\n\n  last Loading",
+    ] {
+        let preview = cx.new(|cx| ready(source, cx));
+        preview.update(cx, |preview, cx| {
+            preview.set_find_state(
+                ev_view_editor::find::State {
+                    query: "Loading".into(),
+                    visible: true,
+                },
+                cx,
+            );
+            let bar = preview.find.bar.clone().unwrap();
+            bar.update(cx, |_, cx| {
+                cx.emit(ev_view_editor::find::Event::Next);
+                cx.emit(ev_view_editor::find::Event::Next);
+            });
+        });
+        preview.update(cx, |preview, cx| {
+            assert_eq!(preview.find.active, Some(2));
+            preview.install_image(
+                "image.png".into(),
+                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                    image::Frame::new(image::RgbaImage::new(1, 1)),
+                ]))),
+                cx,
+            );
+            assert_eq!(preview.find.active, Some(1), "{source}");
+            assert_eq!(
+                preview.find.ranges[1].0, 2,
+                "the surviving leaf keeps its slot"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
+    let (preview, cx) =
+        cx.add_window_view(|_, cx| ready("- ![alt](image.png)\n\n  following\n\n  trailing", cx));
+    preview.update(cx, |preview, cx| {
+        preview.install_image(
+            "image.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(1, 1)),
+            ]))),
+            cx,
+        );
+        assert_eq!(preview.find.texts.len(), 3);
+        assert!(preview.find.texts[0].0.is_empty());
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(1, 0).unwrap(),
+            selection.position_for_test(2, 8).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("- following\n\ntrailing")
+    );
+}
+
+#[gpui::test]
+fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContext) {
+    let (preview, cx) = cx.add_window_view(|_, cx| {
+        ready(
+            "![alt](image.png)\n\nmiddle\n\n![alt](image.png)\n\nend",
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let (start, end) = preview.read_with(cx, |preview, _| {
+        let selection = preview.selection.as_ref().unwrap();
+        (
+            selection.position_for_test(1, 0).unwrap(),
+            selection.position_for_test(1, 6).unwrap(),
+        )
+    });
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    preview.update(cx, |preview, cx| {
+        preview.install_image(
+            "image.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(1, 1)),
+            ]))),
+            cx,
+        );
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("middle")
+    );
+}
+
+#[gpui::test]
+fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
+    let preview = cx.new(|cx| ready("> hit\n>\n> ![alt](image.png)\n>\n> hit", cx));
+    preview.update(cx, |preview, cx| {
+        preview.set_find_state(
+            ev_view_editor::find::State {
+                query: "hit".into(),
+                visible: true,
+            },
+            cx,
+        );
+        let bar = preview.find.bar.clone().unwrap();
+        bar.update(cx, |_, cx| cx.emit(ev_view_editor::find::Event::Next));
+    });
+    preview.update(cx, |preview, cx| {
+        assert_eq!(preview.find.active, Some(1));
+        let token = preview.find.reveal.clone().unwrap();
+        preview.install_image(
+            "image.png".into(),
+            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(image::RgbaImage::new(1, 1)),
+            ]))),
+            cx,
+        );
+        assert_eq!(preview.find.active, Some(1));
+        assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
+    });
+    let (_, cx) = cx.add_window_view(|_, _| ForeignSelection {
+        preview: preview.clone(),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    preview.read_with(cx, |preview, _| {
+        assert_eq!(preview.find.active, Some(1));
+        assert!(preview.find.reveal.is_none());
+    });
+}
+
+#[gpui::test]
 fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before hit\n\n![alt](image.png)\n\nafter hit hit", cx));
@@ -275,9 +426,10 @@ fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
             ]))),
             cx,
         );
-        assert_eq!(preview.find.texts.len(), 1);
-        assert_eq!(preview.find.texts[0].0.as_ref(), "after");
-        assert_eq!(preview.find.ranges[0].0, 0);
+        assert_eq!(preview.find.texts.len(), 2);
+        assert!(preview.find.texts[0].0.is_empty());
+        assert_eq!(preview.find.texts[1].0.as_ref(), "after");
+        assert_eq!(preview.find.ranges[0].0, 1);
     });
     let (preview, cx) = cx.add_window_view(|_, cx| ready("![](empty.png)\n\nafter", cx));
     preview.read_with(cx, |preview, _| {
@@ -376,7 +528,7 @@ fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
     preview.update(cx, |preview, cx| {
-        preview.install_image("image.png".into(), Err("failed".into()), cx)
+        preview.install_image("image.png".into(), Err("failed".into()), cx);
     });
     cx.update(|window, cx| window.draw(cx).clear());
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));

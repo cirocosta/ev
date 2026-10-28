@@ -124,33 +124,34 @@ pub(super) fn render(
     let Some(images) = &diagrams.images else {
         return super::selectable_text(alt, diagrams, None);
     };
-    match images.get(source) {
-        Some(Ok(image)) => {
-            let natural = image.size(0);
-            #[allow(clippy::cast_precision_loss)]
-            // decoded image dimensions are bounded by the loader
-            #[allow(clippy::cast_precision_loss)] // loader bounds decoded dimensions
-            let natural = (natural.width.0 as f32, natural.height.0 as f32);
-            let (width, height) = fit(
-                natural,
-                diagrams.preview_width.unwrap_or(super::document::MEASURE),
-                bounds,
-            );
-            img(image.clone())
-                .w(px(width))
-                .h(px(height))
-                .into_any_element()
+    if let Some(Ok(image)) = images.get(source) {
+        if diagrams.preview_namespace.is_some()
+            && let Some(selection) = &diagrams.selection
+        {
+            // match the preview's empty logical slot, leaving a list marker for real text.
+            selection.reserve(gpui::SharedString::default(), super::Join::BLOCK);
         }
-        _ => {
-            let text = fallback(source, alt, images).unwrap();
-            div()
-                .p_2()
-                .rounded_md()
-                .bg(theme::code_bg())
-                .text_color(theme::muted())
-                .child(super::selectable_text_exact(&text, diagrams, None))
-                .into_any_element()
-        }
+        let natural = image.size(0);
+        #[allow(clippy::cast_precision_loss)] // loader bounds decoded dimensions
+        let natural = (natural.width.0 as f32, natural.height.0 as f32);
+        let (width, height) = fit(
+            natural,
+            diagrams.preview_width.unwrap_or(super::document::MEASURE),
+            bounds,
+        );
+        img(image.clone())
+            .w(px(width))
+            .h(px(height))
+            .into_any_element()
+    } else {
+        let text = fallback(source, alt, images).unwrap();
+        div()
+            .p_2()
+            .rounded_md()
+            .bg(theme::code_bg())
+            .text_color(theme::muted())
+            .child(super::selectable_text_exact(&text, diagrams, None))
+            .into_any_element()
     }
 }
 
