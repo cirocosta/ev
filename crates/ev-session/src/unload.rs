@@ -100,7 +100,7 @@ impl Manager {
             // change, so a listing folds the journal instead.
             if let Some(metadata) = metadata.as_ref().filter(|_| !poisoned) {
                 let summary = Arc::new(crate::summarize(&owner.state, "", 0, "", false));
-                let mut peeks = lock(&self.peeks);
+                let mut peeks = self.peeks();
                 peeks
                     .map
                     .insert(id.to_owned(), (crate::stamp(metadata), summary));

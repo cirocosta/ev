@@ -21,6 +21,8 @@ pub(crate) struct Peeks {
     pub map: HashMap<String, (String, Arc<Value>)>,
     /// A summary was added since the file was last written.
     pub changed: bool,
+    /// The file is not read yet; the first user reads it.
+    pub pending: bool,
 }
 
 /// The format of the summaries this build writes. Bump it whenever
@@ -57,6 +59,7 @@ pub(crate) fn load(directory: &Path) -> Peeks {
     Peeks {
         map: read().unwrap_or_default(),
         changed: false,
+        pending: false,
     }
 }
 

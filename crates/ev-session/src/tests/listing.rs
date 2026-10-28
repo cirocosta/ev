@@ -162,7 +162,7 @@ fn a_listing_shows_kept_stale_and_unkept_journals_as_folds_do() {
     }
     // unkept: nothing is kept for the journal, so only a fold describes it.
     let unkept = text(&sessions[5].info(), "id").to_owned();
-    lock(&observer.peeks).map.remove(&unkept);
+    observer.peeks().map.remove(&unkept);
     // a minute on, when a listing reads every journal's metadata again.
     lock(&observer.stamped).at = None;
     let (listed_ids, mixed) = observer.describe_journals().unwrap();
@@ -249,7 +249,7 @@ fn listings_share_the_summaries_that_did_not_change() {
         &by_id(observer.list_shared().unwrap())[&b]
     ));
     // with no watchers, the listing shares the summary it keeps.
-    assert!(Arc::ptr_eq(&kept[&b], &lock(&observer.peeks).map[&b].1));
+    assert!(Arc::ptr_eq(&kept[&b], &observer.peeks().map[&b].1));
     observer.shutdown().unwrap();
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

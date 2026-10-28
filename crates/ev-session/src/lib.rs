@@ -181,13 +181,15 @@ impl Manager {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
-        let peeks = summaries::load(&config.directory);
         let manager = Self {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             operations: Arc::default(),
             stopped: Arc::new(AtomicBool::new(false)),
-            peeks: Arc::new(Mutex::new(peeks)),
+            peeks: Arc::new(Mutex::new(summaries::Peeks {
+                pending: true,
+                ..summaries::Peeks::default()
+            })),
             listing: Arc::default(),
             stamped: Arc::default(),
             compute: Arc::default(),
@@ -597,7 +599,7 @@ impl Manager {
             }
             return Some(Ok(summary));
         }
-        if !lock(&self.peeks).map.contains_key(id) {
+        if !self.peeks().map.contains_key(id) {
             return None;
         }
         let stamp = if trusted {
@@ -610,7 +612,7 @@ impl Manager {
         };
         // the viewers following it without keeping it loaded.
         let watchers = self.dormancy.watchers(id);
-        let peeks = lock(&self.peeks);
+        let peeks = self.peeks();
         let (kept, summary) = peeks
             .map
             .get(id)
@@ -653,7 +655,7 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         let summary = Arc::new(summarize(&state, "", 0, "", false));
-        let mut peeks = lock(&self.peeks);
+        let mut peeks = self.peeks();
         peeks
             .map
             .insert(id.to_owned(), (stamp.clone(), summary.clone()));
@@ -732,7 +734,7 @@ impl Manager {
             stamped.at = Some(started);
         }
         drop(stamped);
-        summaries::save(&self.config.directory, &mut lock(&self.peeks), &ids);
+        summaries::save(&self.config.directory, &mut self.peeks(), &ids);
         drop(listing);
         Ok((ids, described))
     }
@@ -826,6 +828,16 @@ impl Manager {
         };
         Ok((Some(source), summary))
     }
+    /// The kept summaries, read from their file on first use rather than
+    /// at open: parsing them there delayed startup by about 6 ms per
+    /// thousand sessions before the server served anything.
+    pub(crate) fn peeks(&self) -> MutexGuard<'_, summaries::Peeks> {
+        let mut peeks = lock(&self.peeks);
+        if peeks.pending {
+            *peeks = summaries::load(&self.config.directory);
+        }
+        peeks
+    }
     /// Keep the listing summary of loaded session `id` for when it is
     /// not loaded: `state` is folded from the journal as it is now, so
     /// the summary is the one `describe` would fold. Call it once the
@@ -835,7 +847,7 @@ impl Manager {
             return;
         };
         let summary = Arc::new(summarize(state, "", 0, "", false));
-        let mut peeks = lock(&self.peeks);
+        let mut peeks = self.peeks();
         peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
         peeks.changed = true;
     }
@@ -879,7 +891,7 @@ impl Manager {
                 Err(error) => failure = Some(error),
             }
         }
-        let mut peeks = lock(&self.peeks);
+        let mut peeks = self.peeks();
         let ids: Vec<_> = peeks.map.keys().cloned().collect();
         summaries::save(&self.config.directory, &mut peeks, &ids);
         drop(peeks);
