@@ -1,4 +1,6 @@
 //! `ev compute`: the pools a server can run pods in.
+use std::io::Write as _;
+
 use ev_client::ComputePool;
 
 use crate::app::{App, no_words};
@@ -15,9 +17,13 @@ impl App {
         let client = self.connect(args.get("remote"))?;
         let pools = client.compute(args.flag("refresh"))?;
         if args.flag("json") {
-            println!("{}", serde_json::to_string_pretty(&pools)?);
+            writeln!(
+                std::io::stdout(),
+                "{}",
+                serde_json::to_string_pretty(&pools)?
+            )?;
         } else {
-            print!("{}", table(&pools));
+            write!(std::io::stdout(), "{}", table(&pools))?;
         }
         Ok(())
     }

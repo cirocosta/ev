@@ -186,15 +186,16 @@ impl App {
             [] => {
                 no_words(&args)?;
                 for volume in client.volumes()? {
-                    println!("{}", line(&volume));
+                    writeln!(std::io::stdout(), "{}", line(&volume))?;
                 }
             }
             ["show", handle] => {
                 let volume = client.volume(handle)?;
-                println!("{}", line(&volume));
-                println!("path\t{}", volume.path);
+                let mut out = std::io::stdout();
+                writeln!(out, "{}", line(&volume))?;
+                writeln!(out, "path\t{}", volume.path)?;
                 for (key, value) in &volume.labels {
-                    println!("{key}\t{value}");
+                    writeln!(out, "{key}\t{value}")?;
                 }
             }
             ["remove", handle] => client.remove_volume(handle)?,
@@ -211,7 +212,7 @@ impl App {
             }
             ["pull", machine, handle] => {
                 let volume = client.pull_volume(machine, handle, report)?;
-                println!("{}", volume.handle);
+                writeln!(std::io::stdout(), "{}", volume.handle)?;
             }
             _ => return Err(Error::Usage(USAGE.into())),
         }

@@ -95,6 +95,29 @@ fn offline_help_version_and_invalid_host_flags_do_not_start_a_server() {
     assert!(!dir.path().join("state").exists());
 }
 
+#[test]
+fn closed_stdout_ends_output_quietly() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["help"][..], &["version"], &["stop", "--help"]] {
+        // a reader that is gone before ev writes makes every write fail.
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = command(dir.path())
+            .args(args)
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty(), "{args:?}");
+    }
+}
+
 fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
     fixture_provider_turns(root, answer, 1)
 }

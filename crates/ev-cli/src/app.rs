@@ -1,4 +1,4 @@
-use std::io::{IsTerminal, Read};
+use std::io::{IsTerminal, Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ pub fn run(input: &[String]) -> Result<()> {
         input.first().map(String::as_str),
         Some("version" | "--version" | "-version" | "-v")
     ) {
-        println!("ev {BUILD}");
+        writeln!(std::io::stdout(), "ev {BUILD}")?;
         return Ok(());
     }
     if matches!(
@@ -284,7 +284,11 @@ impl App {
                 build: String::new(),
             }]
         };
-        println!("ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE");
+        let mut out = std::io::stdout();
+        writeln!(
+            out,
+            "ID\tMACHINE\tPARENT\tSTATUS\tUPDATED\tDIRECTORY\tTITLE"
+        )?;
         for (server, sessions) in crate::selection::lists(&servers) {
             let mut sessions = match sessions {
                 Ok(sessions) => sessions,
@@ -306,7 +310,8 @@ impl App {
                     || server.machine.clone(),
                     |pod| format!("{}/{}", server.machine, pod.context),
                 );
-                println!(
+                writeln!(
+                    out,
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     session.id,
                     single_line(&machine),
@@ -318,7 +323,7 @@ impl App {
                     crate::time::session(&session.updated),
                     single_line(&session.cwd),
                     single_line(session.display_title())
-                );
+                )?;
             }
         }
         Ok(())
@@ -329,7 +334,8 @@ impl App {
         no_words(&args)?;
         let local = self.paths.local(&self.id, true)?;
         for machine in local.refresh_machines()? {
-            println!(
+            writeln!(
+                std::io::stdout(),
                 "{}\t{}\t{}\t{}",
                 machine.name,
                 machine.os,
@@ -339,7 +345,7 @@ impl App {
                 } else {
                     &machine.url
                 }
-            );
+            )?;
         }
         Ok(())
     }
@@ -418,12 +424,13 @@ impl App {
         {
             ["list"] => {
                 for (name, remote) in profiles.remotes {
-                    println!(
+                    writeln!(
+                        std::io::stdout(),
                         "{} {}\t{}",
                         if name == profiles.default { "*" } else { " " },
                         name,
                         remote.url
-                    );
+                    )?;
                 }
                 Ok(())
             }
@@ -497,11 +504,15 @@ impl App {
         let client = self.connect(args.get("remote"))?;
         let mutation = match words.as_slice() {
             ["list"] => {
-                println!("{}", client.mcp_list(&cwd, args.flag("connect"))?);
+                writeln!(
+                    std::io::stdout(),
+                    "{}",
+                    client.mcp_list(&cwd, args.flag("connect"))?
+                )?;
                 return Ok(());
             }
             ["show", name] => {
-                println!("{}", client.mcp_show(&cwd, name)?);
+                writeln!(std::io::stdout(), "{}", client.mcp_show(&cwd, name)?)?;
                 return Ok(());
             }
             ["add", name, file] => ev_client::MCPMutation {
@@ -562,10 +573,10 @@ impl App {
             }
         });
         auth.login_with_redirects(name, &cancel, |url| {
-            println!("Open this URL to sign in:\n{url}\n\nIf the browser runs on another machine, paste its final redirected URL here.");
+            writeln!(std::io::stdout(), "Open this URL to sign in:\n{url}\n\nIf the browser runs on another machine, paste its final redirected URL here.")?;
             Ok(())
         }, Some(&redirects)).map_err(|error| Error::Message(error.to_string()))?;
-        println!("Signed in to {name}.");
+        writeln!(std::io::stdout(), "Signed in to {name}.")?;
         Ok(())
     }
 
@@ -619,7 +630,12 @@ impl App {
             let client = self.paths.local(&self.id, !replace)?;
             if let Some(directory) = launch {
                 let session = crate::view::session(&client, &directory, self.environment(&client))?;
-                println!("ev session {} on local | {}", session.id, session.cwd);
+                writeln!(
+                    std::io::stdout(),
+                    "ev session {} on local | {}",
+                    session.id,
+                    session.cwd
+                )?;
                 forwarded = vec!["open".into(), "--local".into(), session.id];
             }
         }
@@ -827,8 +843,13 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
                         message.role == "assistant"
                             && message.tool_calls.is_empty()
                             && !message.text.is_empty()
-                    }) {
-                        println!("{}", terminal::unmark(&message.text, &message.marks).trim());
+                    }) && let Err(error) = writeln!(
+                        std::io::stdout(),
+                        "{}",
+                        terminal::unmark(&message.text, &message.marks).trim()
+                    ) {
+                        failed = Some(error.into());
+                        return ControlFlow::Break(());
                     }
                     Ok(())
                 }

@@ -67,9 +67,12 @@ fn main() {
     let code = match app::run(&args) {
         Ok(()) => 0,
         Err(Error::Help) => {
-            print!("{USAGE}");
+            // a reader that stopped early, as in ev help | head, is no failure.
+            let _ = std::io::Write::write_all(&mut std::io::stdout(), USAGE.as_bytes());
             0
         }
+        // std ignores SIGPIPE, so a closed stdout surfaces here instead.
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(Error::Usage(message)) => {
             eprintln!("ev: {message}\n\n{USAGE}");
             2
