@@ -487,7 +487,7 @@ impl SessionView {
     }
 
     pub(super) fn auto_expand_latest_answer(&mut self) {
-        let key = if self.streamed.text.is_empty() {
+        let key = if self.streamed.text.trim().is_empty() {
             self.transcript
                 .entries
                 .iter()

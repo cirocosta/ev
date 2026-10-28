@@ -405,7 +405,7 @@ impl SessionView {
         let changed = self.streamed.apply(event);
         if event.kind == TYPE_TEXT
             && self.replayed
-            && !self.streamed.text.is_empty()
+            && !self.streamed.text.trim().is_empty()
             && let Some(key) = super::rows::stream_key(&self.transcript)
         {
             self.auto_expand_answer(key);
@@ -577,7 +577,8 @@ impl SessionView {
                     .is_some_and(|m| m.role == ev_protocol::ROLE_TOOL && !m.attachments.is_empty());
                 let answer = (self.replayed
                     && e.message.as_ref().is_some_and(|message| {
-                        message.role == ev_protocol::ROLE_ASSISTANT && !message.text.is_empty()
+                        message.role == ev_protocol::ROLE_ASSISTANT
+                            && !message.text.trim().is_empty()
                     }))
                 .then(|| super::rows::stream_key(&self.transcript))
                 .flatten();

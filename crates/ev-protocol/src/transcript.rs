@@ -963,11 +963,10 @@ impl Transcript {
         let Some(turn) = open_turn(&mut self.entries) else {
             return;
         };
+        let has_text = !m.text.trim().is_empty();
         let mut source_item = match m.role.as_str() {
             ROLE_USER => Some(turn.items.len()),
-            ROLE_ASSISTANT if !m.text.is_empty() || !m.tool_calls.is_empty() => {
-                Some(turn.items.len())
-            }
+            ROLE_ASSISTANT if has_text || !m.tool_calls.is_empty() => Some(turn.items.len()),
             _ => None,
         };
         let input_seq = (!m.input.is_empty())
@@ -997,14 +996,13 @@ impl Transcript {
                 }
             }
             ROLE_ASSISTANT => {
-                let first =
-                    (!m.text.is_empty() || !m.tool_calls.is_empty()).then_some(turn.items.len());
+                let first = (has_text || !m.tool_calls.is_empty()).then_some(turn.items.len());
                 turn.calls.push(Response {
                     time,
                     item: first,
                     call: m.call,
                 });
-                if !m.text.is_empty() {
+                if has_text {
                     turn.items.push(Item::Assistant {
                         seq,
                         time,
@@ -1365,6 +1363,63 @@ mod tests {
         let mut e = json!({"seq": seq, "time": format!("2026-10-18T10:{:02}:{:02}Z", seq / 60, seq % 60), "type": kind});
         e[kind.replace('.', "_")] = payload;
         serde_json::from_value(e).unwrap()
+    }
+
+    #[test]
+    fn whitespace_assistant_has_no_row_source_or_response_pointer() {
+        let mut transcript = Transcript::default();
+        for (seq, (kind, payload)) in [
+            ("session", json!({"id":"session"})),
+            ("turn.start", json!({"id":"turn"})),
+            ("message", json!({"role":"assistant","text":" \n\t"})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            transcript.push(&event(seq + 1, kind, payload));
+        }
+        let Entry::Turn(turn) = transcript.entries.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(turn.items, [] as [Item; 0]);
+        assert_eq!(turn.calls[0].item, None);
+        assert_eq!(transcript.source(3), None);
+    }
+
+    #[test]
+    fn whitespace_assistant_keeps_tool_source_and_meaningful_text_unchanged() {
+        let events = [
+            event(1, "session", json!({"id":"s"})),
+            event(2, "turn.start", json!({"id":"t"})),
+            event(
+                3,
+                "message",
+                json!({"role":"assistant","text":" \n","tool_calls":[{"id":"c","name":"read_file","arguments":{}}]}),
+            ),
+            event(
+                4,
+                "message",
+                json!({"role":"tool","tool_call_id":"c","text":"result"}),
+            ),
+            event(
+                5,
+                "message",
+                json!({"role":"assistant","text":" \nmeaningful \t"}),
+            ),
+        ];
+        let t = Transcript::from_events(&events);
+        let turn = t.turns().next().unwrap();
+        assert_eq!(turn.items.len(), 2);
+        assert!(
+            matches!(&turn.items[0],Item::Tool(tool) if tool.result.as_ref().unwrap().text == "result")
+        );
+        assert!(
+            matches!(&turn.items[1],Item::Assistant { text, .. } if text == " \nmeaningful \t")
+        );
+        assert_eq!(turn.calls[0].item, Some(0));
+        assert_eq!(turn.calls[1].item, Some(1));
+        assert_eq!(t.source(3), Some((0, 0)));
+        assert_eq!(t.source(4), Some((0, 0)));
     }
 
     #[test]
