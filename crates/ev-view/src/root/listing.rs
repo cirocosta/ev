@@ -33,6 +33,7 @@ pub(crate) fn entries(machines: &[MachineSessions]) -> Vec<Entry<'_>> {
 
 /// The order of [`entries`]: most recently updated first. Ties break by
 /// machine and id, so equal times keep one order.
+#[inline]
 pub(super) fn newer((am, a): &Entry, (bm, b): &Entry) -> std::cmp::Ordering {
     b.updated
         .cmp(&a.updated)
@@ -44,12 +45,17 @@ pub(super) fn newer((am, a): &Entry, (bm, b): &Entry) -> std::cmp::Ordering {
 /// Older servers omit creation time; those entries keep a stable machine/id order.
 /// The sort is stable, so duplicate listings keep one order in every caller.
 pub(super) fn sort_created(all: &mut [Entry]) {
-    all.sort_by(|(am, a), (bm, b)| {
-        b.created
-            .cmp(&a.created)
-            .then_with(|| am.cmp(bm))
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    all.sort_by(created_first);
+}
+
+/// The order of [`sort_created`]: newest created first, ties by machine
+/// and id.
+#[inline]
+pub(super) fn created_first((am, a): &Entry, (bm, b): &Entry) -> std::cmp::Ordering {
+    b.created
+        .cmp(&a.created)
+        .then_with(|| am.cmp(bm))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// The listed session `key` names.

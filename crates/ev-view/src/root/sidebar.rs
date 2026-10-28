@@ -77,8 +77,11 @@ impl Root {
             return;
         };
         // the same order as the sidebar, so children attach to the same copy.
-        let mut all = entries(machines);
-        super::listing::sort_created(&mut all);
+        let all = self
+            .listed_at
+            .borrow_mut()
+            .orders
+            .of(self.listing_changes, machines, true);
         let Some(&entry) = all.iter().find(|(m, s)| *m == machine && s.id == id) else {
             return;
         };
@@ -373,6 +376,8 @@ impl Root {
             Ok(machines) => machines,
         };
         let at = locate(machines);
+        // sorted here, as the rows are built only for a changed listing:
+        // the kept orders would sort the same sessions again.
         let mut all = entries(machines);
         let needing = self.needing(&all);
         // the empty pane draws after the sidebar and says the same.
@@ -905,6 +910,8 @@ mod ordering_tests {
             sessions[0].status = "running".into();
             sessions[0].title = "A renamed conversation".into();
             sessions.reverse();
+            // as the listing that brings them does.
+            root.listing_changes += 1;
             assert_eq!(order(root), before);
             let machines = root.machines.as_ref().unwrap();
             for row in root.side_rows(None).0 {
@@ -1131,6 +1138,8 @@ mod ordering_tests {
             let sessions = root.machines.as_mut().unwrap()[0].sessions_mut().unwrap();
             sessions[1].updated = fixture::at(-1);
             sessions.reverse();
+            // as the listing that brings them does.
+            root.listing_changes += 1;
             assert_eq!(order(root), before);
             root.archives.remove(&Archive::Sessions(Group::project(
                 "\0project:host/alpha".into(),

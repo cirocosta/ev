@@ -308,11 +308,13 @@ fn relisted(machines: &[MachineSessions], update: &[MachineSessions]) -> bool {
 }
 
 /// Every listed session's machine and place by a hash of its key, and
-/// the listing it was built from.
+/// the listing it was built from; and the sessions' orders, kept for
+/// the same listing.
 #[derive(Default)]
 struct ListedAt {
     built: Option<u64>,
     at: rustc_hash::FxHashMap<u64, (usize, usize)>,
+    orders: Orders,
 }
 
 impl ListedAt {
@@ -323,17 +325,7 @@ impl ListedAt {
         machines: &[MachineSessions],
         key: &Key,
     ) -> Option<(usize, usize)> {
-        use std::hash::{Hash, Hasher};
-        let mut listing = rustc_hash::FxHasher::default();
-        changes.hash(&mut listing);
-        for m in machines {
-            let sessions = m
-                .sessions
-                .as_deref()
-                .map(|s| (s.as_ptr() as usize, s.len()));
-            sessions.ok().hash(&mut listing);
-        }
-        let listing = listing.finish();
+        let listing = listing_hash(changes, machines);
         if self.built != Some(listing) {
             self.at.clear();
             for (mi, m) in machines.iter().enumerate() {
@@ -347,6 +339,93 @@ impl ListedAt {
             self.built = Some(listing);
         }
         self.at.get(&key_hash(&key.0, &key.1)).copied()
+    }
+}
+
+/// Which listing `machines` is: its changes in place, and where each
+/// machine's sessions live.
+#[inline]
+fn listing_hash(changes: u64, machines: &[MachineSessions]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut listing = rustc_hash::FxHasher::default();
+    changes.hash(&mut listing);
+    for m in machines {
+        let sessions = m
+            .sessions
+            .as_deref()
+            .map(|s| (s.as_ptr() as usize, s.len()));
+        sessions.ok().hash(&mut listing);
+    }
+    listing.finish()
+}
+
+/// Every listed session's place, in the order of [`listing::entries`]
+/// and of [`listing::sort_created`], sorted once per listing: each
+/// session opened needs them, and sorting tens of thousands of sessions
+/// each time costs most of a frame.
+#[derive(Default)]
+struct Orders {
+    built: Option<u64>,
+    updated: Vec<(usize, usize)>,
+    created: Vec<(usize, usize)>,
+}
+
+impl Orders {
+    /// The sessions of `machines`, the listing `changes` names, newest
+    /// update first as [`listing::entries`] orders them, or newest created
+    /// first as the sidebar shows them.
+    fn of<'a>(
+        &mut self,
+        changes: u64,
+        machines: &'a [MachineSessions],
+        created: bool,
+    ) -> Vec<Entry<'a>> {
+        self.build(changes, machines);
+        let places = if created {
+            &self.created
+        } else {
+            &self.updated
+        };
+        places
+            .iter()
+            .filter_map(|&(mi, si)| {
+                let m = &machines[mi];
+                Some((
+                    m.server.machine.as_str(),
+                    m.sessions.as_deref().ok()?.get(si)?,
+                ))
+            })
+            .collect()
+    }
+
+    fn build(&mut self, changes: u64, machines: &[MachineSessions]) {
+        let listing = listing_hash(changes, machines);
+        if self.built == Some(listing) {
+            return;
+        }
+        // sort the entries themselves, each with its place: reaching
+        // through places on every comparison costs more than the sort.
+        let mut all: Vec<(Entry, (usize, usize))> = machines
+            .iter()
+            .enumerate()
+            .filter_map(|(mi, m)| {
+                Some((mi, m.server.machine.as_str(), m.sessions.as_deref().ok()?))
+            })
+            .flat_map(|(mi, machine, sessions)| {
+                sessions
+                    .iter()
+                    .enumerate()
+                    .map(move |(si, s)| ((machine, s), (mi, si)))
+            })
+            .collect();
+        all.sort_by(|(a, _), (b, _)| listing::newer(a, b));
+        self.updated.clear();
+        self.updated.extend(all.iter().map(|(_, place)| *place));
+        // stable, from the order of entries, as sort_created sorts them.
+        all.sort_by(|(a, _), (b, _)| listing::created_first(a, b));
+        self.created.clear();
+        self.created.extend(all.iter().map(|(_, place)| *place));
+        self.built = Some(listing);
     }
 }
 
