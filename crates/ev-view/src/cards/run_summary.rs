@@ -19,7 +19,7 @@ pub(super) fn label(calls: &[&ToolCallItem]) -> String {
 
 pub(super) fn group_label(calls: &[&ToolCallItem], thinking: Option<usize>) -> String {
     match thinking {
-        Some(count) if calls.is_empty() => format!("{count} thinking"),
+        Some(count) if calls.is_empty() => tools::plural(count, "thought", "thoughts"),
         _ => label(calls),
     }
 }
@@ -200,8 +200,8 @@ mod tests {
 
     #[test]
     fn thinking_only_header_has_no_zero_tool_label() {
-        assert_eq!(group_label(&[], Some(1)), "1 thinking");
-        assert_eq!(group_label(&[], Some(2)), "2 thinking");
+        assert_eq!(group_label(&[], Some(1)), "1 thought");
+        assert_eq!(group_label(&[], Some(9)), "9 thoughts");
     }
 
     #[test]
