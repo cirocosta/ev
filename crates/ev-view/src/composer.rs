@@ -982,7 +982,7 @@ fn metadata(
             pickers
                 .pr_3()
                 .min_w(px(60.))
-                .when(!has_indicator, |pickers| pickers.flex_1()),
+                .when(!has_indicator, gpui::Styled::flex_1),
         )
         .children(indicator.map(|indicator| div().flex_none().mr_auto().pr_3().child(indicator)))
         .children(control_status(control).map(|status| {
@@ -1229,10 +1229,10 @@ mod tests {
                 let text = cx.debug_bounds("composer-text").unwrap();
                 let icon = cx.debug_bounds("composer-mode-icon");
                 assert_eq!(shell.size.width, px(width));
-                if mode != Mode::Search {
-                    assert!(icon.is_none());
-                } else {
+                if mode == Mode::Search {
                     assert!(text.left() > icon.unwrap().right());
+                } else {
+                    assert!(icon.is_none());
                 }
                 assert!(text.right() < shell.right());
                 if mode != Mode::Search {
