@@ -512,7 +512,13 @@ mod tests {
             root.path().into(),
         );
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        let mut app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         let supplied = vec!["EV_SUPPLIED=1".to_owned()];
         assert_eq!(environment(&app, supplied.clone()), supplied);
         app.trusted = false;

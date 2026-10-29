@@ -39,8 +39,32 @@ caller for session control but is not a credential. Listeners:
 
 Clients refuse a server whose `api` differs from their own, so the machines
 that talk to each other upgrade together: drain remote child sessions, then
-upgrade every machine. `GET /v1/info` and `POST /v1/shutdown` keep their shape
-in every version, so `ev stop` of any build stops a server of any build.
+upgrade every machine. `GET /v1/info` and `POST /v1/shutdown` remain bootstrap
+compatible across versions, so `ev stop` can stop a server of another build.
+
+## Owner identity
+
+`GET /v1/info` includes `owner_domain` with opaque `server_id` and `account_id`,
+each 32 lowercase hexadecimal characters. All admitted owner clients see the
+same domain through Unix, bearer and owner-device transports. `X-Ev-Client`
+is attribution, not a source of identity. This field grants no new filesystem
+access and is not a physical-machine, device or distinct-human identity.
+
+The server persists the pair in private `$EV_STATE/server-identity.json`,
+bound to its effective UID and OS account-database name. Restart and token
+rotation preserve it. Invalid records, unsafe file permissions, changed account
+bindings or differing real/effective UIDs refuse startup before listeners bind.
+Names containing U+FFFD are refused because the account lookup decodes lossily.
+
+Copying state to matching account facts retains the domain; no clone detection
+is provided. Removing the identity record creates a new domain on next start.
+Account rename requires explicit identity-migration resolution; it does not
+automatically rebind. Same-account code can change private state.
+
+Older API-8 servers may omit this additive field. The maintained client treats
+absence as unavailable identity, but rejects a present null or malformed pair;
+it never substitutes a hostname, URL or token. Implementation:
+[identity.rs](../crates/ev-server/src/identity.rs).
 
 ## Conventions
 

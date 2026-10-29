@@ -121,6 +121,8 @@ impl Error {
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
+    #[serde(default, deserialize_with = "present_owner_domain")]
+    pub owner_domain: Option<ev_protocol::OwnerDomain>,
     #[serde(default)]
     pub service_providers: Vec<provider_settings::ProviderInfo>,
     #[serde(default)]
@@ -2448,5 +2450,50 @@ mod tests {
         assert_eq!(checkouts[1].repo, "");
         let null: Host = serde_json::from_str(r#"{"checkouts":null}"#).unwrap();
         assert!(null.checkouts.is_none());
+    }
+}
+
+// absence is legacy compatibility; a present null is not an identity.
+fn present_owner_domain<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ev_protocol::OwnerDomain>, D::Error> {
+    ev_protocol::OwnerDomain::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    #[derive(serde::Deserialize)]
+    struct Legacy {
+        api: u32,
+    }
+
+    #[test]
+    fn info_identity_compatibility() {
+        use super::Info;
+        use serde_json::json;
+        assert!(
+            serde_json::from_value::<Info>(json!({"api":8}))
+                .unwrap()
+                .owner_domain
+                .is_none()
+        );
+        for domain in [
+            json!(null),
+            json!({}),
+            json!({"server_id":"a".repeat(32)}),
+            json!({"server_id":"A".repeat(32),"account_id":"b".repeat(32)}),
+        ] {
+            assert!(
+                serde_json::from_value::<Info>(json!({"api":8,"owner_domain":domain})).is_err()
+            );
+        }
+        let info = json!({"api":8,"owner_domain":{"server_id":"a".repeat(32),"account_id":"b".repeat(32),"future":true},"future":42});
+        assert!(
+            serde_json::from_value::<Info>(info.clone())
+                .unwrap()
+                .owner_domain
+                .is_some()
+        );
+        assert_eq!(serde_json::from_value::<Legacy>(info).unwrap().api, 8);
     }
 }

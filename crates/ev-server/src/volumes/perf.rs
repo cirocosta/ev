@@ -10,7 +10,13 @@ use std::{
 async fn serve_volumes(root: &Path, capacity: usize) -> (App, String, tokio::task::JoinHandle<()>) {
     let config = crate::Config::new(root.join("state"), root.join("home"), root.into());
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    let app = crate::make_app(config, "test".into(), shutdown).unwrap();
+    let app = crate::make_app(
+        config,
+        "test".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
     let uploading = app.clone();
     let exporting = app.clone();
     let router = axum::Router::new()

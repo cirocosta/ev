@@ -11,7 +11,13 @@ fn fixture() -> (tempfile::TempDir, App, std::sync::Arc<ev_session::Session>) {
         root.path().into(),
     );
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    let app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+    let app = crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
     let settings = Settings {
         provider: "codex".into(),
         model: "gpt-5.5".into(),
@@ -332,7 +338,13 @@ async fn deleting_a_followed_session_ends_its_streams() {
             let config = (*app.config).clone();
             drop(app);
             let (shutdown, _) = tokio::sync::watch::channel(false);
-            crate::make_app(config, "secret".into(), shutdown).unwrap()
+            crate::make_app(
+                config,
+                "secret".into(),
+                shutdown,
+                crate::identity::synthetic(),
+            )
+            .unwrap()
         };
         assert_eq!(app.sessions.loaded_infos().len(), usize::from(loaded));
         let response = events(app.clone(), id.clone(), 0, None).await.unwrap();

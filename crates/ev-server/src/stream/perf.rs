@@ -21,7 +21,13 @@ pub(crate) fn runtime() -> tokio::runtime::Runtime {
 pub(crate) fn app(root: &Path) -> App {
     let config = crate::Config::new(root.join("state"), root.join("home"), root.into());
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    crate::make_app(config, "secret".into(), shutdown).unwrap()
+    crate::make_app(
+        config,
+        "secret".into(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap()
 }
 
 pub(crate) fn request(path: &str, gzip: bool) -> Request<Body> {

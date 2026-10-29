@@ -10,7 +10,7 @@ JSON body fields, not all of them required.
 
 | Route | Access | Purpose |
 | --- | --- | --- |
-| `GET /info` | any build | API version, build, name, defaults, `capabilities` (`goals`), providers, host report |
+| `GET /info` | any build | API version, build, name, defaults, `owner_domain`, `capabilities` (`goals`), providers, host report |
 | `POST /shutdown` | local, any build | stop the server |
 | `GET /models` | | provider and model catalog |
 | `GET /providers/metrics?window=15m\|1h` | | provider call metrics; default `15m` |

@@ -42,3 +42,6 @@ pub use transcript::{
 };
 
 pub mod providers;
+
+mod identity;
+pub use identity::{OwnerDomain, OwnerId};

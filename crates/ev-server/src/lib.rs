@@ -5,6 +5,7 @@ mod api;
 mod files;
 mod gzip;
 mod host;
+mod identity;
 mod limits;
 mod listing;
 mod machine;
@@ -89,6 +90,7 @@ struct App {
     targets: Arc<targets::Targets>,
     voice: Arc<OnceLock<voice::Service>>,
     shutdown: watch::Sender<bool>,
+    owner_domain: ev_protocol::OwnerDomain,
     trusted: bool,
     token: Arc<String>,
 }
@@ -129,6 +131,7 @@ where
     ev_provider::metrics::initialize();
     limits::raise_open_files();
     let _lock = prepare_state(&config.state_dir)?;
+    let owner_domain = identity::load(&config.state_dir)?;
     let socket = config.state_dir.join("ev.sock");
     remove_stale_socket(&socket)?;
     // the OS error alone does not say which path, e.g. one longer than sun_path.
@@ -155,7 +158,7 @@ where
     }
     let (shutdown, _) = watch::channel(false);
     let tailnet_enabled = tailscale_enabled(&config)?;
-    let app = make_app(config, token, shutdown.clone())?;
+    let app = make_app(config, token, shutdown.clone(), owner_domain)?;
     app.background.start()?;
     let notices = notifications::start(app.clone());
     let mut listeners = tokio::task::JoinSet::new();
@@ -260,6 +263,7 @@ fn make_app(
     config: Config,
     token: String,
     shutdown: watch::Sender<bool>,
+    owner_domain: ev_protocol::OwnerDomain,
 ) -> Result<App, ServerError> {
     let config = Arc::new(config);
     let home = std::env::var_os("HOME")
@@ -399,6 +403,7 @@ fn make_app(
         },
     );
     Ok(App {
+        owner_domain,
         config,
         sessions,
         providers,
@@ -570,6 +575,23 @@ static ALLOCATOR: ev_session::perf::alloc::Counting<mimalloc::MiMalloc> =
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn identity_failure_precedes_listeners_and_background() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(state.join("server-identity.json"), b"{}").unwrap();
+        let config = Config::new(state.clone(), root.path().join("home"), root.path().into());
+        assert!(run_until(config, std::future::pending()).await.is_err());
+        assert!(!state.join("ev.sock").exists());
+        assert!(!state.join("sessions").exists());
+        assert_eq!(
+            std::fs::read(state.join("server-identity.json")).unwrap(),
+            b"{}"
+        );
+    }
 
     #[tokio::test]
     async fn local_socket_serves_before_tailnet_binding_finishes() {

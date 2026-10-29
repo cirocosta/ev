@@ -158,9 +158,27 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Admission {
+    TrustedUnix,
+    Bearer,
+    OwnerDevice,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AuthContext {
+    pub owner_domain: ev_protocol::OwnerDomain,
+    pub admission: Admission,
+}
+
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
     // the trusted socket needs no credentials, so skip the blocking hop.
-    if !app.trusted {
+    let auth = if app.trusted {
+        AuthContext {
+            owner_domain: app.owner_domain.clone(),
+            admission: Admission::TrustedUnix,
+        }
+    } else {
         let auth_app = app.clone();
         let auth_headers = request.headers().clone();
         let remote = request
@@ -169,8 +187,8 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             .map(|info| info.0);
         tokio::task::spawn_blocking(move || authenticate(&auth_app, &auth_headers, remote))
             .await
-            .map_err(|e| ServerError::internal(e.to_string()))??;
-    }
+            .map_err(|e| ServerError::internal(e.to_string()))??
+    };
     let (head, body) = request.into_parts();
     let (route, params) = routes::find(&head.method, head.uri.path())?;
     let client = head
@@ -179,7 +197,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    routes::admit(&app, route, &client)?;
+    routes::admit(&app, &auth, route, &client)?;
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
         url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
@@ -187,6 +205,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     });
     let (body, stream) = routes::body(route, body).await?;
     let call = Call {
+        auth,
         app,
         params,
         query,
@@ -207,7 +226,7 @@ fn authenticate(
     app: &App,
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
-) -> Result<(), ServerError> {
+) -> Result<AuthContext, ServerError> {
     if headers.get("Origin").is_some_and(|h| !h.is_empty()) {
         return Err(ServerError::forbidden("browser requests are refused"));
     }
@@ -224,7 +243,10 @@ fn authenticate(
                     "caller is not a device of this server's owner",
                 )
             })?;
-            return Ok(());
+            return Ok(AuthContext {
+                owner_domain: app.owner_domain.clone(),
+                admission: Admission::OwnerDevice,
+            });
         }
         return Err(ServerError::new(
             StatusCode::UNAUTHORIZED,
@@ -232,7 +254,10 @@ fn authenticate(
             "missing or wrong token",
         ));
     }
-    Ok(())
+    Ok(AuthContext {
+        owner_domain: app.owner_domain.clone(),
+        admission: Admission::Bearer,
+    })
 }
 
 pub(crate) fn info(call: &Call) -> Reply {
@@ -252,6 +277,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     Ok(json_response(json!({
         "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
         "capabilities":capabilities,
+        "owner_domain":call.auth.owner_domain,
         "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
         "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
     })))
@@ -579,7 +605,13 @@ mod tests {
             root.path().into(),
         );
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        let app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         assert_eq!(
             request(app.clone(), "DELETE", &path, "").await.status(),
             StatusCode::OK
@@ -867,6 +899,142 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
 
+    #[tokio::test]
+    async fn identity_is_shared_and_not_client_attribution() {
+        let (_root, app) = fixture(true);
+        let expected = serde_json::to_value(&app.owner_domain).unwrap();
+        let local = value(request(app.clone(), "GET", "/v1/info", "").await).await;
+        assert_eq!(local["owner_domain"], expected);
+        assert!(
+            local["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| !v.as_str().unwrap().contains("fs"))
+        );
+        assert!(routes::find(&axum::http::Method::GET, "/v1/fs/read").is_err());
+        let mut network = app.clone();
+        network.trusted = false;
+        for token in ["secret", "rotated"] {
+            network.token = std::sync::Arc::new(token.into());
+            let req = Request::builder()
+                .uri("/v1/info")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("X-Ev-Client", "spoofed-owner")
+                .header("X-Ev-Owner-Domain", "spoofed")
+                .body(Body::empty())
+                .unwrap();
+            let response = crate::router(network.clone()).oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(value(response).await["owner_domain"], expected);
+        }
+        assert_eq!(
+            request(network.clone(), "GET", "/v1/info", "")
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", HeaderValue::from_static("Bearer rotated"));
+        assert_eq!(
+            authenticate(&network, &headers, None).unwrap().admission,
+            Admission::Bearer
+        );
+        headers.insert("Origin", HeaderValue::from_static("https://example.test"));
+        assert_eq!(
+            authenticate(&network, &headers, None).unwrap_err().status,
+            StatusCode::FORBIDDEN
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn identity_owner_device_uses_the_same_domain() {
+        use std::io::{BufRead, Write};
+        let (_root, mut app) = fixture(false);
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ts.sock");
+        let unix = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        unix.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let responses = [
+                json!({"Self":{"DNSName":"self.example.","UserID":42,"TailscaleIPs":["127.0.0.1"]},"Peer":{}}),
+                json!({"Node":{"DNSName":"foreign.example."},"UserProfile":{"ID":7}}),
+                json!({"Node":{"DNSName":"owner.example."},"UserProfile":{"ID":42}}),
+            ];
+            for response in responses {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let mut stream = loop {
+                    match unix.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "fake Tailscale request timeout"
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(
+                        reader.read_line(&mut line).unwrap(),
+                        0,
+                        "fake Tailscale request closed before headers"
+                    );
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = response.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let daemon = std::sync::Arc::new(ev_remote::tailnet::Daemon::at_socket(path));
+        let listener = ev_remote::discovery::Listener::bind(daemon).unwrap();
+        app.admission = Some(std::sync::Arc::new(listener.admission));
+        let remote = "127.0.0.2:12345".parse::<std::net::SocketAddr>().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
+        assert_eq!(
+            authenticate(&app, &headers, Some(remote))
+                .unwrap()
+                .admission,
+            Admission::Bearer
+        );
+        headers.insert("Authorization", HeaderValue::from_static("Bearer wrong"));
+        assert!(authenticate(&app, &headers, None).is_err());
+        assert!(authenticate(&app, &headers, Some(remote)).is_err());
+        let context = authenticate(&app, &headers, Some(remote)).unwrap();
+        assert_eq!(context.admission, Admission::OwnerDevice);
+        assert_eq!(context.owner_domain, app.owner_domain);
+        let mut req = Request::builder()
+            .uri("/v1/info")
+            .header("X-Ev-Client", "spoofed")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(remote));
+        assert_eq!(
+            value(crate::router(app.clone()).oneshot(req).await.unwrap()).await["owner_domain"],
+            serde_json::to_value(&app.owner_domain).unwrap()
+        );
+        server.join().unwrap();
+        app.sessions.shutdown().unwrap();
+    }
+
     fn fixture(trusted: bool) -> (tempfile::TempDir, App) {
         let root = tempfile::tempdir().unwrap();
         let config = crate::Config::new(
@@ -875,7 +1043,13 @@ mod tests {
             root.path().into(),
         );
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        let mut app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         app.trusted = trusted;
         (root, app)
     }
@@ -1180,7 +1354,13 @@ mod tests {
             root.path().into(),
         );
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        let mut app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         app.trusted = true;
         let response = request(
             app.clone(),
@@ -1270,7 +1450,13 @@ mod tests {
         let sender = "fedcba9876543210fedcba9876543210";
         {
             let (shutdown, _) = tokio::sync::watch::channel(false);
-            let mut app = crate::make_app(config(), "secret".into(), shutdown).unwrap();
+            let mut app = crate::make_app(
+                config(),
+                "secret".into(),
+                shutdown,
+                crate::identity::synthetic(),
+            )
+            .unwrap();
             app.trusted = true;
             let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
             let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
@@ -1278,7 +1464,13 @@ mod tests {
             app.sessions.shutdown().unwrap();
         }
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let mut app = crate::make_app(config(), "secret".into(), shutdown).unwrap();
+        let mut app = crate::make_app(
+            config(),
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         app.trusted = true;
         let mail = ev_protocol::peer::Mail {
             id: ev_protocol::peer::mail_id(sender, "k", id),
@@ -2266,7 +2458,13 @@ mod tests {
         .unwrap();
         let config = crate::Config::new(root.path().join("state"), home, root.path().into());
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let app = crate::make_app(config, String::new(), shutdown).unwrap();
+        let app = crate::make_app(
+            config,
+            String::new(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         for path in ["/v1/memory/facts", "/v1/memory/watch"] {
             assert_eq!(
                 request(app.clone(), "GET", path, "").await.status(),

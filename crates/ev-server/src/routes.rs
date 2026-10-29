@@ -79,6 +79,7 @@ pub(crate) struct Route {
 
 /// One request, as its handler sees it.
 pub(crate) struct Call {
+    pub auth: crate::api::AuthContext,
     pub app: App,
     /// Percent-decoded path parameters, in order.
     pub params: Vec<String>,
@@ -332,11 +333,16 @@ fn parameter(segment: &str) -> Result<String, ServerError> {
 }
 
 /// Refuses a caller the route does not admit.
-pub(crate) fn admit(app: &App, route: &Route, client: &str) -> Result<(), ServerError> {
+pub(crate) fn admit(
+    app: &App,
+    auth: &crate::api::AuthContext,
+    route: &Route,
+    client: &str,
+) -> Result<(), ServerError> {
     if route.access.client && client.is_empty() {
         return Err(ServerError::invalid("missing client header"));
     }
-    if route.access.local && !app.trusted {
+    if route.access.local && auth.admission != crate::api::Admission::TrustedUnix {
         return Err(ServerError::forbidden(
             "perform this operation on the executing machine",
         ));
@@ -379,6 +385,15 @@ pub(crate) async fn body(route: &Route, body: Body) -> Result<(Bytes, Option<Bod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_foundation_adds_no_filesystem_routes() {
+        assert!(
+            ROUTES
+                .iter()
+                .all(|compiled| !compiled.route.path.starts_with("/v1/fs/"))
+        );
+    }
 
     #[test]
     fn literals_precede_parameters() {

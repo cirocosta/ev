@@ -70,7 +70,13 @@ async fn actual_background_shell_metrics_reach_machine_http_client() {
         root.path().into(),
     );
     let (shutdown, _) = tokio::sync::watch::channel(false);
-    let mut app = crate::make_app(config, String::new(), shutdown).unwrap();
+    let mut app = crate::make_app(
+        config,
+        String::new(),
+        shutdown,
+        crate::identity::synthetic(),
+    )
+    .unwrap();
     let mut config = ev_session::Config::new(root.path().join("sessions"));
     config.user_home = root.path().into();
     config.config_directory = root.path().join("home");

@@ -693,7 +693,13 @@ mod tests {
             root.path().into(),
         );
         let (shutdown, _) = tokio::sync::watch::channel(false);
-        let app = crate::make_app(config, String::new(), shutdown).unwrap();
+        let app = crate::make_app(
+            config,
+            String::new(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
         let propose = |fact: &str| {
             app.memory
                 .propose(ev_store::memory::Proposal {
