@@ -361,6 +361,40 @@ impl SessionView {
         at(top) - start
     }
 
+    /// a later turn's poll can change an earlier section's live/failure summary.
+    pub(super) fn refresh_activity_headers(&mut self, entry: usize) {
+        let start = self
+            .rows
+            .partition_point(|(row, _)| row_entry(*row) < entry);
+        let end = self
+            .rows
+            .partition_point(|(row, _)| row_entry(*row) <= entry);
+        for ix in start..end {
+            let (row, old) = self.rows[ix];
+            if !matches!(row, Row::Activity(..)) {
+                continue;
+            }
+            let shape = super::rows::shape_with_originals(
+                &self.transcript,
+                &self.folds,
+                &self.children,
+                row,
+                Some(&self.tool_views),
+                self.feed_search.is_some(),
+            ) ^ self.comment_shape(row)
+                ^ self.verdict_shape(row)
+                ^ self.voice_shape(row)
+                ^ self.search_row_shape(row)
+                ^ self.terminal_shape(row);
+            let mut updated = [(row, shape)];
+            self.layout_shapes(&mut updated, ix.checked_sub(1).map(|i| self.rows[i].0));
+            if updated[0].1 != old {
+                self.splice_after_events(ix..ix + 1, &updated);
+                self.rows[ix] = updated[0];
+            }
+        }
+    }
+
     /// Measures the streaming rows again as the text grows: the rows of
     /// blocks that became final and the last one. Text frames change no
     /// other row.
@@ -584,6 +618,92 @@ impl SessionView {
         cx.notify();
     }
 
+    fn containing_activity(&self, key: Key) -> Option<Key> {
+        let source = match key.call {
+            Some(call) => &self.children.get(&call)?.transcript,
+            None => &self.transcript,
+        };
+        let Entry::Turn(turn) = source.entries.get(key.entry)? else {
+            return None;
+        };
+        super::rows::activity_ranges(turn)
+            .into_iter()
+            .find(|(start, end)| *start <= key.item && key.item < *end)
+            .map(|(item, _)| Key { item, ..key })
+    }
+
+    fn activity_keys(&self, target: Option<usize>) -> Vec<Key> {
+        let mut keys = Vec::new();
+        let mut collect = |source: &ev_protocol::Transcript, call| {
+            for (entry, value) in source.entries.iter().enumerate() {
+                let key = Key {
+                    call,
+                    entry,
+                    item: 0,
+                };
+                if target.is_some_and(|e| e != key.row_entry()) {
+                    continue;
+                }
+                let Entry::Turn(turn) = value else { continue };
+                keys.extend(
+                    super::rows::activity_ranges(turn)
+                        .into_iter()
+                        .map(|(item, _)| Key { item, ..key }),
+                );
+            }
+        };
+        collect(&self.transcript, None);
+        for (&call, child) in &self.children {
+            collect(&child.transcript, Some(call));
+        }
+        keys
+    }
+
+    fn activity_anchor(&self, target: Option<usize>) -> Option<Row> {
+        let row = self.rows.get(self.list.logical_scroll_top().item_ix)?.0;
+        // a child's descendants disappear with the parent call's section too.
+        let parent = match row {
+            Row::Child((e, i), _) => self.containing_activity(Key::top(e, i)),
+            _ => None,
+        };
+        let key = parent.or_else(|| self.containing_activity(super::rows::activity_key(row)?))?;
+        if target.is_some_and(|e| e != key.row_entry()) {
+            return None;
+        }
+        Some(super::rows::activity_header(key))
+    }
+
+    pub fn toggle_activity(&mut self, key: Key, cx: &mut Context<Self>) {
+        let anchor = if !self.folds.activities.contains(&key) {
+            self.rows
+                .get(self.list.logical_scroll_top().item_ix)
+                .and_then(|(row, _)| {
+                    let own =
+                        super::rows::activity_key(*row).and_then(|k| self.containing_activity(k));
+                    let parent = match row {
+                        Row::Child((e, i), _) => self.containing_activity(Key::top(*e, *i)),
+                        _ => None,
+                    };
+                    (own == Some(key) || parent == Some(key))
+                        .then_some(super::rows::activity_header(key))
+                })
+        } else {
+            None
+        };
+        flip(&mut self.folds.activities, key);
+        self.mark_latest_unseen();
+        self.layout_from(false, key.row_entry(), false, false);
+        if let Some(anchor) = anchor
+            && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
+        cx.notify();
+    }
+
     /// Opens a run of tool calls into one line per call, or closes it.
     pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.runs, key);
@@ -622,13 +742,23 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let anchor = collapse
-            .then(|| self.collapsing_group_anchor(target))
+            .then(|| {
+                self.activity_anchor(target)
+                    .or_else(|| self.collapsing_group_anchor(target))
+            })
             .flatten();
         for key in self.group_keys(target) {
             if collapse {
                 self.folds.runs.remove(&key);
             } else {
                 self.folds.runs.insert(key);
+            }
+        }
+        for key in self.activity_keys(target) {
+            if collapse {
+                self.folds.activities.insert(key);
+            } else {
+                self.folds.activities.remove(&key);
             }
         }
         self.at_tail.set(false);
@@ -736,6 +866,9 @@ impl SessionView {
             self.folds.calls.insert(Key::top(key.0, key.1));
         }
         self.folds.open.insert(key.0);
+        if let Some(activity) = self.containing_activity(Key::top(key.0, key.1)) {
+            self.folds.activities.remove(&activity);
+        }
         if matches!(self.transcript.entries.get(key.0), Some(Entry::Turn(turn)) if matches!(turn.items.get(key.1), Some(Item::Assistant { .. })))
         {
             self.folds.full.insert(Key::top(key.0, key.1));
@@ -930,6 +1063,16 @@ fn protect_regrouping(
         };
         // visit each affected turn once, including turns inside child sessions.
         let opened = std::cell::RefCell::new(Vec::new());
+        let collapsed: Vec<_> = super::rows::activity_ranges(turn)
+            .into_iter()
+            .filter(|(item, _)| {
+                folds.activities.contains(&Key {
+                    call,
+                    entry,
+                    item: *item,
+                })
+            })
+            .collect();
         find_run_with(
             super::rows::RunContext {
                 transcript: source.expect("source turn"),
@@ -944,6 +1087,12 @@ fn protect_regrouping(
             turn,
             views,
             |(start, end)| {
+                if collapsed
+                    .iter()
+                    .any(|(first, last)| *first <= start && start < *last)
+                {
+                    return false;
+                }
                 if items.range(start..end).any(|(_, origin)| {
                     !previous_runs.contains(&(call, entry, start))
                         || origin.is_some_and(|old_start| old_start != start)
@@ -1046,6 +1195,106 @@ mod tests {
                 offset_in_item: px(0.),
             });
             assert_eq!(view.visible_turn(), Some(0));
+        });
+    }
+
+    #[test]
+    fn later_shell_completion_refreshes_an_earlier_activity_header() {
+        with_fixture("shell", |view, _cx| {
+            let events: Vec<ev_protocol::Event> =
+                include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+            view.transcript = ev_protocol::Transcript::from_events(&events[..8]);
+            view.folds = Folds::default();
+            view.folds.open.insert(0);
+            view.folds.activities.insert(Key::top(0, 2));
+            view.relayout(true);
+            let ix = view
+                .rows
+                .iter()
+                .position(|r| r.0 == Row::Activity(0, 2))
+                .unwrap();
+            let before = view.rows[ix].1;
+            for event in &events[8..] {
+                view.transcript.push(event);
+            }
+            view.refresh_terminal_entry(0);
+            assert_ne!(view.rows[ix].1, before);
+            assert!(view.folds.activities.contains(&Key::top(0, 2)));
+        });
+    }
+
+    #[test]
+    fn thinking_rows_share_the_activity_rail_and_spacing() {
+        with_fixture("shell", |view, _cx| {
+            let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+                panic!("turn")
+            };
+            let item = turn.items.len();
+            turn.items.push(Item::Thinking {
+                segment: "t".into(),
+                text: "reason".into(),
+                duration_ms: Some(35),
+                ended: true,
+                truncated: false,
+                interrupted: false,
+            });
+            assert!(view.activity_row(Row::Item(0, item)));
+            assert_eq!(
+                view.spacing(Row::Item(0, item), Some(Row::Activity(0, item))),
+                0.
+            );
+            assert_eq!(
+                view.spacing(Row::Run(0, item), Some(Row::Item(0, item))),
+                0.
+            );
+        });
+    }
+
+    #[test]
+    fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
+        with_fixture("shell", |view, cx| {
+            install_child(view, 5);
+            let parent = Key::top(0, 1);
+            let child = Key::child((0, 1), 0, 1);
+            view.folds.runs.insert(child);
+            view.relayout(false);
+            let nested = Row::Child((0, 1), Step::Nested(0, 2));
+            let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(5.),
+            });
+            view.toggle_activity(child, cx);
+            assert_eq!(
+                view.rows[view.list.logical_scroll_top().item_ix].0,
+                super::super::rows::activity_header(child)
+            );
+            assert!(!view.rows.iter().any(|r| r.0 == nested));
+            assert!(view.folds.runs.contains(&child));
+            view.toggle_activity(child, cx);
+            assert!(view.rows.iter().any(|r| r.0 == nested));
+            let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
+            view.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(5.),
+            });
+            view.fold_groups(None, true, cx);
+            assert_eq!(
+                view.rows[view.list.logical_scroll_top().item_ix].0,
+                super::super::rows::activity_header(parent)
+            );
+            assert!(view.folds.activities.contains(&parent));
+            assert!(view.folds.activities.contains(&child));
+            view.relayout_after_events(false, 0);
+            assert!(view.folds.activities.contains(&parent));
+            view.reveal((0, 1), cx);
+            assert!(!view.folds.activities.contains(&parent));
+            assert!(view.folds.activities.contains(&child));
+            view.fold_groups(None, false, cx);
+            assert!(view.folds.activities.is_empty());
         });
     }
 
@@ -1154,7 +1403,7 @@ mod tests {
             view.fold_groups(None, true, cx);
             assert_eq!(
                 view.rows[view.list.logical_scroll_top().item_ix].0,
-                Row::Run(2, 1)
+                Row::Activity(2, 1)
             );
         });
     }
@@ -1181,7 +1430,7 @@ mod tests {
             view.fold_groups(Some(0), true, cx);
             assert_eq!(
                 view.rows[view.list.logical_scroll_top().item_ix].0,
-                Row::Child((0, 1), Step::Run(0, 1))
+                Row::Activity(0, 1)
             );
             assert!(!view.folds.runs.contains(&child));
             assert!(view.folds.open.contains(&0));

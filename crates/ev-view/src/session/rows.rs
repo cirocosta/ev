@@ -22,6 +22,7 @@ use crate::tools;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Step {
     Item(usize, usize),
+    Activity(usize, usize),
     Run(usize, usize),
     Nested(usize, usize),
     /// The turn's plan, where its first plan call is.
@@ -37,6 +38,8 @@ pub(super) enum Row {
     SetupDetails(usize),
     Turn(usize),
     Item(usize, usize),
+    /// An outer thinking/tool section keyed by its first source item.
+    Activity(usize, usize),
     /// A run of tool calls that starts at an item, shown as one line.
     Run(usize, usize),
     /// A tool call inside an open run.
@@ -104,6 +107,9 @@ pub(super) enum DiffLine {
 /// What a reader opened or folded.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Folds {
+    /// activity sections explicitly collapsed by the reader.
+    #[serde(default)]
+    pub(super) activities: FxHashSet<Key>,
     pub(super) setup: rustc_hash::FxHashSet<usize>,
     /// Tool calls whose output, or child, shows.
     pub(super) calls: rustc_hash::FxHashSet<Key>,
@@ -909,6 +915,7 @@ fn rows_with_ranges<const RECORD: bool>(
         let mut ranges = scratch.runs.iter();
         for &step in &scratch.steps {
             match step {
+                Step::Activity(e, i) => rows.push(Row::Activity(e, i)),
                 Step::Run(e, i) => {
                     if RECORD {
                         let &(start, end) = ranges.next().expect("a range for each run step");
@@ -1121,7 +1128,7 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
             t.entries.get(e),
             Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
         ),
-        Step::Run(..) | Step::Nested(..) | Step::Empty => true,
+        Step::Activity(..) | Step::Run(..) | Step::Nested(..) | Step::Empty => true,
         Step::Plan(..) => false,
     }
 }
@@ -1162,7 +1169,8 @@ pub(super) fn shaped_rows_with_originals(
 ) -> Vec<(Row, u64)> {
     let (rows, run_ends) = rows_with_ranges::<true>(t, folds, children, views, from, originals);
     let mut run_ends = run_ends.into_iter();
-    rows.into_iter()
+    let shaped = rows
+        .into_iter()
         .enumerate()
         .map(|(index, row)| {
             let shape = match row {
@@ -1193,7 +1201,237 @@ pub(super) fn shaped_rows_with_originals(
             };
             (row, shape)
         })
-        .collect()
+        .collect();
+    activity_rows(t, folds, children, shaped, originals, from, Some(views))
+}
+
+/// source ranges, not rendered rows, define counts and stable first-item keys.
+pub(super) fn activity_ranges(turn: &Turn) -> Vec<(usize, usize)> {
+    let eligible = |item: &Item| activity_eligible(turn, item);
+    let mut ranges = Vec::new();
+    let mut start = None;
+    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
+    for (i, item) in turn.items.iter().enumerate() {
+        // later plan updates have no row and are transparent to inner runs too.
+        if is_plan(item) && Some(i) != plan {
+            continue;
+        }
+        if eligible(item) {
+            start.get_or_insert(i);
+        } else if let Some(first) = start.take() {
+            ranges.push((first, i));
+        }
+    }
+    if let Some(first) = start {
+        ranges.push((first, turn.items.len()));
+    }
+    ranges
+}
+
+fn activity_eligible(turn: &Turn, item: &Item) -> bool {
+    match item {
+        Item::Thinking { text, .. } => !text.trim().is_empty(),
+        Item::Tool(_) => !is_plan(item) && !shown_as_question(turn, item),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+fn activity_label(turn: &Turn, start: usize) -> String {
+    activity_label_with(turn, start, None, None)
+}
+
+pub(super) fn activity_label_with(
+    turn: &Turn,
+    start: usize,
+    context: Option<RunContext<'_>>,
+    views: Option<&ToolCache>,
+) -> String {
+    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
+    let end = turn.items[start..]
+        .iter()
+        .enumerate()
+        .position(|(n, item)| {
+            !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
+        })
+        .map_or(turn.items.len(), |n| start + n);
+    let (mut tools, mut thinking, mut failed, mut live) = (0, 0, 0, false);
+    for (index, item) in turn.items[start..end].iter().enumerate() {
+        let index = start + index;
+        if context.is_some_and(|c| c.hidden(index)) {
+            continue;
+        }
+        match item {
+            Item::Thinking { ended, .. } => {
+                thinking += 1;
+                live |= !ended;
+            }
+            Item::Tool(tool) if !is_plan(item) => {
+                tools += 1;
+                let mut tool_failed = match (context, views) {
+                    (Some(context), Some(views)) => views.failed(
+                        Key {
+                            item: index,
+                            ..context.key
+                        },
+                        tool,
+                    ),
+                    _ => tools::failed(&tool.call, tool.result.as_ref()),
+                };
+                let process =
+                    context.and_then(|c| c.transcript.shells.process((c.key.entry, index)));
+                let lifetime = context.and_then(|c| {
+                    process.and_then(|p| c.transcript.state.shell_processes.get(&p.id))
+                });
+                let last = process.and_then(|p| p.observations.last());
+                let running = if let Some(life) = lifetime {
+                    if let Some(ev_protocol::ShellEnd::Exited { exit_code, .. }) = &life.end {
+                        tool_failed |= *exit_code != 0;
+                    }
+                    life.end.is_none()
+                } else if let Some(last) = last {
+                    tool_failed |= last.exit_code.is_some_and(|code| code != 0);
+                    last.running == Some(true)
+                } else {
+                    tool.result.is_none()
+                        || matches!(
+                            tools::status(&tool.call, tool.result.as_ref()),
+                            tools::Status::Background(_)
+                        )
+                };
+                failed += usize::from(tool_failed);
+                live |= running;
+            }
+            _ => {}
+        }
+    }
+    let mut label = format!("Activity · {tools} tools · {thinking} thinking");
+    if failed > 0 {
+        label.push_str(&format!(" · {failed} failed"));
+    }
+    if live {
+        label.push_str(" · running");
+    }
+    label
+}
+
+fn activity_shape(turn: &Turn, context: RunContext<'_>, views: Option<&ToolCache>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    activity_label_with(turn, context.key.item, Some(context), views).hash(&mut hash);
+    context
+        .folds
+        .activities
+        .contains(&context.key)
+        .hash(&mut hash);
+    hash.finish()
+}
+
+pub(super) fn activity_key(row: Row) -> Option<Key> {
+    match row {
+        Row::Activity(e, i) | Row::Item(e, i) | Row::Nested(e, i) | Row::Run(e, i) => {
+            Some(Key::top(e, i))
+        }
+        Row::Test(r) => Some(r.key()),
+        Row::Diff(r) => Some(Key::top(r.entry, r.item)),
+        Row::Child(
+            call,
+            Step::Activity(e, i) | Step::Item(e, i) | Step::Nested(e, i) | Step::Run(e, i),
+        ) => Some(Key::child(call, e, i)),
+        _ => None,
+    }
+}
+
+pub(super) fn activity_header(key: Key) -> Row {
+    match key.call {
+        Some(call) => Row::Child(call, Step::Activity(key.entry, key.item)),
+        None => Row::Activity(key.entry, key.item),
+    }
+}
+
+fn activity_rows(
+    t: &Transcript,
+    folds: &Folds,
+    children: &HashMap<(usize, usize), Child>,
+    rows: Vec<(Row, u64)>,
+    originals: bool,
+    from: usize,
+    views: Option<&ToolCache>,
+) -> Vec<(Row, u64)> {
+    // search retains original rows; explicit reveal opens the containing section.
+    let mut owners = FxHashMap::default();
+    let mut shapes = FxHashMap::default();
+    let projected: FxHashSet<_> = rows
+        .iter()
+        .filter_map(|(row, _)| activity_key(*row).map(|key| (key.call, key.entry)))
+        .collect();
+    let mut collect = |source: &Transcript, call: Option<(usize, usize)>| {
+        if call.is_some_and(|(entry, _)| entry < from) {
+            return;
+        }
+        for (entry, value) in
+            source
+                .entries
+                .iter()
+                .enumerate()
+                .skip(if call.is_none() { from } else { 0 })
+        {
+            if !projected.contains(&(call, entry)) {
+                continue;
+            }
+            let Entry::Turn(turn) = value else { continue };
+            for (start, end) in activity_ranges(turn) {
+                let key = Key {
+                    call,
+                    entry,
+                    item: start,
+                };
+                shapes.insert(
+                    key,
+                    activity_shape(
+                        turn,
+                        RunContext {
+                            transcript: source,
+                            folds,
+                            key,
+                            originals,
+                        },
+                        views,
+                    ),
+                );
+                for item in start..end {
+                    owners.insert(Key { item, ..key }, key);
+                }
+            }
+        }
+    };
+    collect(t, None);
+    for (&call, child) in children {
+        collect(&child.transcript, Some(call));
+    }
+    let mut seen = FxHashSet::default();
+    let mut out = Vec::with_capacity(rows.len());
+    for (row, shape) in rows {
+        let parent = match row {
+            Row::Child((e, i), _) => owners.get(&Key::top(e, i)).copied(),
+            _ => None,
+        };
+        let own = activity_key(row).and_then(|key| owners.get(&key).copied());
+        let mut hidden = false;
+        for key in [parent, own].into_iter().flatten() {
+            if seen.insert(key) {
+                out.push((activity_header(key), shapes[&key]));
+            }
+            if !originals && folds.activities.contains(&key) {
+                hidden = true;
+                break;
+            }
+        }
+        if !hidden {
+            out.push((row, shape));
+        }
+    }
+    out
 }
 
 pub(super) fn shape_with_originals(
@@ -1229,6 +1467,16 @@ pub(super) fn shape_with_originals(
         Row::Turn(entry) => {
             u64::from(turn.end.is_some()) | u64::from(folds.open.contains(&entry)) << 1
         }
+        Row::Activity(entry, item) => activity_shape(
+            turn,
+            RunContext {
+                transcript: t,
+                folds,
+                key: Key::top(entry, item),
+                originals,
+            },
+            views,
+        ),
         Row::Run(entry, start) => {
             run_shape(t, turn, folds, Key::top(entry, start), views, originals)
         }
@@ -1351,7 +1599,8 @@ fn step_shape(
     views: Option<&ToolCache>,
     originals: bool,
 ) -> u64 {
-    let (Step::Run(entry, item)
+    let (Step::Activity(entry, item)
+    | Step::Run(entry, item)
     | Step::Item(entry, item)
     | Step::Nested(entry, item)
     | Step::Plan(entry, item)) = step
@@ -1363,6 +1612,16 @@ fn step_shape(
     };
     let key = Key::child(call, entry, item);
     match step {
+        Step::Activity(..) => activity_shape(
+            turn,
+            RunContext {
+                transcript: t,
+                folds,
+                key,
+                originals,
+            },
+            views,
+        ),
         Step::Run(..) => run_shape(t, turn, folds, key, views, originals),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
@@ -1467,6 +1726,7 @@ pub(super) fn row_entry(row: Row) -> usize {
         | Row::SetupDetails(e)
         | Row::Turn(e)
         | Row::Item(e, _)
+        | Row::Activity(e, _)
         | Row::Run(e, _)
         | Row::Nested(e, _)
         | Row::Plan(e, _)
@@ -1486,6 +1746,206 @@ mod tests {
     use super::super::fixture;
     use super::*;
     use ev_protocol::Event;
+
+    #[test]
+    fn activity_plan_updates_stay_transparent_to_nested_runs() {
+        let plans = transcript("plan");
+        let plan = plans.turns().next().unwrap().items[1].clone();
+        let mut t = foreground_shells(1);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let mut call = turn.items[0].clone();
+        let Item::Tool(tool) = &mut call else {
+            panic!("tool")
+        };
+        tool.call.name = "read_file".into();
+        turn.items = vec![
+            plan.clone(),
+            call.clone(),
+            call.clone(),
+            plan,
+            call.clone(),
+            call,
+        ];
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        assert_eq!(activity_ranges(turn), [(1, 6)]);
+        assert_eq!(activity_label(turn, 1), "Activity · 4 tools · 0 thinking");
+        let project = |folds: &Folds| {
+            shaped_rows_with_originals(&t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+                .into_iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            project(&folds),
+            [
+                Row::Turn(0),
+                Row::Plan(0, 0),
+                Row::Activity(0, 1),
+                Row::Run(0, 1)
+            ]
+        );
+        folds.runs.insert(Key::top(0, 1));
+        assert_eq!(
+            project(&folds),
+            [
+                Row::Turn(0),
+                Row::Plan(0, 0),
+                Row::Activity(0, 1),
+                Row::Run(0, 1),
+                Row::Nested(0, 1),
+                Row::Nested(0, 2),
+                Row::Nested(0, 4),
+                Row::Nested(0, 5)
+            ]
+        );
+        folds.activities.insert(Key::top(0, 1));
+        assert_eq!(
+            project(&folds),
+            [Row::Turn(0), Row::Plan(0, 0), Row::Activity(0, 1)]
+        );
+    }
+
+    #[test]
+    fn activity_summary_tracks_merged_shells_and_pending_children() {
+        let events: Vec<Event> =
+            include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        for (count, running) in [(6, true), (8, true), (events.len(), false)] {
+            let t = Transcript::from_events(&events[..count]);
+            let Entry::Turn(turn) = &t.entries[0] else {
+                panic!("turn")
+            };
+            let folds = Folds::default();
+            let label = activity_label_with(
+                turn,
+                2,
+                Some(RunContext {
+                    transcript: &t,
+                    folds: &folds,
+                    key: Key::top(0, 2),
+                    originals: false,
+                }),
+                Some(&ToolCache::default()),
+            );
+            assert!(
+                label.starts_with("Activity · 1 tools · 0 thinking"),
+                "{label}"
+            );
+            assert_eq!(label.ends_with("running"), running, "{label}");
+        }
+        let mut t = foreground_shells(1);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            panic!("tool")
+        };
+        tool.call.name = "subagent".into();
+        tool.result.as_mut().unwrap().text = "running".into();
+        assert!(activity_label(turn, 0).ends_with("running"));
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            unreachable!()
+        };
+        tool.result.as_mut().unwrap().text = "done".into();
+        assert!(!activity_label(turn, 0).ends_with("running"));
+    }
+
+    #[test]
+    fn activity_chronology_boundaries_counts_and_sticky_folds() {
+        let mut t = foreground_shells(2);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let tool = turn
+            .items
+            .iter()
+            .find(|i| matches!(i, Item::Tool(_)))
+            .unwrap()
+            .clone();
+        let thinking = Item::Thinking {
+            segment: "a".into(),
+            text: "reason".into(),
+            duration_ms: Some(35),
+            ended: true,
+            truncated: false,
+            interrupted: false,
+        };
+        let prose = Item::Assistant {
+            seq: 0,
+            time: turn.start,
+            text: "answer".into(),
+            interrupted: false,
+            marks: vec![],
+        };
+        turn.items = vec![
+            thinking.clone(),
+            tool.clone(),
+            prose.clone(),
+            thinking.clone(),
+            tool.clone(),
+        ];
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let project = |t: &Transcript, folds: &Folds| {
+            shaped_rows_with_originals(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+                .into_iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            project(&t, &folds),
+            vec![
+                Row::Turn(0),
+                Row::Activity(0, 0),
+                Row::Item(0, 0),
+                Row::Item(0, 1),
+                Row::Item(0, 2),
+                Row::Activity(0, 3),
+                Row::Item(0, 3),
+                Row::Item(0, 4)
+            ]
+        );
+        folds.activities.insert(Key::top(0, 0));
+        let collapsed = project(&t, &folds);
+        assert!(!collapsed.contains(&Row::Item(0, 1)));
+        assert!(collapsed.contains(&Row::Item(0, 2)));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        assert_eq!(activity_label(turn, 0), "Activity · 1 tools · 1 thinking");
+        if let Item::Tool(tool) = &mut turn.items[1] {
+            tool.result.as_mut().unwrap().failed = true;
+        }
+        assert!(activity_label(turn, 0).ends_with("1 failed"));
+        if let Item::Tool(tool) = &mut turn.items[1] {
+            tool.result = None;
+        }
+        assert!(activity_label(turn, 0).ends_with("running"));
+        turn.items.push(tool);
+        assert_eq!(
+            project(&t, &folds),
+            collapsed
+                .iter()
+                .copied()
+                .chain([Row::Item(0, 5)])
+                .collect::<Vec<_>>()
+        );
+        let mut legacy = serde_json::to_value(&folds).unwrap();
+        legacy.as_object_mut().unwrap().remove("activities");
+        assert!(
+            serde_json::from_value::<Folds>(legacy)
+                .unwrap()
+                .activities
+                .is_empty()
+        );
+        let json = serde_json::to_value(&folds).unwrap();
+        assert_eq!(serde_json::from_value::<Folds>(json).unwrap(), folds);
+    }
 
     fn foreground_events(count: usize) -> Vec<Event> {
         let base = include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
@@ -1570,6 +2030,15 @@ mod tests {
             .collect();
         let views = ToolCache::default();
         let actual = shaped_rows_with_originals(t, folds, children, &views, 0, originals);
+        let expected = activity_rows(
+            t,
+            folds,
+            children,
+            expected,
+            originals,
+            0,
+            Some(&expected_views),
+        );
         assert_eq!(actual, expected);
     }
 
@@ -1625,6 +2094,8 @@ mod tests {
                 from,
                 false,
             );
+            let expected =
+                activity_rows(&t, &folds, &children, expected, false, from, Some(&views));
             assert_eq!(actual, expected, "from entry {from}");
         }
     }

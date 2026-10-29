@@ -42,6 +42,26 @@ impl SessionView {
         .pb(px(super::TRANSCRIPT_BOTTOM_PADDING))
     }
 
+    fn activity_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        cards::activity(
+            ix,
+            key,
+            super::rows::activity_label_with(
+                turn,
+                key.item,
+                Some(super::rows::RunContext {
+                    transcript: self.shell_transcript(key).expect("activity transcript"),
+                    folds: &self.folds,
+                    key,
+                    originals: self.feed_search.is_some(),
+                }),
+                Some(&self.tool_views),
+            ),
+            self.feed_search.is_some() || !self.folds.activities.contains(&key),
+            view,
+        )
+    }
+
     fn render_row(&self, ix: usize, view: &Entity<Self>, cx: &mut App) -> AnyElement {
         let _trace = crate::perf::span(c"row");
         let empty = || div().into_any_element();
@@ -111,6 +131,9 @@ impl SessionView {
             Row::Child(call, step) => return self.render_step(ix, call, step, previous, view, cx),
             Row::Test(test) => return self.test_row(ix, turn, test, view),
             Row::Diff(row) => return self.diff_row(ix, turn, row, view),
+            Row::Activity(entry, start) => {
+                self.activity_card(ix, turn, Key::top(entry, start), view)
+            }
             Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
             Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
@@ -714,6 +737,9 @@ impl SessionView {
         };
         let empty = || div().into_any_element();
         let body = match step {
+            Step::Activity(entry, start) => turn(entry).map_or_else(empty, |t| {
+                self.activity_card(ix, t, Key::child(call, entry, start), view)
+            }),
             Step::Empty => cards::child_status(child.status()),
             Step::Run(entry, start) => turn(entry).map_or_else(empty, |t| {
                 self.run_card(ix, t, Key::child(call, entry, start), view)
@@ -770,7 +796,8 @@ impl SessionView {
     /// pending decisions stay on the prose edge so they do not recede.
     pub(super) fn activity_row(&self, row: Row) -> bool {
         match row {
-            Row::Run(..)
+            Row::Activity(..)
+            | Row::Run(..)
             | Row::Nested(..)
             | Row::Child(..)
             | Row::Test(_)
@@ -781,6 +808,7 @@ impl SessionView {
                     turn.items.get(i),
                     Some(
                         Item::Tool(_)
+                            | Item::Thinking { .. }
                             | Item::Memory { .. }
                             | Item::Approval {
                                 decision: Some(_),

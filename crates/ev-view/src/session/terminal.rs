@@ -94,6 +94,7 @@ impl SessionView {
 
     /// refresh only retained process origins, without rebuilding their entry.
     pub(super) fn refresh_terminal_entry(&mut self, entry: usize) {
+        self.refresh_activity_headers(entry);
         if self.feed_search.is_some() {
             return;
         }

@@ -1512,6 +1512,23 @@ pub fn plan_step(step: &Step) -> Div {
         )
 }
 
+/// outer activity disclosure; its contents remain independently virtualized.
+pub fn activity(
+    row: usize,
+    key: Key,
+    label: String,
+    open: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let view = view.clone();
+    call_line(ElementId::NamedInteger("activity".into(), row as u64))
+        .debug_selector(|| "activity-group-toggle".into())
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_activity(key, cx)))
+        .child(chevron(open))
+        .child(div().text_color(theme::muted()).child(label))
+        .into_any_element()
+}
+
 /// A run of calls between two messages, shown as one line until opened.
 pub fn run(
     row: usize,

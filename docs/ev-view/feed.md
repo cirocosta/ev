@@ -18,7 +18,6 @@ notes) and items (user and assistant messages, tool calls with results,
 approvals, questions, memory recalls). The view never edits the transcript.
 What the reader opened or folded lives beside it in `Folds`, and the visible
 rows are recomputed from both.
-
 ```mermaid
 flowchart LR
     S["ev server"] -->|"follow stream"| F["feed::follow_folding thread"]
@@ -86,6 +85,7 @@ per list item:
 | `Turn`, `TurnEnd` | A turn header (one line when folded) and footer |
 | `Item` | A message, tool call, approval, question, recall, or note |
 | `Note` | A transcript note entry, such as a diagram repair or voice line |
+| `Activity` | Outer thinking/tool section, with independent reader fold |
 | `Run`, `Nested` | A group of calls as one line, and its calls once open |
 | `Plan` | The turn's plan, at its first `plan` call |
 | `Child` | A step of a subagent's child session, under its call |
@@ -97,7 +97,7 @@ per list item:
 according to `Folds`. With `originals` set it also emits the shell
 observations that normally merge into their origin call (see Shell output).
 `Folds` records opened turns, runs, calls, full text,
-plans, test files, raw output, diagram sources, and more. `Folds` is saved
+plans, test files, raw output, [activity groups](activity-groups.md), and more. `Folds` is saved
 with the reading position in `LocalState`
 ([session/local.rs](../../crates/ev-view/src/session/local.rs)), so a restored
 tab comes back as you left it.
