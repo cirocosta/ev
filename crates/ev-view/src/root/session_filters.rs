@@ -23,6 +23,7 @@ pub(super) enum Event {
     Settings,
     Connect,
     Archive,
+    ArchiveProject(String),
     ShowMachine(String),
 }
 
@@ -185,6 +186,18 @@ impl Controls {
                 ("archive".into(), "Archives…".into(), Event::Archive),
             ],
         };
+        if kind == MenuKind::More
+            && let Some(id) = self
+                .project
+                .as_deref()
+                .and_then(|key| key.strip_prefix(super::listing::PROJECT_PREFIX))
+        {
+            choices.push((
+                "archive-project".into(),
+                "Archive selected project…".into(),
+                Event::ArchiveProject(id.to_owned()),
+            ));
+        }
         let catalog = match kind {
             MenuKind::Machine | MenuKind::More => &self.machines,
             MenuKind::Project => &self.projects,

@@ -546,7 +546,6 @@ impl Root {
         let (machine, s) = entry;
         // a subagent of an archived session is archived with it.
         let gone = archived(s) || parent_gone;
-        let archived_record = archived(s) || s.review.is_some();
         let selected = (self.sidebar_keyboard
             && self
                 .sidebar_cursor
@@ -556,7 +555,6 @@ impl Root {
                 .selected
                 .as_ref()
                 .is_some_and(|(m, id)| m == machine && *id == s.id);
-        let client = self.client(machine);
         let machine = machine.to_string();
         let id = s.id.clone();
         let untitled = s.display_title().is_empty();
@@ -651,14 +649,7 @@ impl Root {
                 }),
             )
             .on_click(cx.listener(move |root, _, _, cx| {
-                root.hide_card(cx);
-                if archived_record {
-                    root.show_archive(Some((machine.clone(), id.clone())), cx);
-                } else if let Some(client) = client.clone() {
-                    root.navigate_session(machine.clone(), id.clone(), &client, cx);
-                    // the reader opened it to work in it: the box takes the keys.
-                    root.focus_composer(cx);
-                }
+                root.activate_session_row((machine.clone(), id.clone()), cx);
             }))
             .child(attention::dot(shown, Some(&self.spots)))
             .child(

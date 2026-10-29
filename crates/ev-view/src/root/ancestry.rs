@@ -426,6 +426,11 @@ impl<'a> Forest<'a> {
         std::iter::successors(self.shape.parent[i], |&p| self.shape.parent[p])
     }
 
+    /// Whether this conversation is archived with its delegated ancestry.
+    pub(super) fn gone(&self, i: usize) -> bool {
+        self.shape.gone[i]
+    }
+
     /// The root of `i`'s tree, and whether it is archived.
     pub(super) fn top(&self, i: usize) -> (Entry<'a>, bool) {
         let top = self.ancestors(i).last().unwrap_or(i);
