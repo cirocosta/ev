@@ -1020,9 +1020,9 @@ pub enum Tone {
     Removed,
 }
 
-/// A few words about what a call did, such as `+12 -3` or `lines 1-80 of
-/// 420`, from the facts the server recorded, else from the call and its
-/// result text. A call that failed or still runs has none.
+/// A few words about what a call did, such as `+12 -3` or `80 lines`,
+/// from the facts the server recorded, else from the call and its result
+/// text. A call that failed or still runs has none.
 pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Tone)> {
     let Some(result) = succeeded(result) else {
         return Vec::new();
@@ -1042,10 +1042,13 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
         }
         "read_file" => facts
             .and_then(|f| f.read.as_ref())
-            .map(|r| match (r.start, r.end) {
-                // past the end, or the whole file: its size says enough.
-                (_, 0) | (1, _) if r.end == 0 || r.end == r.total => lines(r.total),
-                (start, end) => format!("lines {start}-{end} of {}", r.total),
+            .map(|r| {
+                let count = if r.start > 0 && r.end >= r.start {
+                    r.end - r.start + 1
+                } else {
+                    0
+                };
+                lines(count)
             })
             .map(|text| vec![(text, Tone::Faint)])
             .unwrap_or_default(),
@@ -1206,7 +1209,7 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
         };
     }
     if call.name == "memory" {
-        return memory_verb(argument(call, "action"));
+        return memory_verb(argument(call, "action"), result);
     }
     if call.name == "skill" {
         return skill_verb(call, result);
@@ -1234,13 +1237,19 @@ fn skill_verb(call: &ToolCall, result: Option<&ToolResult>) -> &'static str {
     }
 }
 
-/// What a memory call did, by its action.
-fn memory_verb(action: &str) -> &'static str {
-    match action {
-        "add" => "Remembered",
-        "update" => "Updated memory",
-        "forget" => "Forgot",
-        _ => "Searched memory",
+/// Memory completion wording requires a successful result.
+fn memory_verb(action: &str, result: Option<&ToolResult>) -> &'static str {
+    let (pending, attempt, done) = match action {
+        "add" => ("Remembering", "Remember", "Remembered"),
+        "update" => ("Updating memory", "Update memory", "Updated memory"),
+        "forget" => ("Forgetting memory", "Forget memory", "Forgot"),
+        "search" => ("Searching memory", "Search memory", "Searched memory"),
+        _ => return "Memory action",
+    };
+    match result {
+        None => pending,
+        Some(_) if succeeded(result).is_some() => done,
+        Some(_) => attempt,
     }
 }
 
@@ -2227,9 +2236,9 @@ mod tests {
             let facts = json!({"read":{"path":"a","start":start,"end":end,"total":total}});
             details(&read, Some(&with_facts("", facts)))
         };
-        assert_eq!(range(1, 80, 420), faint("lines 1-80 of 420"));
+        assert_eq!(range(1, 80, 420), faint("80 lines"));
         assert_eq!(range(1, 2, 2), faint("2 lines"));
-        assert_eq!(range(9, 0, 2), faint("2 lines"));
+        assert_eq!(range(9, 0, 2), faint("0 lines"));
         assert_eq!(details(&read, Some(&result("1: x", false))), vec![]);
 
         let grep = call("grep_files", json!({"query":"TODO"}));
@@ -2256,6 +2265,59 @@ mod tests {
             status(&shell, Some(&away)),
             Status::Background("sh3".into())
         );
+    }
+
+    #[test]
+    fn feed_metadata_counts_returned_lines_not_requested_or_total() {
+        let read = call(
+            "read_file",
+            json!({"path":"a", "start_line":1020, "line_count":200}),
+        );
+        for (start, end, total, expected) in [
+            (1020, 1032, 4000, "13 lines"),
+            (4000, 4000, 4000, "1 line"),
+            (4001, 0, 4000, "0 lines"),
+            (1, 0, 0, "0 lines"),
+            (1, 4000, 4000, "4000 lines"),
+        ] {
+            let result = with_facts("", json!({"read":{"start":start,"end":end,"total":total}}));
+            assert_eq!(details(&read, Some(&result)), faint(expected));
+        }
+        assert!(details(&read, None).is_empty());
+    }
+
+    #[test]
+    fn feed_metadata_memory_verbs_require_success() {
+        for (action, pending, attempt, done) in [
+            ("add", "Remembering", "Remember", "Remembered"),
+            (
+                "update",
+                "Updating memory",
+                "Update memory",
+                "Updated memory",
+            ),
+            ("forget", "Forgetting memory", "Forget memory", "Forgot"),
+            (
+                "search",
+                "Searching memory",
+                "Search memory",
+                "Searched memory",
+            ),
+        ] {
+            let call = call("memory", json!({"action":action}));
+            assert_eq!(call_verb(&call, None), pending);
+            assert_eq!(call_verb(&call, Some(&result("done", false))), done);
+            for outcome in ["failed", "interrupted", "skipped"] {
+                let mut result = result("not completed", outcome == "failed");
+                result.interrupted = outcome == "interrupted";
+                result.skipped = outcome == "skipped";
+                assert_eq!(
+                    call_verb(&call, Some(&result)),
+                    attempt,
+                    "{action} {outcome}"
+                );
+            }
+        }
     }
 
     #[test]

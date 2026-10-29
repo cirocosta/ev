@@ -1644,8 +1644,8 @@ fn run_group(
                 .ml_2()
                 .flex_none()
                 .text_xs()
-                .text_color(theme::accent())
-                .child(format!("{failed} failed")),
+                .text_color(theme::danger())
+                .child(format!("{} failed", tools::plural(failed, "call", "calls"))),
         )
     })
     .children(details(sums(calls)))
@@ -1677,16 +1677,17 @@ fn timing(text: Option<String>) -> Option<Div> {
     })
 }
 
-/// The tests a run ran, such as `, ran 40 tests, 2 failed`, with the
-/// failures in red.
+/// A self-contained test tally, with test failures distinct from failed calls.
 fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
     let (tests, failed) = tools::run_tests(calls)?;
-    let ran = format!(", ran {}", tools::count_tests(tests, 0));
+    let ran = format!("ran {}", tools::count_tests(tests, 0));
     Some(
         div()
+            .ml_2()
             .flex_none()
             .flex()
-            .text_color(theme::faint())
+            .text_size(px(theme::ACTIVITY_TEXT))
+            .text_color(theme::muted())
             .child(ran)
             .when(failed > 0, |d| {
                 d.child(

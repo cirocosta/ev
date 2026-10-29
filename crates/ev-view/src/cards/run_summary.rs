@@ -4,17 +4,17 @@ use crate::tools;
 use ev_protocol::ToolCallItem;
 
 pub(super) fn label(calls: &[&ToolCallItem]) -> String {
-    let noun = if calls.iter().all(|c| c.call.name == "memory") {
-        "memory actions"
+    let (one, many) = if calls.iter().all(|c| c.call.name == "memory") {
+        ("memory action", "memory actions")
     } else if calls
         .iter()
         .all(|c| matches!(c.call.name.as_str(), "shell" | "experiment"))
     {
-        "commands"
+        ("command", "commands")
     } else {
-        "tool calls"
+        ("tool call", "tool calls")
     };
-    format!("{} {noun}", calls.len())
+    tools::plural(calls.len(), one, many)
 }
 
 pub(super) fn group_label(calls: &[&ToolCallItem], thinking: Option<usize>) -> String {
@@ -38,7 +38,7 @@ pub(super) fn tally(calls: &[&ToolCallItem]) -> String {
             ("forget", "forgotten"),
             ("search", "searched"),
         ];
-        let parts = actions
+        let mut parts = actions
             .into_iter()
             .filter_map(|(action, label)| {
                 let count = calls
@@ -49,30 +49,41 @@ pub(super) fn tally(calls: &[&ToolCallItem]) -> String {
                             .get("action")
                             .and_then(serde_json::Value::as_str)
                             == Some(action)
-                            && !c.result.as_ref().is_some_and(|r| r.skipped)
+                            && tools::succeeded(c.result.as_ref()).is_some()
                     })
                     .count();
                 (count > 0).then(|| format!("{count} {label}"))
             })
             .collect::<Vec<_>>();
-        // unknown actions and skipped calls retain the exact generic tally.
-        let known: usize = calls
+        // retain a neutral inventory for unfinished, unsuccessful or unknown actions.
+        let other: Vec<_> = calls
             .iter()
+            .copied()
             .filter(|c| {
-                matches!(
-                    c.call
-                        .arguments
-                        .get("action")
-                        .and_then(serde_json::Value::as_str),
-                    Some("add" | "update" | "forget" | "search")
-                ) && !c.result.as_ref().is_some_and(|r| r.skipped)
+                tools::succeeded(c.result.as_ref()).is_none()
+                    || !matches!(
+                        c.call
+                            .arguments
+                            .get("action")
+                            .and_then(serde_json::Value::as_str),
+                        Some("add" | "update" | "forget" | "search")
+                    )
             })
-            .count();
-        if known == calls.len() {
-            return parts.join(" · ");
+            .collect();
+        if !other.is_empty() {
+            parts.push(bounded(&tools::activity_run_tally(&other)));
         }
+        return distinct(calls, parts.join(" · "));
     }
-    bounded(&tools::activity_run_tally(calls))
+    distinct(calls, bounded(&tools::activity_run_tally(calls)))
+}
+
+fn distinct(calls: &[&ToolCallItem], tally: String) -> String {
+    if tally == label(calls) {
+        String::new()
+    } else {
+        tally
+    }
 }
 
 fn bounded(tally: &str) -> String {
@@ -90,6 +101,64 @@ fn bounded(tally: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn call(name: &str, action: &str, outcome: &str) -> ToolCallItem {
+        let time = chrono::DateTime::parse_from_rfc3339("2026-10-20T12:00:00Z").unwrap();
+        ToolCallItem {
+            time,
+            call: ev_protocol::ToolCall {
+                id: "fixture".into(),
+                name: name.into(),
+                arguments: serde_json::json!({"action":action}),
+            },
+            result: (outcome != "pending").then(|| ev_protocol::ToolResult {
+                seq: 1,
+                time,
+                text: String::new(),
+                failed: outcome == "failed",
+                interrupted: outcome == "interrupted",
+                skipped: outcome == "skipped",
+                facts: None,
+                run: None,
+                attachments: None,
+            }),
+            child: None,
+        }
+    }
+
+    #[test]
+    fn feed_summary_uses_singular_and_avoids_duplicate_inventory() {
+        for (name, noun) in [
+            ("memory", "memory action"),
+            ("shell", "command"),
+            ("unknown", "tool call"),
+        ] {
+            let call = call(name, "search", "done");
+            assert_eq!(label(&[&call]), format!("1 {noun}"));
+        }
+        let unknown = call("unknown", "", "done");
+        assert_eq!(tally(&[&unknown, &unknown, &unknown]), "");
+        let mixed = call("read_file", "", "done");
+        assert_eq!(tally(&[&unknown, &mixed]), "1 tool call · 1 file read");
+    }
+
+    #[test]
+    fn feed_summary_counts_only_completed_memory_actions() {
+        let added = call("memory", "add", "done");
+        assert_eq!(tally(&[&added]), "1 added");
+        for outcome in ["pending", "failed", "interrupted"] {
+            let other = call("memory", "forget", outcome);
+            assert_eq!(tally(&[&other]), "", "{outcome}");
+            assert_eq!(
+                tally(&[&added, &other]),
+                "1 added · 1 memory action",
+                "{outcome}"
+            );
+        }
+        let skipped = call("memory", "forget", "skipped");
+        assert_eq!(tally(&[&added, &skipped]), "1 added · 1 call skipped");
+    }
+
     #[test]
     fn thinking_only_header_has_no_zero_tool_label() {
         assert_eq!(group_label(&[], Some(1)), "1 thinking");
