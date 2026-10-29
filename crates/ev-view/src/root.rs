@@ -44,6 +44,7 @@ mod settings;
 mod sidebar;
 
 pub use settings::open as open_settings;
+mod fork_recovery;
 mod persistence;
 #[cfg(test)]
 mod recovery_dispatch_tests;
@@ -153,6 +154,7 @@ pub struct Root {
     workbench_scroll: gpui::ScrollHandle,
     column_reveal: std::cell::RefCell<Option<Key>>,
     persistence: persistence::Persistence,
+    fork_recovery: fork_recovery::Recovery,
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
@@ -500,6 +502,8 @@ impl Root {
         });
         root.prefs = Preferences::load();
         root.load_workbench(cx);
+        root.fork_recovery.directory = crate::record::path("view-fork-intents");
+        root.refresh_fork_intents(cx);
         root.follow_voice(cx);
         if let Some(update) = first {
             root.take_listing(update, cx);
@@ -678,6 +682,7 @@ impl Root {
             workbench_scroll: gpui::ScrollHandle::new(),
             column_reveal: std::cell::RefCell::default(),
             persistence: persistence::Persistence::default(),
+            fork_recovery: fork_recovery::Recovery::default(),
             exit_prompt: None,
             closed_tabs: Vec::new(),
             palette: palette::State::Closed,

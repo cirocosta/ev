@@ -11,13 +11,33 @@ use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div,
 
 /// Fork attempts: the retry identity of each boundary tried, and the one
 /// in flight.
-#[derive(Default)]
 pub(super) struct Forking {
+    pub(super) directory: Option<std::path::PathBuf>,
+    pub(super) recovering: std::collections::HashSet<String>,
+    pub(super) legacy: std::collections::HashSet<String>,
     targets: std::collections::HashMap<u64, String>,
     pending: Option<u64>,
     /// The transcript row under the pointer: only its message builds a
     /// fork control, so other rows pay nothing for it.
     row: Option<usize>,
+}
+
+impl Default for Forking {
+    fn default() -> Self {
+        Self {
+            recovering: std::collections::HashSet::default(),
+            legacy: std::collections::HashSet::default(),
+            targets: std::collections::HashMap::default(),
+            pending: None,
+            row: None,
+            #[cfg(not(test))]
+            directory: crate::record::path("view-fork-intents"),
+            #[cfg(test)]
+            directory: Some(
+                std::env::temp_dir().join(format!("ev-fork-view-{}", ev_client::new_input_id())),
+            ),
+        }
+    }
 }
 
 impl Forking {
@@ -38,20 +58,6 @@ const CONTROLS: f32 = 22.;
 const TIP: &str = "Fork from here: a new conversation through this message. Files stay shared.";
 
 impl SessionView {
-    /// Asks the window to flush saved local state before a mutation, when
-    /// it manages this view.
-    pub(super) fn mutation_barrier(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<std::sync::mpsc::Receiver<Result<(), String>>> {
-        if !self.presentation.managed {
-            return None;
-        }
-        let (send, receive) = std::sync::mpsc::channel();
-        cx.emit(super::PersistMutation(send));
-        Some(receive)
-    }
-
     #[cfg(test)]
     pub(crate) fn set_fork_client(&mut self, client: ev_client::Client) {
         self.client = client;
@@ -181,6 +187,145 @@ impl SessionView {
             .map(|(ix, _)| ix)
     }
 
+    pub(crate) fn recover_fork_intent(
+        &mut self,
+        intent: &crate::fork_intents::Intent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.has_fork_work() {
+            return;
+        }
+        if intent.source != self.id || intent.machine != self.machine {
+            self.notice = Some(
+                "The saved fork belongs to a different conversation. Reopen Recovery Drafts."
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let matches = |saved: &super::fork_composer::Saved| {
+            saved
+                .identity
+                .as_ref()
+                .is_some_and(|ids| ids.0 == intent.target)
+        };
+        let equivalent = |saved: &super::fork_composer::Saved| {
+            saved.seq == intent.seq
+                && saved.prompt == intent.prompt
+                && saved
+                    .identity
+                    .as_ref()
+                    .is_some_and(|ids| Some(&ids.1) == intent.input.as_ref())
+        };
+        if self
+            .capture_fork_composer(cx)
+            .iter()
+            .chain(self.fork_recoveries.iter())
+            .any(|saved| matches(saved) && !equivalent(saved))
+        {
+            self.notice = Some("Conflicting saved requests use this fork identity. Preserve both drafts; neither was sent.".into());
+            cx.notify();
+            return;
+        }
+        if intent.input.is_some()
+            && self
+                .forking
+                .targets
+                .values()
+                .any(|target| target == &intent.target)
+        {
+            self.notice = Some("Conflicting row and prompt requests use this fork identity. Preserve the recovery records; neither was sent.".into());
+            cx.notify();
+            return;
+        }
+        if self
+            .forking
+            .targets
+            .get(&intent.seq)
+            .is_some_and(|target| target != &intent.target)
+        {
+            self.notice = Some("Another pending fork already uses this message. Finish that request first; both recovery records are preserved.".into());
+            cx.notify();
+            return;
+        }
+        self.forking.recovering.insert(intent.target.clone());
+        if let Some(input) = &intent.input {
+            if self
+                .capture_fork_composer(cx)
+                .is_some_and(|saved| matches(&saved))
+            {
+                self.refocus = super::naming::Refocus::Box;
+                return;
+            }
+            let index = self
+                .fork_recoveries
+                .iter()
+                .position(matches)
+                .unwrap_or_else(|| {
+                    self.fork_recoveries.push(super::fork_composer::Saved {
+                        seq: intent.seq,
+                        prompt: intent.prompt.clone(),
+                        identity: Some((intent.target.clone(), input.clone())),
+                        draft: Some(intent.prompt.clone()),
+                    });
+                    self.fork_recoveries.len() - 1
+                });
+            self.resume_fork_composer(index, cx);
+        } else {
+            self.forking
+                .targets
+                .insert(intent.seq, intent.target.clone());
+            self.fork_from(intent.seq, cx);
+        }
+    }
+
+    pub(super) fn mark_restored_fork_intents(&mut self, local: &super::local::LocalState) {
+        let targets = local
+            .fork_attempts
+            .iter()
+            .map(|(_, target)| target.clone())
+            .chain(
+                local
+                    .fork_composer
+                    .iter()
+                    .chain(local.fork_recoveries.iter())
+                    .filter_map(|saved| saved.identity.as_ref().map(|ids| ids.0.clone())),
+            );
+        for target in targets {
+            if local.fork_intent_version == 0 || local.fork_legacy_targets.contains(&target) {
+                if !self.forking.recovering.contains(&target) {
+                    self.forking.legacy.insert(target);
+                }
+            } else {
+                self.forking.legacy.remove(&target);
+                self.forking.recovering.insert(target);
+            }
+        }
+    }
+
+    pub(super) fn fork_intent_persisted(&mut self, target: &str, cx: &mut Context<Self>) {
+        self.forking.legacy.remove(target);
+        self.forking.recovering.insert(target.to_string());
+        cx.notify();
+    }
+
+    pub(super) fn forget_fork_identity(&mut self, target: &str) {
+        self.forking.targets.retain(|_, id| id != target);
+        self.forking.recovering.remove(target);
+        self.forking.legacy.remove(target);
+        self.fork_recoveries.retain_mut(|saved| {
+            if saved.identity.as_ref().is_none_or(|ids| ids.0 != target) {
+                return true;
+            }
+            let Some(draft) = saved.draft.as_ref().filter(|draft| *draft != &saved.prompt) else {
+                return false;
+            };
+            saved.prompt = draft.clone();
+            saved.identity = None;
+            true
+        });
+    }
+
     pub(crate) fn fork_from(&mut self, seq: u64, cx: &mut Context<Self>) {
         if self.forking.pending.is_some() {
             return;
@@ -195,24 +340,35 @@ impl SessionView {
             .clone();
         self.forking.pending = Some(seq);
         self.notice = None;
-        let durable = self.mutation_barrier(cx);
+        let directory = self.forking.directory.clone();
+        let recovery = self.forking.recovering.contains(&target);
+        let intent = crate::fork_intents::Intent::new(
+            self.machine.clone(),
+            self.id.clone(),
+            seq,
+            target.clone(),
+            None,
+            String::new(),
+        );
         let (client, source) = (self.client.clone(), self.id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if let Some(durable) = durable {
-                        durable
-                            .recv()
-                            .map_err(|_| {
-                                ForkError::NotSaved("Workbench writer disconnected".into())
-                            })?
-                            .map_err(ForkError::NotSaved)?;
-                    }
-                    fork(&client, &source, &target, seq)
-                })
-                .await;
+            let prepared = cx.background_executor().spawn(async move {
+                let directory = directory.ok_or_else(|| ForkError::NotSaved("Local fork recovery directory is unavailable. Check EV_STATE and preserve your draft".into()))?;
+                if recovery { crate::fork_intents::Attempt::resume(&directory, &intent) } else { crate::fork_intents::Attempt::begin(&directory, &intent) }
+                    .map_err(|error| if recovery && error.kind() == std::io::ErrorKind::NotFound { ForkError::NoLongerPending } else { ForkError::NotSaved(format!("Could not save the fork request under {}: {error}. Check disk space and write permissions", directory.display())) })
+            }).await;
+            let result = match prepared {
+                Ok(attempt) => {
+                    if this.update(cx, |view, cx| view.fork_intent_persisted(&target, cx)).is_err() { return; }
+                    cx.background_executor().spawn(async move {
+                        let fork = fork(&client, &source, &target, seq)?;
+                        attempt.finish().map_err(|error| ForkError::NotSaved(format!("The fork was created, but its recovery record could not be cleared: {error}. Retry to open the same fork")))?;
+                        Ok(fork)
+                    }).await
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |view, cx| view.forked(seq, result, cx));
         })
         .detach();
@@ -222,7 +378,9 @@ impl SessionView {
         self.forking.pending = None;
         match result {
             Ok(session) => {
-                self.forking.targets.remove(&seq);
+                if let Some(target) = self.forking.targets.get(&seq).cloned() {
+                    self.forget_fork_identity(&target);
+                }
                 cx.emit(CompanionCreated {
                     session: OpenSession {
                         machine: self.machine.clone(),
@@ -231,9 +389,15 @@ impl SessionView {
                     dock: false,
                 });
             }
+            Err(ForkError::NoLongerPending) => {
+                if let Some(target) = self.forking.targets.get(&seq).cloned() {
+                    self.forget_fork_identity(&target);
+                }
+                self.notice = Some("This fork request is no longer pending. It may have completed in another viewer. Fork again to create a new continuation.".into());
+            }
             Err(ForkError::NotSaved(error)) => {
                 self.notice = Some(format!(
-                    "Could not save fork retry identity: {error}. The original is unchanged; retry after restoration is available."
+                    "Could not finish creating the fork: {error}. Your original conversation and draft are unchanged. Retry uses the same fork request."
                 ));
             }
             Err(ForkError::Failed(err)) => {
@@ -248,6 +412,7 @@ impl SessionView {
 }
 
 enum ForkError {
+    NoLongerPending,
     NotSaved(String),
     Failed(ev_client::Error),
 }
@@ -461,5 +626,97 @@ mod tests {
             assert_eq!(events[0].machine, "test");
             assert_eq!(events[0].session, "forked");
         });
+    }
+    #[test]
+    fn legacy_row_retry_survives_autosave_and_restart() {
+        let mut cx = TestAppContext::single();
+        let target = ev_client::new_input_id();
+        let original = view(&mut cx, crate::bench_client());
+        let local = original.update(&mut cx, |view, cx| {
+            let mut legacy = super::super::local::LocalState::default();
+            legacy.fork_attempts.push((123, target.clone()));
+            view.restore_local(legacy, "source draft", cx);
+            view.capture_local(cx).0
+        });
+        let (client, worker) = server(vec![(
+            200,
+            r#"{"id":"forked","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#.into(),
+        )]);
+        let restored = view(&mut cx, client);
+        restored.update(&mut cx, |view, cx| {
+            view.restore_local(local, "source draft", cx);
+            view.fork_from(123, cx);
+        });
+        cx.run_until_parked();
+        restored.read_with(&cx, |view, _| {
+            assert!(view.notice.is_none(), "{:?}", view.notice);
+        });
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value =
+            serde_json::from_str(requests[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["id"], target);
+    }
+    #[test]
+    fn mixed_legacy_and_independent_forks_keep_per_target_provenance() {
+        let mut cx = TestAppContext::single();
+        let row = ev_client::new_input_id();
+        let composed = ev_client::new_input_id();
+        let input = ev_client::new_input_id();
+        let independent = ev_client::new_input_id();
+        let original = view(&mut cx, crate::bench_client());
+        let (local, directory) = original.update(&mut cx, |view, cx| {
+            let legacy = super::super::local::LocalState {
+                fork_attempts: vec![(7, row.clone())],
+                fork_composer: Some(super::super::fork_composer::Saved {
+                    seq: 8,
+                    prompt: "frozen".into(),
+                    identity: Some((composed.clone(), input.clone())),
+                    draft: Some("unsent variant".into()),
+                }),
+                ..Default::default()
+            };
+            view.restore_local(legacy, "unsent variant", cx);
+            let directory = view.forking.directory.clone().unwrap();
+            let record = crate::fork_intents::Intent::new(
+                "test".into(),
+                "test".into(),
+                9,
+                independent.clone(),
+                None,
+                String::new(),
+            );
+            drop(crate::fork_intents::Attempt::begin(&directory, &record).unwrap());
+            view.forking.targets.insert(9, independent.clone());
+            view.fork_intent_persisted(&independent, cx);
+            (view.capture_local(cx).0, directory)
+        });
+        let restored = view(&mut cx, crate::bench_client());
+        restored.update(&mut cx, |view, cx| {
+            view.forking.directory = Some(directory.clone());
+            view.restore_local(local, "unsent variant", cx);
+            assert!(view.forking.legacy.contains(&row));
+            assert!(view.forking.legacy.contains(&composed));
+            assert!(!view.forking.legacy.contains(&independent));
+            assert!(view.forking.recovering.contains(&independent));
+            assert!(!view.forking.recovering.contains(&row));
+            let record = crate::fork_intents::Intent::new(
+                "test".into(),
+                "test".into(),
+                8,
+                composed.clone(),
+                Some(input),
+                "frozen".into(),
+            );
+            drop(crate::fork_intents::Attempt::begin(&directory, &record).unwrap());
+            view.fork_intent_persisted(&composed, cx);
+            let captured = view.capture_local(cx).0;
+            assert_eq!(captured.fork_legacy_targets, vec![row]);
+            assert_eq!(
+                captured.fork_composer.unwrap().draft.as_deref(),
+                Some("unsent variant")
+            );
+        });
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

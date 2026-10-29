@@ -106,6 +106,10 @@ impl SessionView {
         cx.notify();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one attempt owns immutable persistence, submission, and draft settlement"
+    )]
     pub(super) fn create_composed_fork(&mut self, cx: &mut Context<Self>) {
         if self.reviewing.composing.is_some() {
             return;
@@ -126,6 +130,11 @@ impl SessionView {
         let Some((revision, text)) = self.editor.read(cx).draft_snapshot() else {
             return;
         };
+        if !retry && text.trim().len() > 1 << 20 {
+            composer.error = Some("Shorten the prompt to at most 1 MiB before creating the fork. Nothing has been sent.".into());
+            cx.notify();
+            return;
+        }
         if !retry {
             composer.saved.prompt = text.trim().to_string();
             composer.saved.identity = Some((ev_client::new_input_id(), ev_client::new_input_id()));
@@ -135,25 +144,56 @@ impl SessionView {
         composer.pending = true;
         composer.error = None;
         let saved = composer.saved.clone();
-        let durable = self.mutation_barrier(cx);
+        let directory = self.forking.directory.clone();
+        let (target, input) = saved
+            .identity
+            .clone()
+            .expect("fork identity allocated above");
+        let recovery = self.forking.recovering.contains(&target);
+        let retry_target = target.clone();
+        let intent = crate::fork_intents::Intent::new(
+            self.machine.clone(),
+            self.id.clone(),
+            saved.seq,
+            target,
+            Some(input),
+            saved.prompt.clone(),
+        );
         let (client, source) = (self.client.clone(), self.id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    if let Some(durable) = durable {
-                        durable
-                            .recv()
-                            .map_err(|_| CreationFailure::before("Workbench writer disconnected"))?
-                            .map_err(CreationFailure::before)?;
-                    }
-                    create(&client, &source, &saved)
-                })
-                .await;
+            let prepared = cx.background_executor().spawn(async move {
+                let directory = directory.ok_or_else(|| CreationFailure::before("Local fork recovery directory is unavailable. Check EV_STATE; your prompt has not been sent"))?;
+                if recovery { crate::fork_intents::Attempt::resume(&directory, &intent) } else { crate::fork_intents::Attempt::begin(&directory, &intent) }
+                    .map_err(|error| if recovery && error.kind() == std::io::ErrorKind::NotFound {
+                        CreationFailure { missing: true, ..CreationFailure::before("This request is no longer pending. It may have completed in another viewer. Review the prompt before creating a new fork") }
+                    } else {
+                        CreationFailure::uncertain(format!("Could not save the fork request under {}: {error}. Check disk space and write permissions. Your prompt has not been sent", directory.display()))
+                    })
+            }).await;
+            let result = match prepared {
+                Ok(attempt) => {
+                    if this.update(cx, |view, cx| view.fork_intent_persisted(&retry_target, cx)).is_err() { return; }
+                    cx.background_executor().spawn(async move {
+                        match create(&client, &source, &saved) {
+                            Ok(session) => {
+                                attempt.finish().map_err(|error| CreationFailure::uncertain(format!("The fork was created, but its recovery record could not be cleared: {error}. Retry opens the same fork")))?;
+                                Ok(session)
+                            }
+                            Err(error) if error.refused && !retry => {
+                                attempt.finish().map_err(|cleanup| CreationFailure::uncertain(format!("{}. Could not clear the refused fork request: {cleanup}", error.message)))?;
+                                Err(error)
+                            }
+                            Err(error) => Err(error),
+                        }
+                    }).await
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(session) => {
+                        view.forget_fork_identity(&retry_target);
                         view.fork_composer = None;
                         view.finish_draft(accepted_revision, true, cx);
                         view.sync_placeholder(cx);
@@ -167,11 +207,11 @@ impl SessionView {
                         });
                     }
                     Err(error) => {
+                        if error.missing || (error.refused && !retry) { view.forget_fork_identity(&retry_target); }
                         if let Some(composer) = &mut view.fork_composer {
                             composer.pending = false;
-                            // a refused fork created nothing, even on a retry: an
-                            // earlier try's fork would have been returned again.
-                            if (!retry && !error.uncertain) || error.refused {
+                            // a later refusal cannot disprove an earlier lost response.
+                            if (!retry && !error.uncertain) || error.missing {
                                 composer.saved.identity = None;
                                 composer.error = Some(error.message);
                             } else {
@@ -328,8 +368,9 @@ impl SessionView {
 struct CreationFailure {
     message: String,
     uncertain: bool,
-    /// The server refused the fork itself, so no fork has this identity.
+    /// this request was refused; earlier attempts may still have succeeded.
     refused: bool,
+    missing: bool,
 }
 impl CreationFailure {
     fn before(message: impl Into<String>) -> Self {
@@ -337,6 +378,7 @@ impl CreationFailure {
             message: message.into(),
             uncertain: false,
             refused: false,
+            missing: false,
         }
     }
     fn uncertain(message: impl Into<String>) -> Self {
@@ -344,6 +386,7 @@ impl CreationFailure {
             message: message.into(),
             uncertain: true,
             refused: false,
+            missing: false,
         }
     }
 }
@@ -365,7 +408,6 @@ fn create(
                 refused: true,
                 ..CreationFailure::before(error.to_string())
             },
-            Some("closed") => CreationFailure::before(error.to_string()),
             _ => CreationFailure::uncertain(error.to_string()),
         }
     })?;
@@ -375,9 +417,8 @@ fn create(
         ));
     }
     if !saved.prompt.is_empty() {
-        client
-            .claim(target)
-            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+        // an unclaimed fork accepts input. a retry already accepted by the
+        // server also succeeds without taking control from another viewer.
         client
             .submit(
                 target,
@@ -472,7 +513,7 @@ mod tests {
                 } else {
                     serde_json::from_slice(&bytes).unwrap()
                 };
-                let body = if status != 200 { json!({"error":"creation refused", "code":if status == 400 { "invalid" } else { "network" }}) }
+                let body = if status != 200 { json!({"error":"creation refused", "code":if status == 400 { "invalid" } else if status == 403 { "forbidden" } else if status == 410 { "closed" } else { "network" }}) }
                     else if request.contains("/fork ") { json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}) }
                     else { json!({}) }.to_string();
                 requests.push((request, input));
@@ -530,11 +571,11 @@ mod tests {
 
     #[test]
     fn partial_success_retries_the_exact_fork_and_prompt_after_restore() {
-        // failure after publication, after claim, or after accepting the first input.
-        for failed_step in 0..=2 {
+        // failure during fork publication or first-input acceptance.
+        for failed_step in 0..=1 {
             let mut statuses = vec![200; failed_step];
             statuses.push(502);
-            statuses.extend([200; 3]);
+            statuses.extend([200; 2]);
             let (client, worker) = server(statuses);
             let saved = Saved {
                 seq: 7,
@@ -561,18 +602,20 @@ mod tests {
                 inputs.last().unwrap().1,
                 json!({"id":"input","text":"original prompt","mode":"queue"})
             );
-            if failed_step == 2 {
+            if failed_step == 1 {
                 assert_eq!(inputs[0], inputs[1]);
             }
-            assert!(requests.iter().all(
-                |(path, _)| !path.contains("/source/claim") && !path.contains("/source/inputs")
-            ));
+            assert!(
+                requests
+                    .iter()
+                    .all(|(path, _)| !path.contains("/claim") && !path.contains("/source/inputs"))
+            );
         }
     }
 
     #[gpui::test]
     fn failed_composer_keeps_immutable_payload_and_retry_identity(cx: &mut TestAppContext) {
-        let (client, worker) = server(vec![200, 200, 502, 200, 200, 200]);
+        let (client, worker) = server(vec![200, 502, 200, 200]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -613,8 +656,8 @@ mod tests {
         view.update(cx, SessionView::create_composed_fork);
         cx.run_until_parked();
         let requests = worker.join().unwrap();
-        assert_eq!(requests[2], requests[5]);
-        assert_eq!(requests[0], requests[3]);
+        assert_eq!(requests[1], requests[3]);
+        assert_eq!(requests[0], requests[2]);
         opened.read_with(cx, |events, _| {
             assert_eq!(events[0].session, saved.identity.unwrap().0);
         });
@@ -630,9 +673,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_retry_the_server_refuses_drops_the_saved_identity(cx: &mut TestAppContext) {
-        // an uncertain fork, then a refused fork.
-        let (client, worker) = server(vec![502, 400]);
+    fn a_later_refusal_keeps_the_uncertain_fork_identity(cx: &mut TestAppContext) {
+        // a lost reply, then an authorization refusal that cannot disprove earlier acceptance.
+        let (client, worker) = server(vec![502, 403]);
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
@@ -647,12 +690,11 @@ mod tests {
         cx.run_until_parked();
         worker.join().unwrap();
         view.update(cx, |view, cx| {
-            assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
-            assert_eq!(view.fork_submit_label(), Some("Create fork"));
+            assert!(view.capture_fork_composer(cx).unwrap().identity.is_some());
+            assert_eq!(view.fork_submit_label(), Some("Retry saved fork"));
             assert_eq!(view.editor.read(cx).text(), "refused prompt");
-            // nothing uncertain is left to recover, so removing it keeps none.
             view.cancel_fork_composer(cx);
-            assert_eq!(view.fork_recoveries, []);
+            assert_eq!(view.fork_recoveries.len(), 1);
         });
     }
 
@@ -881,6 +923,148 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(worker.join().unwrap().len(), 1);
         view.read_with(cx, |view, _| assert!(view.fork_composer.is_none()));
+    }
+
+    #[gpui::test]
+    fn fork_storage_failure_keeps_identity_and_frozen_prompt(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200]);
+        let view = view(cx);
+        let path =
+            std::env::temp_dir().join(format!("ev-fork-save-error-{}", ev_client::new_input_id()));
+        std::fs::write(&path, b"not a directory").unwrap();
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.forking.directory = Some(path.clone());
+            view.open_fork_composer("frozen prompt".into(), cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        let identity = view.read_with(cx, |view, cx| {
+            let saved = view.capture_fork_composer(cx).unwrap();
+            assert!(
+                saved.identity.is_some(),
+                "any persistence error may follow a rename; keep its identity"
+            );
+            saved.identity.unwrap()
+        });
+        std::fs::remove_file(&path).unwrap();
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("unsent edit", cx));
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].1["id"], identity.0);
+        assert_eq!(requests[1].1["id"], identity.1);
+        assert_eq!(requests[1].1["text"], "frozen prompt");
+        view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "unsent edit"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn completing_a_fork_keeps_edited_legacy_recovery_drafts(cx: &mut TestAppContext) {
+        let view = view(cx);
+        view.update(cx, |view, _| {
+            let target = ev_client::new_input_id();
+            view.fork_recoveries.push(Saved {
+                seq: 7,
+                prompt: "sent".into(),
+                identity: Some((target.clone(), ev_client::new_input_id())),
+                draft: Some("unsent variant".into()),
+            });
+            view.forget_fork_identity(&target);
+            assert_eq!(
+                view.fork_recoveries.len(),
+                1,
+                "settling a retry must not discard unsent edits"
+            );
+            assert_eq!(
+                view.fork_recoveries[0].draft.as_deref(),
+                Some("unsent variant")
+            );
+            assert!(view.fork_recoveries[0].identity.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn legacy_prompt_retry_survives_autosave_and_restart(cx: &mut TestAppContext) {
+        let target = ev_client::new_input_id();
+        let input = ev_client::new_input_id();
+        let original = view(cx);
+        let local = original.update(cx, |view, cx| {
+            let legacy = super::super::local::LocalState {
+                fork_composer: Some(Saved {
+                    seq: 7,
+                    prompt: "frozen prompt".into(),
+                    identity: Some((target.clone(), input.clone())),
+                    draft: Some("unsent edit".into()),
+                }),
+                ..Default::default()
+            };
+            view.restore_local(legacy, "unsent edit", cx);
+            view.capture_local(cx).0
+        });
+        let (client, worker) = server(vec![200, 200]);
+        let restored = view(cx);
+        restored.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.restore_local(local, "unsent edit", cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        restored.read_with(cx, |view, cx| {
+            assert!(
+                view.fork_composer.is_none(),
+                "{:?}",
+                view.capture_fork_composer(cx)
+            );
+            assert_eq!(view.box_text(cx), "unsent edit");
+        });
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[0].1["id"], target);
+        assert_eq!(requests[1].1["id"], input);
+        assert_eq!(requests[1].1["text"], "frozen prompt");
+    }
+
+    #[gpui::test]
+    fn first_closed_response_keeps_the_durable_fork_identity(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![410, 200, 200]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.open_fork_composer("frozen prompt".into(), cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        let (identity, directory) = view.read_with(cx, |view, cx| {
+            let saved = view.capture_fork_composer(cx).unwrap();
+            assert!(
+                saved.identity.is_some(),
+                "closed must not leave a durable request with no in-memory identity"
+            );
+            (
+                saved.identity.unwrap(),
+                view.forking.directory.clone().unwrap(),
+            )
+        });
+        view.update(cx, |view, cx| {
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("unsent edit", cx));
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[0], requests[1]);
+        assert_eq!(requests[1].1["id"], identity.0);
+        assert_eq!(requests[2].1["id"], identity.1);
+        assert_eq!(requests[2].1["text"], "frozen prompt");
+        assert_eq!(
+            crate::fork_intents::discover(&directory).unwrap().0,
+            [] as [crate::fork_intents::Intent; 0]
+        );
+        view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "unsent edit"));
     }
 
     impl SessionView {

@@ -263,12 +263,6 @@ impl Root {
     ) -> Vec<Subscription> {
         let mut child_keys = session.read(cx).direct_child_keys();
         vec![
-            cx.subscribe(
-                session,
-                |root, _, request: &crate::session::PersistMutation, cx| {
-                    root.persist_mutation(request.0.clone(), cx);
-                },
-            ),
             cx.observe(session, move |_, view, cx| {
                 let next = view.read(cx).direct_child_keys();
                 if next != child_keys {
@@ -348,6 +342,7 @@ impl Root {
                         root.workbench.ensure(&key);
                         root.tabs.push(key);
                     }
+                    root.refresh_fork_intents(cx);
                     root.drop_hidden(None, cx);
                     cx.notify();
                 },

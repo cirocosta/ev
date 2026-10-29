@@ -377,7 +377,20 @@ fn unique(directory: &Path, prefix: &str, extension: &str) -> PathBuf {
     ))
 }
 
-fn atomic_json(path: &Path, value: &impl Serialize, limit: Option<u64>) -> io::Result<()> {
+pub(crate) fn atomic_json(
+    path: &Path,
+    value: &impl Serialize,
+    limit: Option<u64>,
+) -> io::Result<()> {
+    atomic_json_with_sync(path, value, limit, &|parent| File::open(parent)?.sync_all())
+}
+
+pub(crate) fn atomic_json_with_sync(
+    path: &Path,
+    value: &impl Serialize,
+    limit: Option<u64>,
+    sync_directory: &impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if limit.is_some_and(|max| bytes.len() as u64 > max) {
         return Err(invalid(
@@ -393,7 +406,7 @@ fn atomic_json(path: &Path, value: &impl Serialize, limit: Option<u64>) -> io::R
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&temporary, path)?;
-        File::open(parent)?.sync_all()
+        sync_directory(parent)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);
@@ -401,7 +414,7 @@ fn atomic_json(path: &Path, value: &impl Serialize, limit: Option<u64>) -> io::R
     result
 }
 
-fn private_options() -> OpenOptions {
+pub(crate) fn private_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     #[cfg(unix)]
@@ -412,7 +425,7 @@ fn private_options() -> OpenOptions {
     options
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(invalid("private store directory must not be a symlink"));
