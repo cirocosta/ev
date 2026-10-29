@@ -1,4 +1,4 @@
-//! One reversible, bounded NDJSON dictation attempt for the viewer.
+//! Reversible bounded dictation, shared by native and stdio frontends.
 
 use crate::{
     Error,
@@ -53,14 +53,160 @@ impl<'a> Event<'a> {
         }
     }
 }
-fn emit(out: &mut impl Write, event: &Event<'_>) -> Result<(), Error> {
+fn write_event(out: &mut impl Write, event: &Event<'_>) -> Result<(), Error> {
     serde_json::to_writer(&mut *out, event)?;
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
 }
 
+/// Events contain no persistent audio; frontends coalesce previews and levels.
 #[derive(Debug, PartialEq)]
+pub enum Update {
+    Ready,
+    Stopped,
+    Finishing,
+    Preview(String),
+    Level(f64),
+    Final(String),
+    Error(String),
+}
+trait Output {
+    fn event(&mut self, event: &Event<'_>) -> Result<(), Error>;
+}
+impl<W: Write> Output for W {
+    fn event(&mut self, event: &Event<'_>) -> Result<(), Error> {
+        write_event(self, event)
+    }
+}
+struct Callback<F>(F);
+impl<F: FnMut(Update)> Output for Callback<F> {
+    fn event(&mut self, event: &Event<'_>) -> Result<(), Error> {
+        (self.0)(match event.kind {
+            "ready" => Update::Ready,
+            "finishing" => Update::Finishing,
+            "preview" => Update::Preview(event.text.into()),
+            "level" => Update::Level(event.level.unwrap_or_default()),
+            "final" => Update::Final(event.text.into()),
+            "error" => Update::Error(event.error.unwrap_or("dictation failed; try again").into()),
+            _ => unreachable!("internal dictation event"),
+        });
+        Ok(())
+    }
+}
+fn emit(out: &mut impl Output, event: &Event<'_>) -> Result<(), Error> {
+    out.event(event)
+}
+
+/// Only one dictation attempt may own capture, across windows and frontends.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+struct Lease;
+impl Lease {
+    fn acquire() -> Result<Self, Error> {
+        ACTIVE
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "dictation is already active; finish it and try again")?;
+        Ok(Self)
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::Release);
+    }
+}
+
+/// Drop only signals cancellation. Native teardown always stays on workers.
+pub struct Session {
+    control: Control,
+}
+impl Session {
+    pub fn start(
+        configure: impl FnOnce() -> Result<Config, Error> + Send + 'static,
+        mut update: impl FnMut(Update) + Send + 'static,
+    ) -> Result<Self, Error> {
+        let lease = Lease::acquire()?;
+        let (control, controls) = channel();
+        thread::Builder::new()
+            .name("dictation".into())
+            .spawn(move || {
+                let _lease = lease;
+                let result = configure()
+                    .and_then(|config| run(config, controls, &mut Callback(&mut update)));
+                if let Err(error) = result {
+                    update(Update::Error(format!("{error}; try again")));
+                }
+                update(Update::Stopped);
+            })?;
+        Ok(Self { control })
+    }
+    pub fn finish(&self) {
+        self.control.send(Command::Finish);
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.control.send(Command::Cancel);
+    }
+}
+
+#[derive(Clone)]
+struct Control {
+    state: Arc<ControlState>,
+}
+struct ControlState {
+    finish: AtomicBool,
+    cancel: AtomicBool,
+    startup_cancel: Arc<AtomicBool>,
+    error: Mutex<Option<&'static str>>,
+    changed: Notify,
+}
+struct Controls {
+    state: Arc<ControlState>,
+}
+fn channel() -> (Control, Controls) {
+    let state = Arc::new(ControlState {
+        finish: AtomicBool::new(false),
+        cancel: AtomicBool::new(false),
+        startup_cancel: Arc::new(AtomicBool::new(false)),
+        error: Mutex::new(None),
+        changed: Notify::new(),
+    });
+    (
+        Control {
+            state: state.clone(),
+        },
+        Controls { state },
+    )
+}
+impl Control {
+    fn send(&self, command: Command) {
+        match command {
+            Command::Finish => self.state.finish.store(true, Ordering::Release),
+            Command::Cancel => self.state.cancel.store(true, Ordering::Release),
+            Command::Error(error) => {
+                *self.state.error.lock().expect("controls mutex") = Some(error);
+            }
+        }
+        self.state.startup_cancel.store(true, Ordering::Release);
+        self.state.changed.notify_one();
+    }
+}
+impl Controls {
+    fn try_recv(&self) -> Result<Command, ()> {
+        if self.state.cancel.load(Ordering::Acquire) {
+            return Ok(Command::Cancel);
+        }
+        if let Some(error) = self.state.error.lock().expect("controls mutex").take() {
+            return Ok(Command::Error(error));
+        }
+        if self.state.finish.swap(false, Ordering::AcqRel) {
+            return Ok(Command::Finish);
+        }
+        Err(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
     Finish,
     Cancel,
@@ -73,8 +219,8 @@ fn parse_command(line: &[u8]) -> Command {
         _ => Command::Error("invalid dictation control; restart ev-view"),
     }
 }
-fn commands(input: impl Read + Send + 'static) -> mpsc::Receiver<Command> {
-    let (tx, rx) = mpsc::sync_channel(1);
+fn commands(input: impl Read + Send + 'static) -> Controls {
+    let (tx, rx) = channel();
     thread::spawn(move || {
         let mut input = BufReader::new(input);
         loop {
@@ -97,7 +243,8 @@ fn commands(input: impl Read + Send + 'static) -> mpsc::Receiver<Command> {
                 Err(_) => Command::Error("dictation control pipe failed; restart ev-view"),
             };
             let terminal = command != Command::Finish;
-            if tx.send(command).is_err() || terminal {
+            tx.send(command);
+            if terminal {
                 return;
             }
         }
@@ -124,7 +271,7 @@ impl Updates {
         self.pending.lock().expect("updates mutex").level = Some(level);
         self.changed.notify_one();
     }
-    fn flush(&self, out: &mut impl Write) -> Result<(), Error> {
+    fn flush(&self, out: &mut impl Output) -> Result<(), Error> {
         let pending = std::mem::take(&mut *self.pending.lock().expect("updates mutex"));
         if let Some(text) = pending.preview {
             emit(out, &Event::new("preview", &text))?;
@@ -144,6 +291,10 @@ pub fn run_with_io(
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let controls = commands(input);
+    let _lease = Lease::acquire()?;
+    run(config, controls, out)
+}
+fn run(config: Config, controls: Controls, out: &mut impl Output) -> Result<(), Error> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -171,36 +322,58 @@ pub fn run_with_io(
     }
 }
 
+async fn wait_ready(capture: &Capture, controls: &Controls) -> Result<bool, Error> {
+    let startup = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(startup);
+    loop {
+        match controls.try_recv() {
+            Ok(Command::Cancel | Command::Finish) => return Ok(false),
+            Ok(Command::Error(error)) => return Err(error.into()),
+            Err(()) => {}
+        }
+        if let Ok(error) = capture.failure.try_recv() {
+            return Err(error.into());
+        }
+        if capture.started.load(Ordering::Acquire) {
+            break;
+        }
+        tokio::select! {
+            () = capture.changed.notified() => {},
+            () = controls.state.changed.notified() => {},
+            () = &mut startup => return Err("microphone did not start; check microphone permission in System Settings and try again".into()),
+        }
+    }
+    Ok(true)
+}
+
 async fn attempt(
     config: Config,
-    controls: mpsc::Receiver<Command>,
-    out: &mut impl Write,
+    controls: Controls,
+    out: &mut impl Output,
 ) -> Result<Option<String>, Error> {
     // control cancellation takes precedence over opening hardware or credentials.
     match controls.try_recv() {
         Ok(Command::Cancel | Command::Finish) => return Ok(None),
         Ok(Command::Error(error)) => return Err(error.into()),
-        Err(_) => {}
+        Err(()) => {}
     }
     let updates = Arc::new(Updates::default());
-    let mut capture = Capture::start(config.input.as_deref(), updates.clone())?;
-    let startup = Instant::now() + Duration::from_secs(10);
-    loop {
-        match controls.try_recv() {
+    let mut capture = match Capture::start(
+        config.input.as_deref(),
+        updates.clone(),
+        controls.state.clone(),
+    )
+    .await
+    {
+        Ok(capture) => capture,
+        Err(error) => match controls.try_recv() {
             Ok(Command::Cancel | Command::Finish) => return Ok(None),
             Ok(Command::Error(error)) => return Err(error.into()),
-            Err(_) => {}
-        }
-        if capture.started.load(Ordering::Acquire) {
-            break;
-        }
-        if let Ok(error) = capture.failure.try_recv() {
-            return Err(error.into());
-        }
-        if Instant::now() >= startup {
-            return Err("microphone did not start; check microphone permission in System Settings and try again".into());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+            Err(()) => return Err(error),
+        },
+    };
+    if !wait_ready(&capture, &controls).await? {
+        return Ok(None);
     }
     let mut ready = Event::new("ready", "");
     ready.source = Some(if config.input.is_some() {
@@ -224,7 +397,7 @@ async fn attempt(
     tokio::pin!(transcription);
     let mut finishing = false;
     let mut deadline = Instant::now() + MAX_RECORDING_DURATION;
-    let mut ticker = tokio::time::interval(Duration::from_millis(10));
+
     let result = loop {
         tokio::select! {
             result = &mut transcription => {
@@ -240,7 +413,13 @@ async fn attempt(
                 break Ok(Some(text));
             }
             () = updates.changed.notified() => updates.flush(out)?,
-            _ = ticker.tick() => {
+            () = async {
+                tokio::select! {
+                    () = controls.state.changed.notified() => {},
+                    () = capture.changed.notified() => {},
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {},
+                }
+            } => {
                 match controls.try_recv() {
                     Ok(Command::Cancel) => break Ok(None),
                     Ok(Command::Error(error)) => break Err(error.into()),
@@ -277,36 +456,35 @@ async fn attempt(
 struct Capture {
     stop: Arc<AtomicBool>,
     started: Arc<AtomicBool>,
+    changed: Arc<Notify>,
     audio: Option<async_mpsc::Receiver<Audio>>,
     failure: mpsc::Receiver<String>,
     worker: Option<thread::JoinHandle<()>>,
     error: Option<String>,
     #[cfg(target_os = "macos")]
-    process: Option<std::process::Child>,
-    #[cfg(target_os = "macos")]
-    control: Option<std::process::ChildStdin>,
-    #[cfg(target_os = "macos")]
-    directory: Option<tempfile::TempDir>,
+    native: Option<native::Attempt>,
 }
 impl Capture {
-    fn start(input: Option<&std::path::Path>, updates: Arc<Updates>) -> Result<Self, Error> {
+    async fn start(
+        input: Option<&std::path::Path>,
+        updates: Arc<Updates>,
+        controls: Arc<ControlState>,
+    ) -> Result<Self, Error> {
         let (tx, audio) = async_mpsc::channel(15001);
         let (failed, failure) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let started = Arc::new(AtomicBool::new(false));
+        let changed = Arc::new(Notify::new());
         let mut capture = Self {
             stop: stop.clone(),
             started: started.clone(),
+            changed: changed.clone(),
             audio: Some(audio),
             failure,
             worker: None,
             error: None,
             #[cfg(target_os = "macos")]
-            process: None,
-            #[cfg(target_os = "macos")]
-            control: None,
-            #[cfg(target_os = "macos")]
-            directory: None,
+            native: None,
         };
         if let Some(path) = input {
             let file = std::fs::File::open(path)?;
@@ -329,10 +507,13 @@ impl Capture {
                         frame[..end - offset].copy_from_slice(&pcm[offset..end]);
                     }
                     offset = end;
-                    started.store(true, Ordering::Release);
                     if !send_frame(&tx, frame, &updates, &mut frames, &mut loudest) {
                         let _ = failed.send("dictation audio buffer overflow; try again".into());
+                        changed.notify_one();
                         return;
+                    }
+                    if !started.swap(true, Ordering::AcqRel) {
+                        changed.notify_one();
                     }
                 }
             }));
@@ -340,75 +521,24 @@ impl Capture {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = failed;
+            let _ = (failed, controls);
             Err("microphone capture is supported only on macOS; use --input with a PCM16 mono 24 kHz WAV file".into())
         }
         #[cfg(target_os = "macos")]
         {
-            use std::{
-                os::unix::process::CommandExt,
-                process::{Command, Stdio},
-            };
-            let directory = crate::private_tempdir()?;
-            let script = directory.path().join("capture.swift");
-            std::fs::write(&script, include_str!("../assets/capture.swift"))?;
-            let mut process = Command::new("/usr/bin/swift")
-                .arg(&script)
-                .process_group(0)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?;
-            let stdout = process.stdout.take().ok_or("microphone pipe unavailable")?;
-            capture.control = process.stdin.take();
-            capture.process = Some(process);
-            capture.directory = Some(directory);
-            capture.worker = Some(thread::spawn(move || {
-                feed_reader(stdout, &tx, &updates, &stop, &started, &failed);
-            }));
+            capture.native = Some(
+                native::Attempt::start(tx, updates, started, changed, failed, controls).await?,
+            );
             Ok(capture)
         }
     }
     fn stop(&mut self) -> Result<(), Error> {
         self.stop.store(true, Ordering::Release);
         #[cfg(target_os = "macos")]
-        if let Some(mut process) = self.process.take() {
-            if let Some(mut control) = self.control.take() {
-                let _ = control.write_all(b"finish\n");
-                let _ = control.flush();
-            }
-            let until = Instant::now() + Duration::from_secs(2);
-            let mut exited = false;
-            while Instant::now() < until {
-                match process.try_wait() {
-                    Ok(Some(status)) => {
-                        exited = true;
-                        if !status.success() {
-                            self.error =
-                                Some("microphone capture failed while stopping; try again".into());
-                        }
-                        break;
-                    }
-                    Ok(None) => thread::sleep(Duration::from_millis(5)),
-                    Err(error) => {
-                        self.error = Some(format!("wait for microphone capture: {error}"));
-                        break;
-                    }
-                }
-            }
-            if !exited {
-                if let Ok(pid) = i32::try_from(process.id()) {
-                    let _ = nix::sys::signal::killpg(
-                        nix::unistd::Pid::from_raw(pid),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                }
-                let _ = process.kill();
-                let _ = process.wait();
-                if self.error.is_none() {
-                    self.error = Some("microphone did not stop in time; try again".into());
-                }
-            }
+        if let Some(mut native) = self.native.take()
+            && let Err(error) = native.stop()
+        {
+            self.error = Some(error.to_string());
         }
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
@@ -424,60 +554,6 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         let _ = self.stop();
-    }
-}
-#[cfg(any(target_os = "macos", test))]
-fn feed_reader(
-    mut reader: impl Read,
-    tx: &async_mpsc::Sender<Audio>,
-    updates: &Updates,
-    stop: &AtomicBool,
-    started: &AtomicBool,
-    failed: &mpsc::Sender<String>,
-) {
-    let mut frame = Vec::with_capacity(FRAME_BYTES);
-    let mut bytes = [0; 4096];
-    let mut frames = 0;
-    let mut loudest = 0_f64;
-    loop {
-        let count = match reader.read(&mut bytes) {
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                if !stop.load(Ordering::Acquire) {
-                    let _=failed.send("microphone capture failed; check permission in System Settings and try again".into());
-                }
-                0
-            }
-        };
-        if count == 0 {
-            if !frame.len().is_multiple_of(2) {
-                let _ =
-                    failed.send("microphone returned incomplete PCM16 samples; try again".into());
-                return;
-            }
-            if !frame.is_empty() && !send_frame(tx, frame, updates, &mut frames, &mut loudest) {
-                let _ = failed.send("dictation audio buffer overflow; try again".into());
-            }
-            if !stop.load(Ordering::Acquire) {
-                let _ = failed.send("microphone capture ended before release; try again".into());
-            }
-            return;
-        }
-        started.store(true, Ordering::Release);
-        let mut data = &bytes[..count];
-        while !data.is_empty() {
-            let take = (FRAME_BYTES - frame.len()).min(data.len());
-            frame.extend_from_slice(&data[..take]);
-            data = &data[take..];
-            if frame.len() == FRAME_BYTES {
-                let ready = std::mem::replace(&mut frame, Vec::with_capacity(FRAME_BYTES));
-                if !send_frame(tx, ready, updates, &mut frames, &mut loudest) {
-                    let _ = failed.send("dictation audio buffer overflow; try again".into());
-                    return;
-                }
-            }
-        }
     }
 }
 fn send_frame(
@@ -507,6 +583,13 @@ fn send_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dictation_capture_has_no_interpreter_launch() {
+        assert!(
+            !include_str!("dictate.rs")
+                .contains(concat!(r#"Command::new("/usr/bin/"#, r#"swift")"#))
+        );
+    }
     #[test]
     fn control_protocol_rejects_unrecognized_lines() {
         assert_eq!(parse_command(b"finish"), Command::Finish);
@@ -546,59 +629,38 @@ mod tests {
 #[cfg(test)]
 mod capture_tests {
     use super::*;
-    struct Fragments(std::io::Cursor<Vec<u8>>);
-    impl Read for Fragments {
-        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-            let count = out.len().min(7);
-            self.0.read(&mut out[..count])
-        }
-    }
     #[test]
-    fn stop_drains_fragmented_pcm_including_final_partial_frame() {
-        let bytes = (0..FRAME_BYTES + 22)
-            .map(|index| u8::try_from(index % 251).unwrap())
-            .collect::<Vec<_>>();
-        let (tx, mut rx) = async_mpsc::channel(3);
-        let (failed, errors) = mpsc::channel();
-        let started = AtomicBool::new(false);
-        feed_reader(
-            Fragments(std::io::Cursor::new(bytes.clone())),
-            &tx,
-            &Updates::default(),
-            &AtomicBool::new(true),
-            &started,
-            &failed,
-        );
-        let first = rx.try_recv().unwrap();
-        let partial = rx.try_recv().unwrap();
-        assert_eq!(first.pcm.len(), FRAME_BYTES);
-        assert_eq!(partial.pcm.len(), 22);
-        assert_eq!([first.pcm, partial.pcm].concat(), bytes);
-        assert!(started.load(Ordering::Acquire));
-        assert!(matches!(errors.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    }
-    #[test]
-    fn odd_pcm_and_capture_overflow_are_errors_not_successful_finalization() {
+    fn audio_queue_overflow_fails_closed_and_recording_has_a_fixed_memory_bound() {
         let (tx, _rx) = async_mpsc::channel(1);
-        let (failed, errors) = mpsc::channel();
-        feed_reader(
-            std::io::Cursor::new(vec![0; 3]),
+        let updates = Updates::default();
+        let mut frames = 0;
+        let mut loudest = 0.0;
+        assert!(send_frame(
             &tx,
-            &Updates::default(),
-            &AtomicBool::new(true),
-            &AtomicBool::new(false),
-            &failed,
-        );
-        assert!(errors.try_recv().unwrap().contains("incomplete PCM16"));
-        feed_reader(
-            std::io::Cursor::new(vec![0; FRAME_BYTES * 3]),
+            vec![0; FRAME_BYTES],
+            &updates,
+            &mut frames,
+            &mut loudest
+        ));
+        assert!(!send_frame(
             &tx,
-            &Updates::default(),
-            &AtomicBool::new(true),
-            &AtomicBool::new(false),
-            &failed,
+            vec![0; FRAME_BYTES],
+            &updates,
+            &mut frames,
+            &mut loudest
+        ));
+        frames = 15000;
+        assert!(send_frame(
+            &tx,
+            vec![0; FRAME_BYTES],
+            &updates,
+            &mut frames,
+            &mut loudest
+        ));
+        assert_eq!(
+            frames, 15000,
+            "no additional memory admitted past five minutes"
         );
-        assert!(errors.try_recv().unwrap().contains("buffer overflow"));
     }
 }
 
@@ -667,17 +729,17 @@ mod authentication_tests {
             started: started.clone(),
             release: release.clone(),
         });
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = channel();
         let observed = stopped.clone();
         let trigger = tokio::spawn(async move {
             while !started.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-            tx.send(Command::Finish).unwrap();
+            tx.send(Command::Finish);
             while !observed.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-            tx.send(Command::Cancel).unwrap();
+            tx.send(Command::Cancel);
         });
         let mut output = Output {
             bytes: Vec::new(),
@@ -715,12 +777,12 @@ mod authentication_tests {
             started: started.clone(),
             release: release.clone(),
         });
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = channel();
         let trigger = tokio::spawn(async move {
             while !started.load(Ordering::Acquire) {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
-            tx.send(Command::Cancel).unwrap();
+            tx.send(Command::Cancel);
         });
         let mut output = Vec::new();
         let outcome = tokio::time::timeout(
@@ -755,6 +817,7 @@ mod authentication_tests {
             started: started.clone(),
             release: Arc::new(AtomicBool::new(false)),
         });
+        let _serial = session_tests::SERIAL.lock().unwrap();
         let began = Instant::now();
         let mut output = Vec::new();
         run_with_io(
@@ -773,10 +836,124 @@ mod authentication_tests {
             started: Arc::new(AtomicBool::new(false)),
             release: Arc::new(AtomicBool::new(true)),
         });
-        let (_tx, rx) = mpsc::channel();
+        let (_tx, rx) = channel();
         let error = attempt(config(root.path(), auth), rx, &mut Vec::new())
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "fixture credentials unavailable");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod native;
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    pub(super) static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn session_excludes_other_windows_and_drop_never_waits_for_policy_or_native_work() {
+        let _serial = SERIAL.lock().unwrap();
+        // synchronize with the stdio frontend's lease without opening any device.
+        let until = Instant::now() + Duration::from_secs(2);
+        while ACTIVE.load(Ordering::Acquire) {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        let (entered, ready) = mpsc::sync_channel(1);
+        let (release, released) = mpsc::sync_channel(1);
+        let (events, receive) = mpsc::channel();
+        let session = Session::start(
+            move || {
+                entered.send(()).unwrap();
+                released.recv().unwrap();
+                Err("fixture denied policy".into())
+            },
+            move |update| {
+                events.send(update).unwrap();
+            },
+        )
+        .unwrap();
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        let second = Session::start(
+            || panic!("busy frontend must not evaluate policy or open capture"),
+            |_| {},
+        );
+        assert!(second.err().unwrap().to_string().contains("already active"));
+        let before = Instant::now();
+        drop(session);
+        assert!(before.elapsed() < Duration::from_millis(50));
+        assert!(
+            receive.try_recv().is_err(),
+            "policy is still blocked, drop did not join it"
+        );
+        release.send(()).unwrap();
+        assert!(
+            matches!(receive.recv_timeout(Duration::from_secs(2)).unwrap(), Update::Error(error) if error.contains("fixture denied policy"))
+        );
+        assert_eq!(
+            receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Update::Stopped
+        );
+        let until = Instant::now() + Duration::from_secs(2);
+        while ACTIVE.load(Ordering::Acquire) {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+    }
+
+    #[tokio::test]
+    async fn release_or_cancel_before_ready_does_not_open_input_or_credentials() {
+        struct NeverAuth;
+        impl crate::realtime::TokenSource for NeverAuth {
+            fn credentials(&self, _: bool) -> Result<crate::realtime::Credentials, Error> {
+                panic!("credentials accessed before readiness")
+            }
+        }
+        for command in [Command::Finish, Command::Cancel] {
+            let (tx, rx) = channel();
+            tx.send(command);
+            let mut output = Vec::new();
+            assert_eq!(
+                attempt(
+                    Config {
+                        input: Some("/nonexistent/dictation.wav".into()),
+                        endpoint: None,
+                        auth: Arc::new(NeverAuth)
+                    },
+                    rx,
+                    &mut output
+                )
+                .await
+                .unwrap(),
+                None
+            );
+            assert_eq!(output, [] as [u8; 0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn first_pcm_wakes_readiness_and_stays_buffered_without_credentials() {
+        let root = crate::private_tempdir().unwrap();
+        let path = root.path().join("initial.wav");
+        let pcm: Vec<u8> = (0..FRAME_BYTES)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect();
+        let mut wav = audio::wav_header(u32::try_from(pcm.len()).unwrap()).to_vec();
+        wav.extend_from_slice(&pcm);
+        std::fs::write(&path, wav).unwrap();
+        let mut capture =
+            Capture::start(Some(&path), Arc::new(Updates::default()), channel().1.state)
+                .await
+                .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), capture.changed.notified())
+            .await
+            .unwrap();
+        assert!(capture.started.load(Ordering::Acquire));
+        assert_eq!(capture.audio.as_mut().unwrap().try_recv().unwrap().pcm, pcm);
+        capture.stop().unwrap();
+        assert!(capture.audio.as_mut().unwrap().recv().await.is_none());
     }
 }
