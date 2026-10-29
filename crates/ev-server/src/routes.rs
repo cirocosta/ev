@@ -215,6 +215,8 @@ fn table() -> Vec<Route> {
         memory(route(M::PUT, "/v1/memory/proposals/{}/decision", CLIENT, JSON, Blocking(stores::decide_proposal))),
         memory(route(M::GET, "/v1/memory/digest", CLIENT, Empty, Blocking(stores::digest))),
         memory(route(M::GET, "/v1/memory/versions", CLIENT, Empty, Blocking(stores::versions))),
+        // validated coordination can load owners; passive peer routes cannot.
+        route(M::POST, "/v1/sessions/{}/coordination", CLIENT, Read(64 << 10), Blocking(peers::coordinate)),
         // peers
         route(M::GET, "/v1/peers", CLIENT, Empty, Blocking(peers::list)),
         route(M::GET, "/v1/peers/{}", CLIENT, Empty, Blocking(peers::page)),

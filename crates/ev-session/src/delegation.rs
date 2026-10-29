@@ -2,7 +2,7 @@
 use crate::ErrorCode;
 use crate::journal::AppendClass;
 mod follow;
-mod task;
+pub(crate) mod task;
 pub(crate) use follow::Followers;
 #[cfg(test)]
 pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
@@ -15,13 +15,12 @@ use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
 use std::{sync::Weak, thread, time::Instant};
 
-/// Children one parent may have active at a time.
-pub(crate) const MAX_ACTIVE_CHILDREN: usize = 20;
 /// The longest pause between retries of a local child launch that failed
 /// for lack of a resource; the retries span under 4 s.
 const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 /// How often a remote child's progress is asked for.
 const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
+const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
 
 pub(crate) struct ManagerLink {
     config: Weak<Config>,
@@ -139,6 +138,23 @@ impl Session {
             let child = text(request, "session");
             let action = text(request, "action");
 
+            let limit = match request.get("max_active_subagents") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            SessionError::invalid("max_active_subagents must be a positive integer")
+                        })?,
+                ),
+            };
+            if limit.is_some() && (task.is_empty() || !child.is_empty() || !action.is_empty()) {
+                return Err(SessionError::invalid(
+                    "max_active_subagents requires a new task",
+                ));
+            }
             if action == "models" {
                 if !task.is_empty() || !child.is_empty() {
                     return Err(SessionError::invalid(
@@ -172,7 +188,7 @@ impl Session {
                 ));
             }
             if !task.is_empty() {
-                if task.len() > 32768 || !action.is_empty() {
+                if task.trim().is_empty() || task.len() > 32768 || !action.is_empty() {
                     return Err(SessionError::invalid(
                         "new subagent task needs 1 to 32768 bytes and no action",
                     ));
@@ -192,24 +208,11 @@ impl Session {
                     ));
                 }
                 let mut owner = lock(&self.inner);
-                if owner.state.session["parent"].is_object() {
-                    return Err(SessionError::invalid("subagents cannot start subagents"));
-                }
-                if owner
-                    .state
-                    .view
-                    .delegations
-                    .iter()
-                    .filter(|d| !d.terminal())
-                    .count()
-                    >= MAX_ACTIVE_CHILDREN
-                {
-                    return Err(SessionError::conflict(format!(
-                        "at most {MAX_ACTIVE_CHILDREN} children may be active; wait for one"
-                    )));
+                if owner.closing || owner.stopping || owner.state.closed {
+                    return Err(SessionError::closed());
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
-                let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting"});
+                let intent = json!({"action":"start","machine":text(request,"machine"),"source_machine":source_machine,"child":child,"call":call.id,"task":task,"cwd":text(request,"cwd"),"provider":text(request,"provider"),"model":text(request,"model"),"effort":text(request,"effort"),"permissions":owner.state.session["settings"]["permissions"],"status":"starting","tree_budget":true,"max_active_subagents":limit});
                 self.append(
                     &mut owner,
                     "delegation",
@@ -305,6 +308,9 @@ impl Session {
         let intents =
             {
                 let owner = lock(&self.inner);
+                if owner.closing || owner.stopping || owner.state.closed {
+                    return;
+                }
                 owner
                     .journal
                     .mentioning("\"delegation\"")
@@ -377,7 +383,7 @@ impl Session {
         self.manager()?.get(child)?.decide("parent", decision)
     }
 }
-fn derive(value: &str) -> String {
+pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
 }
 fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolResult {
@@ -388,7 +394,7 @@ fn delegation_result(child: &str, status: &str, body: &str) -> ev_tools::ToolRes
     }
 }
 pub(crate) fn subagent_spec() -> ev_protocol::model::ToolSpec {
-    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and cannot start children. At most 20 active children. Results arrive automatically at safe turn boundaries. Omit task and give session to wait; action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"}}})}
+    ev_protocol::model::ToolSpec {name:"subagent".into(),description:"Schedule a self-contained task in a child session and return its handle promptly. Children start with no context and may delegate. One shared tree budget defaults to 50 active subagents, not a ceiling. A positive integer max_active_subagents on a new task changes it for the whole tree; lowering cancels nothing. Results arrive automatically at safe turn boundaries. Omit task and give session to wait; action=stop stops an owned child; action=models lists provider choices.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["stop","models"]},"task":{"type":"string","maxLength":32768},"session":{"type":"string"},"machine":{"type":"string"},"cwd":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"effort":{"type":"string"},"max_active_subagents":{"type":"integer","minimum":1,"maximum":u32::MAX,"description":"Change the shared tree limit for this new task; default 50, not a ceiling. Lowering cancels nothing."}}})}
 }
 
 fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
@@ -438,6 +444,72 @@ impl Session {
             let handle = loop {
                 if cancel.is_set() {
                     return;
+                }
+                let Some(session) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let owner = lock(&session.inner);
+                    if owner.closing || owner.stopping || owner.state.closed {
+                        return;
+                    }
+                }
+                let reservation = session.reserve_subagent_intent(
+                    ev_protocol::peer::PeerAddress {
+                        session: id.clone(),
+                        machine: text(&intent, "machine").into(),
+                    },
+                    text(&intent, "call"),
+                    cancel.flag(),
+                );
+                let reservation = match reservation {
+                    Ok(Some(reservation)) => reservation,
+                    Ok(None) => {
+                        session.update_delegation(&id, "error", CLOSED_TREE);
+                        return;
+                    }
+                    Err(error) => {
+                        session.update_delegation(
+                            &id,
+                            "unreachable",
+                            &format!("tree admission unavailable; reconnect and retry: {error}"),
+                        );
+                        drop(session);
+                        if cancel.wait(REMOTE_OBSERVE_EVERY) {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                if reservation.decision == "refused" {
+                    session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
+                    return;
+                }
+                drop(session);
+                if reservation.decision == "released" {
+                    // a released retry may observe existing accepted work, but
+                    // must never create a child or submit another input.
+                    match remote.coordinate(
+                        text(&intent, "machine"),
+                        &id,
+                        &ev_protocol::coordination::CoordinationRequest::Task {
+                            task: input.text.clone(),
+                        },
+                        Duration::from_secs(3),
+                        cancel.flag(),
+                    ) {
+                        Ok(ev_protocol::coordination::CoordinationResponse::Task(task))
+                            if task.accepted =>
+                        {
+                            break remote_handle(text(&intent, "machine"), &id);
+                        }
+                        _ => {
+                            if let Some(session) = weak.upgrade() {
+                                session.update_delegation(&id, "error", "reservation released; existing accepted task unavailable, no launch retried");
+                            }
+                            return;
+                        }
+                    }
                 }
                 match remote.launch(
                     text(&intent, "machine"),

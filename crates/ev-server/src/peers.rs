@@ -46,3 +46,15 @@ fn bounds(query: &HashMap<String, String>, minimum: usize) -> Result<(u64, usize
         .ok_or_else(|| ServerError::invalid(format!("limit must be {minimum} to {MAX_PAGE}")))?;
     Ok((after, limit))
 }
+
+/// Account access matches child APIs, not cryptographic parent sender proof.
+/// This separate route may load owners and resume existing followers.
+pub(crate) fn coordinate(call: &Call) -> Reply {
+    let request = call.decode(&["action", "child", "call", "task", "request", "member"])?;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    Ok(json_response(json!(call.app.sessions.coordinate(
+        call.param(0),
+        request,
+        &cancel
+    )?)))
+}

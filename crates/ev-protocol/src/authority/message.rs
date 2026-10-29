@@ -159,6 +159,7 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         session: None,
         project_association: None,
         delegation: None,
+        delegation_budget: None,
         file_edit: None,
         shell_lifecycle: None,
         workspace_base: None,

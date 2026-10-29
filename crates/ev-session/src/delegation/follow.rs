@@ -484,15 +484,50 @@ fn start(mut launch: Launch) -> Started {
     if manager.stopped.load(Ordering::Acquire) {
         return Started::Over;
     }
-    if launch.ready.is_some() {
+    {
         let owner = lock(&session.inner);
-        if owner.stopping || owner.state.closed {
+        if owner.closing || owner.stopping || owner.state.closed {
             return Started::Over;
         }
     }
     let intent = &launch.intent;
     let id = text(intent, "child").to_owned();
-    match launch_child(&session, &manager, intent) {
+    let reservation = match session.reserve_subagent_intent(
+        ev_protocol::peer::PeerAddress {
+            session: id.clone(),
+            machine: String::new(),
+        },
+        text(intent, "call"),
+        session.observer_cancel.flag(),
+    ) {
+        Ok(Some(reservation)) => reservation,
+        Ok(None) => {
+            session.update_delegation(&id, "error", super::CLOSED_TREE);
+            return Started::Over;
+        }
+        Err(error) => {
+            // admission may have committed at an unavailable root. Keep the
+            // original identity and intent until that decision can be read.
+            session.update_delegation(
+                &id,
+                "unreachable",
+                &format!("tree admission unavailable; reconnect and retry: {error}"),
+            );
+            launch.ready = Some(Instant::now() + launch.delay);
+            launch.delay = (launch.delay * 2).min(super::LAUNCH_RETRY);
+            return Started::Retry(launch);
+        }
+    };
+    if reservation.decision == "refused" {
+        session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
+        return Started::Over;
+    }
+    match launch_child(
+        &session,
+        &manager,
+        intent,
+        reservation.decision == "released",
+    ) {
         // the first observation records it running, with other children's
         // updates; until then a restart resumes it from "starting".
         Ok(child) => {
@@ -524,7 +559,12 @@ fn start(mut launch: Launch) -> Started {
 }
 
 /// The child of `intent`, loaded or created, with its task submitted.
-fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Result<Arc<Session>> {
+fn launch_child(
+    session: &Arc<Session>,
+    manager: &Manager,
+    intent: &Value,
+    released: bool,
+) -> Result<Arc<Session>> {
     let id = text(intent, "child");
     #[cfg(test)]
     if faults::take_unavailable(id) {
@@ -587,7 +627,7 @@ fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Re
     };
     let child = match existing {
         Ok(child) => child,
-        Err(error) if error.code == ErrorCode::NotFound => {
+        Err(error) if error.code == ErrorCode::NotFound && !released => {
             manager.create(id, cwd, environment, settings, Some(parent.clone()))?
         }
         Err(error) => return Err(error),
@@ -603,6 +643,11 @@ fn launch_child(session: &Arc<Session>, manager: &Manager, intent: &Value) -> Re
         }
         owner.state.seen(&super::derive(&format!("{id}/task")))
     };
+    if !accepted && released {
+        return Err(SessionError::conflict(
+            "released reservation cannot resubmit an unaccepted task",
+        ));
+    }
     if !accepted {
         child.submit(
             "parent",

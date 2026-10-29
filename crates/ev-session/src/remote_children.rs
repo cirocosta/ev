@@ -26,6 +26,17 @@ pub struct RemoteHandle {
     pub client: String,
 }
 pub trait RemoteChildren: Send + Sync {
+    /// Account-trusted validated tree coordination; unavailable on older servers.
+    fn coordinate(
+        &self,
+        _machine: &str,
+        _session: &str,
+        _request: &ev_protocol::coordination::CoordinationRequest,
+        _timeout: Duration,
+        _cancel: &AtomicBool,
+    ) -> Result<ev_protocol::coordination::CoordinationResponse> {
+        Err(peers_unavailable())
+    }
     fn models(&self, machine: &str, cancel: &AtomicBool) -> Result<Value>;
     fn launch(
         &self,
@@ -324,6 +335,27 @@ impl RemotePool {
     }
 }
 impl RemoteChildren for RemotePool {
+    fn coordinate(
+        &self,
+        machine: &str,
+        session: &str,
+        request: &ev_protocol::coordination::CoordinationRequest,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<ev_protocol::coordination::CoordinationResponse> {
+        if timeout.is_zero() {
+            return Err(SessionError::unavailable(
+                "tree coordination deadline exceeded",
+            ));
+        }
+        let client = self.peer_client(machine, cancel)?;
+        check(cancel)?;
+        let response = client
+            .coordinate(session, request, timeout.min(CALL_TIMEOUT))
+            .map_err(|error| peer_error(&error))?;
+        check(cancel)?;
+        Ok(response)
+    }
     fn peer_list(
         &self,
         machine: &str,
@@ -694,6 +726,82 @@ mod tests {
             Arc::new(|_| Ok(json!([]))),
         )
     }
+    #[test]
+    fn coordination_transport_deadline_bounds_a_stalled_response() {
+        use ev_protocol::coordination::CoordinationRequest;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            request(&mut socket);
+            std::thread::sleep(Duration::from_millis(150));
+        });
+        let started = std::time::Instant::now();
+        let error = pool(endpoint)
+            .coordinate(
+                "worker",
+                &"a".repeat(32),
+                &CoordinationRequest::Identity {},
+                Duration::from_millis(20),
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn coordination_uses_the_validated_route_and_preserves_refusal_codes() {
+        use ev_protocol::coordination::{CoordinationRequest, CoordinationResponse};
+        let id = "a".repeat(32);
+        let response = json!({"kind":"identity","value":{"address":{"session":id,"machine":""},"machine":"worker","parent":null,"companion":false}}).to_string();
+        let (endpoint, server) = serve(vec![(200, response)]);
+        let pool = pool(endpoint);
+        let response = pool
+            .coordinate(
+                "worker",
+                &id,
+                &CoordinationRequest::Identity {},
+                Duration::from_secs(1),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert!(
+            matches!(response, CoordinationResponse::Identity(identity) if identity.address.session == id)
+        );
+        assert!(
+            server.join().unwrap()[0].starts_with(&format!("POST /v1/sessions/{id}/coordination "))
+        );
+        // cancellation is checked before resolution or I/O.
+        assert!(
+            pool.coordinate(
+                "worker",
+                &id,
+                &CoordinationRequest::Identity {},
+                Duration::from_secs(1),
+                &AtomicBool::new(true)
+            )
+            .is_err()
+        );
+        let refusal = json!({"error":"intent mismatch","code":"conflict"}).to_string();
+        let (endpoint, server) = serve(vec![(409, refusal)]);
+        assert_eq!(
+            self::pool(endpoint)
+                .coordinate(
+                    "worker",
+                    &id,
+                    &CoordinationRequest::Identity {},
+                    Duration::from_secs(1),
+                    &AtomicBool::new(false)
+                )
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn peer_operations_keep_refusal_codes() {
         let cancel = AtomicBool::new(false);

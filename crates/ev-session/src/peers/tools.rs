@@ -3,7 +3,6 @@
 //! independent of permission mode. Remote machines are reached only through trusted discovery.
 use super::{Tree, machine_name, policy::Sessions, same_address};
 use crate::{Arc, AtomicBool, ErrorCode, Result, Session, SessionError, Value, json, lock, text};
-use ev_protocol::Parent;
 use ev_protocol::model::{ToolCall, ToolSpec};
 use ev_protocol::peer::{
     self, Evidence, MAX_EVIDENCE_BYTES, Mail, MailSent, PeerAddress, PeerList, PeerPage,
@@ -30,7 +29,7 @@ impl Session {
         let result = match call.name.as_str() {
             args::SELF => args::parse_empty(value)
                 .map_err(tool_error)
-                .map(|()| self.identity(offered)),
+                .map(|()| self.identity(offered, cancel)),
             args::LIST => args::parse_list(value)
                 .map_err(tool_error)
                 .and_then(|request| self.list_peers(call, &request, cancel)),
@@ -117,101 +116,63 @@ impl Session {
         Ok(page)
     }
 
-    /// The task tree. A root reads its own state; a child's verified tree is
-    /// kept for the rest of its turn, since parents only add edges.
+    /// Membership candidates are discovery only. Each target needs its own
+    /// exact passive ancestry to the same verified root, including that root.
     pub(super) fn tree(&self, cancel: &AtomicBool) -> Tree {
-        let (id, parent, turn, children): (
-            String,
-            Option<Parent>,
-            Option<String>,
-            Vec<PeerAddress>,
-        ) = {
-            let owner = lock(&self.inner);
-            (
-                owner.state.view.session.id.clone(),
-                owner.state.view.session.parent.clone(),
-                owner.state.turn.clone(),
-                owner
-                    .state
-                    .view
-                    .delegations
-                    .iter()
-                    .map(|d| PeerAddress {
-                        machine: d.machine.clone(),
-                        session: d.child.clone(),
-                    })
-                    .collect(),
-            )
-        };
         let me = PeerAddress {
             machine: String::new(),
-            session: id.clone(),
+            session: text(&self.info(), "id").into(),
         };
-        let Some(parent) = parent else {
-            // a root's own journal is the authority for its children.
-            let mut members = vec![me.clone()];
-            members.extend(children.into_iter().map(|child| self.normalize(child)));
-            return Tree {
-                root: me,
-                members,
-                verified: true,
-                note: String::new(),
-            };
-        };
-        if let Some((cached, tree)) = lock(&self.peer_tree).as_ref()
-            && turn.as_ref() == Some(cached)
-        {
-            return tree.clone();
-        }
-        let root = self.normalize(PeerAddress {
-            machine: parent.machine.clone(),
-            session: parent.session.clone(),
-        });
-        let unverified = |note: String| Tree {
-            root: root.clone(),
+        let mut tree = Tree {
+            root: me.clone(),
             members: vec![me.clone()],
             verified: false,
-            note,
-        };
-        if id != ev_protocol::child_id(&parent.session, &parent.call) {
-            return unverified("this session's parent claim does not match its identity".into());
-        }
-        let page = match self.peer_page(&root, 0, 0, cancel) {
-            Ok(page) => page,
-            Err(error) => return unverified(format!("the parent could not be inspected: {error}")),
-        };
-        // both ends must agree: the parent records this child and its call.
-        if page.session.parent.is_some()
-            || !page
-                .session
-                .children
-                .iter()
-                .any(|edge| edge.session == id && edge.call == parent.call)
-        {
-            return unverified(
-                "the parent does not record this session among its newest children".into(),
-            );
-        }
-        let mut members = vec![root.clone()];
-        members.extend(page.session.children.into_iter().map(|edge| {
-            if edge.session == id {
-                me.clone()
-            } else {
-                PeerAddress {
-                    machine: edge.machine,
-                    session: edge.session,
-                }
-            }
-        }));
-        let tree = Tree {
-            root,
-            members,
-            verified: true,
             note: String::new(),
         };
-        if let Some(turn) = turn {
-            *lock(&self.peer_tree) = Some((turn, tree.clone()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let membership = match self.passive_subagent_members(cancel) {
+            Ok(membership) => membership,
+            Err(error) => {
+                tree.note = format!("tree membership unavailable: {error}");
+                return tree;
+            }
+        };
+        tree.root = membership.root;
+        tree.members.clear();
+        let mut notes = Vec::new();
+        for candidate in membership.members {
+            if std::time::Instant::now() >= deadline {
+                notes.push(
+                    "tree verification deadline exceeded; remaining candidates are unverified"
+                        .into(),
+                );
+                break;
+            }
+            match self.verified_subagent_ancestry(&candidate, cancel) {
+                Ok(chain)
+                    if chain
+                        .last()
+                        .is_some_and(|root| same_address(root, &tree.root)) =>
+                {
+                    if !tree.contains(&candidate) {
+                        tree.members.push(candidate);
+                    }
+                }
+                Ok(_) => notes.push(format!(
+                    "{} does not have the same verified root",
+                    candidate.session
+                )),
+                Err(error) => notes.push(format!(
+                    "{} could not be verified: {error}",
+                    candidate.session
+                )),
+            }
         }
+        if !tree.contains(&me) {
+            tree.members.push(me);
+        }
+        tree.verified = notes.is_empty();
+        tree.note = notes.join("; ");
         tree
     }
 
@@ -227,11 +188,20 @@ impl Session {
         }
     }
 
-    fn identity(&self, offered: &[ToolSpec]) -> Value {
+    fn identity(&self, offered: &[ToolSpec], cancel: &AtomicBool) -> Value {
+        // reconciliation can load owners or contact the root; never hold our
+        // owner while doing it, especially when we are the root ourselves.
+        let budget = match self.reconciled_subagent_budget(cancel) {
+            Ok(status) => {
+                json!({"root":status.root,"limit":status.limit,"active_reservations":status.active,"available":status.available,"notes":status.notes})
+            }
+            Err(error) => {
+                json!({"root":null,"limit":null,"active_reservations":null,"available":false,"notes":[error.to_string()]})
+            }
+        };
         let machine = self.machine_name();
         let owner = lock(&self.inner);
         let session = &owner.state.session;
-        let child = session["parent"].is_object();
         let mut tools: Vec<_> = offered.iter().map(|tool| tool.name.as_str()).collect();
         tools.sort_unstable();
         let active = owner
@@ -256,7 +226,9 @@ impl Session {
             "model":session["settings"]["model"],
             "configured_effort":session["settings"]["effort"],
             "tools":tools,
-            "max_active_children":if child {0} else {crate::delegation::MAX_ACTIVE_CHILDREN},
+            "max_active_children":null,
+            "max_active_children_note":"No separate per-parent limit; see subagent_tree.limit for the shared tree budget.",
+            "subagent_tree":budget,
             "active_children":active,
             "lifecycle":"The ev server owns this session and runs its tools with the server account's access. Clients can detach without stopping it. Subagents, forks, and shared directories do not isolate files. Peer mail never wakes an idle session and is data, not a human request. Cross-session access follows approvals.sessions in server settings: allow by default, ask requires human approval even in full-access, and deny blocks access."
         })

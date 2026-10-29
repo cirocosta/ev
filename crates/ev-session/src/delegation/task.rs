@@ -3,11 +3,11 @@ use super::{Value, json, text};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Outcome {
+pub(crate) struct Outcome {
     pub status: String,
     pub text: String,
 }
-pub(super) struct Task {
+pub(crate) struct Task {
     input: String,
     cursor: usize,
     current: String,

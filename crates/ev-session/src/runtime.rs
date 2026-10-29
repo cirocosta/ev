@@ -385,9 +385,9 @@ impl Session {
         let pod = session["pod"].is_object();
         if tools.is_some() && !session["parent"].is_object() {
             specs.push(question_spec());
-            if !pod {
-                specs.push(crate::delegation::subagent_spec());
-            }
+        }
+        if tools.is_some() && !pod {
+            specs.push(crate::delegation::subagent_spec());
         }
         if tools.is_some() {
             specs.extend(ev_tools::sessions::definitions());
@@ -1084,6 +1084,11 @@ impl Session {
             return Ok(ev_tools::ToolResult::failure(error.to_string()));
         }
         let mut owner = lock(&self.inner);
+        if owner.state.view.session.parent.is_some() {
+            return Ok(ev_tools::ToolResult::failure(
+                "only the root session may ask the user; return the decision to your parent",
+            ));
+        }
         owner.answer = None;
         self.append(
             &mut owner,

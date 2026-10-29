@@ -1139,6 +1139,124 @@ mod tests {
         assert!(frames[1].get("seq").is_none());
     }
     #[tokio::test]
+    async fn coordination_identity_route_keeps_unloaded_pending_journals_passive() {
+        use std::io::Write as _;
+        let (root, app) = fixture(true);
+        let id = "e".repeat(32);
+        let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        app.sessions.shutdown().unwrap();
+        drop(app);
+        let path = root
+            .path()
+            .join("state/sessions")
+            .join(format!("{id}.jsonl"));
+        let bytes = std::fs::read(&path).unwrap();
+        let last: Value = serde_json::from_slice(
+            bytes
+                .split(|byte| *byte == b'\n')
+                .rfind(|line| !line.is_empty())
+                .unwrap(),
+        )
+        .unwrap();
+        let event = json!({"seq":last["seq"].as_u64().unwrap()+1,"time":"2026-01-01T00:00:00Z","type":"input","input":{
+            "id":"f".repeat(32),"text":"pending human input","mode":"queue",
+        }});
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "{event}").unwrap();
+        file.sync_all().unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let mut app = crate::make_app(config, "secret".into(), shutdown).unwrap();
+        app.trusted = true;
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/coordination"),
+            r#"{"action":"identity"}"#,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let loaded = app.sessions.loaded_infos().len();
+        let after = std::fs::read(&path).unwrap();
+        app.sessions.shutdown().unwrap();
+        assert_eq!(loaded, 0, "read-only coordination loaded a pending owner");
+        assert_eq!(
+            after, before,
+            "read-only coordination recovered or wrote the journal"
+        );
+    }
+
+    #[tokio::test]
+    async fn coordination_routes_validate_requests_and_never_expose_raw_ledger_mutation() {
+        let (root, app) = fixture(true);
+        let id = "a".repeat(32);
+        let body = json!({"id":id,"cwd":root.path(),"permissions":"ask"}).to_string();
+        assert_eq!(
+            request(app.clone(), "POST", "/v1/sessions", &body)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let path = format!("/v1/sessions/{id}/coordination");
+        let identity =
+            value(request(app.clone(), "POST", &path, r#"{"action":"identity"}"#).await).await;
+        assert_eq!(identity["kind"], "identity");
+        assert_eq!(identity["value"]["address"]["session"], id);
+        let status =
+            json!({"action":"status","member":{"session":id,"machine":"LOCAL"}}).to_string();
+        let status = value(request(app.clone(), "POST", &path, &status).await).await;
+        assert_eq!(status["kind"], "status");
+        assert_eq!(status["value"]["active"], 0);
+        assert_eq!(status["value"]["limit"], 50);
+        for body in [
+            json!({"action":"admit"}),
+            json!({"action":"release"}),
+            json!({"action":"identity","member":{"session":id}}),
+            json!({"action":"reserve","request":{"parent":{"session":id,"machine":""},"child":{"session":ev_protocol::child_id(&id,"forged"),"machine":""},"call":"forged","max_active_subagents":1}}),
+        ] {
+            let response = request(app.clone(), "POST", &path, &body.to_string()).await;
+            assert!(response.status().is_client_error());
+        }
+        let status = app
+            .sessions
+            .get(&id)
+            .unwrap()
+            .coordinate(
+                ev_protocol::coordination::CoordinationRequest::Status {
+                    member: ev_protocol::peer::PeerAddress {
+                        session: id,
+                        machine: String::new(),
+                    },
+                },
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap();
+        let ev_protocol::coordination::CoordinationResponse::Status(status) = status else {
+            panic!()
+        };
+        assert_eq!(status.active, 0);
+        assert_eq!(
+            status.reservations,
+            [] as [ev_protocol::SubagentReservation; 0]
+        );
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
     async fn peer_routes_read_and_mail_without_loading_the_session() {
         let root = tempfile::tempdir().unwrap();
         let config = || {

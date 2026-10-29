@@ -184,7 +184,7 @@ fn delays(manager: &Manager, parents: &[Arc<Session>]) -> Vec<Duration> {
 #[test]
 fn many_children_deliver_soon_after_they_finish() {
     let f = Fixture::new();
-    let children = crate::delegation::MAX_ACTIVE_CHILDREN;
+    let children = 20;
     let parents: Vec<_> = (0..3).map(|_| f.parent("gate:many", children)).collect();
     let total = parents.len() * children;
     until(Duration::from_secs(30), "children start", || {
@@ -260,17 +260,15 @@ fn a_fence_with_launches_queued_does_not_stall_other_results() {
         recorded(&waiting, &id, "running").is_some()
     });
     // three parents' launches wait behind the fence, more than the threads.
-    let blocked: Vec<_> = (0..3)
-        .map(|_| f.idle_parent("gate:fenced", crate::delegation::MAX_ACTIVE_CHILDREN))
-        .collect();
+    let blocked: Vec<_> = (0..3).map(|_| f.idle_parent("gate:fenced", 20)).collect();
     let fence = f.manager.operations.fence();
     for parent in &blocked {
         parent.submit("client", input("fan out")).unwrap();
     }
     until(Duration::from_secs(10), "launches queued", || {
-        blocked.iter().all(|p| {
-            lock(&p.inner).state.view.delegations.len() == crate::delegation::MAX_ACTIVE_CHILDREN
-        })
+        blocked
+            .iter()
+            .all(|p| lock(&p.inner).state.view.delegations.len() == 20)
     });
     thread::sleep(Duration::from_millis(100));
     let start = Instant::now();
@@ -282,9 +280,7 @@ fn a_fence_with_launches_queued_does_not_stall_other_results() {
     drop(fence);
     f.fanout.open("fenced");
     until(Duration::from_secs(30), "fenced results", || {
-        blocked
-            .iter()
-            .all(|p| delivered(p) == crate::delegation::MAX_ACTIVE_CHILDREN)
+        blocked.iter().all(|p| delivered(p) == 20)
     });
     f.close();
 }
@@ -349,7 +345,7 @@ fn a_burst_after_an_idle_exit_spreads_over_threads() {
     });
     f.manager.followers.reset_peak();
     // launches held behind a fence each keep a thread.
-    let burst = f.idle_parent("quick", crate::delegation::MAX_ACTIVE_CHILDREN);
+    let burst = f.idle_parent("quick", 20);
     let fence = f.manager.operations.fence();
     burst.submit("client", input("fan out")).unwrap();
     until(Duration::from_secs(10), "burst spreads", || {
@@ -358,7 +354,7 @@ fn a_burst_after_an_idle_exit_spreads_over_threads() {
     assert!(f.manager.followers.census().1 <= crate::delegation::FOLLOW_WORKERS);
     drop(fence);
     until(Duration::from_secs(10), "burst results", || {
-        delivered(&burst) == crate::delegation::MAX_ACTIVE_CHILDREN
+        delivered(&burst) == 20
     });
     f.close();
 }
@@ -392,7 +388,7 @@ fn a_parent_slow_to_lock_does_not_hold_back_another_parents_results() {
 #[test]
 fn shutdown_stops_every_thread_and_writes_nothing_after() {
     let f = Fixture::new();
-    let parent = f.parent("gate:shutdown", crate::delegation::MAX_ACTIVE_CHILDREN);
+    let parent = f.parent("gate:shutdown", 20);
     until(Duration::from_secs(10), "children start", || {
         f.fanout.started.load(Ordering::Acquire) > 0
     });

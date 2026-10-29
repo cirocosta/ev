@@ -4,7 +4,7 @@ and tools. session_list and session_read inspect sessions passively;
 session_send mails explicit sessions; session_attention shows what waits on
 you; session_context shows your captured request. Do not read journals
 through shell to bypass these tools. Your task tree (the root and its
-children) is open to you. Other access follows approvals.sessions in server
+verified descendants) is open to you. Other access follows approvals.sessions in server
 settings: allow by default, ask requires a fresh human approval even in
 full-access, and deny blocks access. Outside-tree evidence follows the read
 policy independently of recipients, including retries. Knowing an ID or

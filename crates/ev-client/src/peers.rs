@@ -7,6 +7,24 @@ use serde_json::Value;
 use std::time::Duration;
 
 impl Client {
+    /// Validated account-trusted tree coordination. Unlike passive peer reads,
+    /// this can load the owner and resume its existing child follower.
+    pub fn coordinate(
+        &self,
+        session: &str,
+        request: &ev_protocol::coordination::CoordinationRequest,
+        timeout: Duration,
+    ) -> Result<ev_protocol::coordination::CoordinationResponse, Error> {
+        if !valid_session(session) {
+            return Err(Error::Invalid(
+                "coordination needs an exact session ID".into(),
+            ));
+        }
+        let path = format!("/v1/sessions/{session}/coordination");
+        let body =
+            serde_json::to_value(request).map_err(|error| Error::Decode(error.to_string()))?;
+        typed(&path, self.child_json("POST", &path, Some(&body), timeout)?)
+    }
     /// Session summaries in stable ID order, starting at listing offset `after`.
     pub fn peers(&self, after: u64, limit: usize, timeout: Duration) -> Result<PeerList, Error> {
         let path = format!("/v1/peers?after={after}&limit={limit}");
@@ -51,6 +69,20 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn coordination_requires_an_exact_id_before_connecting() {
+        use ev_protocol::coordination::CoordinationRequest;
+        let client = Client::from_url("http://127.0.0.1:1", "coordinator").unwrap();
+        assert!(matches!(
+            client.coordinate(
+                "short",
+                &CoordinationRequest::Identity {},
+                Duration::from_secs(1)
+            ),
+            Err(Error::Invalid(_))
+        ));
+    }
 
     #[test]
     fn mail_posts_the_envelope_and_decodes_a_receipt_from_a_newer_server() {

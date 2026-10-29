@@ -47,8 +47,7 @@ pub(crate) fn same_address(a: &PeerAddress, b: &PeerAddress) -> bool {
     a.session == b.session && a.machine.eq_ignore_ascii_case(&b.machine)
 }
 
-/// The sessions of a task tree. Children cannot start children, so a tree is
-/// one root and its delegations, with routes relative to this server.
+/// Passively verified members of a task tree, with routes relative to this server.
 #[derive(Clone)]
 pub(crate) struct Tree {
     pub root: PeerAddress,
@@ -130,7 +129,11 @@ impl Passive {
 impl Manager {
     /// Reads committed state without loading or recovering an unloaded
     /// session: its summary with delegation edges, and its records.
-    fn passive<T>(&self, id: &str, read: impl FnOnce(PeerSummary, &[Bytes]) -> T) -> Result<T> {
+    pub(crate) fn passive<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(PeerSummary, &[Bytes]) -> T,
+    ) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             let owner = lock(&session.inner);

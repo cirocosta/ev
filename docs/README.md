@@ -19,7 +19,9 @@ flowchart LR
 
 The [HTTP API overview](http-api.md) covers connecting and authenticating,
 versions, conventions, errors and retry safety, and event streams. The
-[route reference](http-api-routes.md) lists every route.
+[route reference](http-api-routes.md) lists every route. [Subagents](subagents.md)
+explains nested delegation, the shared tree budget, lifecycle fences, and passive
+peer authorization.
 
 ## ev-view: the desktop viewer
 
