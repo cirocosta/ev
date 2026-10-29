@@ -95,7 +95,7 @@ impl Controls {
             let query = search.read(cx).text();
             // editor notifications also include caret and focus changes.
             if query != this.query {
-                this.query = query.to_owned();
+                query.clone_into(&mut this.query);
                 cx.emit(Event::Query(this.query.clone()));
                 cx.notify();
             }
@@ -146,7 +146,7 @@ impl Controls {
         }
         if self.query != query {
             // update the comparison before the editor's deferred notification.
-            self.query = query.to_owned();
+            query.clone_into(&mut self.query);
             self.search
                 .update(cx, |editor, cx| editor.set_text(query, cx));
         }
@@ -256,8 +256,8 @@ impl Controls {
 
     fn choose(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
         match &event {
-            Event::Machine(machine) => self.machine = machine.clone(),
-            Event::Project(project) => self.project = project.clone(),
+            Event::Machine(machine) => self.machine.clone_from(machine),
+            Event::Project(project) => self.project.clone_from(project),
             _ => {}
         }
         self.close_menu(true, window, cx);
@@ -292,23 +292,24 @@ impl Controls {
                 window.focus_next();
             }
             cx.stop_propagation();
-        } else if matches!(key, "up" | "down") && !modifiers.modified() {
-            if let Some(menu) = &self.menu {
-                let current = menu
-                    .rows
-                    .iter()
-                    .position(|row| row.focus.is_focused(window))
-                    .unwrap_or(0);
-                let next = if key == "up" {
-                    (current + menu.rows.len() - 1) % menu.rows.len()
-                } else {
-                    (current + 1) % menu.rows.len()
-                };
-                window.focus(&menu.rows[next].focus);
-                menu.scroll.scroll_to_item(next);
-                cx.notify();
-                cx.stop_propagation();
-            }
+        } else if matches!(key, "up" | "down")
+            && !modifiers.modified()
+            && let Some(menu) = &self.menu
+        {
+            let current = menu
+                .rows
+                .iter()
+                .position(|row| row.focus.is_focused(window))
+                .unwrap_or(0);
+            let next = if key == "up" {
+                (current + menu.rows.len() - 1) % menu.rows.len()
+            } else {
+                (current + 1) % menu.rows.len()
+            };
+            window.focus(&menu.rows[next].focus);
+            menu.scroll.scroll_to_item(next);
+            cx.notify();
+            cx.stop_propagation();
         }
         // native focusable-div clicks handle Enter/Space on release, not key-down.
     }
@@ -325,7 +326,7 @@ impl Controls {
         control(id, &self.triggers[kind.index()])
             .relative()
             .min_w_0()
-            .when(kind != MenuKind::More, |row| row.flex_1())
+            .when(kind != MenuKind::More, gpui::Styled::flex_1)
             .when(kind == MenuKind::More, |row| row.flex_none().w(px(38.)))
             .h(px(24.))
             .px_1p5()
@@ -438,8 +439,8 @@ fn control(id: &str, focus: &FocusHandle) -> gpui::Stateful<gpui::Div> {
         .focus(|row| row.bg(theme::selected()))
 }
 
-fn selected_label(choices: &[(String, String)], selected: &Option<String>, all: &str) -> String {
-    selected.as_ref().map_or_else(
+fn selected_label(choices: &[(String, String)], selected: Option<&String>, all: &str) -> String {
+    selected.map_or_else(
         || all.to_owned(),
         |key| {
             choices
@@ -448,6 +449,49 @@ fn selected_label(choices: &[(String, String)], selected: &Option<String>, all: 
                 .map_or_else(|| key.clone(), |(_, label)| label.clone())
         },
     )
+}
+
+impl Controls {
+    fn search_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "session-filters-search".into())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .h(px(28.))
+            .px_2()
+            .gap_1p5()
+            .rounded(px(5.))
+            .bg(theme::ground())
+            .border_1()
+            .border_color(theme::border())
+            .child(icons::icon(Icon::Search, 12., theme::faint()))
+            .child(
+                div()
+                    .debug_selector(|| "session-filters-search-viewport".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(18.))
+                    .overflow_hidden()
+                    .child(self.search.clone()),
+            )
+            .children((!self.query.is_empty()).then(|| {
+                control("session-filters-clear", &self.clear)
+                    .flex_none()
+                    .size(px(18.))
+                    .justify_center()
+                    .child(icons::icon(Icon::X, 11., theme::muted()))
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        if event.standard_click() {
+                            this.query.clear();
+                            this.search.update(cx, |editor, cx| editor.set_text("", cx));
+                            window.focus(&this.search.focus_handle(cx));
+                            cx.emit(Event::Query(String::new()));
+                            cx.notify();
+                        }
+                    }))
+            }))
+    }
 }
 
 impl Render for Controls {
@@ -506,46 +550,7 @@ impl Render for Controls {
                     )
                     .child(self.trigger(MenuKind::More, "session-filters-more", String::new(), cx)),
             )
-            .child(
-                div()
-                    .debug_selector(|| "session-filters-search".into())
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .h(px(28.))
-                    .px_2()
-                    .gap_1p5()
-                    .rounded(px(5.))
-                    .bg(theme::ground())
-                    .border_1()
-                    .border_color(theme::border())
-                    .child(icons::icon(Icon::Search, 12., theme::faint()))
-                    .child(
-                        div()
-                            .debug_selector(|| "session-filters-search-viewport".into())
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(18.))
-                            .overflow_hidden()
-                            .child(self.search.clone()),
-                    )
-                    .children((!self.query.is_empty()).then(|| {
-                        control("session-filters-clear", &self.clear)
-                            .flex_none()
-                            .size(px(18.))
-                            .justify_center()
-                            .child(icons::icon(Icon::X, 11., theme::muted()))
-                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                                if event.standard_click() {
-                                    this.query.clear();
-                                    this.search.update(cx, |editor, cx| editor.set_text("", cx));
-                                    window.focus(&this.search.focus_handle(cx));
-                                    cx.emit(Event::Query(String::new()));
-                                    cx.notify();
-                                }
-                            }))
-                    })),
-            )
+            .child(self.search_field(cx))
             .child(
                 div()
                     .debug_selector(|| "session-filters-chips".into())
@@ -555,13 +560,13 @@ impl Render for Controls {
                     .child(self.trigger(
                         MenuKind::Machine,
                         "session-filters-machine",
-                        selected_label(&self.machines, &self.machine, "All machines"),
+                        selected_label(&self.machines, self.machine.as_ref(), "All machines"),
                         cx,
                     ))
                     .child(self.trigger(
                         MenuKind::Project,
                         "session-filters-project",
-                        selected_label(&self.projects, &self.project, "All projects"),
+                        selected_label(&self.projects, self.project.as_ref(), "All projects"),
                         cx,
                     )),
             )
@@ -584,7 +589,7 @@ mod tests {
         let output = events.clone();
         let subscription = cx.update(|_, cx| {
             cx.subscribe(view, move |_, event, _| {
-                output.borrow_mut().push(event.clone())
+                output.borrow_mut().push(event.clone());
             })
         });
         (events, subscription)
@@ -635,18 +640,18 @@ mod tests {
                 Some("machine-key".into()),
                 Some("project-key".into()),
                 cx,
-            )
+            );
         });
         draw(cx);
         assert!(events.borrow().is_empty());
         view.read_with(cx, |view, cx| {
             assert_eq!(view.search.read(cx).text(), "seed");
             assert_eq!(
-                selected_label(&view.machines, &view.machine, "All machines"),
+                selected_label(&view.machines, view.machine.as_ref(), "All machines"),
                 "Office Mac"
             );
             assert_eq!(
-                selected_label(&view.projects, &view.project, "All projects"),
+                selected_label(&view.projects, view.project.as_ref(), "All projects"),
                 "Viewer"
             );
         });
@@ -833,7 +838,7 @@ mod tests {
                 "{width}: {menu:?}"
             );
             view.read_with(cx, |view, _| {
-                assert_eq!(view.menu.as_ref().unwrap().rows.len(), 81)
+                assert_eq!(view.menu.as_ref().unwrap().rows.len(), 81);
             });
             cx.simulate_keystrokes("up");
             draw(cx);
@@ -865,7 +870,7 @@ mod tests {
                 vec![("replacement".into(), "Replacement".into())],
                 Vec::new(),
                 cx,
-            )
+            );
         });
         draw(cx);
         cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
@@ -892,8 +897,8 @@ mod tests {
                 assert!(
                     view.new.is_focused(window),
                     "mouse-down must preserve automatic focus"
-                )
-            })
+                );
+            });
         });
         for key in ["enter", "space"] {
             cx.simulate_keystrokes(key);
@@ -907,7 +912,7 @@ mod tests {
         }
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
-            view.read_with(cx, |view, _| assert!(view.triggers[2].is_focused(window)))
+            view.read_with(cx, |view, _| assert!(view.triggers[2].is_focused(window)));
         });
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |view, _| assert!(view.menu.is_none()));
@@ -920,12 +925,12 @@ mod tests {
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
             view.read_with(cx, |view, cx| {
-                assert!(view.search.focus_handle(cx).is_focused(window))
-            })
+                assert!(view.search.focus_handle(cx).is_focused(window));
+            });
         });
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
-            view.read_with(cx, |view, _| assert!(view.triggers[0].is_focused(window)))
+            view.read_with(cx, |view, _| assert!(view.triggers[0].is_focused(window)));
         });
         cx.simulate_keystrokes("space");
         release(cx, "space");

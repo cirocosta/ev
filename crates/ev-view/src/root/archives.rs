@@ -6,26 +6,28 @@ use super::{Page, Root};
 use crate::archives::{Action, Library, Record};
 
 impl Root {
-    fn archive_records(&self) -> Vec<Record> {
-        let mut records: Vec<_> = self
-            .machines
-            .as_ref()
-            .ok()
-            .into_iter()
-            .flatten()
-            .flat_map(|machine| {
-                machine
-                    .sessions
-                    .as_deref()
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| super::archived(s) || s.review.is_some())
-                    .map(|s| Record {
-                        machine: machine.server.machine.clone(),
-                        session: s.clone(),
-                        offline: machine.stale.is_some(),
-                    })
+    pub(super) fn archive_records(&self) -> Vec<Record> {
+        let Ok(machines) = &self.machines else {
+            return Vec::new();
+        };
+        let all = super::listing::entries(machines);
+        let forest = super::ancestry::Forest::new(&all, &self.seen);
+        let mut unique = std::collections::HashSet::new();
+        let mut records: Vec<_> = all
+            .iter()
+            .copied()
+            .filter(|&entry| {
+                let inherited = forest
+                    .as_ref()
+                    .and_then(|f| f.find(entry).map(|i| f.gone(i)))
+                    .unwrap_or(false);
+                (super::archived(entry.1) || entry.1.review.is_some() || inherited)
+                    && unique.insert((entry.0, entry.1.id.as_str()))
+            })
+            .map(|(machine, session)| Record {
+                machine: machine.to_string(),
+                session: session.clone(),
+                offline: self.stale(machine),
             })
             .collect();
         records.sort_by(|a, b| {
@@ -117,6 +119,59 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn archived_owner_keeps_delegated_history_reachable(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let parent = super::super::fixture::session(5);
+        let mut child = super::super::fixture::session(7);
+        child.parent = Some(ev_protocol::Parent {
+            session: parent.id.clone(),
+            machine: "mac".into(),
+            call: "c".into(),
+        });
+        let mut fork = super::super::fixture::session(9);
+        fork.status = "idle".into();
+        child.status = "idle".into();
+        fork.fork = Some(ev_protocol::Fork {
+            session: parent.id.clone(),
+            seq: 3,
+        });
+        let mut parent = parent;
+        parent.status = "closed".into();
+        let child_id = child.id.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                [parent, child, fork].into_iter(),
+            ));
+            root.show_archive(None, cx);
+            root
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let row = cx
+            .debug_bounds("archive-record/00000000000000000000000000000007")
+            .expect("owned child is in Archives");
+        assert!(
+            cx.debug_bounds("archive-record/00000000000000000000000000000009")
+                .is_none()
+        );
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let open = cx.debug_bounds("archive-full-record").unwrap();
+        cx.simulate_click(open.center(), gpui::Modifiers::default());
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.selected, Some(("mac".into(), child_id)));
+        });
+    }
 
     #[gpui::test]
     fn full_record_closes_timeline_and_discards_review(cx: &mut gpui::TestAppContext) {

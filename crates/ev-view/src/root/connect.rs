@@ -69,7 +69,6 @@ impl Root {
             return;
         }
         self.palette = super::palette::State::Closed;
-        self.placing = None;
         self.menu = None;
         self.hide_card(cx);
         if let Some(view) = &self.session {

@@ -3,7 +3,6 @@ use crate::feed::MachineSessions;
 use ev_client::Host;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 /// The free memory under which a machine is a last resort.
 const MIN_FREE: u64 = 1 << 30;
@@ -209,34 +208,12 @@ pub fn all(machines: &[MachineSessions], preferred: &HashMap<String, String>) ->
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Preferences {
     pub projects: HashMap<String, String>,
-    #[serde(skip)]
-    path: Option<PathBuf>,
 }
 
 impl Preferences {
     pub fn load() -> Self {
         let path = crate::record::path("view-placement.json");
-        let mut prefs: Self = crate::record::load(path.as_deref()).unwrap_or_default();
-        prefs.path = path;
-        prefs
-    }
-
-    /// Remembers `machine` for `project`, or forgets the choice when the
-    /// reader picked Auto; true when that changed the record.
-    pub fn choose(&mut self, project: &str, machine: Option<&str>) -> bool {
-        match machine {
-            Some(m) if self.projects.get(project).map(String::as_str) != Some(m) => {
-                self.projects.insert(project.to_string(), m.to_string());
-                true
-            }
-            Some(_) => false,
-            None => self.projects.remove(project).is_some(),
-        }
-    }
-
-    /// The record as its file holds it, and where.
-    pub fn snapshot(&self) -> Option<(PathBuf, Vec<u8>)> {
-        Some((self.path.clone()?, serde_json::to_vec(self).ok()?))
+        crate::record::load(path.as_deref()).unwrap_or_default()
     }
 }
 

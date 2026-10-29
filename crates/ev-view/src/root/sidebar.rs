@@ -11,7 +11,7 @@ use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, pr
 
 use super::Root;
 use super::ancestry::Forest;
-use super::listing::{Entry, archived, project_key};
+use super::listing::{Entry, project_key};
 use crate::attention::{self, Mark};
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -84,11 +84,23 @@ impl Root {
             return;
         };
         let label = self.project_label(&project_key(entry.1));
-        if !self.activity.borrow().matches(entry, &label) {
-            let filters = self.activity.get_mut();
-            filters.query.clear();
+        let filters = self.activity.get_mut();
+        if filters
+            .machine
+            .as_deref()
+            .is_some_and(|selected| selected != machine)
+        {
             filters.machine = None;
+        }
+        if filters
+            .project
+            .as_deref()
+            .is_some_and(|selected| selected != project_key(entry.1))
+        {
             filters.project = None;
+        }
+        if !filters.matches(entry, &label) {
+            filters.query.clear();
         }
         if let Some(forest) =
             self.forests
@@ -222,11 +234,7 @@ impl Root {
         for s in &self.setups {
             (&s.id, &s.title, s.state).hash(&mut h);
         }
-        (self.projects_folded, self.cluster_folded).hash(&mut h);
-        set(self.opened.iter()).hash(&mut h);
-        set(self.archives.iter()).hash(&mut h);
         set(self.unfolded.iter()).hash(&mut h);
-        set(self.opened_machines.iter()).hash(&mut h);
         set(self
             .placements
             .projects
@@ -366,47 +374,6 @@ impl Root {
         self.session_list_rows(place)
     }
 
-    /// A project's sessions: the live ones, then a row that shows the
-    /// archived ones, which follow when the reader asked to see them.
-    pub(super) fn session_rows(
-        &self,
-        members: &[Entry],
-        forest: Option<&Forest>,
-        archive: Archive,
-        indent: f32,
-        at: &Located,
-        out: &mut Vec<SideRow>,
-    ) {
-        let live = || members.iter().copied().filter(|e| !archived(e.1));
-        let mut live_count = 0;
-        for entry in live() {
-            live_count += 1;
-            self.session_tree(entry, forest, indent, at, out);
-        }
-        let gone = members.len() - live_count;
-        if gone == 0 {
-            return;
-        }
-        let shown = self.archives.contains(&archive);
-        // a project whose sessions all closed shows them without asking.
-        if live_count > 0 {
-            let label = format!("{gone} archived");
-            out.push(SideRow::new(
-                indent,
-                Side::Archived {
-                    archive,
-                    label,
-                    shown,
-                },
-            ));
-        }
-        if live_count == 0 || shown {
-            for entry in members.iter().copied().filter(|e| archived(e.1)) {
-                self.session_tree(entry, forest, indent, at, out);
-            }
-        }
-    }
-
     /// A session's row, followed by the rows of the conversations it
     /// started while its branch is unfolded.
     pub(super) fn session_tree(
@@ -468,13 +435,6 @@ pub(super) const SIDE_PAD: f32 = 12.;
 /// sessions and setups.
 pub(super) const ROW_HEIGHT: f32 = 32.;
 
-/// The height of its quieter rows: section headers and the rows that
-/// show archived or new things.
-pub(super) const MINOR_ROW_HEIGHT: f32 = 28.;
-
-/// How far a group's rows sit in from their header's text.
-pub(super) const INDENT: f32 = 16.;
-
 /// The conversation a reader had at the top of the sidebar, by machine and
 /// id, and the depth of its row.
 pub(super) struct SideAnchor {
@@ -498,18 +458,13 @@ impl SideRow {
 
     /// Matches a reader's place, not mutable counts or lookup indices.
     fn same_place(&self, other: &Self) -> bool {
-        // fixed indent levels distinguish Projects from Cluster occurrences.
+        // ancestry depth and identity define the reader's place.
         if self.indent.to_bits() != other.indent.to_bits() {
             return false;
         }
         match (&self.side, &other.side) {
             // within one feed, an address names one conversation.
             (Side::Session { at: a, .. }, Side::Session { at: b, .. }) => a == b,
-            (Side::Project { group: a, .. }, Side::Project { group: b, .. })
-            | (Side::New { group: a, .. }, Side::New { group: b, .. }) => a == b,
-            (Side::Archived { archive: a, .. }, Side::Archived { archive: b, .. }) => a == b,
-            (Side::Projects { .. }, Side::Projects { .. })
-            | (Side::Cluster { .. }, Side::Cluster { .. }) => true,
             _ => self.side == other.side,
         }
     }
@@ -525,35 +480,6 @@ pub(super) enum Side {
     },
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
-    /// The Projects section's header, and how many sessions in it need
-    /// the reader.
-    Projects {
-        open: bool,
-        needing: usize,
-    },
-    Cluster {
-        open: bool,
-    },
-    Project {
-        group: Group,
-        /// The live sessions and those that need the reader.
-        count: (usize, usize),
-        /// Folded with a session that runs, needing nothing.
-        running: bool,
-        open: bool,
-    },
-    Archived {
-        archive: Archive,
-        label: String,
-        shown: bool,
-    },
-    /// A row that starts a session: in a project across machines, where
-    /// Auto places it, or else where `at` runs.
-    New {
-        group: Group,
-        at: At,
-        auto: Option<(String, String)>,
-    },
     /// A conversation, `depth` levels into its branch. `hidden` is the
     /// most pressing mark its folded branch hides; `parent_gone` says a
     /// subagent of an archived session is archived with it.
@@ -565,25 +491,16 @@ pub(super) enum Side {
         hidden: Mark,
         parent_gone: bool,
     },
-    Machine(usize),
-    MachineError(usize),
-    ArchiveLibrary,
-    /// Opens the page that edits the machines' project catalogs.
-    ManageProjects,
-    /// Opens the page that starts a session in any directory.
-    NewDirectory,
-    /// Starts a project-free session on the local or selected machine.
-    NewGeneral,
 }
 
-/// A project's sessions under a header: across machines, or on one
-/// machine when `machine` names it.
+/// A project association target, optionally restricted to one machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Group {
     pub(super) machine: Option<String>,
     pub(super) key: String,
 }
 
+#[cfg(test)]
 impl Group {
     pub(super) fn project(key: String) -> Self {
         Self { machine: None, key }
@@ -595,26 +512,6 @@ impl fmt::Display for Group {
         match &self.machine {
             None => write!(f, "p/{}", self.key),
             Some(machine) => write!(f, "m/{machine}/{}", self.key),
-        }
-    }
-}
-
-/// A list whose archived rows show only when the reader asks.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum Archive {
-    /// The projects whose sessions all closed, across machines or on
-    /// one machine.
-    Projects(Option<String>),
-    /// A group's closed sessions.
-    Sessions(Group),
-}
-
-impl fmt::Display for Archive {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Archive::Projects(None) => f.write_str("projects"),
-            Archive::Projects(Some(machine)) => write!(f, "m/{machine}"),
-            Archive::Sessions(group) => group.fmt(f),
         }
     }
 }
@@ -633,11 +530,10 @@ impl Located {
             .iter()
             .enumerate()
             .find(|(_, (name, range))| name == machine && range.contains(&address))
-            .map(|(mi, (_, range))| {
+            .map_or((usize::MAX, 0), |(mi, (_, range))| {
                 let offset = address as usize - range.start as usize;
                 (mi, offset / std::mem::size_of::<SessionInfo>())
             })
-            .unwrap_or((usize::MAX, 0))
     }
 }
 

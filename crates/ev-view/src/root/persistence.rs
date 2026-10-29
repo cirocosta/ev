@@ -357,7 +357,6 @@ impl Root {
             self.persistence.recovery_open = true;
             self.composer_focus = None;
             self.menu = None;
-            self.placing = None;
             self.connection_selection = None;
             self.hide_card(cx);
             self.refresh_recoveries(cx);

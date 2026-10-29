@@ -68,7 +68,10 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
         root.session_filter_event(&Event::Project(Some("\0project:alpha".into())), cx);
         assert_eq!(keys(root), [("xps".into(), "lookup alpha".into())]);
         root.session_filter_event(&Event::Query("missing".into()), cx);
-        assert!(keys(root).is_empty());
+        assert_eq!(
+            keys(root),
+            [] as [(std::string::String, std::string::String); 0]
+        );
         assert!(root.side_rows(None).0.iter().any(
             |row| matches!(&row.side, Side::Message(text, false) if text == "No matching sessions")
         ));
@@ -76,6 +79,163 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
         root.session_filter_event(&Event::Machine(None), cx);
         root.session_filter_event(&Event::Project(None), cx);
         assert_eq!(keys(root).len(), 4);
+    });
+}
+
+fn feed_window(
+    cx: &mut TestAppContext,
+    sessions: Vec<ev_client::SessionInfo>,
+) -> (gpui::Entity<Root>, &mut gpui::VisualTestContext) {
+    let (_, rx) = async_channel::bounded(1);
+    cx.add_window_view(|_, cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(sessions.into_iter()));
+        root
+    })
+}
+
+#[test]
+fn held_row_click_revalidates_identity_after_listing_refresh() {
+    for removed in [false, true] {
+        let mut app = TestAppContext::single();
+        let (root, cx) = feed_window(
+            &mut app,
+            vec![session("first", "alpha", 1), session("second", "beta", 2)],
+        );
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let at = cx.debug_bounds("mac/first").unwrap().center();
+        let modifiers = gpui::Modifiers::default();
+        cx.simulate_mouse_move(at, None, modifiers);
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, modifiers);
+        root.update(cx, |root, cx| {
+            let mut listing = root.machines.clone();
+            let sessions = listing.as_mut().unwrap()[0].sessions_mut().unwrap();
+            sessions.reverse();
+            sessions
+                .iter_mut()
+                .find(|s| s.id == "second")
+                .unwrap()
+                .status = "running".into();
+            if removed {
+                sessions.retain(|s| s.id != "first");
+            }
+            root.replace_listing(listing);
+            cx.notify();
+        });
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, modifiers);
+        root.read_with(cx, |root, _| {
+            let expected = (!removed).then(|| ("mac".into(), "first".into()));
+            assert_eq!(
+                root.selected, expected,
+                "a held click cannot select a replacement"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn list_keyboard_focus_holds_order_then_releases_it(cx: &mut TestAppContext) {
+    let (root, cx) = feed_window(
+        cx,
+        vec![session("first", "alpha", 1), session("second", "beta", 2)],
+    );
+    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.simulate_mouse_move(
+        gpui::point(px(900.), px(700.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            window.focus(&root.sidebar_focus);
+            cx.notify();
+        });
+    });
+    root.update(cx, |root, cx| {
+        let mut listing = root.machines.clone();
+        listing.as_mut().unwrap()[0]
+            .sessions_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s.id == "second")
+            .unwrap()
+            .status = "running".into();
+        root.replace_listing(listing);
+        cx.notify();
+    });
+    root.read_with(cx, |root, _| assert_eq!(ids(root), ["first", "second"]));
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    root.read_with(cx, |root, _| {
+        assert_eq!(root.selected, Some(("mac".into(), "first".into())));
+    });
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            window.focus(&root.focus);
+            cx.notify();
+        });
+    });
+    root.read_with(cx, |root, _| {
+        assert!(!root.activity.borrow().held);
+        assert_eq!(ids(root), ["second", "first"]);
+    });
+}
+
+#[gpui::test]
+fn rendered_review_row_routes_to_archives(cx: &mut TestAppContext) {
+    let mut reviewed = session("reviewed", "alpha", 1);
+    reviewed.review = Some(ev_client::ArchiveReview::default());
+    let (root, cx) = feed_window(cx, vec![reviewed]);
+    cx.update(|window, cx| window.draw(cx).clear());
+    let at = cx.debug_bounds("mac/reviewed").unwrap().center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+    root.read_with(cx, |root, _| {
+        assert!(matches!(root.page, Some(super::super::Page::Archive(_))));
+        assert!(root.selected.is_none());
+        assert_eq!(root.sidebar_cursor, Some(("mac".into(), "reviewed".into())));
+    });
+}
+
+#[gpui::test]
+fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestAppContext) {
+    let mut child = session("child", "alpha", 1);
+    child.parent = Some(ev_protocol::Parent {
+        session: "parent".into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    let (root, cx) = feed_window(cx, vec![session("parent", "alpha", 2), child]);
+    root.update(cx, |root, cx| {
+        root.session_filter_event(&Event::Project(Some("\0project:alpha".into())), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert!(cx.debug_bounds("mac/child").is_some());
+    assert!(cx.debug_bounds("kids/mac/parent").is_none());
+    root.update(cx, |root, cx| {
+        root.session_filter_event(&Event::Project(None), cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let toggle = cx.debug_bounds("kids/mac/parent").unwrap();
+    assert!(cx.debug_bounds("mac/child").is_none());
+    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    assert!(cx.debug_bounds("mac/child").is_some());
+}
+
+#[test]
+fn reveal_keeps_each_compatible_filter() {
+    let mut cx = TestAppContext::single();
+    let root = root(&mut cx, vec![session("wanted", "alpha", 1)]);
+    root.update(&mut cx, |root, _| {
+        let filters = root.activity.get_mut();
+        filters.machine = Some("mac".into());
+        filters.project = Some("\0project:alpha".into());
+        filters.query = "missing".into();
+        root.reveal("mac", "wanted");
+        let filters = root.activity.borrow();
+        assert_eq!(filters.query, "");
+        assert_eq!(filters.machine.as_deref(), Some("mac"));
+        assert_eq!(filters.project.as_deref(), Some("\0project:alpha"));
     });
 }
 

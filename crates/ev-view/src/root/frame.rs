@@ -36,7 +36,6 @@ impl Render for Root {
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
         let file_path_menu = self.file_path_menu(window, cx);
-        let placing = self.placing_menu(cx);
         let deletion = self.delete_dialog(cx);
         let context = self.question_context(cx).map(crate::question::ContextPanel);
         let bell = crate::notify::center::bell_bounds(width);
@@ -98,7 +97,6 @@ impl Render for Root {
             .children(context)
             .children(menu)
             .children(file_path_menu)
-            .children(placing)
             .children(deletion)
             .children(recovery)
             .children(self.palette_overlay())

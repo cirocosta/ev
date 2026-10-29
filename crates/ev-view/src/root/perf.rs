@@ -1,16 +1,12 @@
 //! Cases for `ev-view perf` on the window's sidebar: 300 sessions on
-//! three machines, folded or with many projects and archives open, a
+//! three machines, folded or with ancestry branches open, a
 //! hover card, and the frames of the breathing dots.
-
-use std::collections::HashSet;
 
 use gpui::{App, AppContext as _, WindowHandle, px};
 
-use super::ancestry::{Forest, top_level};
 use super::card::Hover;
 use super::fixture::{PROJECTS, at, machines, machines_with};
-use super::listing::{by_project, entries};
-use super::sidebar::{Archive, Group};
+use super::listing::entries;
 use super::{Root, Seen};
 use crate::bench::{self, Case, Sample, Timer};
 use crate::feed::MachineSessions;
@@ -135,8 +131,6 @@ pub const CASES: &[Case] = &[
     // dragging the sidebar's edge, every project open, beside the long
     // session: both lay out again at their new widths.
     Case::new("sidebar.resize", 8_333, sidebar_resize),
-    // a placement menu that opens and closes over the open sidebar.
-    Case::new("sidebar.placing", 4_000, placing),
     // where every project's new session runs, from one listing: once per
     // listing, every few seconds, never on a click.
     Case::new("placement.all", 2_000, place_all),
@@ -160,44 +154,14 @@ const FRAMES: usize = 60;
 const SCROLL_FRAMES: usize = 100;
 const SCROLL_STEP: f32 = 40.;
 
-/// Opens what a busy reader has open: every project with its archived
-/// sessions, every machine with two of its projects, and every session's
-/// subagents.
+/// Open every ancestry branch in the synthetic activity feed.
 fn unfold(root: &mut Root) {
-    let Ok(machines) = &root.machines else {
-        return;
-    };
-    let all = entries(machines);
-    let mut opened = HashSet::new();
-    let mut archives: HashSet<Archive> = [Archive::Projects(None)].into();
-    let top = top_level(Forest::new(&all, &root.seen).as_ref(), &all);
-    for (key, _) in by_project(&top) {
-        let group = Group::project(key);
-        archives.insert(Archive::Sessions(group.clone()));
-        opened.insert(group);
+    if let Ok(machines) = &root.machines {
+        root.unfolded = entries(machines)
+            .into_iter()
+            .map(|(m, s)| (m.to_string(), s.id.clone()))
+            .collect();
     }
-    for m in machines {
-        let name = m.server.machine.clone();
-        archives.insert(Archive::Projects(Some(name.clone())));
-        let mine: Vec<_> = all.iter().copied().filter(|(n, _)| *n == name).collect();
-        let top = top_level(Forest::new(&mine, &root.seen).as_ref(), &mine);
-        for (key, _) in by_project(&top).into_iter().take(2) {
-            let group = Group {
-                machine: Some(name.clone()),
-                key,
-            };
-            archives.insert(Archive::Sessions(group.clone()));
-            opened.insert(group);
-        }
-    }
-    let unfolded = all
-        .iter()
-        .map(|(m, s)| ((*m).to_string(), s.id.clone()))
-        .collect();
-    root.opened_machines = machines.iter().map(|m| m.server.machine.clone()).collect();
-    root.opened = opened;
-    root.archives = archives;
-    root.unfolded = unfolded;
 }
 
 /// A deterministic native feed for continuous-input cadence measurements.
@@ -507,19 +471,6 @@ fn scroll(cx: &mut App) -> Vec<Sample> {
         .collect();
     bench::close(cx, window);
     frames
-}
-
-/// Frames with a project's placement menu that opens and closes.
-fn placing(cx: &mut App) -> Vec<Sample> {
-    let window = open(cx, true);
-    frames(cx, window, |root, i| {
-        root.placing = (i % 2 == 0).then(|| {
-            (
-                "github.com/x/project-0".into(),
-                gpui::point(px(80.), px(120.)),
-            )
-        });
-    })
 }
 
 /// Placing every project of the fixture's listing.

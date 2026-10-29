@@ -6,8 +6,7 @@ use gpui::{AppContext as _, Modifiers, TestAppContext};
 use super::*;
 use crate::root::Root;
 use crate::root::fixture;
-use crate::root::sidebar::INDENT;
-use crate::root::sidebar::{Archive, Group, Side};
+use crate::root::sidebar::Side;
 
 // one creation time: the sidebar breaks the tie by id.
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -195,7 +194,6 @@ fn folded_branches_carry_their_most_pressing_mark() {
             ("fork", Mark::Running),
         ]
     );
-    assert_eq!(forest.tally(&[all[0]]), (1, true));
 }
 
 fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entity<Root> {
@@ -207,19 +205,12 @@ fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entit
     })
 }
 
-/// The project rows' conversations, with their depth.
-fn project_sessions(root: &Root) -> Vec<(String, u8)> {
-    sessions_at(root, 2. * INDENT)
-}
-
-/// The conversations of rows at `indent`, with their depth: those of
-/// Projects at two indents, those of a machine's list at three.
-fn sessions_at(root: &Root, indent: f32) -> Vec<(String, u8)> {
+/// The single feed's conversations, with their ancestry depth.
+fn feed_sessions(root: &Root) -> Vec<(String, u8)> {
     let machines = root.machines.as_ref().unwrap();
     root.side_rows(None)
         .0
         .into_iter()
-        .filter(|row| row.indent.to_bits() == indent.to_bits())
         .filter_map(|row| match row.side {
             Side::Session {
                 at: (mi, si),
@@ -246,17 +237,9 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
         for id in ["root", "agent", "fork"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
-        assert!(
-            root.opened
-                .contains(&Group::project("\0project:family".into()))
-        );
-        assert!(
-            !root
-                .opened
-                .contains(&Group::project("\0project:elsewhere".into()))
-        );
+        assert!(!root.activity.borrow().filtering());
         assert_eq!(
-            project_sessions(root),
+            feed_sessions(root),
             [
                 ("root".into(), 0),
                 ("agent".into(), 1),
@@ -291,19 +274,27 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
     let root = root_with(cx, sessions);
     root.update(cx, |root, _| {
         root.reveal("mac", "refork");
-        let ids = |root: &Root| -> Vec<String> {
-            project_sessions(root).into_iter().map(|r| r.0).collect()
-        };
+        let ids =
+            |root: &Root| -> Vec<String> { feed_sessions(root).into_iter().map(|r| r.0).collect() };
         assert_eq!(
             ids(root),
             ["fork", "refork"],
             "the archived origin stays put"
         );
-        root.archives
-            .insert(Archive::Sessions(Group::project("\0project:family".into())));
-        root.unfolded.insert(("mac".into(), "root".into()));
-        root.unfolded.insert(("mac".into(), "agent".into()));
-        assert_eq!(ids(root), ["fork", "refork", "root", "agent", "deep"]);
+        let records: HashSet<_> = root
+            .archive_records()
+            .into_iter()
+            .map(|r| r.session.id)
+            .collect();
+        assert_eq!(
+            records,
+            HashSet::from(["root".into(), "agent".into(), "deep".into()])
+        );
+        assert_eq!(
+            ids(root),
+            ["fork", "refork"],
+            "Archives never duplicates live forks in the feed"
+        );
     });
 }
 
@@ -376,7 +367,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
         root.reveal("mac", "deep");
         root.unfolded.insert(("mac".into(), "fork".into()));
         assert_eq!(
-            project_sessions(root),
+            feed_sessions(root),
             [
                 ("root".into(), 0),
                 ("agent".into(), 1),
@@ -389,21 +380,17 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
             .iter()
             .filter_map(|row| match &row.side {
                 Side::Session { descendants, .. } if *descendants > 0 => Some(*descendants),
-                Side::Archived { label, .. } => {
-                    assert_eq!(label, "1 archived");
-                    None
-                }
-                Side::Project { count, .. } if row.indent.to_bits() == INDENT.to_bits() => {
-                    assert_eq!(count.0, 4, "the project counts its live branches");
-                    None
-                }
                 _ => None,
             })
             .collect();
         assert_eq!(counts, [3, 1], "a count says what unfolding shows");
-        root.archives
-            .insert(Archive::Sessions(Group::project("\0project:family".into())));
-        assert_eq!(project_sessions(root).last(), Some(&("refork".into(), 0)));
+        assert_eq!(
+            root.archive_records()
+                .iter()
+                .map(|r| r.session.id.as_str())
+                .collect::<Vec<_>>(),
+            ["refork"]
+        );
     });
 }
 
@@ -417,20 +404,16 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
         xps.sessions = Ok(vec![session("child", Some("origin"), None)].into());
         machines.push(xps);
         root.machines = Ok(machines);
-        root.opened_machines.extend(["mac".into(), "xps".into()]);
         root.reveal("xps", "child");
-        root.opened.insert(Group {
-            machine: Some("mac".into()),
-            key: "\0project:family".into(),
-        });
         assert_eq!(
-            project_sessions(root),
+            feed_sessions(root),
             [("origin".into(), 0), ("child".into(), 1)]
         );
+        root.activity.get_mut().machine = Some("xps".into());
         assert_eq!(
-            sessions_at(root, 3. * INDENT),
-            [("origin".into(), 0), ("child".into(), 0)],
-            "each machine lists its own conversations at the top"
+            feed_sessions(root),
+            [("child".into(), 0)],
+            "a filtered child stays reachable without its other-machine origin"
         );
     });
 }
@@ -513,11 +496,9 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         });
         // seeing a session moves its marks and keeps the trees.
         let before = rows(root);
-        let trees = shape(root);
         let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
         root.seen.mark("mac", &fork);
         let kept = rows(root);
-        assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
         root.forests.get_mut().clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
@@ -539,10 +520,8 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         assert_eq!(before, rows(root));
         // a listing that keeps every origin keeps the trees.
         let before = rows(root);
-        let trees = shape(root);
         relist(root, &|sessions| sessions[2].status = "approval".into());
         let kept = rows(root);
-        assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
         root.forests.get_mut().clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
@@ -572,8 +551,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
                 .status = "idle".into();
         });
         changes(root, &|root| {
-            root.archives
-                .insert(Archive::Sessions(Group::project("\0project:family".into())));
+            root.activity.get_mut().machine = Some("elsewhere".into());
         });
     });
 }

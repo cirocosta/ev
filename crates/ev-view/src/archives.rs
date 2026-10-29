@@ -357,6 +357,7 @@ impl Library {
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         button(id, primary)
+            .debug_selector(move || id.into())
             .track_focus(&self.controls[index])
             .border_1()
             .border_color(theme::border())

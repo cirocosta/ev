@@ -24,7 +24,7 @@ scale and omits controls.
 [frame.rs](../../crates/ev-view/src/root/frame.rs) builds the frame as one
 row: the sidebar, the main pane, and a resize edge between them. Layers drawn
 over the row include the breathing-dot halos, the notification bell and
-center, toasts, context and placement menus, the delete dialog, the recovery
+center, toasts, context menus, the delete dialog, the recovery
 panel, the command palette, and machine connection. The sidebar and the empty
 main pane are cached `Part` views: they redraw when `Root` changes, not on
 every frame of an animation elsewhere.
@@ -58,39 +58,50 @@ controls (`chrome_inset`).
 
 ## The sidebar
 
-[sidebar.rs](../../crates/ev-view/src/root/sidebar.rs) lays the sidebar out as
-plain `SideRow` values and draws them in a virtual `list`, so only rows in
-view are built. [rows.rs](../../crates/ev-view/src/root/rows.rs) draws each
-kind of row. From top to bottom, `side_rows` produces:
+The sidebar has one activity feed, not duplicate project and machine trees.
+[session_list.rs](../../crates/ev-view/src/root/session_list.rs) builds plain
+`SideRow` values; [sidebar.rs](../../crates/ev-view/src/root/sidebar.rs) draws
+only visible rows in a virtual list. Preparation rows come first, followed by
+one row per `(machine, session id)` and any listing errors. The Archive footer
+opens the separate retained-record library.
 
-1. Sessions still being set up (`Side::Setup`), oldest first.
-2. The **Projects** section: one group per organizational project across all
-   machines, sorted by name, plus "Unassigned" for sessions without one.
-   Groups start folded. An open group shows a **New session** row, its live
-   sessions, and a row that shows or hides its archived sessions. Then come
-   **Start without a project**, **New directory session**, and **Manage
-   projects**.
-3. **Archive**, which opens the archive library page.
-4. The **Cluster** section: one row per machine; an opened machine lists its
-   own sessions grouped by project, or why it could not be listed.
+[session_filters.rs](../../crates/ev-view/src/root/session_filters.rs) provides
+search, machine and project filters. They combine with AND semantics; search
+matches all tokens across the title, machine and project label. Clear resets
+all filters. The single-line query scrolls horizontally to keep the caret
+visible. Catalog projects remain selectable even without sessions.
 
-Sessions nest by provenance ([ancestry.rs](../../crates/ev-view/src/root/ancestry.rs)):
-a subagent under the session that delegated it, a fork under its source.
-Nesting stops indenting at depth 3 (`DEPTH`). A folded branch shows the most
-pressing mark it hides. Provenance only shapes the list; archive and delete
-follow subagent ownership alone.
+**New** seeds the selected project and machine without creating a server
+session. An unavailable combination is refused, not silently rerouted. A
+populated draft is retained rather than overwritten by new filter context.
+**More** opens directory creation, project management, Settings, Connect,
+Archives and machine details. With a catalog project selected, it also offers
+**Archive selected project**, which captures scope and asks for confirmation
+before any catalog mutation. Assign an existing session through its context
+menu; its project association changes without moving workspace files.
 
-Background activity must not move what you are looking at. Sessions sort by
-creation time, not by last update (`sort_created` in
-[listing.rs](../../crates/ev-view/src/root/listing.rs)). When a listing
-replaces the previous one, `replace_listing` notes the conversation at the top
-of the view, and `splice_side` re-measures only the rows that changed and
-keeps that conversation in place.
+Sessions nest by provenance
+([ancestry.rs](../../crates/ev-view/src/root/ancestry.rs)): a delegate under its
+owner, a fork under its source, to depth 3. A folded branch carries its hidden
+attention mark. Filter results force matching branches open and omit fold
+buttons; clearing filters restores stored folds. Archived owners and their
+delegated history appear in Archives, not the live feed. Independent live forks
+stay live. Archive and deletion still follow ownership, not fork provenance.
 
-Hovering a session row shows a hover card, and a right click opens a context
-menu; both can approve or deny, answer, stop, archive, or open the session
-([card.rs](../../crates/ev-view/src/root/card.rs)). A machine row has its own
-hover card ([machine_card.rs](../../crates/ev-view/src/root/machine_card.rs)).
+[activity.rs](../../crates/ev-view/src/root/activity.rs) ranks waiting approvals
+and questions, running work, unread results/failures, then quiet sessions.
+Within a tier, it uses the latest created/started/ended timestamp, then machine
+and id. Generic updates and streamed text do not promote rows. An active child
+promotes its whole branch. Pointer presence or list keyboard focus holds the
+identity order while metadata refreshes; leaving both resumes activity order.
+Up/Down selects a visible row, Enter activates it, and Escape leaves the list.
+A listing refresh preserves the scroll anchor by identity, not row index.
+
+Hover and context-menu actions use
+[card.rs](../../crates/ev-view/src/root/card.rs). Review records open Archives;
+ordinary sessions open the conversation. A removed held-click target must not
+activate a replacement. Opening a hidden session clears only filters that
+exclude it. None of these navigation actions bypass an in-flight archive guard.
 
 The Back, Forward, and Home controls above the list walk window history
 ([history.rs](../../crates/ev-view/src/root/history.rs)), up to 32 visits.
@@ -182,8 +193,8 @@ session's own title. `trail` in [listing.rs](../../crates/ev-view/src/root/listi
 climbs subagent `parent` links across machines; forks have no such link, so
 their sources never show as crumbs. A parent no machine lists still appears
 as a short-id crumb, and the climb stops there, as it does at a cycle. The
-project shown is that of the outermost listed parent, where the sidebar files
-the whole tree.
+project shown is that of the outermost listed parent; ancestry keeps the
+branch together when no display filter excludes its members.
 
 Clicking the project reveals it in the sidebar (`Reveal::Project`), and
 clicking a parent opens it. With more than one parent, all but the nearest
@@ -195,7 +206,7 @@ fold into a "..." crumb that expands on click; when the bar is too narrow
 A project is organizational: a name and an optional description, with no
 repository or directory attached ([work_project_manager.rs](../../crates/ev-view/src/work_project_manager.rs)).
 Each server keeps its own catalog (`ev_client::WorkProject`), and **Manage
-projects** edits it. The sidebar groups sessions by `project_id`
+projects** in More edits it. The sidebar filters sessions by `project_id`
 (`project_key` in [listing.rs](../../crates/ev-view/src/root/listing.rs)).
 
 [placement.rs](../../crates/ev-view/src/placement.rs) decides where a new
@@ -210,17 +221,18 @@ involved. `place` ranks online machines that offer the project by:
 
 Offline machines and machines without the project come last, with a reason
 such as "offline" or "project unavailable". Auto is the first usable choice.
-Your last choice per project is saved in `view-placement.json`
-(`Preferences`). The placement menu ([place.rs](../../crates/ev-view/src/root/place.rs))
-is built from the last listing, so it opens without asking any server.
+Existing `view-placement.json` preferences remain advisory ranking hints.
+[place.rs](../../crates/ev-view/src/root/place.rs) refreshes placement facts from
+the last listing for empty-state creation. The sidebar has no placement menu;
+use its machine filter to seed an explicit machine in a new draft.
 
 ## Starting a new session
 
-New Session (Cmd-N), Home, **Start without a project**, and a project's **New
-session** row all open the same retained draft page,
+New Session (Cmd-N), Home, and the sidebar's **New** button open the same
+retained draft page,
 [new_session.rs](../../crates/ev-view/src/new_session.rs). Opening it never
-creates anything on a server; a project row only seeds the project mention and
-selects the machine the row would start on. The draft can reference a project, a
+creates anything on a server; sidebar filters only seed the project mention
+and selected machine. The draft can reference a project, a
 Git repository to copy (an endpoint, a required branch, and an optional full
 commit), a local folder to copy (offered only over the local socket), or
 previous work from a closed session.
@@ -263,7 +275,7 @@ deletes nothing a server made.
 
 A directory session runs in an existing directory on a machine you pick, with
 no project provisioning ([directory_session.rs](../../crates/ev-view/src/directory_session.rs)).
-New Directory Session (Cmd-Shift-N) or the sidebar row opens the form.
+New Directory Session (Cmd-Shift-N) or **More > New in directory** opens the form.
 `check_path` only checks the path lexically, because the directory may be on
 another machine: it must be absolute or start with `~`, which that machine's
 server resolves. Directory creation bypasses placement and project lookup
