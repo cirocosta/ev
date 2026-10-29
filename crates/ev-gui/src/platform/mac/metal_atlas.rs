@@ -8,7 +8,7 @@ use derive_more::{Deref, DerefMut};
 use etagere::BucketedAtlasAllocator;
 use metal::Device;
 use parking_lot::Mutex;
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub(crate) struct MetalAtlas(Mutex<MetalAtlasState>);
 
@@ -19,7 +19,24 @@ impl MetalAtlas {
             monochrome_textures: Default::default(),
             polychrome_textures: Default::default(),
             tiles_by_key: Default::default(),
+            frames: VecDeque::new(),
+            next_frame: 0,
+            retired: VecDeque::new(),
         }))
+    }
+
+    pub(crate) fn start_frame(self: &Arc<Self>) -> AtlasFrame {
+        let mut state = self.0.lock();
+        state.next_frame = state
+            .next_frame
+            .checked_add(1)
+            .expect("atlas frame exhausted");
+        let generation = state.next_frame;
+        state.frames.push_back(generation);
+        AtlasFrame {
+            atlas: self.clone(),
+            generation,
+        }
     }
 
     /// The texture of `id`, unless every tile in it was removed since a
@@ -31,11 +48,41 @@ impl MetalAtlas {
     }
 }
 
+pub(crate) struct AtlasFrame {
+    atlas: Arc<MetalAtlas>,
+    generation: u64,
+}
+
+impl Drop for AtlasFrame {
+    fn drop(&mut self) {
+        let mut state = self.atlas.0.lock();
+        let index = state
+            .frames
+            .iter()
+            .position(|&frame| frame == self.generation)
+            .expect("atlas frame is registered");
+        let _ = state.frames.remove(index);
+        let oldest = state.frames.front().copied();
+        // newer frames cannot read an unmapped tile and must not delay reuse.
+        while state
+            .retired
+            .front()
+            .is_some_and(|(through, _)| oldest.is_none_or(|frame| frame > *through))
+        {
+            let (_, tile) = state.retired.pop_front().unwrap();
+            state.free_tile(tile);
+        }
+    }
+}
+
 struct MetalAtlasState {
     device: AssertSend<Device>,
     monochrome_textures: AtlasTextureList<MetalAtlasTexture>,
     polychrome_textures: AtlasTextureList<MetalAtlasTexture>,
     tiles_by_key: FxHashMap<AtlasKey, AtlasTile>,
+    frames: VecDeque<u64>,
+    next_frame: u64,
+    retired: VecDeque<(u64, AtlasTile)>,
 }
 
 impl PlatformAtlas for MetalAtlas {
@@ -63,13 +110,23 @@ impl PlatformAtlas for MetalAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut lock = self.0.lock();
-        // a key is unmapped and its space returned at once, so removing it
-        // again does nothing: windows share this atlas.
+        // unmap once across windows, but keep pixels used by submitted frames.
         let Some(tile) = lock.tiles_by_key.remove(key) else {
             return;
         };
+        if lock.frames.is_empty() {
+            lock.free_tile(tile);
+        } else {
+            let through = lock.next_frame;
+            lock.retired.push_back((through, tile));
+        }
+    }
+}
+
+impl MetalAtlasState {
+    fn free_tile(&mut self, tile: AtlasTile) {
         let id = tile.texture_id;
-        let textures = lock.textures_mut(id.kind);
+        let textures = self.textures_mut(id.kind);
         let slot = &mut textures.textures[id.index as usize];
         let Some(texture) = slot.as_mut() else {
             return;
@@ -81,9 +138,6 @@ impl PlatformAtlas for MetalAtlas {
             textures.free_list.push(id.index as usize);
         }
     }
-}
-
-impl MetalAtlasState {
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
@@ -334,5 +388,48 @@ mod tests {
             atlas.metal_texture(texture).is_none(),
             "an empty texture is freed"
         );
+    }
+
+    #[test]
+    fn retired_tiles_wait_for_every_existing_reader() {
+        let Some(device) = Device::system_default() else {
+            return;
+        };
+        let atlas = Arc::new(MetalAtlas::new(device));
+        let tiles: Vec<_> = (0..4).map(|id| insert(&atlas, id, 512)).collect();
+        let texture = tiles[0].texture_id;
+        assert!(tiles.iter().all(|tile| tile.texture_id == texture));
+        let first = atlas.start_frame();
+        let second = atlas.start_frame();
+        for id in 1..4 {
+            atlas.remove(&key(id));
+            atlas.remove(&key(id));
+        }
+        assert_ne!(insert(&atlas, 10, 512).texture_id, texture);
+        atlas.remove(&key(10));
+        drop(first);
+        assert_ne!(insert(&atlas, 11, 512).texture_id, texture);
+        atlas.remove(&key(11));
+        drop(second);
+        assert_eq!(insert(&atlas, 12, 512).texture_id, texture);
+    }
+
+    #[test]
+    fn later_frames_do_not_delay_retired_tiles() {
+        let Some(device) = Device::system_default() else {
+            return;
+        };
+        let atlas = Arc::new(MetalAtlas::new(device));
+        let tiles: Vec<_> = (0..4).map(|id| insert(&atlas, id, 512)).collect();
+        let texture = tiles[0].texture_id;
+        assert!(tiles.iter().all(|tile| tile.texture_id == texture));
+        let first = atlas.start_frame();
+        for id in 1..4 {
+            atlas.remove(&key(id));
+        }
+        let later = atlas.start_frame();
+        drop(first);
+        assert_eq!(insert(&atlas, 10, 512).texture_id, texture);
+        drop(later);
     }
 }
