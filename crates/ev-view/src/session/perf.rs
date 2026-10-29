@@ -518,15 +518,54 @@ pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView
 /// Start the offline cadence fixture at a stable end position, not its last question.
 pub(crate) fn cadence_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
     let view = session_view(cx, events);
-    view.update(cx, |view, _| {
-        view.opening = super::listing::Opening::Applied;
-        view.at_tail.set(false);
-        view.list.scroll_to(gpui::ListOffset {
-            item_ix: view.rows.len(),
-            offset_in_item: px(0.),
-        });
-    });
+    view.update(cx, at_end);
     view
+}
+
+/// Puts `view` at the end of its transcript, where a reader scrolls up
+/// from. A replay without `live` opens at the top, where every upward
+/// step is clamped and draws the same frame.
+pub(crate) fn at_end(view: &mut SessionView, cx: &mut gpui::Context<SessionView>) {
+    view.opening = super::listing::Opening::Applied;
+    view.at_tail.set(false);
+    view.list.scroll_to(gpui::ListOffset {
+        item_ix: view.rows.len(),
+        offset_in_item: px(0.),
+    });
+    view.panes.redraw_transcript(cx);
+}
+
+/// Steps a scroll case's transcript, failing when its last drawn frame
+/// did not move: a list clamped at either end draws the same scene, and
+/// the case would time a static redraw instead of scrolling.
+#[derive(Default)]
+pub(crate) struct Moving(Option<(usize, gpui::Pixels)>);
+
+impl Moving {
+    pub(crate) fn step(
+        &mut self,
+        view: &mut SessionView,
+        by: gpui::Pixels,
+        cx: &mut gpui::Context<SessionView>,
+    ) {
+        // layout writes a clamped top back, so this is what was drawn.
+        let top = view.list.logical_scroll_top();
+        let drawn = (top.item_ix, top.offset_in_item);
+        if let Some(last) = self.0.replace(drawn) {
+            assert_ne!(last, drawn, "a scroll case's transcript did not move");
+        }
+        view.scroll_transcript(by, cx);
+    }
+}
+
+/// The step of frame `i` of a case that scrolls up from the end for
+/// `frames` frames, then back down as far, and again.
+fn sweep(i: usize, frames: usize) -> gpui::Pixels {
+    if (i / frames).is_multiple_of(2) {
+        px(-SCROLL_STEP)
+    } else {
+        px(SCROLL_STEP)
+    }
 }
 
 fn open(cx: &mut App, events: &[Event]) -> WindowHandle<SessionView> {
@@ -549,14 +588,15 @@ fn scroll_frames(
     cx: &mut App,
     frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
 ) -> Vec<Sample> {
-    let window = open(cx, &long());
+    let view = session_view(cx, &long());
+    view.update(cx, at_end);
+    let window = bench::window(cx, |_, _| view);
     frame(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, cx| {
-                    view.scroll_transcript(px(-SCROLL_STEP), cx);
-                })
+                .update(cx, |view, _, cx| moving.step(view, px(-SCROLL_STEP), cx))
                 .unwrap();
             frame(cx, window)
         })
@@ -650,12 +690,14 @@ fn inspector_scroll(cx: &mut App) -> Vec<Sample> {
             )
         }));
     });
+    view.update(cx, at_end);
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, _| view.list.scroll_by(px(-SCROLL_STEP)))
+                .update(cx, |view, _, cx| moving.step(view, px(-SCROLL_STEP), cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -723,20 +765,34 @@ fn diff_view(cx: &mut App) -> Entity<SessionView> {
 /// Frames as the reader scrolls up through the diffs.
 fn diff_scroll(cx: &mut App) -> Vec<Sample> {
     let view = diff_view(cx);
+    view.update(cx, at_end);
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, cx| {
-                    view.scroll_transcript(px(-SCROLL_STEP), cx);
-                })
+                .update(cx, |view, _, cx| moving.step(view, px(-SCROLL_STEP), cx))
                 .unwrap();
             bench::draw(cx, window)
         })
         .collect();
     bench::close(cx, window);
     frames
+}
+
+/// The session's answers.
+fn answer_keys(view: &SessionView) -> Vec<Key> {
+    let mut answers = Vec::new();
+    for (entry, e) in view.transcript.entries.iter().enumerate() {
+        let Entry::Turn(turn) = e else { continue };
+        for (item, i) in turn.items.iter().enumerate() {
+            if matches!(i, Item::Assistant { .. }) {
+                answers.push(Key::top(entry, item));
+            }
+        }
+    }
+    answers
 }
 
 /// The session's calls that show diffs.
@@ -1524,20 +1580,25 @@ fn large_answer() -> String {
     answer
 }
 
-/// Frames as the reader scrolls up through 4 large answers, then back.
+/// Frames as the reader scrolls up through 4 large answers from the end,
+/// then back.
 fn markdown_scroll(cx: &mut App) -> Vec<Sample> {
-    let events = super::fixture::answer_session(4, &large_answer());
-    let window = open(cx, &events);
+    let view = session_view(cx, &super::fixture::answer_session(4, &large_answer()));
+    view.update(cx, |view, cx| {
+        // previews of the earlier answers would leave little to scroll.
+        let answers = answer_keys(view);
+        view.folds.full.extend(answers);
+        view.relayout(true);
+        at_end(view, cx);
+    });
+    let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|i| {
-            let step = if i < SCROLL_FRAMES / 2 {
-                -SCROLL_STEP
-            } else {
-                SCROLL_STEP
-            };
+            let step = sweep(i, SCROLL_FRAMES / 2);
             window
-                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
+                .update(cx, |view, _, cx| moving.step(view, step, cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -2266,6 +2327,9 @@ fn refs_tips(_: &mut App) -> Vec<Sample> {
 
 /// Turns of the image session, each with its own screenshot.
 const IMAGE_TURNS: usize = 30;
+/// Steps the image scroll cases take each way: the image sessions are
+/// some 7,000 px tall, so a longer sweep would stop at the top.
+const IMAGE_SWEEP: usize = 50;
 
 /// A window of the image session with every thumbnail decoded, as after
 /// the fetches; decoding stays out of the timings.
@@ -2305,17 +2369,15 @@ fn png(width: u32, height: u32, seed: usize) -> Vec<u8> {
 /// Frames as the reader scrolls up through 30 turns of screenshots.
 fn images_scroll(cx: &mut App) -> Vec<Sample> {
     let window = image_window(cx);
+    window.update(cx, |view, _, cx| at_end(view, cx)).unwrap();
     bench::draw(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|i| {
-            // up, then back down, so that every turn passes by.
-            let step = if i < SCROLL_FRAMES / 2 {
-                -SCROLL_STEP
-            } else {
-                SCROLL_STEP
-            };
+            // up and back down, within the 30 turns' height.
+            let step = sweep(i, IMAGE_SWEEP);
             window
-                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
+                .update(cx, |view, _, cx| moving.step(view, step, cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -2327,7 +2389,7 @@ fn images_scroll(cx: &mut App) -> Vec<Sample> {
 /// Frames as the reader scrolls 30 expanded browser screenshot calls.
 fn images_tool_scroll(cx: &mut App) -> Vec<Sample> {
     let view = session_view(cx, &super::fixture::tool_image_session(IMAGE_TURNS));
-    view.update(cx, |view, _| {
+    view.update(cx, |view, cx| {
         for entry in view.turn_entries() {
             view.folds.calls.insert(super::Key::top(entry, 0));
         }
@@ -2337,18 +2399,16 @@ fn images_tool_scroll(cx: &mut App) -> Vec<Sample> {
             view.attaching.seed(&super::fixture::image_ref(t), thumb);
         }
         view.relayout(true);
+        at_end(view, cx);
     });
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
+    let mut moving = Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|i| {
-            let step = if i < SCROLL_FRAMES / 2 {
-                -SCROLL_STEP
-            } else {
-                SCROLL_STEP
-            };
+            let step = sweep(i, IMAGE_SWEEP);
             window
-                .update(cx, |view, _, cx| view.scroll_transcript(px(step), cx))
+                .update(cx, |view, _, cx| moving.step(view, step, cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -2711,6 +2771,24 @@ fn subagent_stream(cx: &mut App) -> Vec<Sample> {
 
 #[cfg(test)]
 mod tests {
+    /// Every timed frame of a scroll case moves the transcript: `Moving`
+    /// fails a case that starts at an end it then scrolls toward.
+    #[gpui::test]
+    fn scroll_cases_move_every_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for case in [
+                super::transcript_scroll,
+                super::inspector_scroll,
+                super::diff_scroll,
+                super::markdown_scroll,
+                super::images_scroll,
+                super::images_tool_scroll,
+            ] {
+                assert!(!case(cx).is_empty());
+            }
+        });
+    }
+
     #[test]
     fn output_fixture_exercises_hidden_lines_without_byte_truncation() {
         let events = super::super::fixture::output_session(200);

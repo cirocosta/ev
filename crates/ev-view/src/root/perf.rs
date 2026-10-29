@@ -752,14 +752,16 @@ fn sidebar_resize(cx: &mut App) -> Vec<Sample> {
 /// whole window, with every project open in the sidebar.
 fn window_scroll(cx: &mut App) -> Vec<Sample> {
     let session = crate::session::perf::session_view(cx, &crate::session::perf::long());
+    session.update(cx, crate::session::perf::at_end);
     let root = root(cx, true);
     root.update(cx, |root, _| root.session = Some(session.clone()));
     let window = bench::window(cx, |_, _| root);
     bench::draw(cx, window);
+    let mut moving = crate::session::perf::Moving::default();
     let frames = (0..SCROLL_FRAMES)
         .map(|_| {
             let start = Timer::start();
-            session.update(cx, |view, cx| view.scroll_transcript(px(-SCROLL_STEP), cx));
+            session.update(cx, |view, cx| moving.step(view, px(-SCROLL_STEP), cx));
             bench::draw(cx, window);
             start.stop()
         })
@@ -965,14 +967,25 @@ fn workbench_window(cx: &mut App, count: usize) -> (WindowHandle<Root>, Vec<supe
     (window, keys)
 }
 
+/// Puts each of `keys` in its own column, left to right. `beside` would
+/// put a third key in the second key's column, as a hidden tab.
+fn side_by_side(root: &mut Root, keys: &[super::Key]) {
+    for pair in keys.windows(2) {
+        root.workbench.open_right(&pair[0], &pair[1]);
+    }
+    assert_eq!(
+        root.workbench.columns.len(),
+        keys.len(),
+        "one column a peer"
+    );
+}
+
 /// Scroll one transcript at a time while the other peer surfaces stay mounted.
 fn peer_scroll(cx: &mut App, count: usize) -> Vec<Sample> {
     let (window, keys) = workbench_window(cx, count);
     window
         .update(cx, |root, _, cx| {
-            for key in keys.iter().skip(1) {
-                root.workbench.beside(key);
-            }
+            side_by_side(root, &keys);
             root.select_tab(&keys[0], cx);
         })
         .unwrap();
@@ -981,13 +994,18 @@ fn peer_scroll(cx: &mut App, count: usize) -> Vec<Sample> {
 
 fn scroll_workbench(cx: &mut App, window: WindowHandle<Root>, keys: &[super::Key]) -> Vec<Sample> {
     bench::draw(cx, window);
+    let mut moving: Vec<_> = keys
+        .iter()
+        .map(|_| crate::session::perf::Moving::default())
+        .collect();
     let samples = (0..SCROLL_FRAMES)
         .map(|i| {
             let start = Timer::start();
             window
                 .update(cx, |root, _, cx| {
                     let view = root.retained.get(&keys[i % keys.len()]).unwrap().clone();
-                    view.update(cx, |view, cx| view.scroll_transcript(px(-SCROLL_STEP), cx));
+                    let moving = &mut moving[i % keys.len()];
+                    view.update(cx, |view, cx| moving.step(view, px(-SCROLL_STEP), cx));
                 })
                 .unwrap();
             bench::draw(cx, window);
@@ -1004,9 +1022,7 @@ fn workbench_focus(cx: &mut App) -> Vec<Sample> {
     let (window, keys) = workbench_window(cx, 3);
     window
         .update(cx, |root, _, cx| {
-            for key in keys.iter().skip(1) {
-                root.workbench.beside(key);
-            }
+            side_by_side(root, &keys);
             root.select_tab(&keys[0], cx);
         })
         .unwrap();
@@ -1207,10 +1223,15 @@ fn huge_stream(cx: &mut App) -> Vec<Sample> {
 
 fn huge_scroll(cx: &mut App) -> Vec<Sample> {
     let (window, _, _) = huge_window(cx);
+    window
+        .update(cx, |view, _, cx| crate::session::perf::at_end(view, cx))
+        .unwrap();
+    bench::draw(cx, window);
+    let mut moving = crate::session::perf::Moving::default();
     let frames = (0..STRESS_FRAMES)
         .map(|_| {
             window
-                .update(cx, |view, _, cx| view.scroll_transcript(px(-90.), cx))
+                .update(cx, |view, _, cx| moving.step(view, px(-90.), cx))
                 .unwrap();
             bench::draw(cx, window)
         })
@@ -1444,4 +1465,18 @@ fn scale_seen(cx: &mut App) -> Vec<Sample> {
             root.seen.mark(machine, session);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every timed frame of a scroll case moves the transcript it scrolls.
+    #[gpui::test]
+    fn scroll_cases_move_every_frame(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            assert!(!super::window_scroll(cx).is_empty());
+            assert!(!super::peer_scroll(cx, 3).is_empty());
+            assert!(!super::companion_scroll(cx).is_empty());
+            assert!(!super::huge_scroll(cx).is_empty());
+        });
+    }
 }

@@ -43,9 +43,11 @@ runs `ev-view perf`. Its cases (124 have baseline entries today) draw real
 views through the macOS platform in a hidden window, with CoreText shaping
 text but no GPU; the `render.stream`, `render.scroll` and
 `render.represent` cases also render the scene off screen and report GPU
-time (commit `901aa386`). For each case the run records p50, p95, p99 and max
-time, allocations per sample (a counting global allocator), and
-instructions retired per sample on the drawing thread.
+time (commit `901aa386`). Scroll cases start at the end of their
+transcript and fail when a frame does not move; before perf log entry 11
+most of them measured a static redraw. For each case the run records
+p50, p95, p99 and max time, allocations per sample (a counting global
+allocator), and instructions retired per sample on the drawing thread.
 
 How the gate decides, from the constants in `bench.rs`:
 
