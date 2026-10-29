@@ -121,9 +121,9 @@ ported from Pele; see [NOTICE](../../crates/ev-mermaid/NOTICE).
 How a diagram draws
 ([diagram.rs](../../crates/ev-view-document/src/diagram.rs)):
 
-- The scene is laid out once, on first draw, with the window's own text
-  measurement (`Shaper` implements `ev_mermaid::Measure`), then cached in a
-  thread-local map of up to 256 diagrams.
+- A worker lays the scene out when a frame first draws it, measuring text
+  over the app's `TextSystem` (`Measured`); the diagram holds 120 px until
+  then. Scenes stay in a thread-local map of up to 256 diagrams.
 - Boxes and text are GPUI quads and text runs. Lines and shapes are CPU
   rasters made off the main thread
   ([diagram/raster.rs](../../crates/ev-view-document/src/diagram/raster.rs))

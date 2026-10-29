@@ -298,6 +298,19 @@ impl TextSystem {
         }
     }
 
+    /// The width of `text` set in `font` at `font_size`, shaped by the
+    /// platform without the windows' line cache: any thread may measure
+    /// this way, as work moved off the main thread must.
+    pub fn line_width(&self, text: &str, font: &Font, font_size: Pixels) -> Pixels {
+        let runs = [FontRun {
+            len: text.len(),
+            font_id: self.resolve_font(font),
+        }];
+        self.platform_text_system
+            .layout_line(text, font_size, &runs)
+            .width
+    }
+
     /// Returns a handle to a line wrapper, for the given font and font size.
     pub fn line_wrapper(self: &Arc<Self>, font: Font, font_size: Pixels) -> LineWrapperHandle {
         let lock = &mut self.wrapper_pool.lock();
