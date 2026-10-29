@@ -63,6 +63,59 @@ fn persistent_find_input_navigates_and_returns_to_document(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.bind_keys(bindings());
+        cx.bind_keys(crate::editor::bindings());
+    });
+    let text = include_str!("../../../../docs/ev-view/commands.md");
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text.into(), 1, cx));
+    cx.simulate_resize(size(px(900.), px(653.)));
+    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.open_find(window, cx)));
+    cx.simulate_input("Cmd-F");
+    settle(&editor, cx);
+    let check = |cx: &mut gpui::VisualTestContext, row: usize| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let bar = cx.debug_bounds("document-find").unwrap();
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.cursor_line(), row);
+            let shaped = editor.shaped.as_ref().unwrap();
+            assert!(shaped.bounds.bottom() <= bar.top());
+            assert!(shaped.bounds.size.height % shaped.line_height > px(0.));
+            let active = &editor.search.ranges[editor.search.active.unwrap()];
+            let top = shaped.bounds.origin.y + shaped.position(active.start).y;
+            let bottom = top + shaped.line_height;
+            assert!(
+                top >= shaped.bounds.top(),
+                "match top: {top:?}, viewport: {:?}",
+                shaped.bounds
+            );
+            assert!(
+                bottom <= shaped.bounds.bottom(),
+                "match bottom: {bottom:?}, viewport: {:?}",
+                shaped.bounds
+            );
+            assert!(bottom <= bar.top(), "match must clear the search bar");
+            assert!(!editor.search_quads(shaped).is_empty());
+        });
+    };
+    check(cx, 68);
+    for row in [150, 176, 68] {
+        cx.simulate_keystrokes("enter");
+        settle(&editor, cx);
+        check(cx, row);
+    }
+    for row in [176, 150, 68] {
+        cx.simulate_keystrokes("shift-enter");
+        settle(&editor, cx);
+        check(cx, row);
+    }
+}
+
+#[gpui::test]
 fn vim_prompt_shift_enter_navigates_previous(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
