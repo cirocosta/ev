@@ -9,7 +9,11 @@ impl Root {
         self.machines.as_ref().is_ok_and(|machines| {
             machines
                 .iter()
-                .filter(|m| machine.is_none_or(|name| name == m.server.machine))
+                .filter(|m| {
+                    machine.is_none_or(|name| name == m.server.machine)
+                        && m.stale.is_none()
+                        && m.sessions.is_ok()
+                })
                 .any(|m| {
                     m.work_projects
                         .as_ref()
@@ -63,6 +67,40 @@ impl Root {
         machine: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        let reachable = machine.is_none_or(|name| {
+            self.machines.as_ref().is_ok_and(|machines| {
+                machines
+                    .iter()
+                    .any(|m| m.server.machine == name && m.stale.is_none() && m.sessions.is_ok())
+            })
+        });
+        if !reachable || !self.project_receives(key, machine) {
+            self.report(
+                "failed",
+                "Could not start filtered session",
+                "The selected project is not available on the selected machine. Change the filters or reconnect; no draft was rerouted.",
+                cx,
+            );
+            return;
+        }
+        if (key != super::listing::GENERAL_KEY || machine.is_some())
+            && self
+                .new_session
+                .as_ref()
+                .is_some_and(|page| page.read(cx).has_draft(cx))
+        {
+            self.report(
+                "info",
+                "Existing session draft retained",
+                "Finish or discard the existing draft before starting with different filters. Its context was not changed.",
+                cx,
+            );
+            self.show_new_session(cx);
+            return;
+        }
+        if !self.leave_archive_review(cx) {
+            return;
+        }
         let project = key
             .strip_prefix(super::listing::PROJECT_PREFIX)
             .and_then(|id| {
@@ -72,6 +110,8 @@ impl Root {
                     .iter()
                     .filter(|m| {
                         machine.is_none_or(|name| name.is_empty() || m.server.machine == name)
+                            && m.stale.is_none()
+                            && m.sessions.is_ok()
                     })
                     .find_map(|m| {
                         Some((

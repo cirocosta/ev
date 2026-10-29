@@ -99,6 +99,51 @@ fn matching_child_is_reachable_when_its_parent_does_not_match() {
 }
 
 #[test]
+fn filtered_feed_preserves_archive_ownership_and_reveals_matching_children() {
+    let mut cx = TestAppContext::single();
+    let mut archived = session("archived", "alpha", 90);
+    archived.status = "closed".into();
+    let mut agent = session("agent", "beta", 30);
+    agent.parent = Some(ev_protocol::Parent {
+        session: "archived".into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    let mut fork = session("fork", "beta", 20);
+    fork.fork = Some(ev_protocol::Fork {
+        session: "archived".into(),
+        seq: 3,
+    });
+    let mut child = session("child", "beta", 10);
+    child.parent = Some(ev_protocol::Parent {
+        session: "parent".into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    let root = root(
+        &mut cx,
+        vec![archived, agent, fork, session("parent", "beta", 40), child],
+    );
+    root.update(&mut cx, |root, _| {
+        root.activity.get_mut().project = Some("\0project:beta".into());
+        let found = ids(root);
+        assert!(
+            !found.contains(&"agent".into()),
+            "archived delegate must stay hidden"
+        );
+        assert!(
+            found.contains(&"fork".into()),
+            "independent fork stays live"
+        );
+        assert!(
+            found.contains(&"child".into()),
+            "matching child must be visible"
+        );
+        assert!(root.unfolded.is_empty());
+    });
+}
+
+#[test]
 fn active_child_promotes_its_branch_without_duplicating_it() {
     let mut cx = TestAppContext::single();
     let mut child = session("child", "beta", 80);
@@ -141,6 +186,45 @@ fn held_order_remaps_refreshed_rows_and_release_promotes_activity() {
         assert_eq!(ids(root), ["new", "old"]);
         root.hold_session_order(false, cx);
         assert_eq!(ids(root), ["old", "new"]);
+    });
+}
+
+#[test]
+fn filtered_new_refuses_incompatible_or_offline_scope_without_creating_draft() {
+    let mut cx = TestAppContext::single();
+    let root = root(&mut cx, vec![session("one", "alpha", 1)]);
+    root.update(&mut cx, |root, cx| {
+        root.archive_review = Some(cx.new(|cx| {
+            crate::archive_review::Review::new("Retain pending review", "", None, 0, cx)
+        }));
+        root.activity.get_mut().project = Some("\0project:alpha".into());
+        root.activity.get_mut().machine = Some("missing".into());
+        root.session_filter_event(&Event::New, cx);
+        assert!(root.new_session.is_none());
+        assert!(
+            root.archive_review.is_some(),
+            "failed navigation must retain the pending archive review"
+        );
+        root.activity.get_mut().machine = Some("mac".into());
+        root.session_filter_event(&Event::New, cx);
+        assert!(
+            root.new_session.is_none(),
+            "missing project catalog must not become an unseeded draft"
+        );
+    });
+}
+
+#[test]
+fn row_activation_routes_review_records_to_archive_and_updates_cursor() {
+    let mut cx = TestAppContext::single();
+    let mut reviewed = session("reviewed", "alpha", 1);
+    reviewed.review = Some(ev_client::ArchiveReview::default());
+    let root = root(&mut cx, vec![reviewed]);
+    root.update(&mut cx, |root, cx| {
+        root.sidebar_cursor = Some(("mac".into(), "stale".into()));
+        root.activate_session_row(("mac".into(), "reviewed".into()), cx);
+        assert!(matches!(root.page, Some(super::super::Page::Archive(_))));
+        assert_eq!(root.sidebar_cursor, Some(("mac".into(), "reviewed".into())));
     });
 }
 

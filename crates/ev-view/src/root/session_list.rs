@@ -13,6 +13,29 @@ use super::sidebar::{Side, SideRow, locate};
 use crate::crumbs::Reveal;
 
 impl Root {
+    pub(super) fn activate_session_row(&mut self, key: super::Key, cx: &mut Context<Self>) {
+        let Some(record) = self.machines.as_ref().ok().and_then(|machines| {
+            let machine = machines.iter().find(|m| m.server.machine == key.0)?;
+            let session = machine
+                .sessions
+                .as_ref()
+                .ok()?
+                .iter()
+                .find(|s| s.id == key.1)?;
+            Some(archived(session) || session.review.is_some())
+        }) else {
+            return;
+        };
+        self.sidebar_cursor = Some(key.clone());
+        self.hide_card(cx);
+        if record {
+            self.show_archive(Some(key), cx);
+        } else if let Some(client) = self.client(&key.0) {
+            self.navigate_session(key.0, key.1, &client, cx);
+            self.focus_composer(cx);
+        }
+    }
+
     pub(super) fn session_filter_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
             Event::Query(query) => self.activity.get_mut().query.clone_from(query),
@@ -48,6 +71,10 @@ impl Root {
             }
             Event::Archive => {
                 self.show_archive(None, cx);
+                return;
+            }
+            Event::ArchiveProject(id) => {
+                self.begin_project_archive(id.clone(), cx);
                 return;
             }
             Event::ShowMachine(machine) => {
@@ -159,23 +186,49 @@ impl Root {
                 .or_insert_with(|| self.project_label(&key));
         }
         let mut activity = self.activity.borrow_mut();
-        let ordered = activity.ordered(&all, Some(&self.seen));
         let mut unique = HashSet::new();
-        let filtered: Vec<Entry> = ordered
+        let ordered: Vec<Entry> = activity
+            .ordered(&all, Some(&self.seen))
             .into_iter()
+            .filter(|entry| unique.insert((entry.0, entry.1.id.as_str())))
+            .collect();
+        let full =
+            self.forests
+                .borrow_mut()
+                .forest(None, &ordered, &self.seen, self.listing_changes);
+        let filtering = !activity.query.trim().is_empty()
+            || activity.machine.is_some()
+            || activity.project.is_some();
+        let filtered: Vec<Entry> = ordered
+            .iter()
+            .copied()
             .filter(|&entry| {
+                let gone = full
+                    .as_ref()
+                    .and_then(|f| f.find(entry).map(|i| f.gone(i)))
+                    .unwrap_or_else(|| archived(entry.1));
                 let key = listing::project_key(entry.1);
-                activity.matches(entry, labels.get(key.as_ref()).map_or("", String::as_str))
-                    && unique.insert((entry.0, entry.1.id.as_str()))
+                !gone
+                    && activity.matches(entry, labels.get(key.as_ref()).map_or("", String::as_str))
             })
             .collect();
         drop(activity);
-        let mut forest =
-            self.forests
-                .borrow_mut()
-                .forest(None, &filtered, &self.seen, self.listing_changes);
+        let mut forest = self.forests.borrow_mut().forest(
+            Some("\0feed-filtered"),
+            &filtered,
+            &self.seen,
+            self.listing_changes,
+        );
         if let Some(forest) = &mut forest {
-            forest.unfold(&self.unfolded);
+            if filtering {
+                let open = filtered
+                    .iter()
+                    .map(|(machine, session)| (machine.to_string(), session.id.clone()))
+                    .collect();
+                forest.unfold(&open);
+            } else {
+                forest.unfold(&self.unfolded);
+            }
         }
         // The earliest member promotes its whole branch, including active children.
         let mut roots = Vec::new();
@@ -303,14 +356,14 @@ impl Root {
                 self.sidebar_list.scroll_to_reveal_item(keys[next].0);
             }
             "enter" => {
-                if let Some((machine, id)) = self
+                if let Some(key) = self
                     .sidebar_cursor
-                    .clone()
-                    .or_else(|| self.selected.clone())
-                    && let Some(client) = self.client(&machine)
+                    .as_ref()
+                    .or(self.selected.as_ref())
+                    .filter(|key| keys.iter().any(|(_, visible)| visible == *key))
+                    .cloned()
                 {
-                    self.navigate_session(machine, id, &client, cx);
-                    self.focus_composer(cx);
+                    self.activate_session_row(key, cx);
                 }
             }
             "escape" => {
