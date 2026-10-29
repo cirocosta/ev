@@ -111,6 +111,9 @@ legacy eager calls still require a single open nested call. A recipe ordinal is
 unique under its parent even after closure. Authority has a defensive hard bound
 of 32 open nested identities; the runtime starts at most four per program.
 Every open child blocks parent completion and turn end.
+Legacy journals remain readable. Older servers that enforce single-open admission
+cannot replay journals containing the new overlapping reads; downgrade requires
+a version that understands this event contract.
 
 End-turn, restart and fork reconcile open identities in admission order before
 closing the outer program. Recovery records interruption or outcome-unknown;
