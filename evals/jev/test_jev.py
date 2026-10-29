@@ -93,6 +93,30 @@ class JevTests(unittest.TestCase):
             send.assert_not_called()
             self.assertFalse(out.exists())
 
+    def test_fatal_worker_cleanup_stops_admission_after_inflight_pair(self):
+        config = json.loads(Path(__file__).with_name("cases.json").read_text())
+        admitted = threading.Barrier(2)
+
+        def fatal(*_args):
+            admitted.wait(timeout=2)
+            raise RuntimeError("request worker could not be reaped; stop the eval")
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "new"
+            with (
+                patch(
+                    "sys.argv",
+                    ["run.py", "--out", str(out), "--run", "--disposable-vm"],
+                ),
+                patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-key"}),
+                patch("run.request_once", side_effect=fatal) as send,
+                self.assertRaisesRegex(RuntimeError, "could not be reaped"),
+            ):
+                main()
+            self.assertEqual(send.call_count, 2)
+            self.assertFalse((out / "results.json").exists())
+        self.assertGreater(len(config["cases"]), 2)
+
     def test_redirects_never_forward_credentials(self):
         hits = []
 

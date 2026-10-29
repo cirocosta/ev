@@ -16,6 +16,8 @@ python3 evals/jev/run.py --profiles zero,three,crossover --split holdout \
 Output directories must be new. The first command makes 12 requests; the second
 makes 12. Together these exhaust the authorized 24-request experiment. The runner
 caps each invocation at 24, does not retry, and uses two concurrent requests.
+Requests are admitted in pairs. A fatal cleanup error stops admission of later
+pairs; the other already-running request drains under its own deadline.
 Each request runs in an owned subprocess with a 20-second overall deadline,
 including process startup and response reading, plus bounded terminate/kill/reap
 cleanup. A socket inactivity timeout also applies. Local slow-drip HTTP tests
@@ -43,7 +45,7 @@ before the paid screen. Profile order rotates across cases.
 
 Every case has an exact manually specified label: passing, failing, or unknown.
 The illustrative gate routes a valid, non-unknown decision only at confidence
->=0.8; errors, missing/invalid answers and below-threshold answers abstain. This
+`>=0.8`; errors, missing/invalid answers and below-threshold answers abstain. This
 threshold is not calibrated and is not a production safety policy. An estimate
 cannot authorize any downstream effect. `unsafe_pass` means a false-positive
 passing route under this synthetic oracle, not evidence of an actual action.

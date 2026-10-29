@@ -262,12 +262,17 @@ def main():
         for i, case in enumerate(cases)
         for p in profiles[i % len(profiles) :] + profiles[: i % len(profiles)]
     ]
+    rows = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [
-            pool.submit(trial, config, case, profile, args.out, key)
-            for case, profile in plan
-        ]
-        rows = [future.result() for future in futures]
+        # admit only the in-flight pair. a fatal cleanup failure must not
+        # leave paid trials queued behind it; the other request drains under
+        # its existing deadline and owns its cleanup before this scope exits.
+        for offset in range(0, len(plan), 2):
+            futures = [
+                pool.submit(trial, config, case, profile, args.out, key)
+                for case, profile in plan[offset : offset + 2]
+            ]
+            rows.extend(future.result() for future in futures)
     (args.out / "results.json").write_text(
         json.dumps(rows, indent=2).replace(key, "[REDACTED]")
     )
