@@ -163,15 +163,12 @@ impl Computer {
                 "focus" => {
                     self.focused.clear();
                     self.backend()?.focus(&window)?;
-                    loop {
-                        check(cancel, deadline)?;
-                        self.verify(&window)?;
-                        if self.backend()?.focused(&window).is_ok() {
-                            self.focused.clone_from(&request.window);
-                            break Ok(());
-                        }
-                        thread::sleep(Duration::from_millis(25));
-                    }
+                    // the native activation waits boundedly without repeatedly taking focus.
+                    check(cancel, deadline)?;
+                    self.verify(&window)?;
+                    self.backend()?.focused(&window)?;
+                    self.focused.clone_from(&request.window);
+                    Ok(())
                 }
                 "bounds" => {
                     let result = self.backend()?.bounds(
@@ -414,6 +411,7 @@ mod tests {
         cancel_on_windows: Option<Arc<AtomicBool>>,
         check_gate: bool,
         focus: bool,
+        focus_error: Option<&'static str>,
         fail_post: Option<usize>,
         cancel_on_post: Option<Arc<AtomicBool>>,
     }
@@ -440,7 +438,11 @@ mod tests {
             Ok(())
         }
         fn focused(&mut self, _: &Window) -> Result<(), Error> {
-            if self.0.lock().unwrap().focus {
+            let state = self.0.lock().unwrap();
+            if let Some(error) = state.focus_error {
+                return Err(error.into());
+            }
+            if state.focus {
                 Ok(())
             } else {
                 Err("not focused".into())
@@ -515,6 +517,28 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&list.text).unwrap();
         let reference = value["windows"][0]["window"].as_str().unwrap().to_owned();
         (computer, state, reference)
+    }
+    #[test]
+    fn focus_preserves_native_verification_error() {
+        let (mut computer, state, reference) = computer();
+        state.lock().unwrap().focus_error = Some("target application is not foreground");
+        let error = computer
+            .run(
+                &Request {
+                    action: "focus".into(),
+                    window: reference,
+                    ..Request::default()
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("target application is not foreground")
+        );
+        assert_eq!(computer.focused, "");
+        assert_eq!(state.lock().unwrap().posted, Vec::<String>::new());
     }
     #[test]
     fn stale_refs_and_moved_windows_cannot_receive_input() {
