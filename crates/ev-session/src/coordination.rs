@@ -421,86 +421,31 @@ impl crate::Manager {
         if cancel.load(Ordering::Acquire) {
             return Err(SessionError::unavailable("tree coordination cancelled"));
         }
+        let machine = crate::peers::machine_name(&self.config);
+        if matches!(&request, Request::Identity {}) {
+            return self.passive_with_identity(id, |_, identity, _| {
+                let mut identity = identity.clone();
+                identity.machine = machine;
+                Response::Identity(identity)
+            });
+        }
+        if matches!(&request, Request::Members {})
+            && let Some(session) = crate::lock(&self.sessions).get(id).cloned()
+        {
+            let owner = crate::lock(&session.inner);
+            if owner.state.delete.is_some() {
+                return Err(SessionError::not_found());
+            }
+            return Ok(Response::Members(retained_members(
+                &owner.state.view,
+                &machine,
+            )?));
+        }
         if matches!(
             &request,
-            Request::Identity {}
-                | Request::Members {}
-                | Request::Binding { .. }
-                | Request::Task { .. }
+            Request::Members {} | Request::Binding { .. } | Request::Task { .. }
         ) {
-            let lines = match self.passive(id, |_, lines| lines.to_vec()) {
-                Ok(lines) => lines,
-                Err(error)
-                    if error.code == ErrorCode::NotFound
-                        && matches!(&request, Request::Task { .. }) =>
-                {
-                    // not_found alone can also hide a companion or invalid path.
-                    // only an actual missing journal is no-launch evidence.
-                    return match std::fs::symlink_metadata(self.path(id)) {
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            Ok(Response::TaskAbsent(PeerAddress {
-                                session: id.into(),
-                                machine: String::new(),
-                            }))
-                        }
-                        _ => Err(SessionError::unavailable(
-                            "child journal absence could not be proven",
-                        )),
-                    };
-                }
-                Err(error) => return Err(error),
-            };
-            let deadline = Instant::now() + REQUEST_TIMEOUT;
-            let mut state = ev_protocol::AuthoritativeState::default();
-            for line in &lines {
-                if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-                    return Err(SessionError::unavailable(
-                        "tree coordination cancelled or deadline exceeded",
-                    ));
-                }
-                state
-                    .apply_text(
-                        std::str::from_utf8(line)
-                            .map_err(|error| SessionError::invalid(error.to_string()))?,
-                        line,
-                    )
-                    .map_err(|error| SessionError::invalid(error.to_string()))?;
-            }
-            let machine = crate::peers::machine_name(&self.config);
-            let identity = CoordinationIdentity {
-                address: PeerAddress {
-                    session: state.view.session.id.clone(),
-                    machine: String::new(),
-                },
-                machine: machine.clone(),
-                parent: state.view.session.parent.clone(),
-                companion: state.view.session.companion.is_some(),
-                closed: state.closed,
-            };
-            if identity.address.session != id {
-                return Err(SessionError::invalid(
-                    "coordination journal identity mismatch",
-                ));
-            }
-            return match request {
-                Request::Identity {} => Ok(Response::Identity(identity)),
-                Request::Members {} => {
-                    Ok(Response::Members(retained_members(&state.view, &machine)?))
-                }
-                Request::Binding { child, call } => {
-                    Ok(Response::Binding(crate::root_ledger::binding_from_journal(
-                        &state.view,
-                        &lines,
-                        &machine,
-                        &child,
-                        &call,
-                    )?))
-                }
-                Request::Task { task } => Ok(Response::Task(accepted_delegated_task(
-                    identity, &lines, &task,
-                )?)),
-                _ => unreachable!("passive request classification"),
-            };
+            return self.coordination_from_history(id, request, cancel, &machine);
         }
         if let Request::ResumeBinding { child, call } = &request {
             let passive = self.coordinate(
@@ -516,6 +461,84 @@ impl crate::Manager {
             }
         }
         self.get(id)?.coordinate(request, cancel)
+    }
+
+    fn coordination_from_history(
+        &self,
+        id: &str,
+        request: Request,
+        cancel: &AtomicBool,
+        machine: &str,
+    ) -> Result<Response> {
+        let lines = match self.passive(id, |_, lines| lines.to_vec()) {
+            Ok(lines) => lines,
+            Err(error)
+                if error.code == ErrorCode::NotFound
+                    && matches!(&request, Request::Task { .. }) =>
+            {
+                // not_found alone can also hide a companion or invalid path.
+                // only an actual missing journal is no-launch evidence.
+                return match std::fs::symlink_metadata(self.path(id)) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        Ok(Response::TaskAbsent(PeerAddress {
+                            session: id.into(),
+                            machine: String::new(),
+                        }))
+                    }
+                    _ => Err(SessionError::unavailable(
+                        "child journal absence could not be proven",
+                    )),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let mut state = ev_protocol::AuthoritativeState::default();
+        for line in &lines {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                return Err(SessionError::unavailable(
+                    "tree coordination cancelled or deadline exceeded",
+                ));
+            }
+            state
+                .apply_text(
+                    std::str::from_utf8(line)
+                        .map_err(|error| SessionError::invalid(error.to_string()))?,
+                    line,
+                )
+                .map_err(|error| SessionError::invalid(error.to_string()))?;
+        }
+        let identity = CoordinationIdentity {
+            address: PeerAddress {
+                session: state.view.session.id.clone(),
+                machine: String::new(),
+            },
+            machine: machine.to_owned(),
+            parent: state.view.session.parent.clone(),
+            companion: state.view.session.companion.is_some(),
+            closed: state.closed,
+        };
+        if identity.address.session != id {
+            return Err(SessionError::invalid(
+                "coordination journal identity mismatch",
+            ));
+        }
+        match request {
+            Request::Members {} => Ok(Response::Members(retained_members(&state.view, machine)?)),
+            Request::Binding { child, call } => {
+                Ok(Response::Binding(crate::root_ledger::binding_from_journal(
+                    &state.view,
+                    &lines,
+                    machine,
+                    &child,
+                    &call,
+                )?))
+            }
+            Request::Task { task } => Ok(Response::Task(accepted_delegated_task(
+                identity, &lines, &task,
+            )?)),
+            _ => unreachable!("passive request classification"),
+        }
     }
 }
 

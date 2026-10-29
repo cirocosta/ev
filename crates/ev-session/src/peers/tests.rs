@@ -1641,6 +1641,7 @@ fn passive_folds_keep_a_bounded_number_of_bytes() {
     let folded = |bytes| {
         std::sync::Arc::new(Folded {
             summary: PeerSummary::default(),
+            identity: coordination_identity(&AuthoritativeState::default()),
             lines: Vec::new(),
             bytes,
         })

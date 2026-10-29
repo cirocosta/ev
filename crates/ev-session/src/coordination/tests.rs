@@ -98,6 +98,74 @@ fn settings() -> Settings {
         ..Default::default()
     }
 }
+
+#[cfg(feature = "perf")]
+#[test]
+#[ignore = "manual scoped allocation comparison; run on one test thread"]
+fn warm_identity_work_does_not_grow_with_message_history() {
+    use crate::perf::{self, Mix, Timer};
+
+    let root = perf::scratch("coordination-identity");
+    let directory = root.join("sessions");
+    fs::create_dir_all(&directory).unwrap();
+    let mut measured = Vec::new();
+    for events in [1000, 10_000] {
+        let id = perf::id(events as u64);
+        let records = perf::journal(&id, root.to_str().unwrap(), events, Mix::Real);
+        perf::write(&directory, &id, &perf::encode(&records));
+        drop(records);
+        for loaded in [false, true] {
+            let mut config = Config::new(directory.clone());
+            config.config_directory = root.join("home");
+            config.user_home = root.clone();
+            let manager = Manager::open(config).unwrap();
+            let session = loaded.then(|| manager.get(&id).unwrap());
+            let cancel = cancel();
+            manager
+                .coordinate(&id, Request::Identity {}, &cancel)
+                .unwrap();
+            let timer = Timer::start();
+            for _ in 0..3 {
+                let Response::Identity(identity) = manager
+                    .coordinate(&id, Request::Identity {}, &cancel)
+                    .unwrap()
+                else {
+                    panic!("identity response");
+                };
+                assert_eq!(identity.address.session, id);
+            }
+            let sample = timer.stop();
+            println!(
+                "coordination identity loaded={loaded} events={events}: {:?}, {} allocations, {} bytes for three warm reads",
+                sample.elapsed, sample.alloc.allocs, sample.alloc.bytes
+            );
+            measured.push((loaded, events, sample.alloc));
+            drop(session);
+            manager.shutdown().unwrap();
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+    for loaded in [false, true] {
+        let short = measured
+            .iter()
+            .find(|row| row.0 == loaded && row.1 == 1000)
+            .unwrap()
+            .2;
+        let long = measured
+            .iter()
+            .find(|row| row.0 == loaded && row.1 == 10_000)
+            .unwrap()
+            .2;
+        assert!(
+            long.allocs <= short.allocs * 2 + 100,
+            "identity allocates with history: {short:?} -> {long:?}"
+        );
+        assert!(
+            long.bytes <= short.bytes * 2 + 1000,
+            "identity copies history: {short:?} -> {long:?}"
+        );
+    }
+}
 impl Fixture {
     fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("ev-coordination-{}", new_id()));
@@ -868,6 +936,84 @@ fn passive_exact_ancestry_does_not_load_or_resume_unloaded_pending_or_closed_roo
             .is_ok()
     );
     assert_eq!(fixture.far.loaded_infos(), [] as [Value; 0]);
+}
+
+#[test]
+fn passive_identity_invalidates_on_append_and_rejects_invalid_cold_history() {
+    use std::io::Write as _;
+
+    let fixture = Fixture::new();
+    let parent = fixture
+        .far
+        .create(
+            &new_id(),
+            fixture.directory.to_str().unwrap(),
+            vec![],
+            settings(),
+            None,
+        )
+        .unwrap();
+    let id = text(&parent.info(), "id").to_owned();
+    let next = parent.events().len() + 1;
+    drop(parent);
+    assert!(fixture.far.unload_idle(Duration::ZERO).contains(&id));
+    let before = fixture.far.passive.folds();
+    for _ in 0..2 {
+        let Response::Identity(identity) = fixture
+            .far
+            .coordinate(&id, Request::Identity {}, &cancel())
+            .unwrap()
+        else {
+            panic!("identity response");
+        };
+        assert_eq!(identity.address.session, id);
+        assert_eq!(identity.machine, "far");
+        assert!(!identity.closed);
+        assert!(!identity.companion);
+    }
+    assert_eq!(fixture.far.passive.folds(), before + 1);
+    assert!(
+        fixture.far.passive.kept().1
+            > usize::try_from(fs::metadata(fixture.far.path(&id)).unwrap().len()).unwrap()
+    );
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.far.path(&id))
+        .unwrap();
+    let close = json!({"seq":next,"time":"2026-01-01T00:00:00Z","type":"close","close":{}});
+    file.write_all(&crate::journal::encode(&close).unwrap())
+        .unwrap();
+    file.sync_all().unwrap();
+    let Response::Identity(identity) = fixture
+        .far
+        .coordinate(&id, Request::Identity {}, &cancel())
+        .unwrap()
+    else {
+        panic!("identity response");
+    };
+    assert!(
+        identity.closed,
+        "the append invalidates the cached open identity"
+    );
+    assert_eq!(fixture.far.passive.folds(), before + 2);
+    let invalid = json!({"seq":next+99,"time":"2026-01-01T00:00:00Z","type":"future"});
+    file.write_all(&crate::journal::encode(&invalid).unwrap())
+        .unwrap();
+    file.sync_all().unwrap();
+    let error = fixture
+        .far
+        .coordinate(&id, Request::Identity {}, &cancel())
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        fixture.far.passive.folds(),
+        before + 2,
+        "invalid folds are not cached"
+    );
+    assert!(
+        fixture.far.loaded_infos().is_empty(),
+        "passive reads never load an owner"
+    );
 }
 
 #[test]
