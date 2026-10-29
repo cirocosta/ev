@@ -315,6 +315,9 @@ mod computer_tests {
                 .text
                 .contains("store screenshot: fixture storage failure")
         );
-        assert_eq!(result.attachments, [] as [ev_protocol::model::Attachment; 0]);
+        assert_eq!(
+            result.attachments,
+            [] as [ev_protocol::model::Attachment; 0]
+        );
     }
 }
