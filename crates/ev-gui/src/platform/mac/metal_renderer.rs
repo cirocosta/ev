@@ -175,12 +175,6 @@ fn shaders() -> &'static (metal::Device, metal::Library) {
             log::error!("unable to access a compatible graphics device");
             std::process::exit(1);
         };
-        let buffer_options = if device.has_unified_memory() {
-            MTLResourceOptions::StorageModeShared
-        } else {
-            MTLResourceOptions::StorageModeManaged
-        };
-
         #[cfg(feature = "runtime_shaders")]
         let library = device
             .new_library_with_source(&SHADERS_SOURCE_FILE, &metal::CompileOptions::new())
@@ -202,6 +196,11 @@ impl Gpu {
     fn new() -> Self {
         let (device, library) = shaders();
         let (device, library) = (device.clone(), library.clone());
+        let buffer_options = if device.has_unified_memory() {
+            MTLResourceOptions::StorageModeShared
+        } else {
+            MTLResourceOptions::StorageModeManaged
+        };
 
         fn to_float2_bits(point: PointF) -> u64 {
             let mut output = point.y.to_bits() as u64;
@@ -603,6 +602,7 @@ impl MetalRenderer {
         target: &metal::TextureRef,
         viewport_size: Size<DevicePixels>,
     ) -> Result<metal::CommandBuffer> {
+        let atlas_frame = self.gpu.sprite_atlas.start_frame();
         let command_queue = self.gpu.command_queue.clone();
         let command_buffer = command_queue.new_command_buffer();
         let alpha = if self.layer.is_opaque() { 1. } else { 0. };
@@ -722,6 +722,10 @@ impl MetalRenderer {
                 length: instance_offset as NSUInteger,
             });
         }
+        // atlas pixels stay reserved until every submitted reader has finished.
+        let atlas_frame = Cell::new(Some(atlas_frame));
+        let completed = ConcreteBlock::new(move |_| drop(atlas_frame.take()));
+        command_buffer.add_completed_handler(&completed.copy());
         Ok(command_buffer.to_owned())
     }
 
