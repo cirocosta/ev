@@ -884,7 +884,7 @@ pub struct Window {
     pub(crate) removed: bool,
     pub(crate) platform_window: Box<dyn PlatformWindow>,
     display_id: Option<DisplayId>,
-    pub(crate) sprite_atlas: Arc<dyn PlatformAtlas>,
+    sprite_atlas: Arc<dyn PlatformAtlas>,
     /// Images painted this frame and the views that painted them, which
     /// the app keeps so that dropping an image draws those views again.
     painted_images: Vec<(crate::ImageId, EntityId)>,
@@ -1061,15 +1061,14 @@ impl Window {
         }
 
         let display_id = platform_window.display().map(|display| display.id());
-        let atlas = platform_window.sprite_atlas();
+        let sprite_atlas = platform_window.sprite_atlas();
         if !cx
             .sprite_atlases
             .iter()
-            .any(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(&atlas)))
+            .any(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(&sprite_atlas)))
         {
-            cx.sprite_atlases.push(atlas);
+            cx.sprite_atlases.push(sprite_atlas.clone());
         }
-        let sprite_atlas = platform_window.sprite_atlas();
         let mouse_position = platform_window.mouse_position();
         let modifiers = platform_window.modifiers();
         let capslock = platform_window.capslock();
