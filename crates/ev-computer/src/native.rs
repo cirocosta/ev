@@ -577,7 +577,7 @@ mod tests {
         "#,
             serde_json::to_string(&window).unwrap()
         );
-        for (action, expected, posts) in [("click", 15, 3), ("type", 11, 4), ("press", 11, 4)] {
+        for (action, expected, posts) in [("click", 15, 3), ("type", 7, 2), ("press", 11, 4)] {
             let mut computer = Computer {
                 backend: Some(Box::new(fixture(directory.path(), &body))),
                 refs: HashMap::from([("owned".into(), window.clone())]),

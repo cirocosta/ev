@@ -38,6 +38,10 @@ impl Input {
         };
         let mut value = self.clone();
         value.kind = kind.into();
+        if kind == "text_up" {
+            // cleanup may follow focus theft; never carry the prompt to another app.
+            value.text.clear();
+        }
         Some(value)
     }
 }
@@ -263,26 +267,45 @@ pub(crate) fn inputs(request: &Request, window: &Window) -> Result<Vec<Input>, E
 }
 
 fn text_inputs(text: &str) -> Vec<Input> {
-    text.chars()
-        .flat_map(|character| {
-            let text = character.to_string();
-            [
-                Input {
-                    text: text.clone(),
-                    ..Input::kind("text_down")
-                },
-                Input {
-                    text,
-                    ..Input::kind("text_up")
-                },
-            ]
-        })
-        .collect()
+    if text.is_empty() {
+        return Vec::new();
+    }
+    // Unicode strings avoid per-scalar helper launches and preserve grapheme boundaries.
+    vec![
+        Input {
+            text: text.into(),
+            ..Input::kind("text_down")
+        },
+        Input::kind("text_up"),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_text_is_one_unicode_pair_with_a_payload_free_release() {
+        let text = "a👩‍🔬e\u{301}\nZ";
+        let events = text_inputs(text);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, "text_down");
+        assert_eq!(events[0].text, text);
+        assert_eq!(events[1].kind, "text_up");
+        assert_eq!(events[1].text, "");
+        let release = events[0].release().unwrap();
+        assert_eq!(release.kind, events[1].kind);
+        assert_eq!(release.text, "");
+    }
+
+    #[test]
+    fn maximum_text_preserves_its_suffix_without_scalar_splitting() {
+        let text = format!("{}end", "x".repeat(4093));
+        let events = text_inputs(&text);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].text, text);
+        assert!(text_inputs("").is_empty());
+    }
+
     #[test]
     fn modifier_release_restores_prior_flags() {
         let events = key_inputs("Cmd+Shift+A").unwrap();
