@@ -30,18 +30,21 @@ const KEPT: usize = 256;
 struct Cached {
     parsed: Arc<Result<Diagram, String>>,
     layout: Layout,
+    /// The views that drew the diagram, which draw again when its layout
+    /// lands or it scrolls sideways.
+    views: Views,
 }
 
 /// Where a diagram's layout is: a large one takes a frame or more, so a
-/// worker makes it, and the views that drew it meanwhile wait.
+/// worker makes it.
 enum Layout {
     Unasked,
-    Making(Arc<Mutex<Option<Scene>>>, Waiting),
+    Making(Arc<Mutex<Option<Scene>>>),
     Ready(Rc<Scene>),
 }
 
-/// The views that drew a diagram whose layout is being made.
-type Waiting = Rc<RefCell<Vec<EntityId>>>;
+/// Shared with the worker's landing, which outlives an evicted entry.
+type Views = Rc<RefCell<Vec<EntityId>>>;
 
 /// The height a diagram holds until its layout is ready.
 const PENDING_HEIGHT: f32 = 120.;
@@ -67,6 +70,7 @@ pub fn check(source: &str, hash: u64) -> Result<(), String> {
         let entry = cache.entry(hash).or_insert_with(|| Cached {
             parsed: Arc::new(ev_mermaid::parse(source).map_err(|e| e.to_string())),
             layout: Layout::Unasked,
+            views: Views::default(),
         });
         match entry.parsed.as_ref() {
             Ok(_) => Ok(()),
@@ -81,18 +85,17 @@ fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let entry = cache.get_mut(&hash)?;
-        match &mut entry.layout {
+        {
+            let mut views = entry.views.borrow_mut();
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
+        match &entry.layout {
             Layout::Ready(scene) => return Some(scene.clone()),
-            Layout::Making(slot, waiting) => {
+            Layout::Making(slot) => {
                 let made = slot.lock().unwrap().take();
-                let Some(scene) = made else {
-                    let mut waiting = waiting.borrow_mut();
-                    if !waiting.contains(&view) {
-                        waiting.push(view);
-                    }
-                    return None;
-                };
-                let scene = Rc::new(scene);
+                let scene = Rc::new(made?);
                 entry.layout = Layout::Ready(scene.clone());
                 return Some(scene);
             }
@@ -103,8 +106,8 @@ fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
         }
         let parsed = entry.parsed.clone();
         let slot = Arc::new(Mutex::new(None));
-        let waiting: Waiting = Rc::new(RefCell::new(vec![view]));
-        entry.layout = Layout::Making(slot.clone(), waiting.clone());
+        let views = entry.views.clone();
+        entry.layout = Layout::Making(slot.clone());
         let text = cx.text_system().clone();
         let work = cx.background_executor().spawn(async move {
             let Ok(diagram) = parsed.as_ref() else { return };
@@ -114,15 +117,18 @@ fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
         cx.spawn(async move |cx| {
             work.await;
             LAYOUTS.with(|n| n.set(n.get() + 1));
-            let _ = cx.update(|cx| {
-                for view in waiting.take() {
-                    cx.notify(view);
-                }
-            });
+            let _ = cx.update(|cx| notify_all(&views, cx));
         })
         .detach();
         None
     })
+}
+
+fn notify_all(views: &Views, cx: &mut App) {
+    let views = views.borrow().clone();
+    for view in views {
+        cx.notify(view);
+    }
 }
 
 /// The scene of the diagram `hash`, laid out on this thread if no worker
@@ -407,7 +413,8 @@ impl Element for Canvas {
         });
         if overflow > 0. {
             scrollbar(bounds, room, drawn, offset, window);
-            // the offset is read here, as this view paints.
+            // the offset is read as each view that shows the diagram paints.
+            let views = CACHE.with(|cache| cache.borrow().get(&hash).map(|e| e.views.clone()));
             let view = window.current_view();
             window.on_mouse_event(move |e: &ScrollWheelEvent, phase, _, cx| {
                 if phase != DispatchPhase::Bubble || !bounds.contains(&e.position) {
@@ -425,7 +432,10 @@ impl Element for Canvas {
                     let at = s.entry(hash).or_insert(0.);
                     *at = (*at - dx).clamp(0., overflow);
                 });
-                cx.notify(view);
+                match &views {
+                    Some(views) => notify_all(views, cx),
+                    None => cx.notify(view),
+                }
             });
         }
     }
@@ -609,7 +619,7 @@ pub fn settle(cx: &mut App) {
             .borrow()
             .values()
             .filter_map(|entry| match &entry.layout {
-                Layout::Making(slot, _) => Some(slot.clone()),
+                Layout::Making(slot) => Some(slot.clone()),
                 _ => None,
             })
             .collect()
@@ -659,6 +669,47 @@ mod tests {
                 .child(AnyView::from(self.0.clone()).cached(cached()))
                 .child(AnyView::from(self.1.clone()).cached(cached()))
         }
+    }
+
+    struct Twice(Entity<Wide>, Entity<Wide>);
+
+    impl Render for Twice {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cached = || StyleRefinement::default().w(px(150.)).h(px(400.));
+            div()
+                .flex()
+                .size_full()
+                .child(AnyView::from(self.0.clone()).cached(cached()))
+                .child(AnyView::from(self.1.clone()).cached(cached()))
+        }
+    }
+
+    /// Scrolling a diagram sideways moves it in every view that shows it,
+    /// as its offset is the diagram's.
+    #[gpui::test]
+    fn a_sideways_scroll_redraws_every_view_of_the_diagram(cx: &mut TestAppContext) {
+        let source =
+            "flowchart LR\n  F[foxtrot] --> G[golf] --> H[hotel] --> I[india] --> J[juliet]";
+        let hash = hash(source);
+        check(source, hash).unwrap();
+        let (left, right) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Twice(
+                cx.new(|_| Wide(hash, left.clone())),
+                cx.new(|_| Wide(hash, right.clone())),
+            )
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let before = (left.get(), right.get());
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(left.get() > before.0, "the scrolled view draws again");
+        assert!(right.get() > before.1, "the other view of it does too");
     }
 
     fn ready(hash: u64) -> bool {
