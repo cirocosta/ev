@@ -125,6 +125,20 @@ JSON string until a terminal reads it: folding 3,000 shell results of
 2 KB, 22.6 ms to 17.2 ms on Linux. Unescaping the skipped string by hand
 instead was 11% slower than serde_json's single pass.
 
+## 11. Scroll cases that scroll (#584)
+
+The transcript scroll cases stepped up from views that opened at the
+top of their transcript, where every step is clamped: transcript.scroll,
+render.scroll, diff.scroll, inspector.scroll, window.scroll and
+stress.huge_scroll drew the same frame on every sample, and
+markdown.scroll and the image scroll cases did for about half of
+theirs. workbench.three_peers scrolled a hidden tab every third frame,
+as its second and third peers shared a column. The scroll entries above
+(3 to 5) therefore measured a static redraw. The cases now start at the
+end and fail when a frame does not move. Headless on Linux, a moving
+frame of the long transcript costs 14% to 18% more than the static one;
+the Mac baseline for these cases is still to be re-recorded.
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by
