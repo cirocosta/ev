@@ -1157,8 +1157,12 @@ fn windows_stream(cx: &mut App) -> Vec<Sample> {
             let frame = text_frame(turn, offset, &answer[offset..end], last);
             offset = end;
             let start = Timer::start();
+            // a reader follows the answer, so each frame draws new text.
             windows[0]
-                .update(cx, |view, _, cx| view.apply_sync(vec![frame], cx))
+                .update(cx, |view, _, cx| {
+                    view.apply_sync(vec![frame], cx);
+                    crate::session::perf::at_end(view, cx);
+                })
                 .unwrap();
             for window in &windows {
                 bench::draw(cx, *window);
@@ -1214,7 +1218,10 @@ fn huge_stream(cx: &mut App) -> Vec<Sample> {
             offset = end;
             let start = Timer::start();
             window
-                .update(cx, |view, _, cx| view.apply_sync(vec![frame], cx))
+                .update(cx, |view, _, cx| {
+                    view.apply_sync(vec![frame], cx);
+                    crate::session::perf::at_end(view, cx);
+                })
                 .unwrap();
             bench::draw(cx, window);
             start.stop()
@@ -1287,7 +1294,10 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
             root.update(cx, |root, cx| root.take_listing(Ok(update), cx));
             for view in &views {
                 let frame = text_frame(turn, from, &piece, last);
-                view.update(cx, |view, cx| view.apply_sync(vec![frame], cx));
+                view.update(cx, |view, cx| {
+                    view.apply_sync(vec![frame], cx);
+                    crate::session::perf::at_end(view, cx);
+                });
             }
             bench::draw(cx, window);
             start.stop()

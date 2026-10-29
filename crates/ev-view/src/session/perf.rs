@@ -1107,33 +1107,37 @@ fn stream_frames(
         window
             .update(cx, |view, _, cx| {
                 view.apply_sync(vec![Followed::Signal(Signal::Event(Box::new(event)))], cx);
+                at_end(view, cx);
             })
             .unwrap();
         let drawn = frame(cx, window);
         let mut sample = start.stop();
         sample.gpu = drawn.gpu;
-        if frames.is_empty() {
-            assert!(
-                shows_stream(window.read(cx).unwrap()),
-                "the answer is out of view"
-            );
-        }
+        assert!(
+            shows_stream(window.read(cx).unwrap()),
+            "sample {}: the new text is out of view",
+            frames.len()
+        );
         frames.push(sample);
     }
     bench::close(cx, window);
     frames
 }
 
-/// Whether `view` draws its streamed answer in full, on screen: a
-/// preview, or an answer out of view, would not change as it streams.
+/// Whether `view` draws its streamed answer in full with its newest text
+/// on screen: a preview, or an answer whose end is out of view, would
+/// not change as it streams.
 fn shows_stream(view: &SessionView) -> bool {
+    let viewport = view.list.viewport_bounds();
     let shown = view
         .rows
         .len()
         .checked_sub(1)
         .and_then(|ix| view.list.bounds_for_item(ix));
     view.folds.latest.is_some()
-        && shown.is_some_and(|row| row.top() < view.list.viewport_bounds().bottom())
+        && shown.is_some_and(|row| {
+            row.bottom() > viewport.top() && row.bottom() <= viewport.bottom() + px(0.5)
+        })
 }
 
 /// Ticks of the elapsed clock of a compaction that retries in the
