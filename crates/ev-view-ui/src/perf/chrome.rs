@@ -64,13 +64,14 @@ impl Chrome {
         self.write_line();
     }
 
-    /// An already-observed moment. Formatting and I/O happen at drain time.
-    pub fn instant_at(&mut self, name: &str, at: Instant, args: &serde_json::Value) {
+    /// An already-observed moment, with raw JSON object members in `args`.
+    /// Formatting reuses the line buffer; I/O happens at drain time.
+    pub fn instant_at(&mut self, name: &str, at: Instant, args: std::fmt::Arguments<'_>) {
         let ts = self.us(at);
         self.line.clear();
         let _ = write!(
             self.line,
-            "{{\"name\":\"{name}\",\"cat\":\"presentation\",\"ph\":\"i\",\"s\":\"p\",\"ts\":{ts:.3},\"pid\":1,\"tid\":{},\"args\":{args}}},",
+            "{{\"name\":\"{name}\",\"cat\":\"presentation\",\"ph\":\"i\",\"s\":\"p\",\"ts\":{ts:.3},\"pid\":1,\"tid\":{},\"args\":{{{args}}}}},",
             self.tid
         );
         self.write_line();
