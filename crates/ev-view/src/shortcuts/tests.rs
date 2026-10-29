@@ -331,6 +331,66 @@ fn ready(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn empty_search_keeps_its_height_with_full_catalog_and_accepts_clicks(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    cx.update(install_owner);
+    let (settings, cx) = cx.add_window_view(crate::settings::Settings::test_embedded);
+    let panel = cx.update(|window, cx| {
+        window.activate_window();
+        settings.update(cx, |settings, cx| settings.test_shortcuts(window, cx))
+    });
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus(&panel.read(cx).focus));
+    let layout = |cx: &mut gpui::VisualTestContext, rows: usize| {
+        cx.update(|window, cx| window.draw(cx).clear());
+        panel.read_with(cx, |panel, _| {
+            let bounds = panel.child_bounds.borrow();
+            assert_eq!(bounds.len(), rows + 6, "full unmodified catalog layout");
+            let search = bounds[2];
+            assert!(search.size.width > px(500.), "search width: {search:?}");
+            assert!(search.size.height >= px(19.), "search height: {search:?}");
+            assert!(search.top() >= bounds[1].bottom());
+            assert!(search.bottom() <= bounds[3].top());
+            assert!(search.top() >= px(0.) && search.bottom() <= px(700.));
+            search
+        })
+    };
+    let empty = layout(cx, CATALOG.len());
+    for _ in 0..2 {
+        cx.simulate_click(empty.center(), gpui::Modifiers::default());
+        cx.update(|window, cx| assert!(panel.read(cx).search_focused(window, cx)));
+        cx.simulate_input("sidebar");
+        cx.run_until_parked();
+        assert_eq!(search_text(&panel, cx), "sidebar");
+        assert_eq!(layout(cx, 1), empty, "filtering must not resize search");
+        let sidebar = CATALOG
+            .iter()
+            .position(|entry| entry.id == "app.sidebar")
+            .unwrap();
+        panel.read_with(cx, |panel, cx| {
+            assert_eq!(
+                panel.visible_controls(cx),
+                vec![0, 3 + sidebar * 3, 4 + sidebar * 3, 5 + sidebar * 3]
+            );
+        });
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.run_until_parked();
+        assert_eq!(search_text(&panel, cx), "");
+        assert_eq!(
+            layout(cx, CATALOG.len()),
+            empty,
+            "clearing must not collapse search"
+        );
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| assert!(panel.read(cx).controls[0].is_focused(window)));
+        cx.simulate_keystrokes("shift-tab");
+        cx.update(|window, cx| assert!(panel.read(cx).search_focused(window, cx)));
+    }
+}
+
+#[gpui::test]
 fn keyboard_traversal_capture_and_cancel(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
