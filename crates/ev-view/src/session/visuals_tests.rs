@@ -95,6 +95,54 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
 }
 
 #[gpui::test]
+fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mut TestAppContext) {
+    cx.update(crate::shortcuts::tests::install_owner);
+    let (view, cx) = session(cx, &"Earlier conversation line\n".repeat(200));
+    feed_wheel(cx, 180.);
+    let before = view.read_with(cx, |view, _| {
+        assert!(!view.at_tail.get());
+        let at = view.list.logical_scroll_top();
+        (at.item_ix, at.offset_in_item)
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    let scroll = editor.read_with(cx, |editor, _| editor.composer_scroll_handle().unwrap());
+    let text = (1..=30)
+        .map(|n| format!("Disposable QA row {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|window, cx| {
+        view.read(cx).focus_box(window, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+    });
+    cx.simulate_keystrokes("cmd-a cmd-v");
+    for keys in ["", "cmd-up", "down", "cmd-down"] {
+        if !keys.is_empty() {
+            cx.simulate_keystrokes(keys);
+        }
+        cx.run_until_parked();
+        draw(cx);
+        let viewport = cx.debug_bounds("composer-text").unwrap();
+        assert_eq!(
+            scroll.bounds(),
+            viewport,
+            "the handle belongs to the production capped parent"
+        );
+        assert!(scroll.max_offset().height > px(0.));
+        if matches!(keys, "cmd-up" | "down") {
+            assert_eq!(scroll.offset().y, px(0.));
+        } else {
+            assert!((scroll.offset().y + scroll.max_offset().height).abs() < px(0.01));
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.box_text(cx), text);
+            assert!(!view.at_tail.get());
+            let after = view.list.logical_scroll_top();
+            assert_eq!((after.item_ix, after.offset_in_item), before);
+        });
+    }
+}
+
+#[gpui::test]
 fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(

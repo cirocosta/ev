@@ -160,6 +160,7 @@ pub struct Editor {
     text: String,
     mentions: Vec<Mention>,
     revealed: Option<(u64, usize)>,
+    composer_scroll: Option<gpui::ScrollHandle>,
     placeholder: SharedString,
     selected: Range<usize>,
     reversed: bool,
@@ -200,6 +201,7 @@ impl Editor {
             text: String::new(),
             mentions: Vec::new(),
             revealed: None,
+            composer_scroll: None,
             placeholder: placeholder.into(),
             selected: 0..0,
             reversed: false,
@@ -229,7 +231,16 @@ impl Editor {
     /// uses the customizable composer commands instead of legacy submit keys.
     pub fn composer(mut self) -> Self {
         self.key_context = "Editor Composer";
+        self.composer_scroll = Some(gpui::ScrollHandle::new());
         self
+    }
+
+    /// track this handle on the composer's capped scroll parent for caret reveal.
+    /// other editor modes keep their existing scrolling behavior.
+    pub fn composer_scroll_handle(&self) -> Option<gpui::ScrollHandle> {
+        (self.key_context == "Editor Composer" && matches!(self.lines, Lines::Multiple))
+            .then(|| self.composer_scroll.clone())
+            .flatten()
     }
 
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
@@ -1327,6 +1338,37 @@ impl Element for EditorElement {
             window.request_autoscroll(Bounds::new(bounds.origin + at, size(px(2.), line_height)));
             self.editor
                 .update(cx, |editor, _| editor.revealed = Some(reveal));
+        } else if editor.focus.is_focused(window)
+            && editor.revealed != Some(reveal)
+            && let Some(scroll) = editor.composer_scroll_handle()
+        {
+            let viewport = scroll.bounds().intersect(&window.content_mask().bounds);
+            if viewport.size.height >= line_height {
+                let caret = Bounds::new(
+                    bounds.origin + shaped.position(editor.cursor()),
+                    size(px(2.), line_height),
+                );
+                let mut offset = scroll.offset();
+                let correction = if caret.top() < viewport.top() {
+                    viewport.top() - caret.top()
+                } else if caret.bottom() > viewport.bottom() {
+                    viewport.bottom() - caret.bottom()
+                } else {
+                    px(0.)
+                };
+                offset.y = (offset.y + correction).clamp(-scroll.max_offset().height, px(0.));
+                self.editor
+                    .update(cx, |editor, _| editor.revealed = Some(reveal));
+                if offset != scroll.offset() {
+                    scroll.set_offset(offset);
+                    // this frame's children already use the old offset. repaint
+                    // once; the revision/cursor gate leaves manual scroll alone.
+                    let editor = self.editor.downgrade();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = editor.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            }
         }
         Painted {
             shaped: Some(shaped),

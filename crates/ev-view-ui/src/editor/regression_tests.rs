@@ -1,5 +1,107 @@
 use super::*;
 
+struct CappedComposer {
+    editor: Entity<Editor>,
+    scroll: gpui::ScrollHandle,
+}
+
+impl gpui::Render for CappedComposer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().child(
+            div()
+                .id("capped-composer")
+                .debug_selector(|| "capped-composer".into())
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(self.editor.clone()),
+        )
+    }
+}
+
+#[gpui::test]
+fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fixture, cx) = cx.add_window_view(|window, cx| {
+        cx.bind_keys(bindings());
+        let editor = cx.new(|cx| Editor::new("Message", cx).composer());
+        window.focus(&editor.read(cx).focus);
+        let scroll = editor.read(cx).composer_scroll_handle().unwrap();
+        CappedComposer { editor, scroll }
+    });
+    cx.simulate_resize(size(px(400.), px(300.)));
+    let (editor, scroll) = fixture.read_with(cx, |fixture, _| {
+        (fixture.editor.clone(), fixture.scroll.clone())
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear());
+    };
+    let visible_caret = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        draw(cx);
+        let viewport = cx.debug_bounds("capped-composer").unwrap();
+        assert!(viewport.size.height <= px(220.));
+        editor.read_with(cx, |editor, _| {
+            let shaped = editor.shaped().unwrap();
+            let caret = shaped.bounds.origin + shaped.position(editor.cursor());
+            assert!(
+                caret.y >= viewport.top() && caret.y + shaped.line_height <= viewport.bottom(),
+                "caret {caret:?} must fit in {viewport:?}"
+            );
+        });
+    };
+    draw(cx);
+    let text = (1..=30)
+        .map(|n| format!("Disposable QA row {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())));
+    cx.simulate_keystrokes("cmd-v");
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.text().to_owned()),
+        text
+    );
+    visible_caret(cx);
+
+    let position = cx.debug_bounds("capped-composer").unwrap().center();
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(10000.))),
+        ..Default::default()
+    });
+    draw(cx);
+    assert_eq!(
+        scroll.offset().y,
+        px(0.),
+        "manual wheel can return to the first row"
+    );
+    for _ in 0..3 {
+        editor.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert_eq!(
+            scroll.offset().y,
+            px(0.),
+            "passive redraw must not reveal the unchanged caret"
+        );
+    }
+    cx.simulate_input(" END-MARKER");
+    assert!(editor.read_with(cx, |editor, _| editor.text().ends_with(" END-MARKER")));
+    visible_caret(cx);
+    for keys in ["cmd-up", "down", "cmd-down", "up"] {
+        cx.simulate_keystrokes(keys);
+        visible_caret(cx);
+        if matches!(keys, "cmd-up" | "down") {
+            assert_eq!(
+                scroll.offset().y,
+                px(0.),
+                "near-start navigation stays at the top"
+            );
+        }
+    }
+}
+
 #[gpui::test]
 fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut gpui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|window, cx| {

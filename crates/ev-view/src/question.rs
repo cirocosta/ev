@@ -196,6 +196,7 @@ pub fn composer(
                     form.editor,
                     Mode::Answer,
                     (height * 0.18).clamp(66., 160.),
+                    cx,
                 )),
         )
         .children(form.notice.map(|notice| {
