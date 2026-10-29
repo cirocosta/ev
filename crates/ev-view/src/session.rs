@@ -802,6 +802,8 @@ mod reviewing;
 mod rows;
 mod steering;
 mod strip;
+#[cfg(feature = "perf")]
+pub mod style_preview;
 #[cfg(test)]
 mod submission_tests;
 mod terminal;

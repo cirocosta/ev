@@ -144,6 +144,16 @@ fn main() {
                 });
         }
         #[cfg(feature = "perf")]
+        ["feed-style-preview", scene] => {
+            let scene = (*scene).to_owned();
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(move |cx: &mut App| {
+                    setup(cx);
+                    session::style_preview::open(cx, &scene);
+                });
+        }
+        #[cfg(feature = "perf")]
         ["feed-preview"] => {
             Application::new()
                 .with_assets(icons::Assets)
