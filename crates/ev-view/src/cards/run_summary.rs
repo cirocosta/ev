@@ -19,7 +19,7 @@ pub(super) fn label(calls: &[&ToolCallItem]) -> String {
 
 pub(super) fn group_label(calls: &[&ToolCallItem], thinking: Option<usize>) -> String {
     match thinking {
-        Some(count) if calls.is_empty() => format!("{count} thinking"),
+        Some(count) if calls.is_empty() => tools::plural(count, "thought", "thoughts"),
         _ => label(calls),
     }
 }
@@ -160,9 +160,48 @@ mod tests {
     }
 
     #[test]
+    fn activity_labels_use_singular_only_for_one_call() {
+        let time = chrono::DateTime::from_timestamp(0, 0)
+            .unwrap()
+            .fixed_offset();
+        for (names, expected) in [
+            (vec!["shell"], "1 command"),
+            (vec!["experiment"], "1 command"),
+            (vec!["memory"], "1 memory action"),
+            (vec!["read_file"], "1 tool call"),
+            (vec!["shell", "shell"], "2 commands"),
+            (vec!["shell", "experiment"], "2 commands"),
+            (vec!["memory", "memory"], "2 memory actions"),
+            (vec!["read_file", "read_file"], "2 tool calls"),
+            (vec!["memory", "shell"], "2 tool calls"),
+            (vec![], "0 memory actions"),
+        ] {
+            let calls: Vec<_> = names
+                .into_iter()
+                .map(|name| ToolCallItem {
+                    time,
+                    call: ev_protocol::ToolCall {
+                        id: "label-test".into(),
+                        name: name.into(),
+                        arguments: serde_json::json!({}),
+                    },
+                    result: None,
+                    child: None,
+                })
+                .collect();
+            let calls: Vec<_> = calls.iter().collect();
+            assert_eq!(label(&calls), expected);
+            assert_eq!(group_label(&calls, None), expected);
+            if !calls.is_empty() {
+                assert_eq!(group_label(&calls, Some(2)), expected);
+            }
+        }
+    }
+
+    #[test]
     fn thinking_only_header_has_no_zero_tool_label() {
-        assert_eq!(group_label(&[], Some(1)), "1 thinking");
-        assert_eq!(group_label(&[], Some(2)), "2 thinking");
+        assert_eq!(group_label(&[], Some(1)), "1 thought");
+        assert_eq!(group_label(&[], Some(9)), "9 thoughts");
     }
 
     #[test]

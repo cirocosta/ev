@@ -206,6 +206,8 @@ fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestApp
     cx.update(|window, cx| {
         editor.update(cx, |e, _| {
             e.visible_rows = 3;
+            e.viewport_height = window.line_height() * 3.;
+            e.line_height = window.line_height();
             e.first_line = 10;
         });
         let mut element = FileEditorElement {
@@ -223,6 +225,85 @@ fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestApp
             cx,
         );
         assert_eq!(editor.read(cx).first_line, 10);
+    });
+}
+
+#[gpui::test]
+fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("line\n".repeat(100), 1, cx));
+    cx.update(|window, cx| {
+        let height = window.line_height();
+        let paint = |height, window: &mut Window, cx: &mut App| {
+            FileEditorElement {
+                editor: editor.clone(),
+            }
+            .prepaint(
+                None,
+                None,
+                Bounds::new(point(px(12.), px(24.)), size(px(400.), height)),
+                &mut (),
+                window,
+                cx,
+            )
+        };
+        paint(height * 4. - px(5.), window, cx);
+        editor.update(cx, |editor, cx| {
+            editor.first_line = 10;
+            editor.offset = px(0.);
+            editor.scroll(gpui::ScrollDelta::Pixels(point(px(-3.), px(-7.))), cx);
+            let at = editor.buffer.row_start(13);
+            editor.move_to(at, cx);
+            assert_eq!(
+                (editor.first_line, editor.offset),
+                (10, px(7.)),
+                "a fully visible line must retain the smooth offset"
+            );
+        });
+        paint(height * 4. - px(5.), window, cx);
+        assert_eq!(
+            (editor.read(cx).first_line, editor.read(cx).offset),
+            (10, px(7.))
+        );
+        // resize within the same rounded-up row count; the active row no longer fits.
+        let painted = paint(height * 4. - px(10.), window, cx);
+        let shaped = painted.shaped.as_ref().unwrap();
+        let top = shaped.position(editor.read(cx).cursor()).y;
+        assert!(top >= px(0.) && top + height <= shaped.bounds.size.height);
+        let last = shaped.lines.last().unwrap();
+        assert!(last.top < shaped.bounds.size.height);
+        assert!(
+            last.top + height > shaped.bounds.size.height,
+            "still paint the partial last row"
+        );
+        editor.update(cx, |editor, cx| {
+            editor.scroll(
+                gpui::ScrollDelta::Pixels(point(px(-3.), -height * 10. - px(7.))),
+                cx,
+            );
+        });
+        let scrolled = {
+            let editor = editor.read(cx);
+            (
+                editor.first_line,
+                editor.offset,
+                editor.horizontal,
+                editor.horizontal_rest,
+            )
+        };
+        paint(height * 4. - px(10.), window, cx);
+        let editor = editor.read(cx);
+        assert_eq!(
+            (
+                editor.first_line,
+                editor.offset,
+                editor.horizontal,
+                editor.horizontal_rest
+            ),
+            scrolled,
+            "ordinary prepaint must not undo intentional wheel scrolling"
+        );
     });
 }
 

@@ -64,6 +64,19 @@ impl Chrome {
         self.write_line();
     }
 
+    /// An already-observed moment, with raw JSON object members in `args`.
+    /// Formatting reuses the line buffer; I/O happens at drain time.
+    pub fn instant_at(&mut self, name: &str, at: Instant, args: std::fmt::Arguments<'_>) {
+        let ts = self.us(at);
+        self.line.clear();
+        let _ = write!(
+            self.line,
+            "{{\"name\":\"{name}\",\"cat\":\"presentation\",\"ph\":\"i\",\"s\":\"p\",\"ts\":{ts:.3},\"pid\":1,\"tid\":{},\"args\":{{{args}}}}},",
+            self.tid
+        );
+        self.write_line();
+    }
+
     /// Counter values at this moment, as a JSON object's members.
     pub fn counter(&mut self, name: &str, values: &str) {
         let ts = self.us(Instant::now());

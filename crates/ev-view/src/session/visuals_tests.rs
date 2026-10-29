@@ -95,6 +95,54 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
 }
 
 #[gpui::test]
+fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mut TestAppContext) {
+    cx.update(crate::shortcuts::tests::install_owner);
+    let (view, cx) = session(cx, &"Earlier conversation line\n".repeat(200));
+    feed_wheel(cx, 180.);
+    let before = view.read_with(cx, |view, _| {
+        assert!(!view.at_tail.get());
+        let at = view.list.logical_scroll_top();
+        (at.item_ix, at.offset_in_item)
+    });
+    let editor = view.read_with(cx, |view, _| view.editor.clone());
+    let scroll = editor.read_with(cx, |editor, _| editor.composer_scroll_handle().unwrap());
+    let text = (1..=30)
+        .map(|n| format!("Disposable QA row {n:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    cx.update(|window, cx| {
+        view.read(cx).focus_box(window, cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+    });
+    cx.simulate_keystrokes("cmd-a cmd-v");
+    for keys in ["", "cmd-up", "down", "cmd-down"] {
+        if !keys.is_empty() {
+            cx.simulate_keystrokes(keys);
+        }
+        cx.run_until_parked();
+        draw(cx);
+        let viewport = cx.debug_bounds("composer-text").unwrap();
+        assert_eq!(
+            scroll.bounds(),
+            viewport,
+            "the handle belongs to the production capped parent"
+        );
+        assert!(scroll.max_offset().height > px(0.));
+        if matches!(keys, "cmd-up" | "down") {
+            assert_eq!(scroll.offset().y, px(0.));
+        } else {
+            assert!((scroll.offset().y + scroll.max_offset().height).abs() < px(0.01));
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.box_text(cx), text);
+            assert!(!view.at_tail.get());
+            let after = view.list.logical_scroll_top();
+            assert_eq!((after.item_ix, after.offset_in_item), before);
+        });
+    }
+}
+
+#[gpui::test]
 fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
@@ -1258,6 +1306,109 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
                     .unwrap();
                 assert_eq!(view.list.logical_scroll_top().item_ix, question);
             }
+        });
+    }
+}
+
+#[gpui::test]
+fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let (_, rx) = async_channel::unbounded();
+        SessionView::with_feed(
+            "machine".into(),
+            "running".into(),
+            crate::bench_client(),
+            Clients::default(),
+            rx,
+            cx,
+        )
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"session","session":{"id":"running","cwd":"/w"}}),
+    );
+    for turn in 0..10 {
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"turn.start","turn_start":{"id":format!("t{turn}")}}),
+        );
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"user","text":format!("Request {turn}")}}),
+        );
+        feed_event(
+            &view,
+            cx,
+            json!({"type":"message","message":{"role":"assistant","text":"answer paragraph\n\n".repeat(100)}}),
+        );
+        if turn < 9 {
+            feed_event(
+                &view,
+                cx,
+                json!({"type":"turn.end","turn_end":{"id":format!("t{turn}"),"status":"done"}}),
+            );
+        }
+    }
+    draw(cx);
+    view.read_with(cx, |view, _| {
+        assert!(!view.replayed);
+        assert_eq!(view.list.logical_scroll_top().item_ix, 0);
+    });
+    feed_event(&view, cx, json!({"type":"live","live":{}}));
+    for _ in 0..4 {
+        cx.run_until_parked();
+        draw(cx);
+    }
+    let question = view.read_with(cx, |view, _| {
+        assert_eq!(view.transcript.state.turn.as_deref(), Some("t9"));
+        assert!(view.restore_anchor.is_none());
+        assert_eq!(view.scroll_intent_generation.get(), 0);
+        let question = view
+            .rows
+            .iter()
+            .position(|(row, _)| *row == rows::Row::Item(9, 0))
+            .unwrap();
+        assert!(
+            question > 20,
+            "the latest request is well below the initial viewport"
+        );
+        assert_eq!(view.list.logical_scroll_top().item_ix, question);
+        let bounds = view
+            .list
+            .bounds_for_item(question)
+            .expect("latest request was rendered");
+        let viewport = view.list.viewport_bounds();
+        assert!(
+            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+            "{bounds:?} outside {viewport:?}"
+        );
+        question
+    });
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    for event in [
+        json!({"type":"text","text":{"turn":"t9","offset":0,"delta":"more live content\n\n".repeat(100)}}),
+        json!({"type":"message","message":{"role":"assistant","text":"final answer\n\n".repeat(100)}}),
+        json!({"type":"turn.end","turn_end":{"id":"t9","status":"done"}}),
+        json!({"type":"turn.start","turn_start":{"id":"passive-next"}}),
+        json!({"type":"message","message":{"role":"user","text":"Another request from elsewhere"}}),
+    ] {
+        feed_event(&view, cx, event);
+        cx.run_until_parked();
+        draw(cx);
+        view.read_with(cx, |view, _| {
+            let after = view.list.logical_scroll_top();
+            assert_eq!(
+                (after.item_ix, after.offset_in_item),
+                (before.item_ix, before.offset_in_item)
+            );
+            let bounds = view.list.bounds_for_item(question).unwrap();
+            assert!(bounds.top() >= view.list.viewport_bounds().top());
         });
     }
 }

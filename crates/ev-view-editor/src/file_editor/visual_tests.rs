@@ -98,6 +98,8 @@ fn visual_highlights_clip_to_rows_and_keep_the_active_cursor(cx: &mut TestAppCon
             editor.sync_command("G", cx);
             editor.first_line = 1;
             editor.visible_rows = 2;
+            editor.viewport_height = window.line_height() * 2.;
+            editor.line_height = window.line_height();
         });
         let mut element = FileEditorElement {
             editor: editor.clone(),

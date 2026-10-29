@@ -50,7 +50,7 @@ impl Root {
 
     /// Notes that a dot of `mark` is drawn this frame.
     pub(super) fn drawn(&self, mark: Mark) {
-        if let Some(every) = attention::frame_interval([mark]) {
+        if let Some(every) = attention::frame_interval([super::rows::sidebar_dot(mark)]) {
             let fastest = self.frames.get().map_or(every, |f| f.min(every));
             self.frames.set(Some(fastest));
         }

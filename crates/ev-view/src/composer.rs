@@ -379,6 +379,7 @@ impl Composer<'_> {
             } else {
                 220.
             },
+            cx,
         );
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
@@ -950,7 +951,7 @@ fn metadata(
             pickers
                 .pr_3()
                 .min_w(px(60.))
-                .when(!has_indicator, |pickers| pickers.flex_1()),
+                .when(!has_indicator, gpui::Styled::flex_1),
         )
         .children(indicator.map(|indicator| div().flex_none().mr_auto().pr_3().child(indicator)))
         .children(control_status(control).map(|status| {
@@ -1006,10 +1007,15 @@ pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::
     let focused = editor.read(cx).focus_handle(cx).is_focused(window);
     Mode::Compose
         .shell(focused)
-        .child(input_row(editor, Mode::Compose, 220.))
+        .child(input_row(editor, Mode::Compose, 220., cx))
 }
 
-pub(crate) fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
+pub(crate) fn input_row(
+    editor: &Entity<Editor>,
+    mode: Mode,
+    height: f32,
+    cx: &gpui::App,
+) -> gpui::Div {
     mode.row().child(
         div()
             .id("composer-text")
@@ -1019,6 +1025,10 @@ pub(crate) fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpu
             .min_w_0()
             .max_h(px(height))
             .overflow_y_scroll()
+            .when_some(
+                editor.read(cx).composer_scroll_handle(),
+                |parent, handle| parent.track_scroll(&handle),
+            )
             .child(editor.clone()),
     )
 }
@@ -1144,7 +1154,7 @@ mod tests {
     }
 
     impl Render for FieldFixture {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().w_full().child(
                 self.mode
                     .shell(false)
@@ -1157,7 +1167,7 @@ mod tests {
                                 .child("screenshot.png"),
                         )
                     })
-                    .child(input_row(&self.editor, self.mode, 220.)),
+                    .child(input_row(&self.editor, self.mode, 220., cx)),
             )
         }
     }
@@ -1188,10 +1198,10 @@ mod tests {
                 let text = cx.debug_bounds("composer-text").unwrap();
                 let icon = cx.debug_bounds("composer-mode-icon");
                 assert_eq!(shell.size.width, px(width));
-                if mode != Mode::Search {
-                    assert!(icon.is_none());
-                } else {
+                if mode == Mode::Search {
                     assert!(text.left() > icon.unwrap().right());
+                } else {
+                    assert!(icon.is_none());
                 }
                 assert!(text.right() < shell.right());
                 if mode != Mode::Search {

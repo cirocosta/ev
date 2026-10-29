@@ -1591,11 +1591,11 @@ fn run_group(
     .on_click(move |_, _, cx| {
         view.update(cx, |v, cx| {
             if thinking.is_some() {
-                v.toggle_activity(key, cx)
+                v.toggle_activity(key, cx);
             } else {
-                v.toggle_run(key, cx)
+                v.toggle_run(key, cx);
             }
-        })
+        });
     })
     .child(chevron(open))
     .child(mark(&status, Icon::ListChecks))
@@ -1615,7 +1615,7 @@ fn run_group(
                     .text_color(theme::faint())
                     .text_xs()
                     .debug_selector(|| "activity-thinking-count".into())
-                    .child(format!("{} thinking", thinking.unwrap())),
+                    .child(tools::plural(thinking.unwrap(), "thought", "thoughts")),
             )
         },
     );
@@ -1686,7 +1686,7 @@ fn timing(text: Option<String>) -> Option<Div> {
 /// A self-contained test tally, with test failures distinct from failed calls.
 fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
     let (tests, failed) = tools::run_tests(calls)?;
-    let ran = format!("ran {}", tools::count_tests(tests, 0));
+    let ran = format!("Ran {}", tools::count_tests(tests, 0));
     Some(
         div()
             .ml_2()

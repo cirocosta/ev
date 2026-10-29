@@ -121,8 +121,12 @@ fn call(
     text: &str,
     facts: Option<Value>,
 ) {
-    log.push(json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":id,"name":name,"arguments":arguments}]}}));
-    log.push(json!({"type":"message","message":{"role":"tool","tool_call_id":id,"text":text,"facts":facts}}));
+    let mut request = json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":id,"name":name}]}});
+    request["message"]["tool_calls"][0]["arguments"] = arguments;
+    let mut result =
+        json!({"type":"message","message":{"role":"tool","tool_call_id":id,"text":text}});
+    result["message"]["facts"] = facts.unwrap_or(Value::Null);
+    log.extend([request, result]);
 }
 fn decode(log: Vec<Value>) -> Vec<Event> {
     log.into_iter()
@@ -142,7 +146,7 @@ mod tests {
     fn scenes_are_pinned_and_offline() {
         for scene in SCENES {
             let events = events(scene);
-            assert!(!events.is_empty());
+            assert_ne!(events, [] as [Event; 0]);
             assert!(events.iter().all(|event| event.kind != "live"));
             assert!(events.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1));
             let transcript = ev_protocol::Transcript::from_events(events.iter());

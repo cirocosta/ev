@@ -248,6 +248,7 @@ pub fn shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn viewer_dictation_policy_is_checked_without_opening_credentials_or_capture() {
@@ -255,12 +256,12 @@ mod tests {
         let home = root.path().join("home");
         let codex = root.path().join("absent-codex");
         let store =
-            ev_provider::config::Store::new(home.clone(), codex.clone(), Default::default());
+            ev_provider::config::Store::new(home.clone(), codex.clone(), BTreeMap::default());
         let (mut config, revision) = store.config().unwrap();
         config.defaults.dictation.enabled = false;
         store.save(&revision, config).unwrap();
         assert!(
-            configure_at(home, codex.clone(), Default::default())
+            configure_at(home, codex.clone(), BTreeMap::default())
                 .err()
                 .unwrap()
                 .to_string()

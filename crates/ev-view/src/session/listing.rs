@@ -21,17 +21,13 @@ pub(super) enum Opening {
 }
 
 impl SessionView {
-    /// A saved conversation opens on its last question, unless a saved
-    /// reader position or a live turn already determines where to land.
+    /// open once on the latest user request unless a saved position or reader intent wins.
     pub(super) fn open_transcript(&mut self, cx: &mut Context<Self>) {
         if self.opening == Opening::Applied || !self.replayed {
             return;
         }
         self.opening = Opening::Applied;
-        if self.scroll_intent_generation.get() != 0
-            || self.transcript.state.turn.is_some()
-            || self.feed_search.is_some()
-        {
+        if self.scroll_intent_generation.get() != 0 || self.feed_search.is_some() {
             return;
         }
         let Some(ix) = self.rows.iter().rposition(|(row, _)| match row {
@@ -2064,11 +2060,10 @@ mod tests {
                     pending.lines, streamed_lines[0],
                     "the result replaces its pending preview"
                 );
-                assert_eq!(
+                assert!(
                     view.rows
                         .iter()
-                        .any(|(row, _)| matches!(row, Row::Activity(..))),
-                    true
+                        .any(|(row, _)| matches!(row, Row::Activity(..)))
                 );
                 view.apply(vec![Followed::Signal(Signal::Reset)], cx);
                 view.apply(events.into_iter().map(signal).collect(), cx);

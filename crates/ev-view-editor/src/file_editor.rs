@@ -170,6 +170,7 @@ pub struct FileEditor {
     line_height: Pixels,
     column_width: Pixels,
     visible_rows: usize,
+    viewport_height: Pixels,
     focus: FocusHandle,
     selected: Range<usize>,
     reversed: bool,
@@ -221,6 +222,7 @@ impl FileEditor {
             line_height: px(20.),
             column_width: px(8.),
             visible_rows: 25,
+            viewport_height: px(500.),
             focus: cx.focus_handle(),
             selected: 0..0,
             reversed: false,
@@ -370,9 +372,19 @@ impl FileEditor {
         if row < self.first_line || (row == self.first_line && self.offset > px(0.)) {
             self.first_line = row;
             self.offset = px(0.);
-        } else if row >= self.first_line + self.visible_rows {
-            self.first_line = row.saturating_sub(self.visible_rows.saturating_sub(1));
-            self.offset = px(0.);
+        } else {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let visible = (((self.viewport_height + self.offset) / self.line_height).floor()
+                as usize)
+                .clamp(1, self.visible_rows);
+            if row >= self.first_line + visible {
+                // painted rows include a partial last row; reveal needs a complete line.
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let rows = ((self.viewport_height / self.line_height).floor() as usize)
+                    .clamp(1, self.visible_rows);
+                self.first_line = row.saturating_sub(rows - 1);
+                self.offset = px(0.);
+            }
         }
     }
     /// measure fresh text, including input that has not been painted yet.
@@ -1267,9 +1279,12 @@ impl Element for FileEditorElement {
             )
             .unwrap_or(px(8.));
         self.editor.update(cx, |editor, cx| {
+            let height_changed =
+                editor.viewport_height != bounds.size.height || editor.line_height != line_height;
             editor.line_height = line_height;
             editor.column_width = column_width;
-            if editor.visible_rows != rows {
+            editor.viewport_height = bounds.size.height;
+            if editor.visible_rows != rows || height_changed {
                 editor.visible_rows = rows;
                 editor.reveal();
             }
@@ -2029,6 +2044,7 @@ mod review_regressions {
         cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.visible_rows = 3;
+                editor.viewport_height = editor.line_height * 3.;
                 editor.first_line = 0;
                 editor.sync_command("i", cx);
                 editor.replace_text_in_range(None, "\n", window, cx);
