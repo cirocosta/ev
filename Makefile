@@ -45,6 +45,21 @@ workers:
 fmt:
 	cargo fmt --all
 
+SWIFTFORMAT ?= swiftformat
+SWIFTFORMAT_VERSION := 0.64.4
+COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support
+
+.PHONY: swift-fmt swift-check swift-format-version
+swift-format-version:
+	@test "$$("$(SWIFTFORMAT)" --version)" = "$(SWIFTFORMAT_VERSION)" || { \
+		echo "use SwiftFormat $(SWIFTFORMAT_VERSION); set SWIFTFORMAT to its executable" >&2; exit 1; }
+
+swift-fmt: swift-format-version
+	"$(SWIFTFORMAT)" $(COMPUTER_SWIFT) --config .swiftformat --cache ignore
+
+swift-check: swift-format-version
+	"$(SWIFTFORMAT)" $(COMPUTER_SWIFT) --config .swiftformat --cache ignore --lint
+
 check: check-modules
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings

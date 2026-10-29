@@ -111,6 +111,15 @@ cargo test -p ev-view-editor --lib -- --nocapture
 cargo test -p ev-view-document --lib -- --nocapture
 ```
 
+For the native computer helper and its Swift fixtures, use
+[SwiftFormat 0.64.4](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.4).
+These targets deliberately leave the unrelated viewer Swift sources unchanged.
+Set `SWIFTFORMAT` to a local executable if it is not on `PATH`:
+
+```sh
+make swift-fmt swift-check SWIFTFORMAT=/path/to/swiftformat
+```
+
 `cargo test -p ev-view` does not run dependency unit tests. Run `make view-test`
 for the complete viewer gate. Follow the one-way viewer dependencies in the
 [viewer overview](docs/ev-view/README.md#viewer-dependency-direction): application to
