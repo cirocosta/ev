@@ -193,6 +193,11 @@ fn shaders() -> &'static (metal::Device, metal::Library) {
     })
 }
 
+#[link(name = "QuartzCore", kind = "framework")]
+unsafe extern "C" {
+    fn CACurrentMediaTime() -> f64;
+}
+
 impl Gpu {
     fn new() -> Self {
         let (device, library) = shaders();
@@ -547,6 +552,19 @@ impl MetalRenderer {
                     let block = block.copy();
                     command_buffer.add_completed_handler(&block);
 
+                    // handlers go on before the drawable is presented.
+                    if let Some(observe) = crate::presented::present_observer() {
+                        // the same clock as presentedTime, which is 0 for a
+                        // drawable the system dropped.
+                        let committed = unsafe { CACurrentMediaTime() };
+                        let block = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
+                            let at = drawable.presented_time();
+                            observe(crate::Presented {
+                                latency: (at > 0.).then(|| at - committed),
+                            });
+                        });
+                        drawable.add_presented_handler(&block.copy());
+                    }
                     if self.presents_with_transaction {
                         command_buffer.commit();
                         command_buffer.wait_until_scheduled();

@@ -44,6 +44,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::fmt::Write as _;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
@@ -129,6 +130,45 @@ struct Trace {
 /// When `main` began.
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
+/// What the display reported since the last line: frames presented and
+/// dropped, and the presented ones' time from commit to the screen.
+static PRESENTED: AtomicU64 = AtomicU64::new(0);
+static DROPPED: AtomicU64 = AtomicU64::new(0);
+static GLASS_US: AtomicU64 = AtomicU64::new(0);
+static GLASS_WORST_US: AtomicU64 = AtomicU64::new(0);
+
+/// Notes a display report; the renderer calls it on any thread.
+fn presented(report: gpui::Presented) {
+    match report.latency {
+        Some(seconds) => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let us = (seconds.max(0.) * 1e6) as u64;
+            PRESENTED.fetch_add(1, Ordering::Relaxed);
+            GLASS_US.fetch_add(us, Ordering::Relaxed);
+            GLASS_WORST_US.fetch_max(us, Ordering::Relaxed);
+        }
+        None => {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The display's reports since the last call: presented, dropped, and the
+/// mean and worst time to the screen.
+fn display_reports() -> (u64, u64, Duration, Duration) {
+    let presented = PRESENTED.swap(0, Ordering::Relaxed);
+    let dropped = DROPPED.swap(0, Ordering::Relaxed);
+    let total = GLASS_US.swap(0, Ordering::Relaxed);
+    let worst = GLASS_WORST_US.swap(0, Ordering::Relaxed);
+    let mean = total.checked_div(presented).unwrap_or(0);
+    (
+        presented,
+        dropped,
+        Duration::from_micros(mean),
+        Duration::from_micros(worst),
+    )
+}
+
 /// What the window did since it opened.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -197,6 +237,7 @@ pub fn started() {
                 print = Some(Print::Text);
             }
         }
+        gpui::observe_presents(presented);
         let quiet = t.signposts.is_some() || t.chrome.is_some();
         t.print = print.unwrap_or(if quiet { Print::Off } else { Print::Text });
         let mut gpu = gpu::Gpu::new();
@@ -461,10 +502,15 @@ impl Trace {
             _ => None,
         };
         self.gpu_ns = gpu_ns;
+        let (presents, dropped, glass, glass_worst) = display_reports();
         if let Some(chrome) = &mut self.chrome {
             if let Some(gpu) = gpu {
                 chrome.counter("gpu", &format!("\"busy_ms\":{:.2}", ms(gpu)));
             }
+            chrome.counter(
+                "display",
+                &format!("\"presented\":{presents},\"dropped\":{dropped}"),
+            );
             chrome.flush();
         }
         let parts = self.parts.iter().filter(|(_, n)| n.count > 0);
@@ -479,6 +525,14 @@ impl Trace {
                     self.animated,
                     gpu.map_or_else(|| "n/a".into(), |gpu| format!("{:.2}ms", ms(gpu))),
                 );
+                if presents + dropped > 0 {
+                    let _ = write!(
+                        line,
+                        " | shown {presents} dropped {dropped} to glass {:.2}ms worst {:.2}ms",
+                        ms(glass),
+                        ms(glass_worst),
+                    );
+                }
                 for (p, n) in parts {
                     let _ = write!(
                         line,
@@ -511,6 +565,10 @@ impl Trace {
                     "frame_budget_ms": ms(FRAME_BUDGET),
                     "animated": self.animated,
                     "gpu_ms": gpu.map(ms),
+                    "presented": presents,
+                    "dropped": dropped,
+                    "to_glass_ms": ms(glass),
+                    "to_glass_worst_ms": ms(glass_worst),
                     "parts": parts,
                 });
                 eprintln!("{line}");
