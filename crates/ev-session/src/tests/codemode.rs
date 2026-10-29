@@ -378,3 +378,153 @@ fn programs_iterate_search_results_without_approval_in_ask_mode() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+fn admit_open_deferred_reads(session: &Session) -> u64 {
+    let mut owner = lock(&session.inner);
+    for (kind, key, payload) in [
+        (
+            "turn.start",
+            "turn_start",
+            json!({"id":"deferred-recovery"}),
+        ),
+        ("message", "message", json!({"role":"user","text":"go"})),
+        (
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"outer","name":"codemode","arguments":{"source":"1"}}
+            ]}),
+        ),
+    ] {
+        session
+            .append(&mut owner, kind, key, payload, AppendClass::Normal)
+            .unwrap();
+    }
+    for (recipe, id) in [(0, "read-a"), (1, "read-b"), (2, "read-c")] {
+        session.append(&mut owner, "codemode.call", "codemode_call", json!({
+            "parent":"outer","call":{"id":id,"name":"read_file","arguments":{"path":"unused"}},
+            "deferred":{"recipe":recipe,"stage":0,"demanded_at":now()}
+        }), AppendClass::Normal).unwrap();
+    }
+    owner.state.last_seq
+}
+
+fn assert_all_deferred_reads_reconciled(events: &[Value]) {
+    let results: Vec<_> = events
+        .iter()
+        .filter(|e| text(e, "type") == "codemode.result")
+        .collect();
+    assert_eq!(
+        results
+            .iter()
+            .map(|e| text(&e["codemode_result"], "call"))
+            .collect::<Vec<_>>(),
+        ["read-a", "read-b", "read-c"]
+    );
+    for event in &results {
+        let result = &event["codemode_result"];
+        assert_eq!(result["interrupted"], true);
+        assert_eq!(result["failed"], true);
+        assert!(result.get("run").is_none());
+        assert!(result.get("execution").is_none());
+        assert!(text(result, "text").contains("outcome is unknown"));
+    }
+    let parent = events
+        .iter()
+        .position(|e| text(&e["message"], "tool_call_id") == "outer")
+        .unwrap();
+    let end = events
+        .iter()
+        .position(|e| text(e, "type") == "turn.end")
+        .unwrap();
+    assert!(
+        results.last().unwrap()["seq"].as_u64().unwrap() < events[parent]["seq"].as_u64().unwrap()
+    );
+    assert!(parent < end);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| text(e, "type") == "codemode.call")
+            .count(),
+        3,
+        "recovery never replays reads"
+    );
+}
+
+#[test]
+fn restart_reconciles_every_open_deferred_read_in_admission_order() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    admit_open_deferred_reads(&session);
+    manager.shutdown().unwrap();
+    drop(session);
+    drop(manager);
+    let manager = Manager::open(private_config(root.join("sessions"))).unwrap();
+    let session = manager.get(&id).unwrap();
+    assert_all_deferred_reads_reconciled(&session.events());
+    assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn fork_reconciles_copied_reads_without_canceling_or_changing_source() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let id = text(&session.info(), "id").to_owned();
+    admit_open_deferred_reads(&session);
+    let source_cancel = Arc::new(AtomicBool::new(false));
+    let boundary = {
+        let mut owner = lock(&session.inner);
+        owner.cancel = Some(source_cancel.clone());
+        session
+            .append(
+                &mut owner,
+                "message",
+                "message",
+                json!({"role":"user","text":"fork here"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        owner.state.last_seq
+    };
+    let source_events = session.events();
+    let fork = manager.fork(&id, &new_id(), boundary).unwrap();
+    assert_all_deferred_reads_reconciled(&fork.events());
+    assert_eq!(session.events(), source_events);
+    assert!(!source_cancel.load(Ordering::Relaxed));
+    assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 3);
+    lock(&session.inner).cancel = None;
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn failed_reconciliation_append_keeps_children_and_parent_open() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    admit_open_deferred_reads(&session);
+    let before = session.events();
+    {
+        let mut owner = lock(&session.inner);
+        owner.journal.fail_next_write_after(0);
+        assert!(
+            session
+                .end_turn(&mut owner, Usage::default(), Some("interrupted"), true)
+                .is_err()
+        );
+        assert_eq!(owner.state.open_nested_calls().len(), 3);
+        assert!(owner.state.open_calls().iter().any(|c| c.id == "outer"));
+        assert!(owner.state.turn.is_some());
+    }
+    assert_eq!(
+        session.events(),
+        before,
+        "failed recovery cannot publish or close the parent"
+    );
+    {
+        let mut owner = lock(&session.inner);
+        session.repair_storage(&mut owner).unwrap();
+    }
+    assert_all_deferred_reads_reconciled(&session.events());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

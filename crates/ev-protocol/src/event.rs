@@ -118,6 +118,10 @@ pub const TYPE_CODEMODE_RESULT: &str = "codemode.result";
 
 /// The tool that runs code-mode programs.
 pub const CODEMODE_TOOL: &str = "codemode";
+
+pub const CODEMODE_MAX_RECIPES: u32 = 32;
+pub const CODEMODE_MAX_OPEN_READS: usize = 32;
+pub const CODEMODE_READ_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
 /// Tools a code-mode program may not call: itself, the plan the person
 /// sees, and tools that interact with people, memory, or other sessions.
 pub const CODEMODE_FORBIDDEN: &[&str] = &[
@@ -1083,12 +1087,37 @@ pub struct Approval {
 pub struct CodeModeCall {
     pub parent: String,
     pub call: ToolCall,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<DeferredRead>,
+}
+
+/// Admission facts for one explicitly demanded local read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeferredRead {
+    pub recipe: u32,
+    pub stage: u32,
+    pub demanded_at: Time,
+}
+
+/// Observed worker lifetime; recovery leaves these facts unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeferredExecution {
+    NotStarted {},
+    Finished {
+        queue_ms: u64,
+        finished_at: Time,
+        joined_at: Time,
+        cleanup_ms: u64,
+    },
 }
 
 /// The result of the nested call `call` of the code-mode call `parent`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodeModeResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<DeferredExecution>,
     pub parent: String,
     pub call: String,
     pub text: String,

@@ -1254,7 +1254,7 @@ impl Session {
         };
         self.finish_thinking_locked(owner, interrupted || error.is_some())?;
         // a nested call closes before the code-mode call that made it.
-        if let Some((call, parent)) = owner.state.open_nested_call() {
+        for (call, parent) in owner.state.open_nested_calls() {
             let text = if interrupted {
                 "the turn was interrupted before a result was recorded; the outcome is unknown, check the state"
             } else {

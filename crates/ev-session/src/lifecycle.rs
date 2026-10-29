@@ -1137,7 +1137,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
 }
 fn finish_fork(events: &mut Vec<Value>, time: &Value) -> Result<()> {
     let mut state = validate_history(events)?;
-    if let Some((call, parent)) = state.open_nested_call() {
+    for (call, parent) in state.open_nested_calls() {
         branch_event(
             events,
             &mut state,
