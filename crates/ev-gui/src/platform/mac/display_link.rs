@@ -15,6 +15,7 @@ pub struct DisplayLink {
     display_link: Option<sys::DisplayLink>,
     frame_requests: dispatch_source_t,
     running: bool,
+    display_id: CGDirectDisplayID,
 }
 
 impl DisplayLink {
@@ -63,8 +64,14 @@ impl DisplayLink {
                 display_link: Some(display_link),
                 frame_requests,
                 running: false,
+                display_id,
             })
         }
+    }
+
+    /// The display whose refreshes this link follows.
+    pub fn display_id(&self) -> CGDirectDisplayID {
+        self.display_id
     }
 
     // dispatch sources count suspends and abort on an extra resume, so
@@ -232,6 +239,7 @@ mod sys {
             display_link: &mut DisplayLinkRef,
             display_id: u32,
         ) -> i32;
+        pub fn CVDisplayLinkGetCurrentCGDisplay(display_link: &DisplayLinkRef) -> u32;
         pub fn CVDisplayLinkSetOutputCallback(
             display_link: &mut DisplayLinkRef,
             callback: CVDisplayLinkOutputCallback,
@@ -251,12 +259,7 @@ mod sys {
             user_info: *mut c_void,
         ) -> Result<Self> {
             unsafe {
-                let mut display_link: *mut CVDisplayLink = 0 as _;
-
-                let code = CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link);
-                anyhow::ensure!(code == 0, "could not create display link, code: {}", code);
-
-                let mut display_link = DisplayLink::from_ptr(display_link);
+                let mut display_link = Self::create()?;
 
                 let code = CVDisplayLinkSetOutputCallback(&mut display_link, callback, user_info);
                 anyhow::ensure!(code == 0, "could not set output callback, code: {}", code);
@@ -270,6 +273,27 @@ mod sys {
 
                 Ok(display_link)
             }
+        }
+
+        /// A new link. CoreVideo sometimes makes one with no display
+        /// inside, which crashes its thread later (crbug.com/1218720,
+        /// Mozilla bug 1201401): try again for one that has a display.
+        unsafe fn create() -> Result<Self> {
+            const ATTEMPTS: usize = 4;
+            for attempt in 1..=ATTEMPTS {
+                let mut display_link: *mut CVDisplayLink = 0 as _;
+                let code = unsafe { CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link) };
+                anyhow::ensure!(code == 0, "could not create display link, code: {}", code);
+                let display_link = unsafe { DisplayLink::from_ptr(display_link) };
+                // a link never started has no thread yet, so it releases
+                // safely, as Firefox and Chromium release it.
+                if unsafe { CVDisplayLinkGetCurrentCGDisplay(&display_link) } != 0
+                    || attempt == ATTEMPTS
+                {
+                    return Ok(display_link);
+                }
+            }
+            unreachable!("the last attempt returns")
         }
     }
 
