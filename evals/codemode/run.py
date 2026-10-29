@@ -100,6 +100,7 @@ def passed(row, actual, expected):
         and row.get("exit") == 0
         and not row.get("timed_out")
         and not row.get("cleanup_errors")
+        and not row.get("missing_program_results")
         and same(actual, expected)
     )
 
@@ -155,6 +156,7 @@ def measure(events):
         ],
         "tools": dict(collections.Counter(c["name"] for c in calls)),
         "nested": dict(collections.Counter(c["name"] for c in nested)),
+        "program_calls": len(programs),
         "first_program_ok": None
         if not programs or programs[0] is None
         else not programs[0].get("failed", False),

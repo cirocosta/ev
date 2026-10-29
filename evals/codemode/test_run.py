@@ -258,6 +258,73 @@ class EvalTests(unittest.TestCase):
                 {c["result_status"] for c in summary["cases"]}, {"invalid", "missing"}
             )
 
+    def summary_fixture(self, events, **changes):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "arm" / "small-0"
+            case.mkdir(parents=True)
+            (case.parent / "manifest.json").write_text(
+                json.dumps({"tasks": ["small"], "seeds": [0]})
+            )
+            expected = fixture(None, "small", 0)[1]
+            row = {
+                "task": "small",
+                "seed": 0,
+                "expected": expected,
+                "answer": expected,
+                "wall_s": 1,
+                "exit": 0,
+                "timed_out": False,
+                "cleanup_errors": [],
+                **changes,
+            }
+            (case / "result.json").write_text(json.dumps(row))
+            (case / "journal.jsonl").write_text(
+                "\n".join(json.dumps(event) for event in events)
+            )
+            return summarize(root)[0]
+
+    def test_summary_positive_and_negative_controls(self):
+        events = [{"type": "turn.end", "turn_end": {"status": "done"}}]
+        positive = self.summary_fixture(events)
+        self.assertEqual(positive["correct"], 1)
+        self.assertEqual(len(positive["cases"]), 1)
+        self.assertEqual(positive["program_tasks"], 0)
+        self.assertIsNone(positive["cases"][0]["first_program_ok"])
+        for changes in [
+            {"answer": {"ids": ["a"]}},
+            {"expected": {"ids": ["a"]}, "answer": {"ids": ["a"]}},
+            {"exit": 1},
+            {"timed_out": True},
+            {"cleanup_errors": ["TimeoutExpired"]},
+        ]:
+            with self.subTest(changes=changes):
+                negative = self.summary_fixture(events, **changes)
+                self.assertEqual(negative["correct"], 0)
+                self.assertEqual(len(negative["cases"]), 1)
+        for status in ("error", "interrupted"):
+            with self.subTest(status=status):
+                negative = self.summary_fixture(
+                    [{"type": "turn.end", "turn_end": {"status": status}}]
+                )
+                self.assertEqual(negative["correct"], 0)
+
+    def test_summary_missing_program_result_retains_usage_and_cannot_pass(self):
+        summary = self.summary_fixture(
+            [
+                {"message": {"tool_calls": [{"id": "lost", "name": "codemode"}]}},
+                {"type": "turn.end", "turn_end": {"status": "done"}},
+            ]
+        )
+        self.assertEqual(len(summary["cases"]), 1)
+        case = summary["cases"][0]
+        self.assertIsNone(case["first_program_ok"])
+        self.assertEqual(case["missing_program_results"], 1)
+        self.assertEqual(summary["first_program_ok"], 0)
+        for field, expected in (("correct", 0), ("program_tasks", 1)):
+            with self.subTest(field=field):
+                self.assertEqual(summary[field], expected)
+
     def test_summary_rejects_duplicate_manifest_cases(self):
         with tempfile.TemporaryDirectory() as directory:
             arm = Path(directory) / "arm"
