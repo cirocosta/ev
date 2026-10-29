@@ -25,7 +25,38 @@ use metal::{
 use objc::{self, msg_send, sel, sel_impl};
 use parking_lot::Mutex;
 
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+};
+use std::time::Instant;
 use std::{cell::Cell, ffi::c_void, mem, ptr, sync::Arc};
+
+static NEXT_RENDERER: AtomicU64 = AtomicU64::new(1);
+static PRESENTATION_CLOCK: OnceLock<crate::PresentationClock> = OnceLock::new();
+
+fn media_time() -> f64 {
+    // keep host declarations out of the shader header.
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {
+        fn CACurrentMediaTime() -> f64;
+    }
+    unsafe { CACurrentMediaTime() }
+}
+
+fn presentation_clock() -> crate::PresentationClock {
+    *PRESENTATION_CLOCK.get_or_init(|| {
+        let before = Instant::now();
+        let media_time = media_time();
+        let after = Instant::now();
+        let uncertainty = after.duration_since(before);
+        crate::PresentationClock {
+            media_time,
+            at: before + uncertainty / 2,
+            uncertainty,
+        }
+    })
+}
 
 // Exported to metal
 pub(crate) type PointF = crate::Point<f32>;
@@ -123,6 +154,8 @@ pub(crate) struct Gpu {
 }
 
 pub(crate) struct MetalRenderer {
+    presentation_id: u64,
+    presentation_sequence: u64,
     gpu: Arc<Gpu>,
     layer: metal::MetalLayer,
     presents_with_transaction: bool,
@@ -327,6 +360,8 @@ impl MetalRenderer {
             ];
         }
         Self {
+            presentation_id: NEXT_RENDERER.fetch_add(1, Ordering::Relaxed),
+            presentation_sequence: 0,
             gpu,
             layer,
             presents_with_transaction: false,
@@ -547,22 +582,41 @@ impl MetalRenderer {
                     command_buffer.add_completed_handler(&block);
 
                     // handlers go on before the drawable is presented.
-                    if let Some(observe) = crate::presented::present_observer() {
-                        // the same clock as presentedTime, which is 0 for a
-                        // drawable the system dropped.
-                        let committed = unsafe {
-                            // keep host declarations out of the shader header.
-                            #[link(name = "QuartzCore", kind = "framework")]
-                            unsafe extern "C" {
-                                fn CACurrentMediaTime() -> f64;
-                            }
-                            CACurrentMediaTime()
+                    let observe = crate::presented::present_observer();
+                    let detail = crate::presented::presentation_observer().map(|observer| {
+                        let clock = presentation_clock();
+                        self.presentation_sequence += 1;
+                        let report = crate::Presentation {
+                            renderer: self.presentation_id,
+                            sequence: self.presentation_sequence,
+                            at: Instant::now(),
+                            event: crate::PresentationEvent::Submitted,
                         };
+                        observer(report);
+                        (observer, report, clock)
+                    });
+                    if observe.is_some() || detail.is_some() {
+                        let committed = media_time();
                         let block = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
-                            let at = drawable.presented_time();
-                            observe(crate::Presented {
-                                latency: (at > 0.).then(|| at - committed),
+                            let detail = detail.map(|(observer, report, clock)| {
+                                (observer, report, clock, Instant::now())
                             });
+                            let at = drawable.presented_time();
+                            if let Some((observer, report, clock, callback_at)) = detail {
+                                observer(crate::Presentation {
+                                    at: callback_at,
+                                    event: crate::PresentationEvent::Callback {
+                                        presented_time: at,
+                                        clock,
+                                    },
+                                    ..report
+                                });
+                            }
+                            if let Some(observe) = observe {
+                                observe(crate::Presented {
+                                    latency: (at > 0.).then(|| at - committed),
+                                });
+                            }
                         });
                         drawable.add_presented_handler(&block.copy());
                     }
