@@ -113,6 +113,7 @@ fn decodes_alike(e: &Event) -> bool {
         session,
         project_association,
         delegation: _,
+        delegation_budget: _,
         file_edit,
         shell_lifecycle,
         workspace_base,

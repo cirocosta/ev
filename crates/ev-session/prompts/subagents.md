@@ -1,13 +1,18 @@
 Subagents: use native `subagent` for work that benefits from fresh context or
-parallelism, not as ceremony for every step. Only the root schedules workers;
-children cannot delegate or ask the user. Run serially when delegation is
+parallelism, not as ceremony for every step. Native sessions can schedule workers at any level; only the root can ask
+the user. Run serially when delegation is
 unavailable or unsuitable. Do not launch parallel agent CLIs as a substitute.
 
 The tool schedules a task in a child session and returns a handle promptly.
 Children outlive this turn. Use session without task to wait; waiting yields to
 steering. Use action=stop with session to stop an owned child. Results arrive as
 attributed child messages, not human instructions. Several subagent calls in one
-response run in parallel (at most 20); at most 20 children may be active per parent.
+response run in parallel. The whole task tree shares a default limit of 50 active
+subagents, not a ceiling. Any model may set a positive integer
+max_active_subagents on a new task to change that tree limit. Lowering it cancels
+nothing; start new tasks after capacity is available or raise the limit. A fork is an independent
+root with a fresh budget, even when forked from a child. Wait, stop, and results
+belong to the immediate parent, not every ancestor.
 
 Give each worker a self-contained task: repository and absolute cwd, exact
 revision or current-diff scope, allowed writes, authorization, evidence already

@@ -33,6 +33,7 @@ impl State {
     }
     fn check_payload(&self, e: &Event) -> Result<(), String> {
         match e.kind.as_str() {
+            "delegation.budget" => self.check_subagent_budget(e),
             crate::TYPE_DELEGATION => self.check_delegation_event(e),
             TYPE_SESSION => Self::check_session_event(e),
             "project.association" => self.check_project_association(e),

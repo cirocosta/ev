@@ -3,9 +3,11 @@ mod background;
 mod blobs;
 pub mod bugs;
 mod context;
+mod coordination;
 mod delegation;
 mod diagrams;
 mod remote_children;
+mod root_ledger;
 pub use remote_children::{RemoteChildren, RemoteHandle, RemotePool};
 mod attach;
 pub use attach::{Attached, Dormant};
@@ -1000,8 +1002,6 @@ pub struct Session {
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
-    /// A child's verified task tree for one turn.
-    peer_tree: Mutex<Option<(String, peers::Tree)>>,
     /// Bumped, under `inner`, after a change `summarize` shows.
     summary_version: AtomicU64,
     /// The last summary, derived from `inner` at the version it names, so
@@ -1131,7 +1131,6 @@ impl Session {
             manager: Mutex::new(Some(manager.downgrade())),
             follower: Mutex::default(),
             observer_cancel: Arc::default(),
-            peer_tree: Mutex::new(None),
             summary_version: AtomicU64::new(0),
             summary: Mutex::new(None),
             generation: manager.generation.clone(),
@@ -2267,13 +2266,10 @@ fn local_parent(description: &Value) -> Option<&str> {
         .then(|| text(&description["parent"], "session"))
 }
 
-/// Refuse a child for a parent that is itself a child or is closed.
+/// Refuse a child while its parent is closing or closed.
 fn admit_child(parent: &Session) -> Result<()> {
     let parent = lock(&parent.inner);
-    if parent.state.session["parent"].is_object() {
-        return Err(SessionError::invalid("subagents cannot start subagents"));
-    }
-    if parent.state.closed {
+    if parent.closing || parent.stopping || parent.state.closed {
         return Err(SessionError::closed());
     }
     Ok(())

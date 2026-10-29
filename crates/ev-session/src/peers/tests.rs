@@ -688,7 +688,9 @@ fn identity_attention_and_context_describe_this_session() {
     idle_after_turns(&session, 1);
     let identity: Value = serde_json::from_str(text(&result_of(&session, "self"), "text")).unwrap();
     assert_eq!(identity["session"]["session"], id_of(&session));
-    assert_eq!(identity["max_active_children"], 20);
+    assert!(identity["max_active_children"].is_null());
+    assert_eq!(identity["subagent_tree"]["limit"], 50);
+    assert_eq!(identity["subagent_tree"]["active_reservations"], 0);
     assert!(
         identity["tools"]
             .as_array()
@@ -924,7 +926,11 @@ fn unloads_racing_mail_keep_every_receipt() {
 /// Routes peer operations to other managers by machine name, as discovery
 /// would route them to other servers.
 #[derive(Default)]
-struct Machines(Mutex<HashMap<String, Manager>>);
+struct Machines(
+    Mutex<HashMap<String, Manager>>,
+    AtomicBool,
+    Mutex<Vec<String>>,
+);
 impl Machines {
     fn manager(&self, machine: &str) -> Result<Manager> {
         lock(&self.0)
@@ -934,14 +940,77 @@ impl Machines {
     }
 }
 impl crate::RemoteChildren for Machines {
+    fn coordinate(
+        &self,
+        machine: &str,
+        session: &str,
+        request: &ev_protocol::coordination::CoordinationRequest,
+        _: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<ev_protocol::coordination::CoordinationResponse> {
+        self.manager(machine)?
+            .coordinate(session, request.clone(), cancel)
+    }
     fn models(&self, _: &str, _: &AtomicBool) -> Result<Value> {
         Err(SessionError::unavailable("unused"))
     }
-    fn launch(&self, _: &str, _: Value, _: Input, _: &AtomicBool) -> Result<crate::RemoteHandle> {
-        Err(SessionError::unavailable("unused"))
+    fn launch(
+        &self,
+        machine: &str,
+        description: Value,
+        input: Input,
+        cancel: &AtomicBool,
+    ) -> Result<crate::RemoteHandle> {
+        let parent: Parent = serde_json::from_value(description["parent"].clone()).unwrap();
+        let parent_session = self.manager(&parent.machine)?.get(&parent.session)?;
+        let budget = parent_session.reconciled_subagent_budget(cancel)?;
+        assert!(
+            budget
+                .reservations
+                .iter()
+                .any(|slot| slot.child.session == text(&description, "id")
+                    && matches!(slot.decision.as_str(), "admitted" | "imported")),
+            "remote launch preceded reservation"
+        );
+        lock(&self.2).push(text(&description, "id").into());
+        let session = self.manager(machine)?.create(
+            text(&description, "id"),
+            text(&description, "cwd"),
+            vec![],
+            Settings {
+                provider: text(&description, "provider").into(),
+                model: text(&description, "model").into(),
+                permissions: text(&description, "permissions").into(),
+                ..Default::default()
+            },
+            Some(parent),
+        )?;
+        let lose_reply = self.1.swap(false, Ordering::AcqRel);
+        session.submit("parent", input)?;
+        if lose_reply {
+            return Err(SessionError::unavailable("lost successful launch response"));
+        }
+        Ok(crate::RemoteHandle {
+            machine: machine.into(),
+            session: text(&description, "id").into(),
+            client: "parent".into(),
+        })
     }
-    fn observe(&self, _: &crate::RemoteHandle, _: &AtomicBool) -> Result<Value> {
-        Err(SessionError::unavailable("unused"))
+    fn observe(&self, handle: &crate::RemoteHandle, _: &AtomicBool) -> Result<Value> {
+        let events = self.manager(&handle.machine)?.raw_events(&handle.session)?;
+        let lines = events
+            .iter()
+            .map(|event| crate::journal::encode(event).unwrap().into())
+            .collect::<Vec<_>>();
+        let mut task = crate::delegation::task::Task::new(crate::delegation::derive(&format!(
+            "{}/task",
+            handle.session
+        )));
+        task.observe(&lines);
+        Ok(match task.outcome {
+            Some(outcome) => json!({"ended":{"status":outcome.status},"text":outcome.text}),
+            None => json!({"turn":"pending"}),
+        })
     }
     fn decide(&self, _: &crate::RemoteHandle, _: Decision, _: &AtomicBool) -> Result<()> {
         Err(SessionError::unavailable("unused"))
@@ -1754,4 +1823,545 @@ fn unloaded_mail_whose_journal_a_fence_removed_is_not_found() {
     *lock(&manager.dormancy.hook) = None;
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+fn delegate(parent: &Arc<Session>, call: &str, args: Value) -> ev_tools::ToolResult {
+    parent.subagent(
+        &ToolCall {
+            id: call.into(),
+            name: "subagent".into(),
+            arguments: args,
+        },
+        &AtomicBool::new(false),
+    )
+}
+fn delegation_terminal(parent: &Session, child: &str) -> bool {
+    lock(&parent.inner)
+        .state
+        .view
+        .delegations
+        .iter()
+        .any(|d| d.child == child && d.terminal())
+}
+
+#[test]
+fn native_parent_child_grandchild_ownership_and_child_fork_delegation() {
+    let fixture = Fixture::new();
+    let root = fixture.session("root", &new_id(), None);
+    fixture.script("root").reply(call(
+        "child",
+        "subagent",
+        json!({"task":"child task","provider":"test","model":"child"}),
+    ));
+    fixture.script("child").reply(call(
+        "grand",
+        "subagent",
+        json!({"task":"grand task","provider":"test","model":"grand"}),
+    ));
+    root.submit("client", input("delegate nested work"))
+        .unwrap();
+    let child_id = ev_protocol::child_id(&id_of(&root), "child");
+    let grand_id = ev_protocol::child_id(&child_id, "grand");
+    wait(|| fixture.manager.path(&grand_id).exists());
+    let child = fixture.manager.get(&child_id).unwrap();
+    let grand = fixture.manager.get(&grand_id).unwrap();
+    wait(|| delegation_terminal(&root, &child_id) && delegation_terminal(&child, &grand_id));
+    assert_eq!(grand.info()["parent"]["session"], child_id);
+    assert_eq!(child.info()["parent"]["session"], id_of(&root));
+    assert!(
+        delegate(
+            &root,
+            "not-owned",
+            json!({"session":grand_id,"action":"stop"})
+        )
+        .failed
+    );
+    assert!(!delegate(&child, "own-result", json!({"session":grand_id})).failed);
+    for model in ["child", "grand"] {
+        for request in fixture.script(model).requests() {
+            assert!(request.tools.iter().any(|t| t.name == "subagent"));
+            assert!(!request.tools.iter().any(|t| t.name == "ask"));
+        }
+    }
+    let boundary = child
+        .events()
+        .iter()
+        .find(|event| text(event, "type") == "message")
+        .unwrap()["seq"]
+        .as_u64()
+        .unwrap();
+    let fork = fixture
+        .manager
+        .fork(&child_id, &new_id(), boundary)
+        .unwrap();
+    assert!(fork.info()["parent"].is_null());
+    let before = fork.subagent_budget_snapshot().unwrap();
+    assert_eq!(before.limit, 50);
+    assert!(before.reservations.is_empty());
+    let launched = delegate(
+        &fork,
+        "fork-child",
+        json!({"task":"independent fork work","provider":"test","model":"grand"}),
+    );
+    assert!(!launched.failed, "{}", launched.text);
+    let fork_child = ev_protocol::child_id(&id_of(&fork), "fork-child");
+    wait(|| delegation_terminal(&fork, &fork_child));
+    assert!(
+        fork.subagent_budget_snapshot()
+            .unwrap()
+            .reservations
+            .contains_key(&fork_child)
+    );
+    assert!(
+        !root
+            .subagent_budget_snapshot()
+            .unwrap()
+            .reservations
+            .contains_key(&fork_child)
+    );
+}
+
+#[test]
+fn whitespace_only_subagent_task_is_rejected_before_intent() {
+    let fixture = Fixture::new();
+    let root = fixture.session("root", &new_id(), None);
+    for task in [" ", "\t\r\n", "\u{2003}"] {
+        let before = root.events();
+        let result = delegate(&root, "blank", json!({"task":task}));
+        assert!(result.failed, "{}", result.text);
+        assert_eq!(root.events(), before);
+        assert!(
+            !fixture
+                .manager
+                .path(&ev_protocol::child_id(&id_of(&root), "blank"))
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn runtime_shared_budget_validation_lowering_and_above_fifty() {
+    let fixture = Fixture::new();
+    let root = fixture.session("root", &new_id(), None);
+    assert_eq!(root.subagent_budget_snapshot().unwrap().limit, 50);
+    for value in [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("51"),
+        json!(null),
+        json!(true),
+        json!(4_294_967_296_u64),
+    ] {
+        let before = root.events().len();
+        assert!(
+            delegate(
+                &root,
+                "invalid",
+                json!({"task":"no launch","max_active_subagents":value})
+            )
+            .failed
+        );
+        assert_eq!(root.events().len(), before);
+    }
+    assert!(
+        delegate(
+            &root,
+            "without-task",
+            json!({"action":"models","max_active_subagents":90})
+        )
+        .failed
+    );
+    fixture.script("hold").hold.store(true, Ordering::Release);
+    for call in ["left", "right"] {
+        assert!(
+            !delegate(
+                &root,
+                call,
+                json!({"task":"held task","provider":"test","model":"hold"})
+            )
+            .failed
+        );
+    }
+    let left_id = ev_protocol::child_id(&id_of(&root), "left");
+    wait(|| {
+        fixture.manager.path(&left_id).exists()
+            && root.subagent_budget_snapshot().unwrap().active() == 2
+    });
+    let left = fixture.manager.get(&left_id).unwrap();
+    let nested = ev_protocol::child_id(&left_id, "nested");
+    assert!(!delegate(&left, "nested", json!({"task":"nested held task","provider":"test","model":"hold","max_active_subagents":90})).failed);
+    wait(|| root.subagent_budget_snapshot().unwrap().active() == 3);
+    assert_eq!(root.subagent_budget_snapshot().unwrap().limit, 90);
+    let refused = ev_protocol::child_id(&left_id, "lower");
+    assert!(!delegate(&left, "lower", json!({"task":"must not launch","provider":"test","model":"hold","max_active_subagents":2})).failed);
+    wait(|| delegation_terminal(&left, &refused));
+    let budget = root.subagent_budget_snapshot().unwrap();
+    assert_eq!(budget.limit, 2);
+    assert_eq!(budget.active(), 3);
+    assert_eq!(budget.reservations[&refused].decision, "refused");
+    assert!(!fixture.manager.path(&refused).exists());
+    let nested_child = fixture.manager.get(&nested).unwrap();
+    assert!(
+        !lock(&nested_child.inner)
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Acquire))
+    );
+    fixture.script("hold").hold.store(false, Ordering::Release);
+    wait(|| delegation_terminal(&root, &left_id) && delegation_terminal(&left, &nested));
+}
+
+#[test]
+fn nested_peer_authorization_is_passive_exact_and_does_not_cache_missing_members() {
+    let fixture = Fixture::new();
+    fixture.policy(&json!({"read_outside_tree":"deny","send_outside_tree":"deny"}));
+    let root = fixture.session("sender", &new_id(), None);
+    let child = fixture.child(&root, "child", "child");
+    let grand = fixture.child(&child, "grand", "grand");
+    // historical fixtures need retained nested membership, as new launches
+    // record at the shared root before creating their target.
+    let child_slot = root
+        .reserve_subagent_intent(
+            PeerAddress {
+                session: id_of(&child),
+                machine: String::new(),
+            },
+            "child",
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        child_slot.decision.as_str(),
+        "admitted" | "imported"
+    ));
+    child
+        .reserve_subagent_intent(
+            PeerAddress {
+                session: id_of(&grand),
+                machine: String::new(),
+            },
+            "grand",
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    let events = grand.events();
+    let read = native(
+        &grand,
+        "session_read",
+        json!({"session":id_of(&root),"limit":1}),
+    );
+    assert!(!read.failed, "{}", read.text);
+    let sent = send_in_turn(
+        &fixture,
+        &root,
+        json!({"recipients":[{"session":id_of(&grand)}],"key":"nested","text":"passive mail"}),
+    );
+    assert!(!sent.failed, "{}", sent.text);
+    assert_eq!(grand.events().len(), events.len() + 1);
+    assert_eq!(kinds(&grand, "turn.start"), [] as [Value; 0]);
+    let other = fixture.session("outside", &new_id(), None);
+    assert!(native(&grand, "session_read", json!({"session":id_of(&other)})).failed);
+    let missing_id = ev_protocol::child_id(&id_of(&child), "missing");
+    let missing_intent = json!({"action":"start","child":missing_id,"call":"missing","task":"task","permissions":"full-access","status":"starting","tree_budget":true});
+    {
+        let mut owner = lock(&child.inner);
+        child
+            .append(
+                &mut owner,
+                "delegation",
+                "delegation",
+                missing_intent,
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    child
+        .reserve_subagent_intent(
+            PeerAddress {
+                session: missing_id.clone(),
+                machine: String::new(),
+            },
+            "missing",
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap();
+    let tree = grand.tree(&AtomicBool::new(false));
+    assert!(!tree.verified);
+    assert!(tree.note.contains(&missing_id));
+    assert!(!tree.contains(&PeerAddress {
+        session: missing_id.clone(),
+        machine: String::new()
+    }));
+    let missing = fixture.session(
+        "missing",
+        &missing_id,
+        Some(Parent {
+            session: id_of(&child),
+            call: "missing".into(),
+            machine: String::new(),
+        }),
+    );
+    assert!(grand.tree(&AtomicBool::new(false)).contains(&PeerAddress {
+        session: id_of(&missing),
+        machine: String::new()
+    }));
+    assert_eq!(kinds(&missing, "turn.start"), [] as [Value; 0]);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two servers exercise nested launch, lost reply, and released recovery in one lifecycle"
+)]
+fn remote_follower_reserves_before_launch_and_lost_reply_retries_released_work_without_launch() {
+    let directory = std::env::temp_dir().join(format!("ev-remote-follower-{}", new_id()));
+    fs::create_dir(&directory).unwrap();
+    let router = Arc::new(Router::default());
+    let machines = Arc::new(Machines::default());
+    let open = |name: &'static str| {
+        let root = directory.join(name);
+        fs::create_dir(&root).unwrap();
+        let mut config = config(&root, router.clone());
+        config.machine = Some(Arc::new(move || name.into()));
+        config.remote_children = Some(machines.clone());
+        let manager = Manager::open(config).unwrap();
+        lock(&machines.0).insert(name.into(), manager.clone());
+        manager
+    };
+    let near = open("near");
+    let far = open("far");
+    let root = near
+        .create(
+            &new_id(),
+            directory.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "root".into(),
+                permissions: "full-access".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    lock(&router.0).entry("remote".into()).or_default().reply(call("back", "subagent",
+        json!({"task":"nested remote task","machine":"near","cwd":directory,"provider":"test","model":"back"})));
+    machines.1.store(true, Ordering::Release);
+    assert!(!delegate(&root,"remote",json!({"task":"remote task","machine":"far","cwd":directory,"provider":"test","model":"remote","max_active_subagents":70})).failed);
+    let child_id = ev_protocol::child_id(&id_of(&root), "remote");
+    wait(|| delegation_terminal(&root, &child_id));
+    let child = far.get(&child_id).unwrap();
+    let grand_id = ev_protocol::child_id(&child_id, "back");
+    wait(|| delegation_terminal(&child, &grand_id));
+    assert_eq!(*lock(&machines.2), vec![child_id.clone(), grand_id.clone()]);
+    let budget = root
+        .reconciled_subagent_budget(&AtomicBool::new(false))
+        .unwrap();
+    assert_eq!(budget.limit, 70);
+    assert_eq!(budget.active, 0);
+    assert!(
+        budget
+            .reservations
+            .iter()
+            .all(|slot| slot.decision == "released")
+    );
+    assert_eq!(
+        child
+            .events()
+            .iter()
+            .filter(|e| e["type"] == "input")
+            .count(),
+        1
+    );
+    for exists in [false, true] {
+        let call = if exists {
+            "released-unaccepted"
+        } else {
+            "released-missing"
+        };
+        let id = ev_protocol::child_id(&id_of(&root), call);
+        {
+            let mut owner = lock(&root.inner);
+            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"machine":"far","source_machine":"near","task":"task","permissions":"full-access","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
+        }
+        if exists {
+            far.create(
+                &id,
+                directory.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Default::default()
+                },
+                Some(Parent {
+                    session: id_of(&root),
+                    machine: "near".into(),
+                    call: call.into(),
+                }),
+            )
+            .unwrap();
+        }
+        let slot = root
+            .reserve_subagent_intent(
+                PeerAddress {
+                    session: id.clone(),
+                    machine: "far".into(),
+                },
+                call,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .unwrap();
+        root.release_verified_subagent(&slot).unwrap();
+        root.resume_delegations();
+        wait(|| delegation_terminal(&root, &id));
+        if exists {
+            assert_eq!(kinds(&far.get(&id).unwrap(), "input"), [] as [Value; 0]);
+        } else {
+            assert!(!far.path(&id).exists());
+        }
+        assert_eq!(lock(&machines.2).len(), 2);
+    }
+    lock(&machines.0).clear();
+    near.shutdown().unwrap();
+    far.shutdown().unwrap();
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn released_local_recovery_neither_recreates_missing_child_nor_submits_unaccepted_task() {
+    let fixture = Fixture::new();
+    for exists in [false, true] {
+        let root = fixture.session("root", &new_id(), None);
+        let call = "released";
+        let id = ev_protocol::child_id(&id_of(&root), call);
+        if exists {
+            fixture.child(&root, "child", call);
+        } else {
+            let mut owner = lock(&root.inner);
+            root.append(&mut owner,"delegation","delegation",json!({"action":"start","child":id,"call":call,"task":"task","permissions":"full-access","status":"starting","tree_budget":true}),AppendClass::Normal).unwrap();
+        }
+        let slot = root
+            .reserve_subagent_intent(
+                PeerAddress {
+                    session: id.clone(),
+                    machine: String::new(),
+                },
+                call,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .unwrap();
+        // seed the already-acknowledged release to isolate follower recovery.
+        root.release_verified_subagent(&slot).unwrap();
+        root.resume_delegations();
+        wait(|| delegation_terminal(&root, &id));
+        if exists {
+            assert_eq!(
+                kinds(&fixture.manager.get(&id).unwrap(), "input"),
+                [] as [Value; 0]
+            );
+        } else {
+            assert!(!fixture.manager.path(&id).exists());
+        }
+    }
+}
+
+#[test]
+fn lifecycle_fences_nested_work_without_setting_closing_and_shutdown_remains_restartable() {
+    let fixture = Fixture::new();
+    let root = fixture.session("root", &new_id(), None);
+    fixture.script("root").reply(call(
+        "child",
+        "subagent",
+        json!({"task":"child task","provider":"test","model":"child"}),
+    ));
+    fixture.script("child").reply(call(
+        "grand",
+        "subagent",
+        json!({"task":"grand task","provider":"test","model":"hold"}),
+    ));
+    fixture.script("hold").hold.store(true, Ordering::Release);
+    root.submit("client", input("nested lifecycle")).unwrap();
+    let child_id = ev_protocol::child_id(&id_of(&root), "child");
+    let grand_id = ev_protocol::child_id(&child_id, "grand");
+    wait(|| fixture.manager.path(&grand_id).exists() && delegation_terminal(&root, &child_id));
+    let child = fixture.manager.get(&child_id).unwrap();
+    assert!(root.close("client").is_err());
+    assert!(child.close("parent").is_err());
+    assert!(
+        fixture
+            .manager
+            .archive(&id_of(&root), "client", true, false)
+            .is_err()
+    );
+    for session in [&root, &child] {
+        let owner = lock(&session.inner);
+        assert!(!owner.closing && !owner.stopping && !owner.state.closed);
+    }
+    let mut config = (*fixture.manager.config).clone();
+    config.bugs = None;
+    fixture.manager.shutdown().unwrap();
+    let restarted = Manager::open(config).unwrap();
+    let root = restarted.get(&id_of(&root)).unwrap();
+    let status = root
+        .reconciled_subagent_budget(&AtomicBool::new(false))
+        .unwrap();
+    // shutdown interrupts work, but does not close a session or discard ledger ownership.
+    assert!(!lock(&root.inner).state.closed);
+    assert!(
+        status
+            .reservations
+            .iter()
+            .any(|slot| slot.child.session == grand_id)
+    );
+    fixture.script("hold").hold.store(false, Ordering::Release);
+    let child = restarted.get(&child_id).unwrap();
+    wait(|| delegation_terminal(&child, &grand_id));
+    wait(|| {
+        root.reconciled_subagent_budget(&AtomicBool::new(false))
+            .is_ok_and(|s| s.active == 0)
+    });
+    child.close("parent").unwrap();
+    root.close("client").unwrap();
+    let grand = restarted.get(&grand_id).unwrap();
+    grand.close("parent").unwrap();
+    restarted.delete(&grand_id).unwrap();
+    assert!(!restarted.path(&grand_id).exists());
+    restarted.shutdown().unwrap();
+}
+
+#[test]
+fn closed_legacy_parent_recovery_does_not_submit_an_unaccepted_child_task() {
+    let fixture = Fixture::new();
+    let root = fixture.session("root", &new_id(), None);
+    let child = fixture.child(&root, "child", "legacy");
+    root.reserve_subagent_intent(
+        PeerAddress {
+            session: id_of(&child),
+            machine: String::new(),
+        },
+        "legacy",
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+    .unwrap();
+    {
+        let mut owner = lock(&root.inner);
+        root.append(
+            &mut owner,
+            "close",
+            "close",
+            json!({}),
+            AppendClass::Finalization,
+        )
+        .unwrap();
+    }
+    root.resume_delegations();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(kinds(&child, "input"), [] as [Value; 0]);
 }

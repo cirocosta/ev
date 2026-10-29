@@ -29,6 +29,7 @@ pub struct State {
     pub project_revision: u64,
     pub project_requests: HashMap<String, crate::ProjectAssociation>,
     pub delegations: Vec<crate::DelegationState>,
+    pub subagent_budget: crate::SubagentBudget,
     /// The start of the first input; `meta.title`, when set, wins.
     pub title: String,
     /// The title and description people set.
@@ -107,6 +108,37 @@ impl State {
             .or(self.session.project_id.as_deref())
     }
 
+    pub(super) fn check_subagent_budget(&self, event: &Event) -> Result<(), String> {
+        let change = event
+            .delegation_budget
+            .as_deref()
+            .ok_or("missing delegation budget")?;
+        if !valid_id(&self.session.id)
+            || self.session.parent.is_some()
+            || self.session.companion.is_some()
+            || (self.closed && !matches!(change.decision.as_str(), "released" | "imported"))
+        {
+            return Err("only an open root can admit subagents".into());
+        }
+        if change.decision == "imported" {
+            let binding = self
+                .delegations
+                .iter()
+                .find(|binding| binding.child == change.child.session)
+                .ok_or("historical import needs a complete direct binding")?;
+            if change.parent.session != self.session.id
+                || !change.parent.machine.is_empty()
+                || change.call != binding.call
+                || change.child.machine != binding.machine
+                || change.max_active_subagents.is_some()
+                || binding.tree_budget
+            {
+                return Err("invalid historical direct child import".into());
+            }
+        }
+        self.subagent_budget.check(change)
+    }
+
     pub(super) fn check_project_association(&self, e: &Event) -> Result<(), String> {
         let change = e
             .project_association
@@ -143,6 +175,10 @@ impl State {
             message,
         };
         let result = match e.kind.as_str() {
+            "delegation.budget" => self.check_subagent_budget(e).and_then(|()| {
+                self.subagent_budget
+                    .apply(e.delegation_budget.as_deref().expect("validated budget"))
+            }),
             crate::TYPE_DELEGATION => self.apply_delegation(e),
             TYPE_SESSION => self.apply_session(e),
             "project.association" => self.check_project_association(e).map(|()| {
@@ -369,6 +405,8 @@ impl State {
                 }
             }
             "start" => self.delegations.push(crate::DelegationState {
+                tree_budget: change.tree_budget,
+                max_active_subagents: change.max_active_subagents,
                 child: change.child.clone(),
                 call: change.call.clone(),
                 machine: change.machine.clone(),

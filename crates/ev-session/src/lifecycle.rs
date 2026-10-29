@@ -453,6 +453,7 @@ impl Manager {
         validate_id(id)?;
         let session = self.get(id)?;
         let _lifecycle = lock(&session.lifecycle);
+        session.preflight_subagent_close()?;
         let operation = self.operation();
         if !lock(&self.sessions)
             .get(id)
@@ -470,9 +471,9 @@ impl Manager {
             // close first so no tool writes while the pod's workspace comes
             // back; the archive completes only after it has.
             drop(operation);
-            session.close(client)?;
+            session.close_preflighted(client, None)?;
             self.finish_pod(&session, force)?;
-            return session.close_with_archive(client, Some(false));
+            return session.close_preflighted(client, Some(false));
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if keep || !owns_workspace {
@@ -502,9 +503,9 @@ impl Manager {
                 }
             }
             drop(operation);
-            return session.close_with_archive(client, Some(keep));
+            return session.close_preflighted(client, Some(keep));
         }
-        session.close(client)?;
+        session.close_preflighted(client, None)?;
         let (description, workspace, complete) = {
             let owner = lock(&session.inner);
             (
@@ -586,7 +587,6 @@ impl Manager {
             Err(error) => return Err(error),
         };
         let lifecycle = loaded.as_ref().map(|session| lock(&session.lifecycle));
-        let operation = self.operation();
         if loaded.is_some() && !self.path(id).exists() {
             return Ok(());
         }
@@ -612,19 +612,11 @@ impl Manager {
             }
             owner.state.session.clone()
         };
-        if let Some(parent) = description["parent"].as_object() {
-            let parent_id = parent.get("session").and_then(Value::as_str).unwrap_or("");
-            match self.capture_lifecycle(parent_id) {
-                Ok(events) if !validate_history(&events)?.closed => {
-                    return Err(SessionError::conflict(
-                        "archive the parent session before deleting its subagent",
-                    ));
-                }
-                Ok(_) => {}
-                Err(error) if error.code == ErrorCode::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
+        // closed sessions use a fresh bounded coordination flag: their
+        // observer flag was cancelled by close. Do this before the exclusive
+        // manager fence, since reconciliation can load the root or a parent.
+        session.preflight_subagent_delete()?;
+        let operation = self.operation();
         self.check_dependents(id, &description, false)?;
         {
             let mut owner = lock(&session.inner);
@@ -843,6 +835,109 @@ impl Manager {
 
 impl Session {
     pub(crate) fn close_with_archive(&self, client: &str, keep: Option<bool>) -> Result<()> {
+        self.preflight_subagent_close()?;
+        self.close_preflighted(client, keep)
+    }
+
+    fn preflight_subagent_close(&self) -> Result<()> {
+        let (id, root, has_work) = {
+            let owner = lock(&self.inner);
+            // legacy closed parents may have stale direct observations. Their
+            // root ledger still needs actual task proof before archive cleanup.
+            if !owner.state.closed {
+                Self::check_owned_subagents(&owner)?;
+            }
+            (
+                owner.state.view.session.id.clone(),
+                owner.state.view.session.parent.is_none(),
+                !owner.state.view.delegations.is_empty()
+                    || !owner.state.view.subagent_budget.reservations.is_empty(),
+            )
+        };
+        if !has_work {
+            return Ok(());
+        }
+        let cancel = crate::AtomicBool::new(false);
+        if root {
+            self.assert_subagent_tree_settled(&cancel)?;
+        } else {
+            let status = self.reconciled_subagent_budget(&cancel).map_err(|error|
+                SessionError::conflict(format!("owned tree reservations cannot be verified; reconnect before closing or archiving: {error}")))?;
+            if status.reservations.iter().any(|slot| {
+                slot.parent.session == id
+                    && slot.parent.machine.is_empty()
+                    && matches!(slot.decision.as_str(), "admitted" | "imported")
+            }) {
+                return Err(SessionError::conflict(
+                    "owned tree reservations remain unresolved; wait, stop owned work, or reconnect before closing or archiving",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_owned_subagents(owner: &Inner) -> Result<()> {
+        if let Some(child) = owner
+            .state
+            .view
+            .delegations
+            .iter()
+            .find(|child| !child.terminal())
+        {
+            return Err(SessionError::conflict(format!(
+                "subagent {} is {}; wait for it, stop it through its immediate parent, or reconnect before closing or archiving",
+                child.child, child.status
+            )));
+        }
+        Ok(())
+    }
+
+    fn preflight_subagent_delete(&self) -> Result<()> {
+        let (id, child, has_work) = {
+            let owner = lock(&self.inner);
+            (
+                owner.state.view.session.id.clone(),
+                owner.state.view.session.parent.is_some(),
+                !owner.state.view.delegations.is_empty()
+                    || !owner.state.view.subagent_budget.reservations.is_empty(),
+            )
+        };
+        if !child && !has_work {
+            return Ok(());
+        }
+        let status = self
+            .reconciled_subagent_budget(&crate::AtomicBool::new(false))
+            .map_err(|error| {
+                SessionError::conflict(format!(
+                    "root release acknowledgement unavailable; reconnect before deleting: {error}"
+                ))
+            })?;
+        if child {
+            let own = status
+                .reservations
+                .iter()
+                .find(|slot| slot.child.session == id && slot.child.machine.is_empty());
+            let owned_unresolved = status.reservations.iter().any(|slot| {
+                slot.parent.session == id
+                    && slot.parent.machine.is_empty()
+                    && matches!(slot.decision.as_str(), "admitted" | "imported")
+            });
+            if own.is_some_and(|slot| slot.decision == "released") && !owned_unresolved {
+                return self.assert_remote_subagent_journals_absent(
+                    &status,
+                    &crate::AtomicBool::new(false),
+                );
+            }
+        } else if status.active == 0 && status.available {
+            return self
+                .assert_remote_subagent_journals_absent(&status, &crate::AtomicBool::new(false));
+        }
+        Err(SessionError::conflict(
+            "root has not acknowledged release of this member and its owned launches; wait, stop owned work, or reconnect before deleting",
+        ))
+    }
+
+    fn close_preflighted(&self, client: &str, keep: Option<bool>) -> Result<()> {
         let owner = lock(&self.inner);
         let mut owner = self.settle_close(owner, client)?;
         if let Some(keep) = keep {
@@ -889,6 +984,15 @@ impl Session {
         } else {
             self.action(&owner, client)?;
         }
+        Self::check_owned_subagents(&owner)?;
+        if owner.state.view.session.parent.is_none()
+            && owner.state.view.subagent_budget.active() != 0
+        {
+            return Err(SessionError::conflict(
+                "shared tree reservations remain; wait, stop owned work, or reconnect before closing or archiving",
+            ));
+        }
+        // this check and the closing fence share the admission owner lock.
         owner.closing = true;
         owner.stopping = true;
         self.observer_cancel.set();
@@ -1081,6 +1185,7 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
                 | "planning"
                 | "goal"
                 | "voice"
+                | "delegation.budget"
                 | "delegation"
                 | ev_protocol::TYPE_MAIL
                 | ev_protocol::TYPE_MAIL_SENT
@@ -2086,30 +2191,75 @@ mod tests {
     }
 
     #[test]
-    fn deletion_requires_closed_parent_and_removes_journal_last() {
+    fn deletion_requires_root_release_ack_and_removes_journal_last() {
         let fixture = Fixture::new();
         let parent = fixture.session();
         let parent_id = text(&parent.info(), "id").to_owned();
+        let call = "subagent-call";
+        let child_id = ev_protocol::child_id(&parent_id, call);
+        {
+            let mut owner = lock(&parent.inner);
+            parent
+                .append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    json!({
+                        "action":"start","child":child_id,"call":call,"task":"task",
+                        "permissions":"full-access","status":"starting","tree_budget":true
+                    }),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        parent
+            .reserve_subagent_intent(
+                ev_protocol::peer::PeerAddress {
+                    session: child_id.clone(),
+                    machine: String::new(),
+                },
+                call,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .unwrap();
         let child = fixture
             .manager
             .create(
-                &new_id(),
+                &child_id,
                 fixture.root.to_str().unwrap(),
                 Vec::new(),
                 settings(),
                 Some(Parent {
                     session: parent_id.clone(),
-                    call: "subagent-call".into(),
-                    ..Parent::default()
+                    call: call.into(),
+                    ..Default::default()
                 }),
             )
             .unwrap();
-        let child_id = text(&child.info(), "id").to_owned();
+        {
+            let mut owner = lock(&child.inner);
+            child.append(&mut owner,"input","input",json!({"id":crate::delegation::derive(&format!("{child_id}/task")),"text":"task","mode":"queue"}),AppendClass::Normal).unwrap();
+        }
         child.close("owner").unwrap();
-        assert!(fixture.manager.delete(&child_id).is_err());
-        parent.close("owner").unwrap();
-        assert!(fixture.manager.delete(&parent_id).is_err());
+        // closed accepted input is terminal proof, not mere parent closure.
+        // deletion obtains and journals the root acknowledgement even while
+        // the parent remains open.
         fixture.manager.delete(&child_id).unwrap();
+        assert_eq!(parent.subagent_budget_snapshot().unwrap().active(), 0);
+        {
+            let mut owner = lock(&parent.inner);
+            parent
+                .append(
+                    &mut owner,
+                    "delegation",
+                    "delegation",
+                    json!({"action":"update","child":child_id,"status":"interrupted"}),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        }
+        parent.close("owner").unwrap();
         fixture.manager.delete(&parent_id).unwrap();
     }
 

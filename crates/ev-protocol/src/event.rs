@@ -195,6 +195,8 @@ pub struct Event {
     #[serde(default)]
     pub delegation: Option<Box<DelegationChange>>,
     #[serde(default)]
+    pub delegation_budget: Option<Box<crate::SubagentReservation>>,
+    #[serde(default)]
     pub file_edit: Option<Box<FileEdit>>,
     #[serde(default)]
     pub shell_lifecycle: Option<Box<crate::ShellLifecycle>>,
@@ -1485,6 +1487,8 @@ pub struct Recall {
 #[serde(default)]
 pub struct DelegationChange {
     pub action: String,
+    pub tree_budget: bool,
+    pub max_active_subagents: Option<u32>,
     pub child: String,
     pub call: String,
     pub machine: String,
@@ -1496,8 +1500,10 @@ pub struct DelegationChange {
 }
 
 /// The ordered fold of one child launch and its result.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegationState {
+    pub tree_budget: bool,
+    pub max_active_subagents: Option<u32>,
     pub child: String,
     pub call: String,
     pub machine: String,

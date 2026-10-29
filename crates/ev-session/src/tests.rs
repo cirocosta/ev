@@ -830,7 +830,7 @@ impl RuntimeFactory for BranchFactory {
     }
 }
 #[test]
-fn child_intent_is_durable_results_are_delivered_and_children_cannot_nest() {
+fn child_intent_is_durable_results_are_delivered_and_children_can_delegate() {
     let parent = Script::new(vec![
         Message {
             role: "assistant".into(),
@@ -895,11 +895,13 @@ fn child_intent_is_durable_results_are_delivered_and_children_cannot_nest() {
             .any(|e| !text(&e["message"], "delegation").is_empty()
                 && text(&e["message"], "text").contains("child verified the fixture"))
     );
-    assert!(lock(&child.requests).iter().all(|r| {
-        r.tools
-            .iter()
-            .all(|tool| tool.name != "subagent" && tool.name != "ask")
+    let child_requests = lock(&child.requests);
+    assert!(!child_requests.is_empty());
+    assert!(child_requests.iter().all(|r| {
+        r.tools.iter().any(|tool| tool.name == "subagent")
+            && r.tools.iter().all(|tool| tool.name != "ask")
     }));
+    drop(child_requests);
     let events = session.events();
     let intent = events
         .iter()
