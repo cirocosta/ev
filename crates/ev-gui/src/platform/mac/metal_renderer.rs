@@ -428,6 +428,15 @@ impl MetalRenderer {
         }
     }
 
+    /// Lets go of the textures a hidden window keeps for nothing: the
+    /// path targets and the off-screen target are made again, at the
+    /// drawable's size, by the next frame that needs them.
+    pub fn release_hidden_textures(&mut self) {
+        self.path_intermediate_texture = None;
+        self.path_intermediate_msaa_texture = None;
+        self.offscreen = None;
+    }
+
     /// An opaque window's layer is marked opaque, which lets the system
     /// show it without compositing it over what lies behind.
     pub fn update_transparency(&self, transparent: bool) {

@@ -1989,6 +1989,8 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
             lock.start_display_link();
         } else {
             lock.stop_display_link();
+            // a minimized, covered or other Space's window draws nothing.
+            lock.renderer.release_hidden_textures();
         }
     }
 }
