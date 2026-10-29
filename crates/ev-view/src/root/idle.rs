@@ -907,6 +907,28 @@ fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut Tes
 }
 
 #[gpui::test]
+fn navigation_shares_window_bar_without_overlapping_controls(cx: &mut TestAppContext) {
+    let (_, cx) = window(cx, listing(std::iter::empty()), false);
+    for width in [crate::layout::SIDEBAR, 200., 320.] {
+        cx.update(|window, cx| {
+            crate::layout::Panes::drag_sidebar_to(width, crate::layout::SIDEBAR, cx);
+            window.draw(cx).clear();
+        });
+        cx.run_until_parked();
+        let navigation = cx.debug_bounds("window-navigation").expect("navigation");
+        let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
+        if width >= crate::layout::SIDEBAR {
+            assert_eq!(navigation.center().y, toggle.center().y);
+            assert!(navigation.left() >= gpui::px(80.));
+            assert!(navigation.right() <= toggle.left());
+        } else {
+            assert!(navigation.top() >= gpui::px(crate::theme::BAR));
+            assert!(navigation.right() <= gpui::px(width));
+        }
+    }
+}
+
+#[gpui::test]
 fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
     for expected in [0., crate::layout::SIDEBAR] {

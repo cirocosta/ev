@@ -50,7 +50,11 @@ impl History {
 
 impl Root {
     pub(super) fn navigation_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut controls = div().flex().items_center().gap_1().px_4().py_2();
+        let mut controls = div()
+            .debug_selector(|| "window-navigation".into())
+            .flex()
+            .items_center()
+            .gap_1();
         for (forward, label) in [(false, "←"), (true, "→")] {
             let available = self.history_available(forward)
                 && self.archive_review.is_none()

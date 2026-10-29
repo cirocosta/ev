@@ -121,7 +121,15 @@ impl Root {
         scroll_to: Option<&Reveal>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let bar = drag_region("sidebar-bar").h(px(theme::BAR)).flex_none();
+        let inline_navigation = crate::layout::Panes::sidebar_width(cx) >= 272.;
+        let bar = drag_region("sidebar-bar")
+            .h(px(theme::BAR))
+            .flex_none()
+            .flex()
+            .items_center()
+            .when(inline_navigation, |bar| {
+                bar.child(div().pl(px(80.)).child(self.navigation_controls(cx)))
+            });
         let built = self.side_inputs();
         let at = match self.side_built {
             // a place to scroll to is found as the rows are built.
@@ -178,7 +186,10 @@ impl Root {
             .border_r_1()
             .border_color(theme::border())
             .child(bar)
-            .child(self.navigation_controls(cx))
+            // narrow sidebars leave too little title-bar space between native controls and toggles.
+            .when(!inline_navigation, |sidebar| {
+                sidebar.child(self.navigation_controls(cx).px_4().py_2())
+            })
             .child(self.session_filters.clone())
             .child(list)
             .child(self.archive_footer(cx))
