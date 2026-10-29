@@ -280,20 +280,18 @@ mod sys {
         /// Mozilla bug 1201401): try again for one that has a display.
         unsafe fn create() -> Result<Self> {
             const ATTEMPTS: usize = 4;
-            for attempt in 1..=ATTEMPTS {
+            for _ in 0..ATTEMPTS {
                 let mut display_link: *mut CVDisplayLink = 0 as _;
                 let code = unsafe { CVDisplayLinkCreateWithActiveCGDisplays(&mut display_link) };
                 anyhow::ensure!(code == 0, "could not create display link, code: {}", code);
+                // a link never started has no thread yet, so a broken one
+                // releases safely, as Firefox and Chromium release it.
                 let display_link = unsafe { DisplayLink::from_ptr(display_link) };
-                // a link never started has no thread yet, so it releases
-                // safely, as Firefox and Chromium release it.
-                if unsafe { CVDisplayLinkGetCurrentCGDisplay(&display_link) } != 0
-                    || attempt == ATTEMPTS
-                {
+                if unsafe { CVDisplayLinkGetCurrentCGDisplay(&display_link) } != 0 {
                     return Ok(display_link);
                 }
             }
-            unreachable!("the last attempt returns")
+            anyhow::bail!("every display link CoreVideo made had no display")
         }
     }
 
