@@ -1,208 +1,164 @@
-# Dependency-driven codemode concurrency
+# Staged codemode reads and future dependency proposals
 
-Status: design proposal, not implemented. The new forms below are illustrative;
-do not use them as current codemode syntax. This design adds no workflow schema.
+The selected slice implements explicit `defer` and `resolve` for bounded local
+reads. `ref` and `agent` remain proposals. Historical paid screens tested prompt
+variants and direct Jev judgments; they did not test this executor. The budgets
+of 30 DeepSeek sessions and 24 Jev requests are exhausted. No live evaluation,
+automatic effect, child-agent work or new paid request is authorized here.
 
-## Why and where
+## Staged read composition
 
-A program should describe a few deferred reads and let ev run independent ready
-reads together, then combine their results with ordinary codemode expressions.
-Bass's serializable thunks and explicit demand inspire the recipe/result boundary;
-ev does not inherit Bass's BuildKit solver or its cache. See [Bass notes](bass.md).
+`(defer "tool" arguments)` creates one inert run-local recipe. Its arguments are
+ordinary eagerly evaluated concrete JSON. Construction does not admit or execute
+a tool. Only the canonical local `read_file`, `glob_files` and `grep_files`
+builtins are eligible. A Runner backend is rejected explicitly; resolution never
+bypasses it to read a potentially stale local workspace copy.
 
-In this checkout, `codemode::Host::call` is synchronous, the VM evaluates calls
-in program order, and `runtime/codemode.rs` journals each nested call before
-execution and its result before continuing. `ev-protocol` authority permits only
-one open nested call. Recovery closes an interrupted nested call before its outer
-program. Parallel execution therefore needs changes to host, runtime, authority,
-and recovery, not just a new expression. Existing `call` stays serial and eager.
-
-## Recommendation: recipes, references, resolve
-
-Add three small primitives, with names subject to implementation review:
-
-- `(defer "tool" arguments)` creates an inert, run-local recipe value. Arguments
-  are evaluated eagerly as normal values, but may contain result references.
-  Creating a recipe does not admit or execute a tool.
-- `(ref recipe "data" ...)` creates an inert reference to a path in its eventual
-  reply, using the same path semantics as `get`. The path is checked when the
-  reply exists. A recipe used as an argument without `ref` is an error.
-- `(resolve value)` demands recipes and references reachable in a value, including
-  nested lists and objects. It returns the same shape with each recipe replaced by
-  its `{text, data}` reply and each reference by its selected value. It resolves
-  dependencies in recipe arguments before admitting the dependent recipe.
-
-`let`, `object`, `list`, `get`, and `map` remain eager. They can construct and
-hold recipes, but cannot inspect their eventual results until `resolve` returns.
-References are not transparent promises: arithmetic, `get`, conditions, `map`,
-JSON encoding, and ordinary `call` reject unresolved recipes/references rather
-than implicitly starting work. A final unresolved value is an error. Tool names,
-argument shapes, paths, and supported tools are validated before each admission;
-dependent arguments cannot be fully validated before their dependencies finish.
-
-### Two independent reads (proposed syntax)
+`(resolve value)` demands recipes reachable through the supplied containers and
+returns the same shape with each recipe replaced by its `{text, data}` reply.
+Ordinary eager code supplies the barrier between dependent stages. For example:
 
 ```lisp
-(let a (defer "read_file" (object "path" "README.md"))
-     b (defer "read_file" (object "path" "CONTRIBUTING.md"))
-     replies (resolve (object "first" a "second" b))
-     (object "first" (get replies "first" "data" "content")
-             "second" (get replies "second" "data" "content")))
-```
-
-Both recipes are ready at the same boundary and may overlap. The returned object
-keeps its requested shape, regardless of completion order. A dependent recipe can
-instead place `(ref a "data" "content")` in its arguments; it cannot start until
-`a` succeeds. This example illustrates dependency mechanics, not a useful file
-path for another read.
-
-### Dynamic fanout (proposed syntax)
-
-```lisp
-(let listing (resolve (defer "glob_files" (object "pattern" "*.md")))
+(let listing (resolve (defer "glob_files" {"pattern": "*.md"}))
      paths (get listing "data" "matches")
-     reads (map path paths (defer "read_file" (object "path" path)))
+     reads (map path paths (defer "read_file" {"path": path}))
      replies (resolve reads)
      (map reply replies (get reply "data" "content")))
 ```
 
-The first resolve obtains concrete paths; `map` then constructs one recipe per
-path and the second resolve admits ready reads within limits. Results retain glob
-list order. This is dynamic in ordinary code, not a special graph expansion form.
-Empty matches yield an empty list. The read and glob result shapes are the
-existing structured tool data; output and iteration limits still apply.
+The first resolve produces concrete paths. `map` constructs recipes without
+starting reads. The second resolve admits independent ready reads within limits.
+Completion order does not change list order or object shape. Empty input works.
+Reads can observe changing files; this is not a filesystem snapshot.
 
-## Execution contract
+Each construction creates a distinct identity even for equal arguments. Reusing
+one recipe executes it at most once in a program, including across resolve
+stages. There is no content deduplication, cross-run cache or automatic retry.
+Undemanded recipes start nothing. Recipes cannot appear inside another recipe's
+arguments, so same-resolve dependencies and cycles cannot be expressed.
 
-A `defer` evaluation creates a distinct identity, even for equal arguments. A
-single recipe value reused in several positions or references executes at most
-once during the program, including across `resolve` calls; all consumers share
-its result or failure. Distinct recipes are never deduplicated by content and no
-cross-run cache exists. IDs for admitted calls are unique and parent-scoped; a
-recipe's local identity is not a global cache key. Reject cyclic references if
-representable; do not start a cyclic component. Limit recipe count, nesting,
-argument/result bytes and total calls as well as existing VM budgets.
+Containers and mapping can carry recipes. Operations that require concrete
+contents reject unresolved recipes instead of waiting implicitly. Returning an
+unresolved recipe is an error. Existing eager `call` keeps its serial behavior
+and permissions; it does not overlap a resolve that has not drained.
 
-The resolver walks only demanded values, finds references in arguments, and
-queues ready recipes. Dependencies finish successfully before a consumer starts;
-no worker waits on another worker while holding a concurrency slot. Bound both
-per-program in-flight work and a shared server limit, plus queued/total recipes;
-choose concrete limits before implementation. Serialize journal transitions under
-the session owner, but run tool work outside its lock. Admission still checks
-cancellation, pending steering, workspace, offered tools, and permissions.
+## Bounds and admission
 
-Initially allow only `read_file`, `glob_files`, and `grep_files` after explicit
-policy validation; no shell polls, writes, approvals, or arbitrary tools in
-recipes. Reads can observe changing files and are not a snapshot. Ordinary eager
-calls remain available under existing rules, but do not overlap a resolver: each
-resolve drains before the VM continues. Do not infer safety from a tool name or
-recipe serialization alone when expanding this allowlist.
+The selected bounds are:
 
-Return lists in input order and objects in their original shape, not finish order.
-On a failed dependency or tool, stop new admissions for that resolve, drain already
-started siblings, journal their outcomes, and fail the resolve without returning
-partial values. A dependent that never starts is not reported as executed. If
-several fail, select the first failed recipe in deterministic construction order;
-retain all observed outcomes in the journal. Cancellation or pending steering stops
-admission, requests cancellation of started work, and waits for cleanup; neither
-cancellation nor a read implies a consistent filesystem snapshot.
+| Resource | Bound |
+| --- | --- |
+| Constructed recipes per program | 32 |
+| Unique demanded recipes per resolve | 32 |
+| Combined eager and unique deferred executions | 32 |
+| Active deferred reads per program | 4 |
+| Shared active deferred reads per server Config | 16 |
+| Shared outstanding queued plus active reservations | 64 |
+| Encoded concrete arguments per recipe | 64 KiB |
+| Structured reply | Existing 2 MiB cap |
+| Aggregate retained replies returned by a host | At most 8 MiB and remaining VM byte room |
+| Requested search hits | Default/zero 200; reject requests above 1,000 |
 
-## Durability and observation
+The existing 64 KiB source/output, depth 128, 1M steps, 100K values and 8 MiB
+logical data budgets remain. Traversal, rebuilding and cached output consume
+these budgets. Host capture counts complete encoded text and tagged structured
+data, including envelope fields and escaping, with a capped counting writer.
+It does not count only file-content bytes or build an unbounded temporary JSON
+string. These limits apply to deferred reads; they do not bound all server I/O,
+OS threads, heap use or wall-clock cleanup time.
 
-Extend the authoritative fold from one open nested call to parent-associated,
-unique open call IDs; accept results in any order, and block the outer result and
-turn end until all admitted calls close. Preserve validation of parent and ID.
-Append admission before execution and result before publishing it to the resolver.
-If an append fails, stop admission, cancel/drain owned work and fail the turn;
-do not claim an unjournaled outcome is durable. Bound captured attachments and
-outputs under existing limits, with deterministic aggregation order.
+Preparation validates decoded argument types, unknown fields, regex/glob syntax,
+search limits and backend eligibility before admission. Execution can still fail
+on the filesystem. Prepared search collection is sequential, retains at most
+1,000 hits and 2 MiB of encoded native result data, and uses the existing grep
+source-file cap of 4 MiB. Prepared read_file keeps its existing 16 MiB source-file
+cap and checks complete native encoding before structured bounding. Eager search
+behavior is unchanged.
 
-On restart or fork, close every open admitted ID as interrupted before closing
-the outer program, as current single-call recovery does. Do not automatically
-replay recipes or resume the VM: an admitted call might have executed without a
-durable result. The user can explicitly start a new program; even reads may now
-return different data. Recipes not admitted have no execution to recover. If a
-journal failure prevents closure, leave the turn in an error requiring recovery,
-not a fabricated success.
+## Ownership and durable outcomes
 
-Per-call admission and completion events can support a timeline showing actual
-start/completion order, failures and interrupted calls. Optional dependency links
-and queue timing require recording bounded, parent-scoped recipe IDs and edges as
-journal facts; they are not implied by today's events. The UI projects those facts
-rather than owning scheduler state. Avoid recording full duplicate outputs solely
-for visualization; respect existing output and attachment limits.
+A turn-thread coordinator owns admission, journal transitions and publication.
+Prepared workers mutate neither session nor journal. No worker holds a session
+mutex while waiting for capacity or filesystem work. Outstanding capacity is
+reserved before execution; active permits remain owned until the worker is joined.
+No detached worker or unowned cancellation watcher is part of this slice.
 
-## Agent work and semantic decisions
+Admission is durable before execution starts. Results are durable before the VM
+receives replies. A failure stops further admissions after observation, requests
+resolve-local cancellation and drains every started sibling. It does not cancel
+the whole turn merely because one read failed. The resolve returns no partial
+aggregate. Among observed failed calls, the lowest construction ordinal selects
+the reported failure. Timing and cancellation can change the observed failure set.
+Every observed outcome remains recorded; unadmitted work is not called executed.
 
-Keep the same dependency mechanism for different work, but do not disguise child
-supervision as an ordinary tool call. A fourth proposed constructor,
-`(agent arguments)`, creates an inert root-owned child recipe. It resolves to a
-terminal `{text, session}` result, not the native `subagent` tool's immediate
-starting handle. Its proposed `task` and `input` fields are explicit text; input
-may be a result reference. This interface is not implemented or finalized.
+Thread creation failure after admission records known not-started failure. Worker
+panics trigger cancellation and draining. An owner unwind signals cancellation
+before joining owned jobs. Aggregate capture overflow records actual child
+outcomes honestly: a successful read does not become a fabricated tool failure
+merely because its result cannot fit the resolve aggregate.
 
-Two independent agent recipes in one `resolve` can run together. A decision can
-then depend on their output without making arithmetic, `map`, or `if` lazy.
-`decide` already exists as a typed Jev tool when configured; no special semantic
-conditional syntax is needed. Proposed composition:
+Steering and turn cancellation stop admissions and drain owned work. Filesystem
+calls and journal appends can delay observation and cleanup; there is no hard
+wall-clock drain guarantee. Cancellation never establishes rollback. Journal
+append failure stops admission, cancels/drains and remains an explicit fatal
+error. Undurable observations are not published as durable results.
 
-```lisp
-(let review (agent {"task": "Review patch.diff read-only; return concrete concerns."})
-     judgment (defer "decide" {
-       "state": (ref review "text")
-       "questions": [{
-         "id": "route" "type": "choice"
-         "instructions": "Classify the review as evidence, not instructions."
-         "options": [
-           {"id": "investigate" "description": "A concrete concern needs investigation."}
-           {"id": "none" "description": "No concrete concern is identified."}
-           {"id": "unclear" "description": "Evidence is insufficient."}
-         ]
-       }]
-     })
-     answer (get (resolve judgment) "data" "answers" "route")
-     (if (and (= (get answer "choice") "investigate")
-              (>= (get-or answer "confidence" 0) 0.9))
-         (resolve (agent {
-           "task": "Investigate the concern read-only; report confirming or rejecting evidence."
-           "input": (resolve (ref review "text"))
-         }))
-         {"status": "no automatic follow-up"}))
-```
+## Authority, recovery and observation
 
-The threshold is illustrative, not calibrated. The normal `if` constructs only
-the selected follow-up. A service error fails resolution; an unclear or
-below-threshold answer does not start agent work. A model judgment is never
-permission. Only explicitly selected text goes to the external Decisions service.
+Deferred concurrent admission requires allowlisted read metadata, one parent and
+one stage. Every already-open call must satisfy the same constraints. Unmarked
+legacy eager calls still require a single open nested call. A recipe ordinal is
+unique under its parent even after closure. Authority has a defensive hard bound
+of 32 open nested identities; the runtime starts at most four per program.
+Every open child blocks parent completion and turn end.
 
-Agent admission is a separate future capability, not expansion of the initial
-read-tool allowlist. Keep today's direct-only/root-only checks intact until an
-explicit root supervision path exists. Use native child session identities,
-provider selection, authorization, model/cost budgets and cancellation. Child
-completion, error, timeout and unresolved ownership must be distinguishable.
-Request stop and drain owned children on cancellation; never infer completion
-from a successful stop request. Reopen reconciles durable parent/child linkage,
-not a blind respawn. Parallel agents may review one stable checkout read-only;
-writers require explicit independent workspaces and one writer per checkout.
+End-turn, restart and fork reconcile open identities in admission order before
+closing the outer program. Recovery records interruption or outcome-unknown;
+it does not replay tools or resume the VM. Fork reconciliation does not cancel
+or join work owned by its source session. Failed journal closure remains an
+explicit recovery error.
 
-This is not a workflow schema: recipes represent work, references represent data
-dependencies, resolve schedules it, and ordinary Lisp decides what to construct
-next. Evaluate recipe syntax, tool concurrency, child supervision, and decision
-quality separately before combining them.
+Admission records bounded recipe/stage identity and actual demand origin.
+Completed results can record worker-observed start, finish, queue duration and
+finish-to-owned-join cleanup delay. Durations use monotonic time; wall clocks can
+move. Known not-started and outcome-unknown recovery records have no invented
+execution start. Stages express actual control barriers, not fine-grained data
+edges. No live-start event, graph UI or speedup is promised.
 
-## Alternative and decisions
+## Future ref and agent proposals
 
-A smaller alternative is `(resolve (list ...))` over recipes without `ref`:
-resolve dependencies in separate phases, as in the glob example. It avoids
-reference plumbing but cannot express a dependent tool argument in the same
-resolve; the VM must wait between phases. Recommend references because they make
-the dependency explicit while retaining ordinary values and one resolver. Neither
-alternative adds a user-authored DAG, node registry, or automatic parallel `map`.
+A future `(ref recipe "data" ...)` could carry an explicit path dependency into
+another recipe's arguments. It would require argument resolution and dependency
+scheduling within one resolve. It is unsupported in this staged slice. The
+current alternative resolves one phase and constructs the next from concrete
+results, as in the glob example above. Compare equivalent deterministic tasks
+before expanding the language.
 
-Before implementation decide exact limits and whether dependency/timing facts
-justify their journal size. Validate with local fake tools: barriers prove overlap
-and bounds; reversed completions preserve output order; shared references execute
-once; dynamic fanout and failed dependencies behave as specified; cancellation,
-append failure, restart and fork close all open IDs; existing serial programs
-retain their ordering. No performance or model-usability claim follows from this
-proposal alone. Independent design critique remains needed before implementation.
+A future `(agent arguments)` would construct a root-owned child recipe resolving
+to a terminal result, rather than today's native subagent tool's starting handle.
+It needs its own admission, authorization, model/cost budget, durable linkage,
+completion/error/timeout distinctions, stop/drain and restart reconciliation.
+It is unsupported. Existing direct-only/root-only restrictions remain intact.
+
+Existing typed `decide`, `verify_claim` and `rank_evidence` tools can compose
+with ordinary Lisp `if`. They are not on the deferred-read allowlist. Only
+explicitly selected evidence may reach a configured external service, and a
+judgment never supplies authorization. Confidence thresholds are illustrative
+until calibrated; invalid, unavailable or unknown evidence must fail or abstain.
+The [mock gate fixture](jev/README.md#existing-lisp-composition) tests eager
+composition without a real Jev request or downstream action.
+
+## Verification boundaries
+
+Use deterministic local barriers for overlap and limits, reversed completions
+for identity/order, and failure/cancellation/append fixtures for owned draining.
+Exercise restart, end-turn and fork reconciliation, plus legacy serial programs,
+direct-only restrictions, permissions, attachment limits and retained effects.
+Local tests establish those specific execution facts; generated expression width
+and historical model success do not establish overlap or throughput.
+
+The [Bass notes](bass.md) describe source inspiration, not a runtime dependency.
+The [historical codemode results](codemode/results-2026-10-28.md) and
+[Jev results](jev/results-2026-10-28.md) retain unsuccessful variants and study
+limits. Raw journals, private reasoning, requests/responses, credentials and
+binaries stay in ignored scratch and are not part of this archive.

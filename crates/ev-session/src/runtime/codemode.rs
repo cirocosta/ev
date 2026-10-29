@@ -2,12 +2,14 @@
 //! journaled before its approval or execution, and its result is journaled
 //! before the program continues. Nested results never enter model context.
 
+mod coordinator;
+
 use crate::journal::AppendClass;
 use crate::{
     Arc, AtomicBool, Ordering, Result, Session, SessionError, Settings, json, lock, new_id,
 };
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
-use ev_tools::codemode::{self, Data, Limits, Program, Reply};
+use ev_tools::codemode::{self, Data, DeferredCall, Limits, Program, Reply, ResolvedReply};
 use ev_tools::{ToolResult, ToolSet};
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -59,6 +61,7 @@ impl Session {
             attachments: Vec::new(),
             attachment_bytes: 0,
             dropped: 0,
+            stage: 0,
         };
         let outcome = codemode::source(&outer.arguments)
             .map_err(codemode::Error::from)
@@ -103,6 +106,7 @@ struct Host<'a> {
     attachments: Vec<Attachment>,
     attachment_bytes: i64,
     dropped: usize,
+    stage: u32,
 }
 
 impl Host<'_> {
@@ -138,7 +142,7 @@ impl Host<'_> {
             .append(&mut owner, kind, key, payload, AppendClass::Normal)
             .map_err(|error| {
                 let message = error.to_string();
-                self.fatal = Some(error);
+                self.fatal.get_or_insert(error);
                 message
             })
     }
@@ -150,7 +154,7 @@ impl Host<'_> {
         // ordinary calls verify the workspace before each call; so does each nested one.
         if let Err(error) = self.session.verify_workspace() {
             let message = error.to_string();
-            self.fatal = Some(error);
+            self.fatal.get_or_insert(error);
             return Err(message);
         }
         if self.session.pending_steer() {
@@ -187,6 +191,66 @@ impl Host<'_> {
 }
 
 impl codemode::Host for Host<'_> {
+    fn resolve(
+        &mut self,
+        calls: &[DeferredCall],
+        max_reply_bytes: usize,
+    ) -> std::result::Result<Vec<ResolvedReply>, String> {
+        if calls.is_empty() {
+            return Ok(Vec::new());
+        }
+        if calls.len() > 32 || self.stage >= 32 {
+            return Err("program exceeds deferred read limits".into());
+        }
+        let demand = coordinator::Demand::new(self.stage, max_reply_bytes);
+        let mut identities = std::collections::BTreeSet::new();
+        let mut requests = Vec::with_capacity(calls.len());
+        // validate the whole batch before admission or execution of its prefix.
+        for deferred in calls {
+            if deferred.recipe >= 32 || !identities.insert(deferred.recipe) {
+                return Err("invalid or duplicate deferred recipe identity".into());
+            }
+            if deferred.arguments.len() > 64 << 10 {
+                return Err("deferred arguments exceed 65536 bytes".into());
+            }
+            self.admit(&deferred.name)?;
+            let call = ToolCall {
+                id: new_id(),
+                name: deferred.name.clone(),
+                arguments: serde_json::from_str(&deferred.arguments).map_err(|e| e.to_string())?,
+            };
+            let prepared = self.tools.prepare_read(&call).map_err(|e| e.to_string())?;
+            requests.push(coordinator::Request {
+                recipe: deferred.recipe,
+                call,
+                work: Box::new(move |cancel| prepared.execute(cancel)),
+            });
+        }
+        requests.sort_by_key(|request| request.recipe);
+        let budget = self.session.config.read_budget.clone();
+        self.stage += 1;
+        let result = coordinator::run(self, &budget, requests, demand);
+        if self.fatal.is_some() {
+            // disk headroom may accept compact finalization even if a normal
+            // result was refused; a broken journal remains explicitly open.
+            let mut owner = lock(&self.session.inner);
+            for (call, parent) in owner.state.open_nested_calls() {
+                if parent == self.parent
+                    && let Err(error) = self.session.append(
+                        &mut owner,
+                        "codemode.result",
+                        "codemode_result",
+                        json!({"parent":parent,"call":call.id,"failed":true,"interrupted":true,"text":"read result could not be durably recorded; outcome unknown"}),
+                        AppendClass::Finalization,
+                    ) {
+                        self.fatal.get_or_insert(error);
+                        break;
+                }
+            }
+        }
+        result
+    }
+
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {
         self.stopped = Some(name.into());
         self.admit(name)?;
@@ -216,7 +280,7 @@ impl codemode::Host for Host<'_> {
                         Ok(allowed) => allowed,
                         Err(error) => {
                             let message = error.to_string();
-                            self.fatal = Some(error);
+                            self.fatal.get_or_insert(error);
                             return Err(message);
                         }
                     };
@@ -245,5 +309,50 @@ impl codemode::Host for Host<'_> {
         self.keep(attachments);
         self.stopped = None;
         Ok(Reply { text, data })
+    }
+}
+
+impl coordinator::Owner for Host<'_> {
+    fn check(&mut self) -> std::result::Result<(), String> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err("cancelled".into());
+        }
+        if self.session.pending_steer() {
+            return Err(
+                "stopped because new user input is waiting; read it before continuing".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn admit(&mut self, admission: &coordinator::Admission) -> std::result::Result<(), String> {
+        self.stopped = Some(admission.call.name.clone());
+        Host::admit(self, &admission.call.name)?;
+        self.append(
+            "codemode.call",
+            "codemode_call",
+            json!({"parent":self.parent,"call":admission.call,"deferred":admission.deferred}),
+        )?;
+        self.started += 1;
+        Ok(())
+    }
+
+    fn complete(
+        &mut self,
+        admission: &coordinator::Admission,
+        observation: &mut coordinator::Observation,
+    ) -> std::result::Result<(), String> {
+        let result = &observation.result;
+        self.append(
+            "codemode.result",
+            "codemode_result",
+            json!({"parent":self.parent,"call":admission.call.id,"text":result.text,"failed":result.failed,"facts":result.facts,"attachments":result.attachments,"run":observation.run,"execution":observation.execution,"interrupted":observation.interrupted}),
+        )?;
+        if !observation.result.failed {
+            self.completed += 1;
+            self.keep(std::mem::take(&mut observation.result.attachments));
+        }
+        self.stopped = None;
+        Ok(())
     }
 }

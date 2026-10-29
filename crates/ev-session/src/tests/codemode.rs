@@ -528,3 +528,231 @@ fn failed_reconciliation_append_keeps_children_and_parent_open() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn deferred_stages_read_concrete_paths_in_ask_mode_without_leaking_intermediates() {
+    let source = r#"(let index (resolve (defer "read_file" {"path":"index.json"}))
+        paths (json (get index "data" "content"))
+        reads (map path paths (defer "read_file" {"path":path}))
+        replies (resolve reads)
+        (map reply replies (len (get reply "data" "content"))))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    ask(&session);
+    let private_content = "PRIVATE-DEFERRED-CONTENT\n";
+    fs::write(root.join("index.json"), r#"["second.txt","first.txt"]"#).unwrap();
+    fs::write(root.join("first.txt"), private_content).unwrap();
+    fs::write(root.join("second.txt"), "z\n").unwrap();
+    session
+        .submit("client", input("count staged files"))
+        .unwrap();
+    done(&session);
+
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false, "{result}");
+    let lengths: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(lengths, json!([2, private_content.len()]));
+    let events = session.events();
+    let calls: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| text(event, "type") == "codemode.call")
+        .collect();
+    assert_eq!(calls.len(), 3);
+    let first_call = &calls[0].1["codemode_call"];
+    assert_eq!(first_call["deferred"]["recipe"], 0);
+    assert_eq!(first_call["deferred"]["stage"], 0);
+    let first_result = events
+        .iter()
+        .position(|event| event["codemode_result"]["call"] == first_call["call"]["id"])
+        .unwrap();
+    for (offset, (position, event)) in calls.iter().skip(1).enumerate() {
+        assert!(
+            first_result < *position,
+            "stage two cannot be admitted before stage one closes"
+        );
+        let call = &event["codemode_call"];
+        assert_eq!(call["deferred"]["recipe"], json!(offset + 1));
+        assert_eq!(call["deferred"]["stage"], 1);
+        assert_eq!(call["parent"], "outer");
+    }
+    for (position, event) in &calls {
+        let call = &event["codemode_call"];
+        let (finished, result) = events
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| candidate["codemode_result"]["call"] == call["call"]["id"])
+            .unwrap();
+        assert!(*position < finished);
+        let result = &result["codemode_result"];
+        assert_eq!(result["failed"], false);
+        assert_eq!(result["execution"]["state"], "finished");
+        assert!(result["run"]["start"].is_string());
+        assert!(result["run"]["duration_ms"].is_u64());
+        assert!(result["execution"]["queue_ms"].is_u64());
+        assert!(result["execution"]["cleanup_ms"].is_u64());
+    }
+    assert!(!kinds(&session).iter().any(|kind| kind == "approval"));
+    assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 0);
+    for request in lock(&script.requests).iter() {
+        let messages: Vec<_> = request.messages.iter().map(|message| &**message).collect();
+        assert!(
+            !serde_json::to_string(&messages)
+                .unwrap()
+                .contains("PRIVATE-DEFERRED-CONTENT")
+        );
+    }
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn deferred_recipe_reuse_runs_once_across_stages_and_unused_recipes_stay_inert() {
+    let source = r#"(let unused (defer "read_file" {"path":"missing-undemanded"})
+        shared (defer "read_file" {"path":"file"})
+        first (resolve [shared shared])
+        again (resolve shared)
+        distinct (resolve (defer "read_file" {"path":"file"}))
+        [(map reply first (get reply "data" "content"))
+         (get again "data" "content") (get distinct "data" "content")])"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("file"), "exact\r\n").unwrap();
+    session.submit("client", input("reuse recipe")).unwrap();
+    done(&session);
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false, "{result}");
+    let result: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(
+        result,
+        json!([["exact\r\n", "exact\r\n"], "exact\r\n", "exact\r\n"])
+    );
+    let events = session.events();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| text(event, "type") == "codemode.call")
+        .map(|event| &event["codemode_call"])
+        .collect();
+    assert_eq!(
+        calls.len(),
+        2,
+        "reuse and unused construction must add no calls"
+    );
+    assert_eq!(calls[0]["deferred"]["recipe"], 1);
+    assert_eq!(calls[0]["deferred"]["stage"], 0);
+    assert_eq!(calls[1]["deferred"]["recipe"], 2);
+    assert_eq!(
+        calls[1]["deferred"]["stage"], 1,
+        "cached-only demand must not consume a host stage"
+    );
+    assert_eq!(calls[0]["call"]["arguments"], calls[1]["call"]["arguments"]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| text(event, "type") == "codemode.result")
+            .count(),
+        2
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn invalid_deferred_batches_admit_no_valid_prefix() {
+    for invalid in [
+        r#"(defer "read_file" {"path":"file","unexpected":true})"#,
+        r#"(defer "read_file" {"path":false})"#,
+        r#"(defer "grep_files" {"query":"["})"#,
+        r#"(defer "glob_files" {"pattern":"*","limit":1001})"#,
+    ] {
+        let source = format!(r#"(resolve [(defer "read_file" {{"path":"file"}}) {invalid}])"#);
+        let script = Script::new(vec![program("outer", &source)]);
+        let (root, manager, session) = fixture(&script);
+        fs::write(root.join("file"), "valid prefix").unwrap();
+        session
+            .submit("client", input("validate the complete batch"))
+            .unwrap();
+        done(&session);
+        let result = outer(&session, "outer");
+        assert_eq!(result["failed"], true, "{invalid}: {result}");
+        assert!(
+            text(&result, "text").contains("no nested tools were started"),
+            "{invalid}: {result}"
+        );
+        assert!(
+            !kinds(&session)
+                .iter()
+                .any(|kind| kind == "codemode.call" || kind == "codemode.result"),
+            "{invalid}"
+        );
+        assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 0);
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn deferred_read_between_eager_calls_preserves_serial_effects_and_failure_warning() {
+    let source = r#"(do (call "write_file" {"path":"created","content":"kept"})
+        (resolve (defer "read_file" {"path":"created"}))
+        (call "session_list" {}))"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session
+        .submit("client", input("write read and reject direct-only call"))
+        .unwrap();
+    done(&session);
+    assert_eq!(fs::read_to_string(root.join("created")).unwrap(), "kept");
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], true);
+    let message = text(&result, "text");
+    assert!(
+        message.contains("call session_list directly instead"),
+        "{message}"
+    );
+    assert!(message.contains("started=2 completed=2"), "{message}");
+    assert!(message.contains("earlier effects remain"), "{message}");
+    let events = session.events();
+    let nested: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(text(event, "type"), "codemode.call" | "codemode.result"))
+        .collect();
+    assert_eq!(nested.len(), 4);
+    assert_eq!(text(nested[0], "type"), "codemode.call");
+    assert_eq!(nested[0]["codemode_call"]["call"]["name"], "write_file");
+    assert!(nested[0]["codemode_call"].get("deferred").is_none());
+    assert_eq!(text(nested[1], "type"), "codemode.result");
+    assert_eq!(text(nested[2], "type"), "codemode.call");
+    assert_eq!(nested[2]["codemode_call"]["call"]["name"], "read_file");
+    assert_eq!(nested[2]["codemode_call"]["deferred"]["stage"], 0);
+    assert_eq!(text(nested[3], "type"), "codemode.result");
+    assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 0);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn documented_glob_then_read_stages_execute_locally() {
+    let guide = include_str!("../../../../evals/concurrency-design.md");
+    let source = guide
+        .split("```lisp\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("a.md"), "first").unwrap();
+    fs::write(root.join("b.md"), "second").unwrap();
+    session
+        .submit("client", input("run documented stages"))
+        .unwrap();
+    done(&session);
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false, "{result}");
+    let contents: Value = serde_json::from_str(text(&result, "text")).unwrap();
+    assert_eq!(contents, json!(["first", "second"]));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
