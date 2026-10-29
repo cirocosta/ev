@@ -102,7 +102,7 @@ fn session(cx: &mut App, scene: &str) -> Entity<SessionView> {
             "split-question" | "decisions" => view.answer_mode(true, cx),
             "fork-typed" => view.prefill("/fork Compare this synthetic alternative", cx),
             "plan-typed" => {
-                view.prefill("/plan Review the offline fixture before making changes", cx)
+                view.prefill("/plan Review the offline fixture before making changes", cx);
             }
             "goal-typed" => view.prefill("/goal Make the synthetic checks pass", cx),
             _ => {}

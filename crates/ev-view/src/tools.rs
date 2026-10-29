@@ -2283,7 +2283,7 @@ mod tests {
             let result = with_facts("", json!({"read":{"start":start,"end":end,"total":total}}));
             assert_eq!(details(&read, Some(&result)), faint(expected));
         }
-        assert!(details(&read, None).is_empty());
+        assert_eq!(details(&read, None), [] as [(String, Tone); 0]);
     }
 
     #[test]
