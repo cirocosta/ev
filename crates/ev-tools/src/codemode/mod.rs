@@ -7,6 +7,7 @@
 
 mod compile;
 mod json;
+mod recipe;
 mod value;
 mod vm;
 
@@ -148,7 +149,36 @@ impl From<String> for Error {
 /// Executes nested tool calls for a run. An error stops the program.
 pub trait Host {
     fn call(&mut self, name: &str, arguments: &str) -> Result<Reply, String>;
+
+    /// Resolves concrete read requests, draining owned work before returning.
+    fn resolve(
+        &mut self,
+        _calls: &[DeferredCall],
+        _max_reply_bytes: usize,
+    ) -> Result<Vec<ResolvedReply>, String> {
+        Err("this host does not support deferred reads".into())
+    }
 }
+
+/// An inert run-local read request; identity is independent of its arguments.
+#[derive(Debug)]
+pub struct DeferredCall {
+    pub recipe: u32,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// A durably completed reply, associated by identity rather than completion order.
+#[derive(Debug)]
+pub struct ResolvedReply {
+    pub recipe: u32,
+    pub reply: Reply,
+}
+
+/// Each recipe has bounded concrete arguments before host admission.
+pub const MAX_RECIPE_ARGUMENTS: usize = 64 << 10;
+/// A batch cannot retain more reply payload than this, before VM decoding.
+pub const MAX_RESOLVED_BYTES: usize = 8 << 20;
 
 /// Structured data larger than this is replaced with an explicit error object.
 pub const MAX_DATA: usize = 2 << 20;
@@ -188,10 +218,37 @@ impl Data {
 }
 
 /// A successful nested result.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct Reply {
     pub text: String,
     pub data: Data,
+}
+
+impl Reply {
+    /// Counts the complete JSON representation without allocating an encoding.
+    pub fn retained_bytes(&self, limit: usize) -> Result<usize, String> {
+        struct Count {
+            bytes: usize,
+            limit: usize,
+        }
+        impl std::io::Write for Count {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if bytes.len() > self.limit.saturating_sub(self.bytes) {
+                    return Err(std::io::Error::other(
+                        "resolved replies exceed the byte limit",
+                    ));
+                }
+                self.bytes += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = Count { bytes: 0, limit };
+        serde_json::to_writer(&mut count, self).map_err(|error| error.to_string())?;
+        Ok(count.bytes)
+    }
 }
 
 /// Immutable bytecode; runs share nothing.

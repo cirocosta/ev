@@ -665,3 +665,337 @@ fn programs_cannot_reach_session_coordination_tools() {
         assert!(FORBIDDEN.contains(&tool.name.as_str()), "{}", tool.name);
     }
 }
+
+#[test]
+fn deferred_reads_are_inert_until_demanded() {
+    let mut host = Fake::default();
+    let output = eval_with(
+        r#"(let unused (defer "read_file" {"path":"unused"}) 7)"#,
+        &Limits::default(),
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(output, "7");
+    assert_eq!(host.calls.len(), 0);
+}
+
+#[test]
+fn resolution_without_recipes_preserves_concrete_values() {
+    assert_eq!(
+        ok(r#"(resolve {"a":[1,true],"b":null})"#),
+        r#"{"a":[1,true],"b":null}"#
+    );
+    assert_eq!(ok("(resolve [])"), "[]");
+}
+
+#[test]
+fn recipes_require_an_explicit_supported_resolver() {
+    assert!(
+        err(r#"(resolve (defer "read_file" {"path":"a"}))"#)
+            .contains("host does not support deferred reads")
+    );
+}
+
+#[test]
+fn unresolved_recipes_never_become_json_or_eager_arguments() {
+    for body in [
+        "r",
+        "(str [r])",
+        "(get r \"data\")",
+        "(+ r 1)",
+        "(= r r)",
+        "(contains [r] 1)",
+        "(call \"read_file\" {\"path\":r})",
+        "(defer \"read_file\" {\"path\":r})",
+    ] {
+        let mut host = Fake::default();
+        let source = format!(r#"(let r (defer "read_file" {{"path":"a"}}) {body})"#);
+        let failure = eval_with(&source, &Limits::default(), &mut host).unwrap_err();
+        assert!(
+            failure.to_string().contains("unresolved recipe"),
+            "{source}: {failure}"
+        );
+        assert_eq!(host.calls.len(), 0);
+    }
+}
+
+#[derive(Default)]
+struct DeferredFake {
+    calls: Vec<(u32, String, String)>,
+    batches: Vec<Vec<u32>>,
+    eager: usize,
+    response_ids: Option<Vec<u32>>,
+    reply_text: String,
+}
+impl Host for DeferredFake {
+    fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+        self.eager += 1;
+        Ok(Reply::default())
+    }
+    fn resolve(
+        &mut self,
+        calls: &[DeferredCall],
+        max_reply_bytes: usize,
+    ) -> Result<Vec<ResolvedReply>, String> {
+        assert!(max_reply_bytes <= MAX_RESOLVED_BYTES);
+        self.batches
+            .push(calls.iter().map(|call| call.recipe).collect());
+        self.calls.extend(
+            calls
+                .iter()
+                .map(|call| (call.recipe, call.name.clone(), call.arguments.clone())),
+        );
+        let ids = self
+            .response_ids
+            .take()
+            .unwrap_or_else(|| calls.iter().rev().map(|call| call.recipe).collect());
+        Ok(ids
+            .into_iter()
+            .map(|recipe| ResolvedReply {
+                recipe,
+                reply: Reply {
+                    text: self.reply_text.clone(),
+                    data: Data::Value(serde_json::json!({"id":recipe,"matches":["a","b"]})),
+                },
+            })
+            .collect())
+    }
+}
+fn deferred_eval(source: &str, limits: &Limits, host: &mut DeferredFake) -> Result<String, Error> {
+    Program::compile(source, limits)?.run(host, &AtomicBool::new(false))
+}
+
+#[test]
+fn recipe_identity_survives_reuse_and_reversed_completion() {
+    let mut host = DeferredFake::default();
+    let source = r#"(let a (defer "read_file" {"path":"a"})
+        b (defer "read_file" {"path":"a"})
+        replies (resolve {"z":[b a a]})
+        again (resolve a)
+        [(map r (get replies "z") (get r "data" "id")) (get again "data" "id")])"#;
+    assert_eq!(
+        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        "[[1,0,0],0]"
+    );
+    assert_eq!(host.batches, [vec![0, 1]]);
+    assert_eq!(host.calls.len(), 2);
+    assert_eq!(host.calls[0].2, host.calls[1].2);
+}
+
+#[test]
+fn staged_fanout_uses_only_resolved_concrete_paths() {
+    let mut host = DeferredFake::default();
+    let source = r#"(let listing (resolve (defer "glob_files" {"pattern":"*"}))
+        reads (map path (get listing "data" "matches") (defer "read_file" {"path":path}))
+        replies (resolve reads)
+        (map reply replies (get reply "data" "id")))"#;
+    assert_eq!(
+        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        "[1,2]"
+    );
+    assert_eq!(host.batches, [vec![0], vec![1, 2]]);
+    assert_eq!(host.calls[1].2, r#"{"path":"a"}"#);
+    assert_eq!(host.calls[2].2, r#"{"path":"b"}"#);
+}
+
+#[test]
+fn resolver_must_return_the_exact_identity_set() {
+    let source = r#"(resolve [(defer "read_file" {}) (defer "read_file" {})])"#;
+    for ids in [
+        vec![],
+        vec![0],
+        vec![0, 0],
+        vec![0, 2],
+        vec![0, u32::MAX],
+        vec![0, 1, 2],
+    ] {
+        let mut host = DeferredFake {
+            response_ids: Some(ids.clone()),
+            ..DeferredFake::default()
+        };
+        let failure = deferred_eval(source, &Limits::default(), &mut host).unwrap_err();
+        assert!(
+            failure.to_string().contains("resolver returned"),
+            "{ids:?}: {failure}"
+        );
+    }
+}
+
+#[test]
+fn recipe_count_arguments_and_combined_calls_are_bounded_before_host() {
+    let mut host = DeferredFake::default();
+    let constructions = (0..33)
+        .map(|_| r#"(defer "read_file" {})"#)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let failure = deferred_eval(
+        &format!("(do {constructions} 1)"),
+        &Limits::default(),
+        &mut host,
+    )
+    .unwrap_err();
+    assert!(failure.to_string().contains("32 recipes"));
+    assert_eq!(host.calls.len(), 0);
+
+    let oversized = r#"(let text (reduce s "x" i [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16] (concat s s)) (defer "read_file" {"path":text}))"#;
+    let failure = deferred_eval(oversized, &Limits::default(), &mut host).unwrap_err();
+    assert!(
+        failure.to_string().contains("recipe arguments exceed"),
+        "{failure}"
+    );
+    assert_eq!(host.calls.len(), 0);
+
+    let limits = Limits {
+        calls: 2,
+        ..Limits::default()
+    };
+    let source =
+        r#"(do (call "read_file" {}) (resolve [(defer "read_file" {}) (defer "read_file" {})]))"#;
+    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    assert!(failure.to_string().contains("2 tool calls"));
+    assert_eq!(host.eager, 1);
+    assert_eq!(host.calls.len(), 0);
+}
+
+#[test]
+fn successful_recipe_reuse_does_not_spend_another_call() {
+    let mut host = DeferredFake::default();
+    let limits = Limits {
+        calls: 1,
+        ..Limits::default()
+    };
+    let source =
+        r#"(let a (defer "read_file" {}) first (resolve a) (get (resolve a) "data" "id"))"#;
+    assert_eq!(deferred_eval(source, &limits, &mut host).unwrap(), "0");
+    assert_eq!(host.batches, [vec![0]]);
+}
+
+#[test]
+fn deferred_forms_reject_effect_tools_and_keep_refs_unsupported() {
+    for source in [
+        r#"(defer "shell" {})"#,
+        r#"(defer "subagent" {})"#,
+        r#"(defer "write_file" {})"#,
+    ] {
+        assert!(err(source).contains("only local builtin reads"));
+    }
+    assert!(err("(defer 1 {})").contains("name string"));
+    assert!(err(r#"(defer "read_file" [])"#).contains("argument object"));
+    assert!(err("(ref 1)").contains("unknown form"));
+    assert!(err("(resolve 1 2)").contains("got 2 arguments"));
+}
+
+#[test]
+fn recipe_containers_allow_structural_selection_without_demand() {
+    assert_eq!(
+        ok(r#"(let a (defer "read_file" {}) xs [a] [(len xs) (has xs 0) (len (reverse xs))])"#),
+        "[1,true,1]"
+    );
+    let mut host = DeferredFake::default();
+    let source = r#"(let a (defer "read_file" {}) (get (resolve (get {"a":a} "a")) "data" "id"))"#;
+    assert_eq!(
+        deferred_eval(source, &Limits::default(), &mut host).unwrap(),
+        "0"
+    );
+}
+
+#[test]
+fn retained_reply_accounting_counts_escaped_text_and_all_tagged_data() {
+    for data in [
+        Data::FromText,
+        Data::Json("{\"key\":\"\\n\"}".into()),
+        Data::Value(serde_json::json!({"content":"x", "other":"\"\n\\"})),
+    ] {
+        let reply = Reply {
+            text: "\"\n\\".into(),
+            data,
+        };
+        let bytes = serde_json::to_vec(&reply).unwrap().len();
+        assert_eq!(reply.retained_bytes(bytes).unwrap(), bytes);
+        assert!(reply.retained_bytes(bytes - 1).is_err());
+    }
+}
+
+#[test]
+fn host_capture_budget_and_cached_expansion_remain_bounded() {
+    let limits = Limits {
+        bytes: 1024,
+        ..Limits::default()
+    };
+    let mut host = DeferredFake {
+        reply_text: "x".repeat(1024),
+        ..DeferredFake::default()
+    };
+    let failure =
+        deferred_eval(r#"(resolve (defer "read_file" {}))"#, &limits, &mut host).unwrap_err();
+    assert!(failure.to_string().contains("byte limit"), "{failure}");
+
+    let mut host = DeferredFake::default();
+    let limits = Limits {
+        values: 70,
+        ..Limits::default()
+    };
+    let source = r#"(let a (defer "read_file" {}) b (resolve a) (resolve [a a a a a a a a]))"#;
+    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    assert!(failure.to_string().contains("values"), "{failure}");
+    assert_eq!(host.batches.len(), 1);
+}
+
+#[test]
+fn resolve_traversal_is_bounded_before_requesting_work() {
+    let mut host = DeferredFake::default();
+    let limits = Limits {
+        steps: 5,
+        ..Limits::default()
+    };
+    let source = r#"(let a (defer "read_file" {}) (resolve [a a a a a a a a]))"#;
+    let failure = deferred_eval(source, &limits, &mut host).unwrap_err();
+    assert!(failure.to_string().contains("steps"), "{failure}");
+    assert_eq!(host.calls.len(), 0);
+}
+
+#[test]
+fn cancelled_demand_does_not_request_host_work() {
+    let mut host = DeferredFake::default();
+    let program =
+        Program::compile(r#"(resolve (defer "read_file" {}))"#, &Limits::default()).unwrap();
+    let failure = program.run(&mut host, &AtomicBool::new(true)).unwrap_err();
+    assert!(failure.to_string().contains("cancelled"));
+    assert_eq!(host.calls.len(), 0);
+}
+
+#[test]
+fn exponentially_shared_demands_fail_before_host_work() {
+    let mut source = String::from(r#"(let a (defer "read_file" {}) x0 [a a]"#);
+    for index in 1..25 {
+        let _ = write!(source, " x{index} [x{} x{}]", index - 1, index - 1);
+    }
+    source.push_str(" (resolve x24))");
+    let mut host = DeferredFake::default();
+    let failure = deferred_eval(&source, &Limits::default(), &mut host).unwrap_err();
+    assert!(failure.to_string().contains("values"), "{failure}");
+    assert_eq!(host.calls.len(), 0);
+}
+
+#[test]
+fn failed_demand_stops_before_following_eager_call() {
+    struct Failing;
+    impl Host for Failing {
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            panic!("eager call after failed resolve must not execute");
+        }
+        fn resolve(&mut self, _: &[DeferredCall], _: usize) -> Result<Vec<ResolvedReply>, String> {
+            Err("observed read failure after owned drain".into())
+        }
+    }
+    let source = r#"(do (resolve (defer "read_file" {})) (call "read_file" {}))"#;
+    let program = Program::compile(source, &Limits::default()).unwrap();
+    let failure = program
+        .run(&mut Failing, &AtomicBool::new(false))
+        .unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("observed read failure after owned drain")
+    );
+}

@@ -20,11 +20,13 @@ pub enum Value {
     Str(Rc<str>),
     Arr(Rc<Array>),
     Obj(Rc<Object>),
+    Recipe(u32),
 }
 
 #[derive(Debug, Default)]
 pub struct Array {
     pub depth: u32,
+    pub unresolved: bool,
     pub items: Vec<Value>,
 }
 
@@ -32,6 +34,7 @@ pub struct Array {
 #[derive(Debug, Default)]
 pub struct Object {
     pub depth: u32,
+    pub unresolved: bool,
     pub entries: Vec<(Rc<str>, Value)>,
 }
 
@@ -68,6 +71,22 @@ impl Value {
             Value::Str(_) => "string",
             Value::Arr(_) => "array",
             Value::Obj(_) => "object",
+            Value::Recipe(_) => "unresolved recipe",
+        }
+    }
+    pub fn unresolved(&self) -> bool {
+        match self {
+            Self::Recipe(_) => true,
+            Self::Arr(array) => array.unresolved,
+            Self::Obj(object) => object.unresolved,
+            _ => false,
+        }
+    }
+    pub fn concrete(&self) -> Result<(), String> {
+        if self.unresolved() {
+            Err("unresolved recipe; use resolve before inspecting or encoding its reply".into())
+        } else {
+            Ok(())
         }
     }
     pub fn array(items: Vec<Value>) -> Result<Value, String> {
@@ -75,7 +94,12 @@ impl Value {
         if depth > MAX_DEPTH {
             return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
         }
-        Ok(Value::Arr(Rc::new(Array { depth, items })))
+        let unresolved = items.iter().any(Value::unresolved);
+        Ok(Value::Arr(Rc::new(Array {
+            depth,
+            unresolved,
+            items,
+        })))
     }
     /// Sorts entries and rejects duplicate keys.
     pub fn object(mut entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {
@@ -89,7 +113,12 @@ impl Value {
         if depth > MAX_DEPTH {
             return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
         }
-        Ok(Value::Obj(Rc::new(Object { depth, entries })))
+        let unresolved = entries.iter().any(|(_, value)| value.unresolved());
+        Ok(Value::Obj(Rc::new(Object {
+            depth,
+            unresolved,
+            entries,
+        })))
     }
     /// Builds an object from entries already sorted without duplicates.
     pub fn object_sorted(entries: Vec<(Rc<str>, Value)>) -> Result<Value, String> {
@@ -98,7 +127,12 @@ impl Value {
         if depth > MAX_DEPTH {
             return Err(format!("values nest deeper than {MAX_DEPTH} levels"));
         }
-        Ok(Value::Obj(Rc::new(Object { depth, entries })))
+        let unresolved = entries.iter().any(|(_, value)| value.unresolved());
+        Ok(Value::Obj(Rc::new(Object {
+            depth,
+            unresolved,
+            entries,
+        })))
     }
     pub fn str(text: &str) -> Value {
         Value::Str(Rc::from(text))
@@ -116,6 +150,7 @@ pub fn encode(value: &Value, out: &mut String) {
 /// their memory; the bound keeps a short program from exhausting memory.
 pub fn encode_within(value: &Value, out: &mut String, limit: usize) -> Result<(), ()> {
     match value {
+        Value::Recipe(_) => return Err(()),
         Value::Null => out.push_str("null"),
         Value::Bool(true) => out.push_str("true"),
         Value::Bool(false) => out.push_str("false"),
@@ -190,6 +225,7 @@ pub fn string(s: &str, out: &mut String) {
 #[expect(clippy::match_same_arms, reason = "each arm compares a different type")]
 pub fn equal(left: &Value, right: &Value) -> Option<bool> {
     Some(match (left, right) {
+        (Value::Recipe(_), _) | (_, Value::Recipe(_)) => return None,
         (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Num(x), Value::Num(y)) => x == y,
