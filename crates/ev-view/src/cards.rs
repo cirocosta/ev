@@ -2231,6 +2231,27 @@ pub fn level_chip(level: &str) -> Div {
         .child(level.to_string())
 }
 
+fn thinking_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{}s", ms / 1000)
+    }
+}
+
+#[test]
+fn thinking_duration_boundaries() {
+    for (ms, expected) in [
+        (0, "0ms"),
+        (35, "35ms"),
+        (999, "999ms"),
+        (1000, "1s"),
+        (1999, "1s"),
+    ] {
+        assert_eq!(thinking_duration(ms), expected);
+    }
+}
+
 /// What ev showed the model of its memory, as a quiet line like a call's:
 /// how many facts and of which levels; open, each fact with its level.
 #[expect(
@@ -2253,7 +2274,7 @@ pub fn thinking(
     } else if !ended {
         "Thinking...".to_owned()
     } else if let Some(ms) = duration_ms {
-        format!("Thought for {}s", ms / 1000)
+        format!("Thought for {}", thinking_duration(ms))
     } else {
         "Thought".to_owned()
     };
