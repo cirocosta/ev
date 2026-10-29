@@ -376,6 +376,7 @@ impl Composer<'_> {
                         self.editor,
                         Mode::Comment,
                         (self.height * 0.18).clamp(44., 160.),
+                        cx,
                     )),
             )
             .child(self.actions(cx));
