@@ -372,3 +372,36 @@ fn apply_hover_keeps_contrast_and_only_apply_omits_tooltip(cx: &mut TestAppConte
     click(cx, "annotation-Apply");
     editor.read_with(cx, |editor, _| assert!(editor.saving));
 }
+
+/// Overlapping shapes draw their paths in a batch or two: the GPU ends
+/// its main pass for each batch of paths, so a frame of many shapes must
+/// not alternate paths with other primitives.
+#[gpui::test]
+fn many_shapes_draw_in_few_path_batches(cx: &mut TestAppContext) {
+    let (editor, cx) = setup(cx);
+    editor.update(cx, |editor, cx| {
+        editor.shapes = (0..64)
+            .map(|i| Shape {
+                tool: if i % 2 == 0 {
+                    Tool::Arrow
+                } else {
+                    Tool::Rectangle
+                },
+                color: [Color::Red, Color::Blue, Color::Yellow][i % 3],
+                start: Position {
+                    x: (i % 8) as f32 * 110.,
+                    y: (i / 8) as f32 * 65.,
+                },
+                end: Position {
+                    x: (i % 8) as f32 * 110. + 180.,
+                    y: (i / 8) as f32 * 65. + 100.,
+                },
+                width: 4.,
+            })
+            .collect();
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let batches = cx.update(|window, _| window.path_batches());
+    assert!(batches <= 2, "{batches} path batches for 64 shapes");
+}
