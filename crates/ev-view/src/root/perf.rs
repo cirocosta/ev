@@ -1134,7 +1134,7 @@ fn stress_windows(
     let (events, turn, last) = crate::session::perf::streaming_session(20);
     let windows: Vec<_> = (0..STRESS_WINDOWS)
         .map(|_| {
-            let view = crate::session::perf::session_view(cx, &events);
+            let view = crate::session::perf::watching_view(cx, &events);
             bench::window(cx, |_, _| view)
         })
         .collect();
@@ -1194,7 +1194,7 @@ fn huge_window(
     chrono::DateTime<chrono::FixedOffset>,
 ) {
     let (events, turn, last) = crate::session::perf::streaming_session(HUGE_REPEATS);
-    let view = crate::session::perf::session_view(cx, &events);
+    let view = crate::session::perf::watching_view(cx, &events);
     let window = bench::window(cx, |_, _| view);
     bench::draw(cx, window);
     (window, turn, last)
@@ -1223,10 +1223,6 @@ fn huge_stream(cx: &mut App) -> Vec<Sample> {
 
 fn huge_scroll(cx: &mut App) -> Vec<Sample> {
     let (window, _, _) = huge_window(cx);
-    window
-        .update(cx, |view, _, cx| crate::session::perf::at_end(view, cx))
-        .unwrap();
-    bench::draw(cx, window);
     let mut moving = crate::session::perf::Moving::default();
     let frames = (0..STRESS_FRAMES)
         .map(|_| {
@@ -1252,7 +1248,7 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
     for &(m, s) in &streaming {
         let machine = &listing[m];
         let session = &machine.sessions.as_deref().unwrap()[s];
-        let view = crate::session::perf::session_view(cx, &events);
+        let view = crate::session::perf::watching_view(cx, &events);
         let (name, id, client) = (
             machine.server.machine.clone(),
             session.id.clone(),

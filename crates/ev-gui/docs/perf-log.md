@@ -139,6 +139,10 @@ end and fail when a frame does not move. Headless on Linux, a moving
 frame of the long transcript costs 14% to 18% more than the static one;
 the Mac baseline for these cases is still to be re-recorded.
 
+The stream cases had the same flaw: their views never saw `live`, so
+the streamed answer stayed a preview below the window and no frame
+showed it grow. They now replay `live` and watch from the end.
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by

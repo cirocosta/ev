@@ -504,7 +504,20 @@ pub(crate) fn replayed_view(cx: &mut App, events: &[Event]) -> Entity<SessionVie
 /// A session view fed `events`, with every turn open, as a reader who
 /// unfolds what they read.
 pub(crate) fn session_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
-    let batch = replay(events);
+    opened_view(cx, replay(events))
+}
+
+/// A session view fed `events` and then `live`, with every turn open,
+/// shown at the end as to a reader watching its running turn. Text
+/// streamed into the turn then shows as in the app, as an answer in
+/// full; without `live` it stays a preview that never grows on screen.
+pub(crate) fn watching_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
+    let view = opened_view(cx, replay_live(events));
+    view.update(cx, at_end);
+    view
+}
+
+fn opened_view(cx: &mut App, batch: Vec<Followed>) -> Entity<SessionView> {
     cx.new(|cx| {
         let mut view = fed(cx);
         view.apply_sync(batch, cx);
@@ -1072,7 +1085,8 @@ fn stream_frames(
     frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
 ) -> Vec<Sample> {
     let (events, turn, last) = streaming_session(20);
-    let window = open(cx, &events);
+    let view = watching_view(cx, &events);
+    let window = bench::window(cx, |_, _| view);
     frame(cx, window);
     let answer = long_answer(30);
     let mut offset = 0;
@@ -1098,10 +1112,28 @@ fn stream_frames(
         let drawn = frame(cx, window);
         let mut sample = start.stop();
         sample.gpu = drawn.gpu;
+        if frames.is_empty() {
+            assert!(
+                shows_stream(window.read(cx).unwrap()),
+                "the answer is out of view"
+            );
+        }
         frames.push(sample);
     }
     bench::close(cx, window);
     frames
+}
+
+/// Whether `view` draws its streamed answer in full, on screen: a
+/// preview, or an answer out of view, would not change as it streams.
+fn shows_stream(view: &SessionView) -> bool {
+    let shown = view
+        .rows
+        .len()
+        .checked_sub(1)
+        .and_then(|ix| view.list.bounds_for_item(ix));
+    view.folds.latest.is_some()
+        && shown.is_some_and(|row| row.top() < view.list.viewport_bounds().bottom())
 }
 
 /// Ticks of the elapsed clock of a compaction that retries in the
@@ -1168,7 +1200,8 @@ fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
     };
     (0..windows)
         .map(|_| {
-            let window = open(cx, &events);
+            let view = watching_view(cx, &events);
+            let window = bench::window(cx, |_, _| view);
             bench::draw(cx, window);
             for (at, chunk) in answer.as_bytes().chunks(4096).enumerate() {
                 let offset = at * 4096;
@@ -2787,6 +2820,12 @@ mod tests {
                 assert!(!case(cx).is_empty());
             }
         });
+    }
+
+    /// The stream cases show the streamed answer as it grows.
+    #[gpui::test]
+    fn stream_cases_follow_the_answer(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| assert!(!super::stream_frames(cx, crate::bench::draw).is_empty()));
     }
 
     #[test]
