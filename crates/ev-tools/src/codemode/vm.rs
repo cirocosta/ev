@@ -1,6 +1,7 @@
 //! Executes bytecode with run-local state. Errors carry the failing op.
 
 use super::compile::{Iter, Op};
+use super::recipe::Recipes;
 use super::value::{self, Array, Value};
 use super::{Budget, Host, Program, json};
 use std::cmp::Ordering as Order;
@@ -27,6 +28,7 @@ struct Vm<'a> {
     frames: Vec<Frame>,
     budget: Budget,
     calls: u32,
+    recipes: Recipes,
     /// Steps owed for work proportional to data size, charged at the next
     /// loop pass or at the end, so one op cannot hide a long scan.
     work: u64,
@@ -59,6 +61,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         frames: Vec::new(),
         budget: Budget::new(limits),
         calls: 0,
+        recipes: Recipes::default(),
         work: 0,
         program,
         host,
@@ -141,6 +144,8 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
             }
             Op::Eq => {
                 let n = stack.len();
+                stack[n - 2].concrete().map_err(|e| (e, Some(pc)))?;
+                stack[n - 1].concrete().map_err(|e| (e, Some(pc)))?;
                 if let Value::Str(s) = &stack[n - 1] {
                     vm.work += cost(s.len());
                 }
@@ -188,6 +193,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
         return Err((format!("program exceeds {} steps", limits.steps), None));
     }
     let result = pop(&mut vm.stack);
+    result.concrete().map_err(|e| (e, None))?;
     let mut out = String::new();
     if value::encode_within(&result, &mut out, limits.output).is_err() {
         return Err((
@@ -241,6 +247,7 @@ impl Vm<'_> {
                 | Op::Assoc
                 | Op::Reverse
                 | Op::Call
+                | Op::Defer
         ) {
             // these scan or build data; charge their operands.
             self.work += self
@@ -322,6 +329,7 @@ impl Vm<'_> {
             }
             Op::Str => {
                 let v = pop(stack);
+                v.concrete()?;
                 let s = match v {
                     Value::Str(s) => Value::Str(s),
                     other => {
@@ -356,6 +364,8 @@ impl Vm<'_> {
             Op::Contains => {
                 let needle = pop(stack);
                 let haystack = pop(stack);
+                haystack.concrete()?;
+                needle.concrete()?;
                 let found = match (&haystack, &needle) {
                     (Value::Str(h), Value::Str(n)) => h.contains(&**n),
                     (Value::Arr(a), _) => a
@@ -427,6 +437,25 @@ impl Vm<'_> {
                 };
                 stack.push(Value::Num(round(x, decimals.as_ref())?));
             }
+            Op::Defer => {
+                let arguments = pop(stack);
+                let name = pop(stack);
+                stack.push(self.recipes.defer(&name, &arguments, budget)?);
+            }
+            Op::Resolve => {
+                let value = pop(stack);
+                let resolved = self.recipes.resolve(
+                    &value,
+                    self.host,
+                    self.cancel,
+                    budget,
+                    &mut self.calls,
+                    self.program.limits.calls,
+                    &mut self.work,
+                    self.program.limits.steps,
+                )?;
+                stack.push(resolved);
+            }
             Op::Call => {
                 let arguments = pop(stack);
                 let name = pop(stack);
@@ -436,6 +465,7 @@ impl Vm<'_> {
                 if !matches!(arguments, Value::Obj(_)) {
                     return Err("call needs an argument object".into());
                 }
+                arguments.concrete()?;
                 let limit = self.program.limits.calls;
                 if self.calls >= limit {
                     return Err(format!("program exceeds {limit} tool calls"));
@@ -732,7 +762,7 @@ fn slice(v: &Value, start: &Value, end: &Value, budget: &mut Budget) -> Result<V
     }
 }
 
-fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
+pub(super) fn envelope(reply: super::Reply, budget: &mut Budget) -> Result<Value, String> {
     budget.bytes(reply.text.len())?;
     let data = match &reply.data {
         super::Data::Value(data) => json::from_serde(data, budget)?,

@@ -52,6 +52,8 @@ pub enum Op {
     Not,
     Json,
     Call,
+    Defer,
+    Resolve,
     Concat(u32),
     Split,
     Contains,
@@ -396,9 +398,9 @@ impl Reader<'_> {
 /// The most arguments each fixed-arity form takes.
 fn most_arguments(name: &str) -> Option<usize> {
     Some(match name {
-        "not" | "len" | "keys" | "json" | "str" | "reverse" => 1,
+        "not" | "len" | "keys" | "json" | "str" | "reverse" | "resolve" => 1,
         "and" | "or" | "has" | "split" | "contains" | "call" | "=" | "<" | ">" | "<=" | ">="
-        | "-" | "/" | "round" => 2,
+        | "-" | "/" | "round" | "defer" => 2,
         "if" | "map" | "filter" | "sort-by" | "group-by" | "sum" | "get-or" | "assoc" | "slice" => {
             3
         }
@@ -738,6 +740,8 @@ impl Compiler {
             "not" => (Op::Not, Some((1, "boolean"))),
             "json" => (Op::Json, Some((1, "string"))),
             "call" => (Op::Call, Some((2, "\"tool_name\" argument_object"))),
+            "defer" => (Op::Defer, Some((2, "\"tool_name\" argument_object"))),
+            "resolve" => (Op::Resolve, Some((1, "value"))),
             "split" => (Op::Split, Some((2, "string separator"))),
             "contains" => (Op::Contains, Some((2, "haystack needle"))),
             "slice" if n == 2 => {
