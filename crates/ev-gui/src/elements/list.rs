@@ -698,6 +698,7 @@ impl StateInner {
     ) -> LayoutItemsResponse {
         let old_items = self.items.clone();
         let mut measured_items = VecDeque::new();
+        let mut measurements_changed = false;
         let mut item_layouts = VecDeque::new();
         let mut rendered_height = padding.top;
         let mut max_item_width = px(0.);
@@ -755,6 +756,7 @@ impl StateInner {
             }
             rendered_height += size.height;
             max_item_width = max_item_width.max(size.width);
+            measurements_changed |= item.size() != Some(size);
             measured_items.push_back(ListItem::Measured {
                 size,
                 focus_handle: item.focus_handle(),
@@ -776,6 +778,7 @@ impl StateInner {
                     let element_size = element.layout_as_root(available_item_space, window, cx);
                     let focus_handle = item.focus_handle();
                     rendered_height += element_size.height;
+                    measurements_changed |= item.size() != Some(element_size);
                     measured_items.push_front(ListItem::Measured {
                         size: element_size,
                         focus_handle,
@@ -826,6 +829,7 @@ impl StateInner {
                 };
 
                 leading_overdraw += size.height;
+                measurements_changed |= item.size() != Some(size);
                 measured_items.push_front(ListItem::Measured {
                     size,
                     focus_handle: item.focus_handle(),
@@ -835,13 +839,16 @@ impl StateInner {
             }
         }
 
-        let measured_range = cursor.start().0..(cursor.start().0 + measured_items.len());
-        let mut cursor = old_items.cursor::<Count>(());
-        let mut new_items = cursor.slice(&Count(measured_range.start), Bias::Right);
-        new_items.extend(measured_items, ());
-        cursor.seek(&Count(measured_range.end), Bias::Right);
-        new_items.append(cursor.suffix(), ());
-        self.items = new_items;
+        // each replacement keeps its original focus handle; only size can change.
+        if measurements_changed {
+            let measured_range = cursor.start().0..(cursor.start().0 + measured_items.len());
+            let mut cursor = old_items.cursor::<Count>(());
+            let mut new_items = cursor.slice(&Count(measured_range.start), Bias::Right);
+            new_items.extend(measured_items, ());
+            cursor.seek(&Count(measured_range.end), Bias::Right);
+            new_items.append(cursor.suffix(), ());
+            self.items = new_items;
+        }
         if reading_anchor.is_some() && self.logical_scroll_top.is_some() {
             let offset = self.scroll_top(&scroll_top);
             let (start, _, _) =
@@ -1305,7 +1312,10 @@ mod test {
 
     use crate::{self as gpui, TestAppContext};
 
-    use crate::{Context, IntoElement, Render, Styled, Window, div, list, point, px, size};
+    use crate::{
+        Context, InteractiveElement, IntoElement, Render, Styled, Window, div, list, point, px,
+        size,
+    };
     use std::{cell::Cell, rc::Rc};
 
     struct ResizingTop {
@@ -1372,6 +1382,243 @@ mod test {
             v.list
                 .splice_preserving_item_top(0..1, 1, 1, 1, Some(v.list.logical_scroll_top()));
             cx.notify();
+        });
+    }
+
+    struct MeasurementList {
+        state: crate::ListState,
+        changed_item: usize,
+        height: Rc<Cell<crate::Pixels>>,
+        renders: Rc<Cell<usize>>,
+        focus: crate::FocusHandle,
+        base_height: crate::Pixels,
+        zero_every: Option<usize>,
+    }
+
+    impl Render for MeasurementList {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let changed_item = self.changed_item;
+            let height = self.height.clone();
+            let renders = self.renders.clone();
+            let focus = self.focus.clone();
+            let base_height = self.base_height;
+            let zero_every = self.zero_every;
+            list(self.state.clone(), move |ix, _, _| {
+                renders.set(renders.get() + 1);
+                let row = div()
+                    .h(if ix == changed_item {
+                        height.get()
+                    } else if zero_every.is_some_and(|period| ix % period == 0) {
+                        px(0.)
+                    } else {
+                        base_height
+                    })
+                    .w_full();
+                if ix == changed_item {
+                    row.track_focus(&focus).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
+            })
+            .size_full()
+        }
+    }
+
+    fn assert_unchanged_measurements(alignment: crate::ListAlignment, cx: &mut TestAppContext) {
+        let changed_item = if alignment == crate::ListAlignment::Top {
+            5
+        } else {
+            19
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let state = crate::ListState::new(20, alignment, px(40.));
+            state.splice_focusable(
+                0..20,
+                (0..20).map(|ix| (ix == changed_item).then(|| focus.clone())),
+            );
+            MeasurementList {
+                state,
+                changed_item,
+                height: Rc::new(Cell::new(px(20.))),
+                renders: Rc::new(Cell::new(0)),
+                focus,
+                base_height: px(20.),
+                zero_every: None,
+            }
+        });
+        cx.simulate_resize(size(px(100.), px(100.)));
+        // the initial maximized-window draw can clamp the requested scroll top.
+        if alignment == crate::ListAlignment::Top {
+            view.update(cx, |v, _| {
+                v.state.scroll_to(crate::ListOffset {
+                    item_ix: 5,
+                    offset_in_item: px(0.),
+                });
+            });
+        }
+        cx.update(|window, cx| {
+            view.read_with(cx, |v, _| v.focus.focus(window));
+            window.refresh();
+            window.draw(cx).clear();
+
+            let (state, before, renders, count) = view.read_with(cx, |v, _| {
+                (
+                    v.state.clone(),
+                    v.state.0.borrow().items.clone(),
+                    v.renders.clone(),
+                    v.renders.get(),
+                )
+            });
+            let scroll_top = state.logical_scroll_top();
+            if alignment == crate::ListAlignment::Top {
+                assert_eq!(scroll_top.item_ix, changed_item);
+                let item = state.bounds_for_item(changed_item).unwrap();
+                let viewport = state.viewport_bounds();
+                assert!(item.top() < viewport.bottom() && item.bottom() > viewport.top());
+            }
+            window.refresh();
+            window.draw(cx).clear();
+            assert!(renders.get() > count, "visible rows still render fresh");
+            assert!(std::ptr::eq(
+                before.summary(),
+                state.0.borrow().items.summary()
+            ));
+            let after = state.logical_scroll_top();
+            assert_eq!(after.item_ix, scroll_top.item_ix);
+            assert_eq!(after.offset_in_item, scroll_top.offset_in_item);
+            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
+
+            view.update(cx, |v, cx| {
+                v.height.set(px(35.));
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear();
+            let inner = state.0.borrow();
+            let mut cursor = inner.items.cursor::<super::Count>(());
+            cursor.seek(&super::Count(changed_item), sum_tree::Bias::Right);
+            assert_eq!(
+                cursor.item().unwrap().size().unwrap().height,
+                px(35.),
+                "{alignment:?}: scroll={:?}, requested={:?}, renders={}",
+                inner.logical_scroll_top(),
+                view.read_with(cx, |v, _| v.height.get()),
+                renders.get(),
+            );
+            assert!(!std::ptr::eq(before.summary(), inner.items.summary()));
+            assert!(
+                cursor.item().unwrap().focus_handle()
+                    == view.read_with(cx, |v, _| Some(v.focus.clone()))
+            );
+            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
+        });
+    }
+
+    #[gpui::test]
+    fn unchanged_measurements_keep_tree_and_render_visible_rows(cx: &mut TestAppContext) {
+        assert_unchanged_measurements(crate::ListAlignment::Top, cx);
+        assert_unchanged_measurements(crate::ListAlignment::Bottom, cx);
+    }
+
+    #[gpui::test]
+    fn unchanged_fractional_and_zero_heights_keep_bounds_across_tree_nodes(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let focus = cx.focus_handle();
+            let state =
+                crate::ListState::new(1_000, crate::ListAlignment::Top, px(5.5)).measure_all();
+            state.splice_focusable(
+                0..1_000,
+                (0..1_000).map(|ix| (ix == 501).then(|| focus.clone())),
+            );
+            MeasurementList {
+                state,
+                changed_item: 501,
+                height: Rc::new(Cell::new(px(0.5))),
+                renders: Rc::new(Cell::new(0)),
+                focus,
+                base_height: px(0.5),
+                zero_every: Some(5),
+            }
+        });
+        cx.simulate_resize(size(px(100.), px(37.5)));
+        view.update(cx, |v, _| {
+            v.state.0.borrow_mut().measuring_behavior.reset();
+            v.state.scroll_to(crate::ListOffset {
+                item_ix: 500,
+                offset_in_item: px(0.25),
+            });
+        });
+        cx.update(|window, cx| {
+            view.read_with(cx, |v, _| v.focus.focus(window));
+            window.refresh();
+            window.draw(cx).clear();
+            let (state, before, renders) = view.read_with(cx, |v, _| {
+                (
+                    v.state.clone(),
+                    v.state.0.borrow().items.clone(),
+                    v.renders.clone(),
+                )
+            });
+            assert_eq!(before.summary().count, 1_000);
+            assert_eq!(before.summary().rendered_count, 1_000);
+            assert!(
+                before
+                    .iter()
+                    .any(|item| item.size().unwrap().height == px(0.))
+            );
+            assert!(
+                before
+                    .iter()
+                    .any(|item| item.size().unwrap().height == px(0.5))
+            );
+            let bounds: Vec<_> = (500..620).map(|ix| state.bounds_for_item(ix)).collect();
+            let scroll = state.logical_scroll_top();
+            assert_eq!(scroll.item_ix, 500);
+            assert_eq!(scroll.offset_in_item, px(0.25));
+            let target = state.bounds_for_item(501).unwrap();
+            let viewport = state.viewport_bounds();
+            assert!(target.top() < viewport.bottom() && target.bottom() > viewport.top());
+            let scrollbar = state.scroll_px_offset_for_scrollbar();
+
+            for _ in 0..3 {
+                let count = renders.get();
+                window.refresh();
+                window.draw(cx).clear();
+                assert!(renders.get() > count);
+                assert!(std::ptr::eq(
+                    before.summary(),
+                    state.0.borrow().items.summary()
+                ));
+                assert_eq!(
+                    (500..620)
+                        .map(|ix| state.bounds_for_item(ix))
+                        .collect::<Vec<_>>(),
+                    bounds,
+                );
+                let after = state.logical_scroll_top();
+                assert_eq!(after.item_ix, scroll.item_ix);
+                assert_eq!(after.offset_in_item, scroll.offset_in_item);
+                assert_eq!(state.scroll_px_offset_for_scrollbar(), scrollbar);
+                view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
+            }
+
+            let next_top = state.bounds_for_item(502).unwrap().top();
+            view.update(cx, |v, cx| {
+                v.height.set(px(1.5));
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear();
+            assert!(!std::ptr::eq(
+                before.summary(),
+                state.0.borrow().items.summary()
+            ));
+            assert_eq!(state.bounds_for_item(501).unwrap().size.height, px(1.5));
+            assert_eq!(state.bounds_for_item(502).unwrap().top(), next_top + px(1.));
+            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
         });
     }
 
