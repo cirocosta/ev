@@ -1162,7 +1162,7 @@ impl Element for Scope {
             light(&self.id);
             // a notify during the draw asks for no frame; this view's next
             // frame builds the texts that paint highlights.
-            window.request_animation_frame();
+            crate::perf::next_frame(window, window.current_view());
         }
         self.selection.0.borrow_mut().state = Some(state);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
