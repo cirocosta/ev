@@ -116,7 +116,7 @@ fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
             let (Some(slot), Ok(diagram)) = (slot.upgrade(), parsed.as_ref()) else {
                 return false;
             };
-            let scene = diagram.layout(&Measured(&text));
+            let scene = diagram.layout(&Memo::new(Measured(&text)));
             *slot.lock().unwrap() = Some(scene);
             true
         });
@@ -184,6 +184,44 @@ fn run(text: &str, f: Font, color: Hsla) -> TextRun {
 
 /// Measures text as the window would, from any thread.
 struct Measured<'a>(&'a TextSystem);
+
+/// Measures each text in each font once: Mermaid measures a label to wrap
+/// it and again for its width, and many nodes share their labels, but
+/// shaping off the windows' line cache is done anew each time.
+struct Memo<M> {
+    measure: M,
+    widths: RefCell<HashMap<(u32, u8, bool, bool), HashMap<String, f32>>>,
+}
+
+impl<M: Measure> Memo<M> {
+    fn new(measure: M) -> Self {
+        Self {
+            measure,
+            widths: RefCell::default(),
+        }
+    }
+}
+
+impl<M: Measure> Measure for Memo<M> {
+    fn width(&self, text: &str, f: Font) -> f32 {
+        let weight = match f.weight {
+            Weight::Regular => 0,
+            Weight::Medium => 1,
+            Weight::Semibold => 2,
+        };
+        let key = (f.size.to_bits(), weight, f.mono, f.italic);
+        if let Some(&width) = self.widths.borrow().get(&key).and_then(|w| w.get(text)) {
+            return width;
+        }
+        let width = self.measure.width(text, f);
+        self.widths
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .insert(text.to_owned(), width);
+        width
+    }
+}
 
 impl Measure for Measured<'_> {
     fn width(&self, text: &str, f: Font) -> f32 {
@@ -813,6 +851,45 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(LAYOUTS.with(Cell::get), laid_out);
+    }
+
+    struct Counting(Cell<usize>);
+
+    impl Measure for Counting {
+        fn width(&self, text: &str, _: Font) -> f32 {
+            self.0.set(self.0.get() + 1);
+            text.len() as f32
+        }
+    }
+
+    /// Repeated labels are measured once a font, each font apart.
+    #[test]
+    fn a_layout_measures_each_label_once_a_font() {
+        let memo = Memo::new(Counting(Cell::new(0)));
+        let regular = Font::sans(14., Weight::Regular);
+        let bold = Font::sans(14., Weight::Semibold);
+        for _ in 0..500 {
+            assert_eq!(memo.width("same label", regular), 10.);
+        }
+        assert_eq!(memo.width("same label", bold), 10.);
+        assert_eq!(
+            memo.width("same label", Font::sans(16., Weight::Regular)),
+            10.
+        );
+        assert_eq!(memo.measure.0.get(), 3);
+
+        let mut source = String::from("flowchart TD\n");
+        for n in 0..200 {
+            source.push_str(&format!("  N{n}[same label] --> N{}[same label]\n", n + 1));
+        }
+        let diagram = ev_mermaid::parse(&source).unwrap();
+        let memo = Memo::new(Counting(Cell::new(0)));
+        diagram.layout(&memo);
+        assert!(
+            memo.measure.0.get() < 10,
+            "{} measures",
+            memo.measure.0.get()
+        );
     }
 
     fn ready(hash: u64) -> bool {
