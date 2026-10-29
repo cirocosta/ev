@@ -252,37 +252,13 @@ impl Render for Activity {
                 ("test", "/work"),
                 &self.view,
             ),
-            Kind::Run => run(
-                0,
-                key(0),
-                &[&tool, &tool],
-                "/work",
-                false,
-                (false, 2),
-                &self.view,
-            ),
-            Kind::Unified => activity(
-                0,
-                key(0),
-                &[&tool, &tool],
-                "/work",
-                false,
-                (false, 2),
-                1,
-                &self.view,
-            ),
-            Kind::ToolsOnly => activity(
-                0,
-                key(0),
-                &[&tool, &tool],
-                "/work",
-                true,
-                (false, 0),
-                0,
-                &self.view,
-            ),
             Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
-            Kind::ThinkingAfterTools | Kind::BackgroundBeforeCompletedTool | Kind::PendingTool => {
+            Kind::Run
+            | Kind::Unified
+            | Kind::ToolsOnly
+            | Kind::ThinkingAfterTools
+            | Kind::BackgroundBeforeCompletedTool
+            | Kind::PendingTool => {
                 let mut first = tool.clone();
                 if matches!(self.kind, Kind::BackgroundBeforeCompletedTool) {
                     first.result.as_mut().unwrap().text =
@@ -291,14 +267,21 @@ impl Render for Activity {
                 if matches!(self.kind, Kind::PendingTool) {
                     tool.result = None;
                 }
-                activity(
+                let (open, status, thinking) = match self.kind {
+                    Kind::Run => (false, (false, 2), None),
+                    Kind::Unified => (false, (false, 2), Some(1)),
+                    Kind::ToolsOnly => (true, (false, 0), Some(0)),
+                    Kind::ThinkingAfterTools => (true, (true, 0), Some(1)),
+                    _ => (true, (true, 0), Some(0)),
+                };
+                super::run_group(
                     0,
                     key(0),
                     &[&first, &tool],
                     "/work",
-                    true,
-                    (true, 0),
-                    usize::from(matches!(self.kind, Kind::ThinkingAfterTools)),
+                    open,
+                    status,
+                    thinking,
                     &self.view,
                 )
             }
