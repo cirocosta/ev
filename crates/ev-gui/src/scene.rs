@@ -5,6 +5,7 @@ use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, Pixels,
     Point, Radians, ScaledPixels, Size, bounds_tree::BoundsTree, point,
 };
+use smallvec::{SmallVec, smallvec};
 use std::{
     fmt::Debug,
     iter::Peekable,
@@ -427,6 +428,7 @@ impl Scene {
             flatten_into(&mut all, chunk, Some(*base), 0);
         }
         all.sort(&mut self.sort_scratch);
+        hide_covered_quads(&mut all.quads);
         for (id, path) in all.paths.iter_mut().enumerate() {
             path.id = PathId(id);
         }
@@ -464,6 +466,109 @@ impl Scene {
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
         }
+    }
+}
+
+/// The fewest device pixels a quad must cover to hide others: the large
+/// backgrounds of panes, not the many small ones of rows.
+const MIN_OCCLUDER_AREA: f32 = 128. * 128.;
+
+/// How many of the largest opaque quads hide others.
+const OCCLUDERS: usize = 8;
+
+/// Clips away the quads that opaque flat quads drawn later cover
+/// entirely, such as a window's background under the panes that tile
+/// it: the GPU would shade and blend every one of their pixels for
+/// nothing. A flat quad fills exactly the pixels whose centers lie in
+/// its visible bounds, so one under such quads shows nowhere. `quads`
+/// are sorted by draw order; emptying a content mask keeps that order
+/// and moves nothing.
+fn hide_covered_quads(quads: &mut [Quad]) {
+    let mut occluders: SmallVec<[(f32, DrawOrder, Bounds<ScaledPixels>); OCCLUDERS]> =
+        SmallVec::new();
+    for quad in quads.iter().filter(|quad| quad.is_opaque_flat()) {
+        let visible = quad.visible();
+        let area = visible.size.width.0 * visible.size.height.0;
+        if area < MIN_OCCLUDER_AREA {
+            continue;
+        }
+        if occluders.len() < OCCLUDERS {
+            occluders.push((area, quad.order, visible));
+        } else if let Some(smallest) = occluders
+            .iter_mut()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|smallest| smallest.0 < area)
+        {
+            *smallest = (area, quad.order, visible);
+        }
+    }
+    let Some(top) = occluders.iter().map(|o| o.1).max() else {
+        return;
+    };
+    for quad in quads.iter_mut().take_while(|quad| quad.order < top) {
+        let above = occluders
+            .iter()
+            .filter(|(_, order, _)| *order > quad.order)
+            .map(|(_, _, bounds)| bounds);
+        if covered(quad.visible(), above) {
+            quad.content_mask.bounds.size = Size::default();
+        }
+    }
+}
+
+/// Whether `occluders` together cover `area`: what is left of it once
+/// each is cut away, unless it splits into too many pieces to follow.
+fn covered<'a>(
+    area: Bounds<ScaledPixels>,
+    occluders: impl Iterator<Item = &'a Bounds<ScaledPixels>>,
+) -> bool {
+    if area.size.width.0 <= 0. || area.size.height.0 <= 0. {
+        return false;
+    }
+    let mut left: SmallVec<[Bounds<ScaledPixels>; 8]> = smallvec![area];
+    for occluder in occluders {
+        let mut rest = SmallVec::new();
+        for piece in left {
+            cut(piece, occluder, &mut rest);
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        if rest.len() > 16 {
+            return false;
+        }
+        left = rest;
+    }
+    false
+}
+
+/// Adds the parts of `piece` outside `hole` to `out`.
+fn cut(
+    piece: Bounds<ScaledPixels>,
+    hole: &Bounds<ScaledPixels>,
+    out: &mut SmallVec<[Bounds<ScaledPixels>; 8]>,
+) {
+    let (left, top) = (piece.left().max(hole.left()), piece.top().max(hole.top()));
+    let (right, bottom) = (
+        piece.right().min(hole.right()),
+        piece.bottom().min(hole.bottom()),
+    );
+    if left >= right || top >= bottom {
+        out.push(piece);
+        return;
+    }
+    let band = |x0, y0, x1, y1| Bounds::from_corners(point(x0, y0), point(x1, y1));
+    if piece.top() < top {
+        out.push(band(piece.left(), piece.top(), piece.right(), top));
+    }
+    if bottom < piece.bottom() {
+        out.push(band(piece.left(), bottom, piece.right(), piece.bottom()));
+    }
+    if piece.left() < left {
+        out.push(band(piece.left(), top, left, bottom));
+    }
+    if right < piece.right() {
+        out.push(band(right, top, piece.right(), bottom));
     }
 }
 
@@ -812,6 +917,21 @@ pub(crate) struct Quad {
     pub border_color: Hsla,
     pub corner_radii: Corners<ScaledPixels>,
     pub border_widths: Edges<ScaledPixels>,
+}
+
+impl Quad {
+    /// The pixels it may draw: its bounds within its content mask.
+    fn visible(&self) -> Bounds<ScaledPixels> {
+        self.bounds.intersect(&self.content_mask.bounds)
+    }
+
+    /// Whether it fills its visible bounds with one opaque color, with
+    /// no border or rounding to leave pixels partly covered.
+    fn is_opaque_flat(&self) -> bool {
+        self.background.is_opaque_solid()
+            && self.corner_radii == Corners::default()
+            && self.border_widths == Edges::default()
+    }
 }
 
 impl From<Quad> for Primitive {

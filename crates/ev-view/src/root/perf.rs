@@ -127,7 +127,10 @@ pub const CASES: &[Case] = &[
     // the transcript above the box stays as it was drawn.
     Case::new("window.type", 8_333, window_type),
     // frames of the breathing dots beside an open session.
-    Case::new("window.halo", 3_000, window_halo),
+    Case::new("window.halo", 3_000, |cx| window_halo(cx, bench::draw)),
+    // the same frames rendered off the screen, for the GPU's time on the
+    // whole window: sidebar, transcript and inspector over the ground.
+    Case::new("render.window", 3_000, |cx| window_halo(cx, bench::render)),
     // dragging the sidebar's edge, every project open, beside the long
     // session: both lay out again at their new widths.
     Case::new("sidebar.resize", 8_333, sidebar_resize),
@@ -709,14 +712,14 @@ fn window_type(cx: &mut App) -> Vec<Sample> {
 }
 
 /// Frames of the breathing dots alone, beside the session.
-fn window_halo(cx: &mut App) -> Vec<Sample> {
+fn window_halo(cx: &mut App, frame: fn(&mut App, WindowHandle<Root>) -> Sample) -> Vec<Sample> {
     let (window, _) = answers_window(cx);
     let frames = (0..FRAMES)
         .map(|_| {
             window
                 .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
                 .unwrap();
-            bench::draw(cx, window)
+            frame(cx, window)
         })
         .collect();
     bench::close(cx, window);

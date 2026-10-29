@@ -384,3 +384,101 @@ fn a_chunk_inside_a_layer_takes_the_layer_order() {
         .collect();
     assert!(orders.iter().all(|o| *o >= 1));
 }
+
+fn rect_at(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
+    Bounds::new(
+        point(ScaledPixels(x), ScaledPixels(y)),
+        size(ScaledPixels(w), ScaledPixels(h)),
+    )
+}
+
+/// A quad painted with `background`, its id in its color's hue.
+fn filled(id: u32, bounds: Bounds<ScaledPixels>, alpha: f32) -> Quad {
+    Quad {
+        bounds,
+        content_mask: everywhere(),
+        background: crate::solid_background(Hsla {
+            h: id as f32,
+            s: 0.,
+            l: 0.5,
+            a: alpha,
+        }),
+        ..Default::default()
+    }
+}
+
+/// Which quads, by id, draw any pixel once the scene is finished.
+fn shown(quads: Vec<Quad>) -> Vec<u32> {
+    let mut ids = drawing(quads);
+    ids.sort_unstable();
+    ids
+}
+
+fn drawing(quads: Vec<Quad>) -> Vec<u32> {
+    let mut scene = Scene::default();
+    for quad in quads {
+        scene.insert_primitive(quad);
+    }
+    scene.finish();
+    scene
+        .quads
+        .iter()
+        .filter(|q| !q.bounds.intersect(&q.content_mask.bounds).is_empty())
+        .map(|q| q.background.solid.h as u32)
+        .collect()
+}
+
+/// A window's background under panes that tile it draws nothing; a quad
+/// a pane leaves partly visible, or that a translucent, rounded or
+/// bordered quad covers, still draws.
+#[test]
+fn quads_under_later_opaque_flat_quads_are_hidden() {
+    let ground = filled(1, rect_at(0., 0., 900., 600.), 1.);
+    let panes = [
+        filled(2, rect_at(0., 0., 300., 600.), 1.),
+        filled(3, rect_at(300., 0., 600., 600.), 1.),
+    ];
+    assert_eq!(
+        shown([vec![ground.clone()], panes.to_vec()].concat()),
+        [2, 3]
+    );
+
+    // a gap between the panes leaves the ground visible.
+    let mut gap = panes.clone();
+    gap[1].bounds.origin.x = ScaledPixels(301.);
+    assert_eq!(
+        shown([vec![ground.clone()], gap.to_vec()].concat()),
+        [1, 2, 3]
+    );
+
+    // a translucent pane shows what is under it.
+    let mut translucent = panes.clone();
+    translucent[1].background.solid.a = 0.5;
+    assert_eq!(
+        shown([vec![ground.clone()], translucent.to_vec()].concat()),
+        [1, 2, 3]
+    );
+
+    // rounded corners and borders leave edge pixels partly covered.
+    let mut rounded = panes.clone();
+    rounded[0].corner_radii = Corners::all(ScaledPixels(4.));
+    assert_eq!(
+        shown([vec![ground.clone()], rounded.to_vec()].concat()),
+        [1, 2, 3]
+    );
+    let mut bordered = panes.clone();
+    bordered[0].border_widths = Edges::all(ScaledPixels(1.));
+    assert_eq!(
+        shown([vec![ground.clone()], bordered.to_vec()].concat()),
+        [1, 2, 3]
+    );
+
+    // a quad clipped to within a pane hides; one drawn later stays on top.
+    let mut clipped = filled(4, rect_at(-50., 10., 200., 50.), 1.);
+    clipped.content_mask.bounds = rect_at(0., 0., 100., 100.);
+    assert_eq!(
+        shown([vec![clipped.clone()], panes.to_vec()].concat()),
+        [2, 3]
+    );
+    assert_eq!(shown([panes.to_vec(), vec![clipped]].concat()), [2, 3, 4]);
+}
