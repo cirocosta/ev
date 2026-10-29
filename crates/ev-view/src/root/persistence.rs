@@ -113,7 +113,7 @@ impl Root {
         match result {
             Ok((store, restored, recoveries)) => {
                 if !store.primary() {
-                    self.report("failed", "Workbench restoration unavailable", "Another viewer owns the shared workbench. Drafts in this window use separate recovery files.", cx);
+                    self.report("info", "Secondary viewer", "Another viewer owns the shared workbench. Drafts in this window use separate recovery files.", cx);
                 }
                 self.persistence.recoveries = recoveries;
                 if !self.persistence.recoveries.is_empty() {
@@ -852,6 +852,98 @@ mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
     use gpui::{AppContext as _, TestAppContext};
+
+    #[test]
+    fn workbench_load_secondary_ownership_is_informational() {
+        let mut cx = TestAppContext::single();
+        let directory = std::env::temp_dir().join(format!(
+            "ev-secondary-workbench-{}",
+            ev_client::new_input_id()
+        ));
+        let primary = Store::<Snapshot>::open(directory.clone()).unwrap();
+        let key: Key = ("mac".into(), format!("{:032x}", 5));
+        primary
+            .save(
+                Snapshot::default(),
+                BTreeMap::from([(serde_json::to_string(&key).unwrap(), "saved draft".into())]),
+            )
+            .unwrap();
+        primary.flush().unwrap();
+        let secondary = Arc::new(Store::<Snapshot>::open(directory.clone()).unwrap());
+        assert!(!secondary.primary());
+        let restored = secondary.load().unwrap();
+        let recoveries = secondary.recovery_files().unwrap();
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.finish_workbench_load(Ok((secondary.clone(), restored, recoveries)), cx);
+            root
+        });
+        root.read_with(&cx, |root, cx| {
+            assert!(matches!(root.persistence.status, Status::Ready));
+            assert!(!root.persistence.store.as_ref().unwrap().primary());
+            assert!(root.persistence.timer.is_some());
+            assert_eq!(root.persistence.pending[&key].1, "saved draft");
+            let inbox = root.inbox.read(cx);
+            let notices = inbox.all().collect::<Vec<_>>();
+            assert_eq!(notices.len(), 1);
+            let (_, notice) = notices[0];
+            assert_eq!(notice.kind, "info");
+            assert_eq!(notice.title, "Secondary viewer");
+            assert!(notice.detail.contains("separate recovery files"));
+            assert_eq!(inbox.unread(), 0);
+        });
+        drop(root);
+        drop(secondary);
+        drop(primary);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn workbench_load_secondary_read_errors_remain_actionable() {
+        for corrupt in [true, false] {
+            let mut cx = TestAppContext::single();
+            let directory = std::env::temp_dir().join(format!(
+                "ev-unreadable-workbench-{}",
+                ev_client::new_input_id()
+            ));
+            let primary = Store::<Snapshot>::open(directory.clone()).unwrap();
+            let path = directory.join("workbench.json");
+            if corrupt {
+                std::fs::write(&path, b"not json").unwrap();
+            } else {
+                std::fs::create_dir(&path).unwrap();
+            }
+            let secondary = Store::<Snapshot>::open(directory.clone()).unwrap();
+            assert!(!secondary.primary());
+            let error = secondary.load().err().expect("record must be unreadable");
+            let detail = error.to_string();
+            let root = cx.new(|cx| {
+                let (_, rx) = async_channel::bounded(1);
+                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                root.finish_workbench_load(Err(error), cx);
+                root
+            });
+            root.read_with(&cx, |root, cx| {
+                assert!(matches!(root.persistence.status, Status::Unavailable));
+                assert!(root.persistence.store.is_none());
+                assert!(root.persistence.timer.is_none());
+                let inbox = root.inbox.read(cx);
+                let notices = inbox.all().collect::<Vec<_>>();
+                assert_eq!(notices.len(), 1);
+                let (_, notice) = notices[0];
+                assert_eq!(notice.kind, "failed");
+                assert_eq!(notice.title, "Workbench restoration unavailable");
+                assert!(notice.detail.contains(&detail));
+                assert!(notice.detail.contains("recover drafts before resetting"));
+                assert_eq!(inbox.unread(), 1);
+            });
+            drop(root);
+            drop(secondary);
+            drop(primary);
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+    }
 
     #[test]
     fn independent_fork_recovery_survives_a_corrupt_workbench_without_open_tabs() {
