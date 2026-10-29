@@ -39,6 +39,28 @@ fn ids(root: &Root) -> Vec<String> {
 }
 
 #[test]
+fn ownership_order_preserves_exact_canonical_addresses_and_machine_identity() {
+    let mut older = session("same", "older", 10);
+    older.status = "closed".into();
+    let newer = session("same", "newer", 1);
+    let all = [
+        ("mac", &older),
+        ("xps", &older),
+        ("mac", &newer),
+        ("mac", &newer),
+    ];
+    let canonical = [("mac", &newer), ("xps", &older)];
+    let stable = ownership_entries(&all, &canonical);
+    assert_eq!(stable.len(), 2);
+    assert_eq!(stable[0].0, "xps");
+    assert!(std::ptr::eq(stable[0].1, &raw const older));
+    assert_eq!(stable[1].0, "mac");
+    assert!(std::ptr::eq(stable[1].1, &raw const newer));
+    assert_eq!(stable[1].1.project_id.as_deref(), Some("newer"));
+    assert_eq!(stable[1].1.status, "idle");
+}
+
+#[test]
 fn session_feed_has_one_copy_and_no_project_or_cluster_headers() {
     let mut cx = TestAppContext::single();
     let root = root(

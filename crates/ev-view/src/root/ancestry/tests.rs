@@ -235,6 +235,61 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
+    cx: &mut TestAppContext,
+) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut sessions = family();
+        sessions.push(session("other", None, None));
+        let mut closed = session("archive", None, None);
+        closed.status = "closed".into();
+        sessions.push(closed);
+        root.machines = Ok(fixture::listing(sessions.into_iter()));
+        root
+    });
+    root.update(cx, |root, _| {
+        assert_eq!(
+            feed_sessions(root),
+            [("root".into(), 0), ("other".into(), 0)]
+        );
+        let shape = root
+            .forests
+            .borrow()
+            .0
+            .iter()
+            .find(|scope| scope.scope.is_none())
+            .unwrap()
+            .shape
+            .clone();
+        let mut machines = root.machines.clone().unwrap();
+        machines[0]
+            .sessions_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s.id == "other")
+            .unwrap()
+            .status = "running".into();
+        root.replace_listing(Ok(machines));
+        assert_eq!(
+            feed_sessions(root),
+            [("other".into(), 0), ("root".into(), 0)]
+        );
+        let forests = root.forests.borrow();
+        let current = forests
+            .0
+            .iter()
+            .find(|scope| scope.scope.is_none())
+            .unwrap();
+        assert!(
+            Rc::ptr_eq(&shape, &current.shape),
+            "rank does not change archive ownership topology"
+        );
+    });
+}
+
 #[test]
 fn branches_follow_listing_order_beneath_their_origin() {
     let sessions = family();
