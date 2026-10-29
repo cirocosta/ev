@@ -233,7 +233,7 @@ impl Root {
             .unwrap_or(s.updated);
         self.session_row_control(&key, draggable, cx)
             .when(stale, |row| row.opacity(0.55))
-            .child(attention::dot(shown, Some(&self.spots)))
+            .child(attention::dot(sidebar_dot(shown), Some(&self.spots)))
             .child(
                 div()
                     .flex_1()
@@ -461,6 +461,15 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .into_any_element()
 }
 
+fn sidebar_dot(shown: Mark) -> Mark {
+    // the question label already signals that an answer is needed.
+    if shown == Mark::Question {
+        Mark::Quiet
+    } else {
+        shown
+    }
+}
+
 fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
     let status = if stale {
         "Offline"
@@ -478,10 +487,38 @@ fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
         theme::faint()
     } else {
         match shown {
-            Mark::Approval | Mark::Question | Mark::Unread => theme::accent(),
+            Mark::Question => theme::attention(),
+            Mark::Approval | Mark::Unread => theme::accent(),
             Mark::Failed => theme::danger(),
             _ => theme::muted(),
         }
     };
     (status, status_color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn question_label_replaces_the_sidebar_dot() {
+        assert_eq!(sidebar_dot(Mark::Question), Mark::Quiet);
+        assert_eq!(
+            session_status(Mark::Question, false),
+            ("Question", theme::attention())
+        );
+        assert_eq!(
+            session_status(Mark::Question, true),
+            ("Offline", theme::faint())
+        );
+        for mark in [
+            Mark::Approval,
+            Mark::Unread,
+            Mark::Running,
+            Mark::Failed,
+            Mark::Quiet,
+        ] {
+            assert_eq!(sidebar_dot(mark), mark);
+        }
+    }
 }
