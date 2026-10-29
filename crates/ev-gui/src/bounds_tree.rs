@@ -24,6 +24,9 @@ impl TreeUnit for ScaledPixels {
 
 const NONE: u32 = u32::MAX;
 const MAX_UNBALANCED_DEPTH: usize = 64;
+// at most 2^31 leaves need 31 median-tree edges below this cut.
+const LOCAL_REBUILD_DEPTH: usize = MAX_UNBALANCED_DEPTH / 2;
+const UNKNOWN_HEIGHT: u8 = u8::MAX;
 
 /// Hands out draw orders: each bounds inserted gets one above the highest
 /// order among the bounds it intersects, so primitives that do not
@@ -41,7 +44,7 @@ pub(crate) struct BoundsTree<U> {
     kids: Vec<[u32; 2]>,
     /// A leaf's order, an internal node's highest order beneath it.
     orders: Vec<u32>,
-    /// empty until a deep insertion activates balancing for this frame.
+    /// empty until the first repair; unknown nodes retain baseline ordering.
     heights: Vec<u8>,
     stack: Vec<u32>,
     /// The leaf inserted last, which a new primitive most often overlaps.
@@ -169,8 +172,8 @@ impl<U: TreeUnit> BoundsTree<U> {
             None => self.root = parent,
         }
 
-        if self.heights.is_empty() {
-            let rebuild = self.stack.len() >= MAX_UNBALANCED_DEPTH;
+        if self.stack.len() >= MAX_UNBALANCED_DEPTH {
+            let root = self.rebuild_root(LOCAL_REBUILD_DEPTH);
             for node in self.stack.drain(..).rev() {
                 let max = &mut self.orders[node as usize];
                 if *max >= ordering {
@@ -178,21 +181,35 @@ impl<U: TreeUnit> BoundsTree<U> {
                 }
                 *max = ordering;
             }
-            if rebuild {
-                self.rebuild();
+            self.heights.resize(self.rects.len(), UNKNOWN_HEIGHT);
+            self.rebuild(root);
+        } else if self.heights.is_empty() {
+            for node in self.stack.drain(..).rev() {
+                let max = &mut self.orders[node as usize];
+                if *max >= ordering {
+                    break;
+                }
+                *max = ordering;
             }
         } else {
-            self.heights.push(0);
-            let height = self.heights[sibling]
-                .checked_add(1)
-                .expect("balanced bounds tree height fits in u8");
-            self.heights.push(height);
+            // the insertion replaced a leaf, including outside known regions.
+            self.heights[sibling] = 0;
+            self.heights.extend_from_slice(&[0, 1]);
             while let Some(node) = self.stack.pop() {
                 let index = node as usize;
-                let old_height = self.heights[index];
                 let old_order = self.orders[index];
+                if old_order < ordering {
+                    self.orders[index] = ordering;
+                }
+                if self.heights[index] == UNKNOWN_HEIGHT {
+                    if old_order >= ordering {
+                        self.stack.clear();
+                        break;
+                    }
+                    continue;
+                }
+                let old_height = self.heights[index];
                 let [left, right] = self.kids[index];
-                self.orders[index] = cmp::max(old_order, ordering);
                 self.heights[index] = self.parent_height(left as usize, right as usize);
                 self.balance(index);
                 if self.heights[index] == old_height && old_order >= ordering {
@@ -207,27 +224,50 @@ impl<U: TreeUnit> BoundsTree<U> {
         max_intersecting
     }
 
-    fn rebuild(&mut self) {
-        // reuse the insertion path allocation for the one-time rebuild.
-        // leaves keep their slots because `last` refers to one of them.
+    fn rebuild_root(&self, mut index: usize) -> u32 {
+        // rebuild a whole known region if the cut enters one. otherwise a
+        // large height reduction could leave a known outside parent stale.
+        if !self.heights.is_empty() {
+            while index != 0 && self.heights[self.stack[index - 1] as usize] != UNKNOWN_HEIGHT {
+                index -= 1;
+            }
+        }
+        self.stack[index]
+    }
+
+    fn rebuild(&mut self, root: u32) {
+        // repair only the selected subtree, reusing the insertion path
+        // allocation. leaf slots, including `last`, never move.
         let mut nodes = mem::take(&mut self.stack);
-        nodes.extend(
-            self.kids
-                .iter()
-                .enumerate()
-                .filter_map(|(i, kids)| (kids[0] == NONE).then_some(i as u32)),
-        );
-        let leaf_count = nodes.len();
-        nodes.extend(
-            self.kids
-                .iter()
-                .enumerate()
-                .filter_map(|(i, kids)| (kids[0] != NONE).then_some(i as u32)),
-        );
-        self.heights.resize(self.rects.len(), 0);
+        nodes.push(root);
+        let mut visited = 0;
+        while visited < nodes.len() {
+            let [left, right] = self.kids[nodes[visited] as usize];
+            if left != NONE {
+                nodes.extend([left, right]);
+            }
+            visited += 1;
+        }
+        let mut leaf_count = 0;
+        let mut end = nodes.len();
+        while leaf_count < end {
+            if self.kids[nodes[leaf_count] as usize][0] == NONE {
+                leaf_count += 1;
+            } else {
+                end -= 1;
+                nodes.swap(leaf_count, end);
+            }
+        }
+        let root_index = nodes[leaf_count..]
+            .iter()
+            .position(|&node| node == root)
+            .expect("the repair root is internal");
+        // the outside parent still references this slot after the repair.
+        nodes.swap(leaf_count, leaf_count + root_index);
         let (leaves, internals) = nodes.split_at_mut(leaf_count);
         let mut next_internal = 0;
-        self.root = self.rebuild_subtree(leaves, internals, &mut next_internal);
+        let rebuilt = self.rebuild_subtree(leaves, internals, &mut next_internal);
+        debug_assert_eq!(rebuilt, root);
         debug_assert_eq!(next_internal, internals.len());
         nodes.clear();
         self.stack = nodes;
@@ -240,6 +280,7 @@ impl<U: TreeUnit> BoundsTree<U> {
         next_internal: &mut usize,
     ) -> u32 {
         if leaves.len() == 1 {
+            self.heights[leaves[0] as usize] = 0;
             return leaves[0];
         }
         let bounds = leaves
@@ -268,6 +309,8 @@ impl<U: TreeUnit> BoundsTree<U> {
     }
 
     fn parent_height(&self, left: usize, right: usize) -> u8 {
+        debug_assert_ne!(self.heights[left], UNKNOWN_HEIGHT);
+        debug_assert_ne!(self.heights[right], UNKNOWN_HEIGHT);
         cmp::max(self.heights[left], self.heights[right])
             .checked_add(1)
             .expect("balanced bounds tree height fits in u8")
@@ -445,7 +488,7 @@ mod tests {
         }
     }
 
-    fn assert_tree(tree: &BoundsTree<f32>) {
+    fn assert_tree(tree: &BoundsTree<f32>) -> usize {
         assert_eq!(tree.rects.len(), tree.kids.len());
         assert_eq!(tree.rects.len(), tree.orders.len());
         if !tree.heights.is_empty() {
@@ -454,34 +497,40 @@ mod tests {
         if tree.root == NONE {
             assert!(tree.rects.is_empty());
             assert_eq!(tree.last, NONE);
-            return;
+            return 0;
         }
         assert_eq!(tree.kids[tree.last as usize], [NONE, NONE]);
         let mut seen = vec![false; tree.rects.len()];
-        let mut pending = vec![tree.root];
-        while let Some(node) = pending.pop() {
+        let mut pending = vec![(tree.root, 1)];
+        let mut depth = 0;
+        while let Some((node, height)) = pending.pop() {
             let ix = node as usize;
             assert!(!seen[ix], "cycle or duplicate child at {ix}");
             seen[ix] = true;
+            depth = cmp::max(depth, height);
             let [left, right] = tree.kids[ix];
             if left == NONE {
                 assert_eq!(right, NONE);
                 if !tree.heights.is_empty() {
-                    assert_eq!(tree.heights[ix], 0);
+                    assert!(matches!(tree.heights[ix], 0 | UNKNOWN_HEIGHT));
                 }
                 continue;
             }
             let (l, r) = (left as usize, right as usize);
             assert_eq!(tree.rects[ix], union(&tree.rects[l], &tree.rects[r]));
             assert_eq!(tree.orders[ix], cmp::max(tree.orders[l], tree.orders[r]));
-            if !tree.heights.is_empty() {
+            if !tree.heights.is_empty() && tree.heights[ix] != UNKNOWN_HEIGHT {
+                assert_ne!(tree.heights[l], UNKNOWN_HEIGHT);
+                assert_ne!(tree.heights[r], UNKNOWN_HEIGHT);
                 assert_eq!(tree.heights[ix], tree.parent_height(l, r));
                 assert!(tree.heights[l].abs_diff(tree.heights[r]) <= 1);
             }
-            pending.extend([left, right]);
+            pending.extend([(left, height + 1), (right, height + 1)]);
         }
         assert!(seen.into_iter().all(|visited| visited));
         assert!(tree.stack.is_empty());
+        assert!(depth <= MAX_UNBALANCED_DEPTH + 1, "depth {depth}");
+        depth
     }
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<f32> {
@@ -492,13 +541,12 @@ mod tests {
     }
 
     #[test]
-    fn ordered_bounds_keep_a_balanced_tree() {
+    fn ordered_bounds_keep_bounded_depth() {
         let mut tree = BoundsTree::default();
         for i in 0..8192 {
             assert_eq!(tree.insert(rect(0., i as f32 * 20., 100., 10.)), 1);
         }
         assert_tree(&tree);
-        assert!(tree.heights[tree.root as usize] <= 26);
 
         tree.clear();
         assert_tree(&tree);
@@ -506,7 +554,6 @@ mod tests {
             assert_eq!(tree.insert(rect(0., 0., 100., 100.)), i + 1);
         }
         assert_tree(&tree);
-        assert!(tree.heights[tree.root as usize] <= 26);
     }
 
     #[test]
@@ -558,19 +605,147 @@ mod tests {
     fn balancing_activates_only_for_deep_insertions() {
         let mut tree = BoundsTree::default();
         for _ in 0..2 {
-            for i in 0..64 {
+            for i in 0..65 {
                 assert_eq!(tree.insert(rect(0., i as f32 * 20., 100., 10.)), 1);
             }
             assert!(tree.heights.is_empty());
-            assert_tree(&tree);
-            for i in 64..100 {
+            assert_eq!(assert_tree(&tree), 65);
+            for i in 65..512 {
                 assert_eq!(tree.insert(rect(0., i as f32 * 20., 100., 10.)), 1);
+                assert_tree(&tree);
             }
             assert!(!tree.heights.is_empty());
+            assert_eq!(tree.heights[tree.root as usize], UNKNOWN_HEIGHT);
             assert_tree(&tree);
             tree.clear();
             assert!(tree.heights.is_empty());
+            assert_eq!(assert_tree(&tree), 0);
+        }
+    }
+
+    #[test]
+    fn outside_insertions_form_owned_balanced_regions() {
+        let mut tree = BoundsTree::default();
+        for i in 0..100 {
+            tree.insert(rect(0., i as f32 * 20., 100., 10.));
+        }
+        let root = tree.root;
+        let old_leaf = tree.kids[root as usize][0];
+        assert_eq!(tree.kids[old_leaf as usize], [NONE, NONE]);
+        assert_eq!(tree.heights[old_leaf as usize], UNKNOWN_HEIGHT);
+        assert_eq!(tree.insert(rect(0., 0., 100., 10.)), 2);
+        let region = tree.kids[root as usize][0];
+        assert_eq!(tree.heights[root as usize], UNKNOWN_HEIGHT);
+        assert_eq!(tree.heights[old_leaf as usize], 0);
+        assert_eq!(tree.heights[region as usize], 1);
+        for order in 3..=16 {
+            assert_eq!(tree.insert(rect(0., 0., 100., 10.)), order);
+            assert_eq!(tree.kids[root as usize][0], region);
             assert_tree(&tree);
+        }
+        // exercise ownership promotion with a valid known path, independent
+        // of the production depth threshold that makes this fallback rare.
+        let mut child = region;
+        tree.stack.push(root);
+        while tree.kids[child as usize][0] != NONE {
+            tree.stack.push(child);
+            let [left, right] = tree.kids[child as usize];
+            child = if tree.heights[left as usize] >= tree.heights[right as usize] {
+                left
+            } else {
+                right
+            };
+        }
+        assert!(tree.stack.len() > 2);
+        assert_eq!(tree.rebuild_root(tree.stack.len() - 1), region);
+        tree.stack.clear();
+        assert_tree(&tree);
+    }
+
+    #[test]
+    fn late_repairs_preserve_a_large_shallow_prefix() {
+        let mut tree = BoundsTree::default();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0x94c3_f6a7);
+        let mut previous = Vec::<([f32; 4], u32)>::new();
+        for i in 0..16_384 {
+            let bounds = rect(
+                rng.random_range(0.0..900.0),
+                rng.random_range(0.0..600.0),
+                8.,
+                8.,
+            );
+            let span = i % 7 + 1;
+            let base = tree.insert_spanning(bounds, span);
+            previous.push((
+                [
+                    bounds.origin.x,
+                    bounds.origin.y,
+                    bounds.origin.x + bounds.size.width,
+                    bounds.origin.y + bounds.size.height,
+                ],
+                base + span,
+            ));
+        }
+        assert!(assert_tree(&tree) < MAX_UNBALANCED_DEPTH);
+        let root = tree.root;
+        let root_children = tree.kids[root as usize];
+        let old_leaves: Vec<_> = tree
+            .kids
+            .iter()
+            .enumerate()
+            .filter(|(_, kids)| kids[0] == NONE)
+            .map(|(index, _)| (index, tree.rects[index], tree.orders[index]))
+            .collect();
+        let mut known_before_random = 0;
+        for i in 0..544 {
+            if i == 512 {
+                known_before_random = tree
+                    .heights
+                    .iter()
+                    .filter(|&&h| h != UNKNOWN_HEIGHT)
+                    .count();
+                assert!(tree.heights.iter().any(|&h| h == UNKNOWN_HEIGHT));
+            }
+            let bounds = if i < 512 {
+                rect(0., 2000. + i as f32 * 20., 100., 10.)
+            } else {
+                rect(
+                    rng.random_range(0.0..900.0),
+                    rng.random_range(0.0..600.0),
+                    8.,
+                    8.,
+                )
+            };
+            let raw = [
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.origin.x + bounds.size.width,
+                bounds.origin.y + bounds.size.height,
+            ];
+            let expected = previous
+                .iter()
+                .filter_map(|(bounds, order)| intersects(bounds, &raw).then_some(*order))
+                .max()
+                .unwrap_or(0);
+            let span = i % 8;
+            assert_eq!(tree.insert_spanning(bounds, span), expected, "tail {i}");
+            previous.push((raw, expected + span));
+        }
+        assert_tree(&tree);
+        assert_eq!(tree.root, root);
+        assert_eq!(tree.kids[root as usize], root_children);
+        assert_eq!(tree.heights[root as usize], UNKNOWN_HEIGHT);
+        assert!(
+            tree.heights
+                .iter()
+                .filter(|&&h| h != UNKNOWN_HEIGHT)
+                .count()
+                >= known_before_random + 64
+        );
+        for (index, bounds, order) in old_leaves {
+            assert_eq!(tree.kids[index], [NONE, NONE]);
+            assert_eq!(tree.rects[index], bounds);
+            assert_eq!(tree.orders[index], order);
         }
     }
 }
