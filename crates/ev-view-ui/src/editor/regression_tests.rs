@@ -1,6 +1,45 @@
 use super::*;
 
 #[gpui::test]
+fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let mut editor = Editor::new("Search", cx).single_line();
+        editor.set_text(&"界abc ".repeat(50), cx);
+        window.focus(&editor.focus);
+        editor
+    });
+    cx.simulate_resize(size(px(140.), px(80.)));
+    let check = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear());
+        editor.read_with(cx, |editor, _| {
+            let shaped = editor.shaped().unwrap();
+            assert_eq!(shaped.lines.len(), 1);
+            assert_eq!(shaped.lines[0].2.wrap_boundaries(), []);
+            assert_eq!(shaped.bounds.size.height, shaped.line_height);
+            let caret = shaped.bounds.origin + shaped.position(editor.cursor());
+            assert!(caret.x >= px(0.) && caret.x < px(140.), "caret: {caret:?}");
+            assert_eq!(
+                editor.offset_at(point(caret.x, caret.y + px(2.))),
+                Some(editor.cursor())
+            );
+        });
+    };
+    check(cx);
+    for action in [0, 1, 2, 3, 4] {
+        cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| match action {
+                0 => editor.text_start(&TextStart, window, cx),
+                1 => editor.right(&Right, window, cx),
+                2 => editor.text_end(&TextEnd, window, cx),
+                3 => editor.left(&Left, window, cx),
+                _ => editor.select_left(&SelectLeft, window, cx),
+            });
+        });
+        check(cx);
+    }
+}
+
+#[gpui::test]
 fn navigation_matches_complete_grapheme_boundaries(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext as _;
     for text in [
