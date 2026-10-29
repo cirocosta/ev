@@ -1,0 +1,384 @@
+//! Real session owner/journal callbacks with deterministically held local reads.
+
+use super::*;
+use crate::{Config, Input, Manager};
+use ev_protocol::model::Usage;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+const WATCHDOG: Duration = Duration::from_secs(5);
+
+struct Fixture {
+    root: PathBuf,
+    manager: Manager,
+    session: Arc<Session>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("ev-read-owner-{}", new_id()));
+        std::fs::create_dir(&root).unwrap();
+        for index in 0..3 {
+            std::fs::write(
+                root.join(format!("read-{index}")),
+                format!("observed-{index}"),
+            )
+            .unwrap();
+        }
+        let mut config = Config::new(root.join("sessions"));
+        config.config_directory = root.join("home");
+        config.user_home = root.clone();
+        config.provider = Arc::new(ev_provider::Factory {
+            home: root.join("home"),
+            codex_home: root.join("codex"),
+            version: "test".into(),
+            environment: std::collections::BTreeMap::default(),
+        });
+        config.read_budget = Arc::new(crate::ReadBudget::new(2, 3));
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                Vec::new(),
+                Settings {
+                    permissions: "ask".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut owner = lock(&session.inner);
+            for (kind, key, payload) in [
+                ("turn.start", "turn_start", json!({"id":"read-owner-turn"})),
+                (
+                    "message",
+                    "message",
+                    json!({"role":"user","text":"inspect owned reads"}),
+                ),
+                (
+                    "message",
+                    "message",
+                    json!({"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{"source":"1"}}]}),
+                ),
+            ] {
+                session
+                    .append(&mut owner, kind, key, payload, AppendClass::Normal)
+                    .unwrap();
+            }
+            owner.cancel = Some(cancel.clone());
+        }
+        Self {
+            root,
+            manager,
+            session,
+            cancel,
+        }
+    }
+
+    fn finish(self) {
+        {
+            let mut owner = lock(&self.session.inner);
+            owner.cancel = None;
+            if owner.state.turn.is_some() {
+                self.session
+                    .end_turn(&mut owner, Usage::default(), Some("fixture stopped"), true)
+                    .unwrap();
+            }
+        }
+        self.manager.shutdown().unwrap();
+        std::fs::remove_dir_all(self.root).unwrap();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    Observed(u32),
+    Cancelled(u32),
+}
+
+type Outcome = (
+    std::result::Result<Vec<ResolvedReply>, String>,
+    Option<SessionError>,
+);
+
+struct Running {
+    events: mpsc::Receiver<Event>,
+    release: Vec<mpsc::Sender<()>>,
+    handle: thread::JoinHandle<Outcome>,
+}
+
+fn run_reads(fixture: &Fixture) -> Running {
+    let session = fixture.session.clone();
+    let cancel = fixture.cancel.clone();
+    let root = fixture.root.clone();
+    let (send, events) = mpsc::channel();
+    let mut release = Vec::new();
+    let mut requests = Vec::new();
+    let tools = ToolSet::new(root, std::collections::BTreeMap::default());
+    for recipe in 0..3 {
+        let (release_read, gate) = mpsc::channel();
+        release.push(release_read);
+        let call = ToolCall {
+            id: format!("owned-{recipe}"),
+            name: "read_file".into(),
+            arguments: json!({"path":format!("read-{recipe}")}),
+        };
+        let prepared = tools.prepare_read(&call).unwrap();
+        let session = session.clone();
+        let send = send.clone();
+        let id = call.id.clone();
+        requests.push(coordinator::Request {
+            recipe,
+            call,
+            work: Box::new(move |local_cancel| {
+                // this assertion runs before the actual local builtin read.
+                assert!(
+                    session.events().iter().any(|event| {
+                        event["type"] == "codemode.call"
+                            && event["codemode_call"]["call"]["id"] == id
+                    }),
+                    "execution must follow durable admission"
+                );
+                let observation = prepared.execute(local_cancel);
+                assert!(!observation.0.failed);
+                send.send(Event::Observed(recipe)).unwrap();
+                // hold owned cleanup after a genuine successful filesystem
+                // observation; a stop cannot erase the captured outcome.
+                let deadline = Instant::now() + WATCHDOG;
+                let mut notified = false;
+                loop {
+                    if local_cancel.load(Ordering::Acquire) && !notified {
+                        notified = true;
+                        send.send(Event::Cancelled(recipe)).unwrap();
+                    }
+                    assert!(Instant::now() < deadline, "owned cleanup release watchdog");
+                    match gate.recv_timeout(Duration::from_millis(1)) {
+                        Ok(()) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => (),
+                        Err(error) => panic!("read release channel: {error}"),
+                    }
+                }
+                observation
+            }),
+        });
+    }
+    let handle = thread::spawn(move || {
+        let offered = tools.specs();
+        let settings = Settings {
+            permissions: "ask".into(),
+            ..Settings::default()
+        };
+        let mut host = Host {
+            session: &session,
+            tools: &tools,
+            parent: "outer",
+            offered: &offered,
+            settings: &settings,
+            cancel: &cancel,
+            started: 0,
+            completed: 0,
+            stopped: None,
+            fatal: None,
+            attachments: Vec::new(),
+            attachment_bytes: 0,
+            dropped: 0,
+            stage: 0,
+        };
+        let result = host.resolve_prepared(requests, coordinator::Demand::new(0, 8 << 20));
+        (result, host.fatal)
+    });
+    Running {
+        events,
+        release,
+        handle,
+    }
+}
+
+fn observed_two(running: &Running) {
+    let mut observed = std::collections::BTreeSet::new();
+    while observed.len() < 2 {
+        let Event::Observed(recipe) = running.events.recv_timeout(WATCHDOG).unwrap() else {
+            panic!("unexpected early cancellation")
+        };
+        observed.insert(recipe);
+    }
+    assert_eq!(observed, [0, 1].into_iter().collect());
+}
+
+fn assert_no_outer_or_third(session: &Session) {
+    let events = session.events();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["codemode_call"]["call"]["id"] == "owned-2")
+    );
+    assert!(!events.iter().any(|event| event["message"]["tool_call_id"] == "outer" || event["type"] == "turn.end"));
+}
+
+#[test]
+fn real_host_steering_and_cancellation_drain_successful_observations_before_return() {
+    for steering in [false, true] {
+        let fixture = Fixture::new();
+        let running = run_reads(&fixture);
+        observed_two(&running);
+        assert_eq!(
+            lock(&fixture.session.inner).state.open_nested_calls().len(),
+            2
+        );
+        if steering {
+            let mut owner = lock(&fixture.session.inner);
+            fixture
+                .session
+                .append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(Input {
+                        id: new_id(),
+                        text: "stop and read this".into(),
+                        mode: "steer".into(),
+                        ..Input::default()
+                    }),
+                    AppendClass::Normal,
+                )
+                .unwrap();
+        } else {
+            fixture.cancel.store(true, Ordering::Release);
+        }
+        let mut cancelled = std::collections::BTreeSet::new();
+        while cancelled.len() < 2 {
+            let Event::Cancelled(recipe) = running.events.recv_timeout(WATCHDOG).unwrap() else {
+                panic!("unexpected read admission")
+            };
+            cancelled.insert(recipe);
+        }
+        assert_eq!(cancelled, [0, 1].into_iter().collect());
+        assert_eq!(
+            fixture.cancel.load(Ordering::Acquire),
+            !steering,
+            "steering propagation must not set the whole-turn flag"
+        );
+        assert!(
+            !running.handle.is_finished(),
+            "owner must wait for held cleanup"
+        );
+        assert_no_outer_or_third(&fixture.session);
+        assert!(
+            !fixture
+                .session
+                .events()
+                .iter()
+                .any(|event| event["type"] == "codemode.result")
+        );
+        running.release[0].send(()).unwrap();
+        running.release[1].send(()).unwrap();
+        let (result, fatal) = running.handle.join().unwrap();
+        assert!(result.is_err());
+        assert!(fatal.is_none());
+        let events = fixture.session.events();
+        let results: Vec<_> = events
+            .iter()
+            .filter(|event| event["type"] == "codemode.result")
+            .collect();
+        assert_eq!(results.len(), 2);
+        for result in results {
+            assert_eq!(result["codemode_result"]["failed"], false);
+            assert_eq!(result["codemode_result"]["execution"]["state"], "finished");
+            assert!(
+                result["codemode_result"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("observed-")
+            );
+        }
+        assert_eq!(
+            lock(&fixture.session.inner).state.open_nested_calls().len(),
+            0
+        );
+        assert_no_outer_or_third(&fixture.session);
+        fixture.finish();
+    }
+}
+
+#[test]
+fn real_host_result_append_failure_drains_then_retains_explicit_recovery_work() {
+    let fixture = Fixture::new();
+    let running = run_reads(&fixture);
+    observed_two(&running);
+    lock(&fixture.session.inner)
+        .journal
+        .fail_next_write_after(0);
+    running.release[0].send(()).unwrap();
+    assert_eq!(
+        running.events.recv_timeout(WATCHDOG).unwrap(),
+        Event::Cancelled(1)
+    );
+    assert!(
+        !running.handle.is_finished(),
+        "append failure must still drain held sibling"
+    );
+    assert_no_outer_or_third(&fixture.session);
+    {
+        let owner = lock(&fixture.session.inner);
+        assert!(owner.broken.is_some());
+        assert!(owner.journal.pending());
+        assert_eq!(owner.state.open_nested_calls().len(), 2);
+    }
+    running.release[1].send(()).unwrap();
+    let (result, fatal) = running.handle.join().unwrap();
+    assert!(result.is_err());
+    assert!(
+        fatal
+            .unwrap()
+            .to_string()
+            .contains("injected write failure")
+    );
+    assert!(
+        !fixture
+            .session
+            .events()
+            .iter()
+            .any(|event| event["type"] == "codemode.result"),
+        "failed append and blocked finalization cannot manufacture durable observations"
+    );
+    assert_no_outer_or_third(&fixture.session);
+    {
+        let mut owner = lock(&fixture.session.inner);
+        assert_eq!(owner.state.open_nested_calls().len(), 2);
+        owner.cancel = None;
+        fixture.session.repair_storage(&mut owner).unwrap();
+        assert_eq!(owner.state.open_nested_calls().len(), 0);
+        assert!(owner.state.turn.is_none());
+    }
+    let events = fixture.session.events();
+    let first = events
+        .iter()
+        .find(|event| event["codemode_result"]["call"] == "owned-0")
+        .unwrap();
+    assert_eq!(
+        first["codemode_result"]["failed"], false,
+        "repair preserves the exact successful observation from the uncertain write"
+    );
+    assert_eq!(first["codemode_result"]["execution"]["state"], "finished");
+    let sibling = events
+        .iter()
+        .find(|event| event["codemode_result"]["call"] == "owned-1")
+        .unwrap();
+    assert_eq!(sibling["codemode_result"]["interrupted"], true);
+    assert!(sibling["codemode_result"].get("execution").is_none());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["type"] == "codemode.call")
+            .count(),
+        2,
+        "recovery must not replay reads or start the queued recipe"
+    );
+    fixture.finish();
+}
