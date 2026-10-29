@@ -109,15 +109,22 @@ fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
         let views = entry.views.clone();
         entry.layout = Layout::Making(slot.clone());
         let text = cx.text_system().clone();
+        // only the cache holds the slot: a diagram evicted before its job
+        // runs, as when one scrolls past many, is not laid out at all.
+        let slot = Arc::downgrade(&slot);
         let work = cx.background_executor().spawn(async move {
-            let Ok(diagram) = parsed.as_ref() else { return };
+            let (Some(slot), Ok(diagram)) = (slot.upgrade(), parsed.as_ref()) else {
+                return false;
+            };
             let scene = diagram.layout(&Measured(&text));
             *slot.lock().unwrap() = Some(scene);
+            true
         });
         cx.spawn(async move |cx| {
-            work.await;
-            LAYOUTS.with(|n| n.set(n.get() + 1));
-            let _ = cx.update(|cx| notify_all(&views, cx));
+            if work.await {
+                LAYOUTS.with(|n| n.set(n.get() + 1));
+                let _ = cx.update(|cx| notify_all(&views, cx));
+            }
         })
         .detach();
         None
@@ -779,6 +786,33 @@ mod tests {
             left.get() > before.0,
             "the view from before the eviction does too"
         );
+    }
+
+    /// A diagram evicted before its worker started is not laid out.
+    #[gpui::test]
+    fn evicted_diagrams_are_not_laid_out(cx: &mut TestAppContext) {
+        let source = "flowchart TD\n  P[papa] --> Q[quebec]";
+        let hash = hash(source);
+        check(source, hash).unwrap();
+        let renders = Rc::new(Cell::new(0));
+        let laid_out = LAYOUTS.with(Cell::get);
+        cx.update(|cx| {
+            let window: gpui::AnyWindowHandle = cx
+                .open_window(gpui::WindowOptions::default(), |_, cx| {
+                    cx.new(|_| Wide(hash, renders.clone()))
+                })
+                .unwrap()
+                .into();
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+            for n in 0..=KEPT {
+                let other = format!("flowchart LR\n  E{n} --> F{n}");
+                check(&other, super::hash(&other)).unwrap();
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(LAYOUTS.with(Cell::get), laid_out);
     }
 
     fn ready(hash: u64) -> bool {
