@@ -94,10 +94,8 @@ fn rank(mark: Mark) -> u8 {
 
 fn recency(s: &SessionInfo) -> Option<ev_protocol::Time> {
     s.created
-        .into_iter()
-        .chain(s.started)
-        .chain(s.ended.as_ref().map(|ended| ended.time))
-        .max()
+        .max(s.started)
+        .max(s.ended.as_ref().map(|ended| ended.time))
 }
 
 #[cfg(test)]
@@ -222,6 +220,46 @@ mod tests {
                 ("m", "quiet"),
             ]
         );
+    }
+
+    #[test]
+    fn recency_preserves_optional_times_precision_and_equal_instant_offsets() {
+        let times = [
+            None,
+            Some(at(-1)),
+            Some(at(0)),
+            Some(ev_protocol::Time::parse_from_rfc3339("1970-01-01T00:00:00.000000001Z").unwrap()),
+            Some(
+                ev_protocol::Time::parse_from_rfc3339("1970-01-01T01:00:00.000000001+01:00")
+                    .unwrap(),
+            ),
+            Some(
+                ev_protocol::Time::parse_from_rfc3339("1969-12-31T23:00:00.000000001-01:00")
+                    .unwrap(),
+            ),
+        ];
+        let mut s = session("times", None);
+        for created in times {
+            for started in times {
+                for finished in times {
+                    s.created = created;
+                    s.started = started;
+                    s.ended = finished.map(|time| ev_client::Ended {
+                        time,
+                        ..ended(0, "done")
+                    });
+                    let expected = created.into_iter().chain(started).chain(finished).max();
+                    let representation = |time: ev_protocol::Time| {
+                        (time.naive_utc(), time.offset().local_minus_utc())
+                    };
+                    assert_eq!(
+                        recency(&s).map(representation),
+                        expected.map(representation),
+                        "created={created:?}, started={started:?}, ended={finished:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
