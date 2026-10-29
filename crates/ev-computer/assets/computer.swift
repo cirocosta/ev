@@ -65,9 +65,13 @@ func noModal(_ element: AXUIElement) throws {
         }
     }
 }
-func target(_ window: Window) throws -> (AXUIElement,AXUIElement) {
-    guard let running=NSRunningApplication(processIdentifier:window.pid),
+func runningApplication(_ window: Window) throws -> NSRunningApplication {
+    guard let running=NSRunningApplication(processIdentifier:window.pid), !running.isTerminated,
           running.launchDate.map({String(format:"%.6f",$0.timeIntervalSince1970)})==window.birth else { throw Failure("window process identity changed; refresh windows") }
+    return running
+}
+func target(_ window: Window) throws -> (AXUIElement,AXUIElement) {
+    let _=try runningApplication(window)
     let application=AXUIElementCreateApplication(window.pid); try short(application)
     guard let windows=try attr(application,kAXWindowsAttribute as CFString) as? [AXUIElement], windows.count<=2048 else { throw Failure("invalid AX windows") }
     var found: AXUIElement?
@@ -80,12 +84,44 @@ func target(_ window: Window) throws -> (AXUIElement,AXUIElement) {
     guard let result=found else { throw Failure("no exact AX geometry and title match") }
     try noModal(result); return (application,result)
 }
+func verifyFocus(_ pid: Int32, foreground: () -> Int32? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }, ax: () throws -> Void) throws {
+    func checkForeground() throws {
+        let actual=foreground()
+        guard actual==pid else { throw Failure("target application is not foreground (expected PID \(pid), actual \(actual.map(String.init) ?? "none"))") }
+    }
+    try checkForeground()
+    try ax()
+    // AX can report frontmost even when another application owns the desktop.
+    try checkForeground()
+}
 func focused(_ window: Window) throws {
-    let (application,_)=try target(window)
-    guard let front=try attr(application,kAXFrontmostAttribute as CFString) as? Bool,front else { throw Failure("target application is not frontmost") }
-    let candidate=try attr(application,kAXFocusedWindowAttribute as CFString)
-    guard CFGetTypeID(candidate)==AXUIElementGetTypeID(),try matches(candidate as! AXUIElement,window) else { throw Failure("target window is not focused") }
-    try noModal(candidate as! AXUIElement)
+    try verifyFocus(window.pid) {
+        let (application,native)=try target(window)
+        guard let front=try attr(application,kAXFrontmostAttribute as CFString) as? Bool,front else { throw Failure("target application is not frontmost") }
+        let candidate=try attr(application,kAXFocusedWindowAttribute as CFString)
+        guard CFGetTypeID(candidate)==AXUIElementGetTypeID(),CFEqual(candidate,native),try matches(candidate as! AXUIElement,window) else { throw Failure("target window is not focused") }
+        try noModal(candidate as! AXUIElement)
+    }
+}
+func waitForFocus(attempts: Int = 10, pause: () -> Void = { RunLoop.current.run(until:Date().addingTimeInterval(0.05)) }, verify: () throws -> Void) throws {
+    let deadline=ProcessInfo.processInfo.systemUptime+1
+    var lastError: Error=Failure("target focus could not be verified")
+    for attempt in 0..<attempts {
+        do { try verify(); return }
+        catch { lastError=error }
+        if attempt+1==attempts || ProcessInfo.processInfo.systemUptime>=deadline { break }
+        pause()
+    }
+    throw lastError
+}
+func focus(_ window: Window) throws {
+    let (_,native)=try target(window)
+    // resolve identity again immediately before activation; never reactivate while polling.
+    let running=try runningApplication(window)
+    guard running.activate(options:[]) else { throw Failure("target application activation was refused") }
+    let status=AXUIElementPerformAction(native,kAXRaiseAction as CFString)
+    guard status == .success else { throw Failure("raise window: AX error \(status.rawValue)") }
+    try waitForFocus { try focused(window) }
 }
 func windows() throws -> [Window] {
     guard let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]],list.count<=8192 else { throw Failure("could not enumerate on-screen windows") }
@@ -156,6 +192,7 @@ func post(_ input: Input) throws {
     value.post(tap:.cghidEventTap)
 }
 
+#if !COMPUTER_FOCUS_TESTS
 do {
     guard CommandLine.arguments.count==3 else { throw Failure("invalid helper command") }
     let method=CommandLine.arguments[1]
@@ -170,12 +207,7 @@ do {
         guard let window=request.window else { throw Failure("native request lacks window") }
         if method=="focused" { try focused(window) }
         else if method=="receiver" { guard let point=request.point else { throw Failure("native request lacks point") }; try receiver(window,point) }
-        else if method=="focus" {
-            let (application,native)=try target(window)
-            try set(application,kAXFrontmostAttribute as CFString,kCFBooleanTrue)
-            let status=AXUIElementPerformAction(native,kAXRaiseAction as CFString)
-            guard status == .success else { throw Failure("raise window: AX error \(status.rawValue)") }
-        }
+        else if method=="focus" { try focus(window) }
         else if method=="bounds" {
             guard let bounds=request.bounds else { throw Failure("native request lacks bounds") }
             let (_,native)=try target(window)
@@ -191,3 +223,4 @@ do {
 } catch {
     try? write(["error":"native computer helper failed: \(error)"])
 }
+#endif
