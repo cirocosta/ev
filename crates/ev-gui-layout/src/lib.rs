@@ -100,12 +100,15 @@ impl LayoutTree {
 
     /// Drops every node, keeping the memory for the next frame.
     pub fn clear(&mut self) {
+        // payloads stay initialized; every node reused by a new frame must miss.
+        for cache in self.caches.iter_mut().take(self.links.len()) {
+            cache.clear();
+        }
         self.styles.clear();
         self.links.clear();
         self.children.clear();
         self.unrounded.clear();
         self.rounded.clear();
-        self.caches.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -187,9 +190,9 @@ impl LayoutTree {
         let len = self.links.len();
         if self.caches.len() < len {
             self.caches.resize_with(len, Cache::default);
-            self.unrounded.resize(len, Layout::default());
-            self.rounded.resize(len, Layout::default());
         }
+        self.unrounded.resize(len, Layout::default());
+        self.rounded.resize(len, Layout::default());
         let mut engine = Engine {
             tree: self,
             measure,
