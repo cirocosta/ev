@@ -1,4 +1,5 @@
-use crate::{Backend, Error, Input, Permissions, Point, Rect, Window};
+use crate::{Backend, Error, Input, Permissions, Point, PostFailure, Rect, Window};
+use std::{sync::atomic::AtomicBool, time::Instant};
 pub(crate) struct Native {
     #[cfg(target_os = "macos")]
     helper: std::path::PathBuf,
@@ -67,9 +68,68 @@ impl Backend for Native {
             self.call("held", &serde_json::Value::Null)?,
         )?)
     }
-    fn post(&mut self, input: &Input) -> Result<(), Error> {
-        self.call("post", &serde_json::to_value(input)?)?;
-        Ok(())
+    fn checked_post(
+        &mut self,
+        window: &Window,
+        input: &Input,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<(), PostFailure> {
+        crate::check(cancel, deadline).map_err(PostFailure::Rejected)?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, input);
+            Err(PostFailure::Rejected(
+                "computer control is supported only on macOS".into(),
+            ))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let response = macos::post_call(
+                &self.helper,
+                "checked_post",
+                &serde_json::json!({"window":window,"input":input}),
+                Some(cancel),
+                deadline,
+            )
+            .map_err(PostFailure::Unknown)?;
+            match response.get("posted").and_then(serde_json::Value::as_bool) {
+                Some(true) if response.get("error").is_none() => Ok(()),
+                Some(false) => Err(PostFailure::Rejected(
+                    response
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("native preflight rejected input")
+                        .to_owned()
+                        .into(),
+                )),
+                _ => Err(PostFailure::Unknown("invalid native post response".into())),
+            }
+        }
+    }
+    fn release(&mut self, input: &Input, deadline: Instant) -> Result<(), Error> {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (input, deadline);
+            Err("computer control is supported only on macOS".into())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let response = macos::post_call(
+                &self.helper,
+                "release",
+                &serde_json::to_value(input)?,
+                None,
+                deadline,
+            )?;
+            if response == true {
+                Ok(())
+            } else if let Some(error) = response.get("error").and_then(serde_json::Value::as_str) {
+                Err(format!("native release failed: {error}").into())
+            } else {
+                Err("native release was not confirmed".into())
+            }
+        }
     }
     fn capture(&mut self, window: &Window) -> Result<Vec<u8>, Error> {
         #[cfg(not(target_os = "macos"))]
@@ -206,6 +266,144 @@ mod macos {
             retained.extend_from_slice(&chunk[..keep]);
         }
     }
+    pub fn run_post(
+        mut command: Command,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, Error> {
+        use std::os::unix::process::CommandExt;
+        check_post_wait(cancel, deadline)?;
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let result = (|| {
+            let mut stdout = child
+                .stdout
+                .take()
+                .ok_or("native helper stdout is unavailable")?;
+            let mut stderr = child
+                .stderr
+                .take()
+                .ok_or("native helper stderr is unavailable")?;
+            nonblocking(&stdout)?;
+            nonblocking(&stderr)?;
+            let mut output = Vec::new();
+            let mut diagnostic = Vec::new();
+            let mut output_done = false;
+            let mut diagnostic_done = false;
+            let mut status = None;
+            loop {
+                check_post_wait(cancel, deadline)?;
+                if !output_done {
+                    output_done = drain(&mut stdout, &mut output, 64 << 10)?;
+                }
+                if !diagnostic_done {
+                    diagnostic_done = drain(&mut stderr, &mut diagnostic, 2048)?;
+                }
+                if status.is_none() {
+                    status = child.try_wait()?;
+                }
+                if let Some(status) = status
+                    && output_done
+                    && diagnostic_done
+                {
+                    if !status.success() {
+                        // no request payload or typed text is included in transport diagnostics.
+                        return Err("computer native post helper exited unsuccessfully; dispatch may have occurred".into());
+                    }
+                    return Ok(output);
+                }
+                thread_sleep(deadline);
+            }
+        })();
+        if let Err(error) = result {
+            // kill only this owned helper group; a kill never proves that no event was posted.
+            if let Ok(pid) = i32::try_from(child.id()) {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+            let _ = child.kill();
+            let reap_deadline = Instant::now() + Duration::from_millis(250);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) if Instant::now() < reap_deadline => thread_sleep(reap_deadline),
+                    _ => {
+                        return Err(format!(
+                            "{error}; native helper reaping unconfirmed; cleanup remains uncertain"
+                        )
+                        .into());
+                    }
+                }
+            }
+            return Err(error);
+        }
+        result
+    }
+    fn check_post_wait(
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if let Some(cancel) = cancel {
+            crate::check(cancel, deadline)
+        } else if Instant::now() >= deadline {
+            Err("computer native release timed out; cleanup remains uncertain".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn thread_sleep(deadline: Instant) {
+        std::thread::sleep(
+            Duration::from_millis(2).min(deadline.saturating_duration_since(Instant::now())),
+        );
+    }
+    fn nonblocking(pipe: &impl std::os::fd::AsFd) -> Result<(), Error> {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+        let flags = OFlag::from_bits_truncate(fcntl(pipe, FcntlArg::F_GETFL)?);
+        fcntl(pipe, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
+        Ok(())
+    }
+    fn drain(stream: &mut impl Read, retained: &mut Vec<u8>, bound: usize) -> Result<bool, Error> {
+        let mut chunk = [0; 8192];
+        // bound work per poll even if a broken helper continuously writes.
+        for _ in 0..8 {
+            match stream.read(&mut chunk) {
+                Ok(0) => return Ok(true),
+                Ok(count) => {
+                    if count > bound.saturating_sub(retained.len()) {
+                        return Err(
+                            "native post output exceeds limit; dispatch may have occurred".into(),
+                        );
+                    }
+                    retained.extend_from_slice(&chunk[..count]);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(false)
+    }
+    pub fn post_call(
+        helper: &Path,
+        method: &str,
+        data: &serde_json::Value,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, Error> {
+        let directory = crate::private_tempdir()?;
+        let request = directory.path().join("request.json");
+        std::fs::write(&request, serde_json::to_vec(data)?)?;
+        let mut command = Command::new(helper);
+        command.arg(method).arg(request);
+        let bytes = run_post(command, cancel, deadline)?;
+        serde_json::from_slice(&bytes).map_err(|_| "invalid native post response".into())
+    }
     pub fn call(
         helper: &Path,
         method: &str,
@@ -222,5 +420,204 @@ mod macos {
             return Err(error.to_owned().into());
         }
         Ok(response)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{Native, macos::run_post};
+    use crate::{Backend, Input, PostFailure, Window};
+    use std::{
+        process::Command,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn checked_post_wait_observes_inflight_cancellation() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let signal = cancel.clone();
+        let setter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            signal.store(true, Ordering::Release);
+        });
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 1"]);
+        let began = Instant::now();
+        let result = run_post(command, Some(&cancel), began + Duration::from_secs(3));
+        setter.join().unwrap();
+        eprintln!(
+            "in-flight cancellation plus owned-helper reaping: {:?}",
+            began.elapsed()
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(began.elapsed() < Duration::from_millis(750));
+    }
+
+    #[test]
+    fn post_wait_bounds_inherited_pipe_and_terminates_owned_group() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 1 & exit 0"]);
+        let began = Instant::now();
+        let result = run_post(command, None, began + Duration::from_millis(40));
+        eprintln!(
+            "inherited pipe timeout plus owned-helper reaping: {:?}",
+            began.elapsed()
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("timed out"), "{error}");
+        assert!(began.elapsed() < Duration::from_millis(750));
+    }
+
+    #[test]
+    fn release_wait_has_its_own_deadline_without_action_cancellation() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "printf true"]);
+        let output = run_post(command, None, Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(output, b"true");
+    }
+    fn fixture(directory: &std::path::Path, body: &str) -> Native {
+        use std::os::unix::fs::PermissionsExt;
+        let helper = directory.join("post-helper");
+        std::fs::write(&helper, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Native { helper }
+    }
+
+    #[test]
+    fn native_post_protocol_distinguishes_rejection_from_uncertain_transport() {
+        let directory = crate::private_tempdir().unwrap();
+        let input = Input {
+            text: "private typed text".into(),
+            ..Input::default()
+        };
+        for response in [
+            r#"printf '%s' '{"posted":true}'"#,
+            r#"printf '%s' '{"posted":false,"error":"stale target"}'"#,
+            r#"printf '%s' '{"error":"not an explicit rejection"}'"#,
+            r#"printf '%s' '{"posted":true,"error":"contradictory response"}'"#,
+            "printf '%s' '{truncated'",
+            "printf '%s' 'private typed text' >&2; exit 1",
+            r#"printf '%s' '{"posted":false}'; printf '%70000s' ''"#,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (index, body) = response;
+            let mut native = fixture(directory.path(), body);
+            let result = native.checked_post(
+                &Window::default(),
+                &input,
+                &AtomicBool::new(false),
+                Instant::now() + Duration::from_secs(1),
+            );
+            match (index, result) {
+                (0, Ok(())) => {}
+                (1, Err(PostFailure::Rejected(error))) => {
+                    assert_eq!(error.to_string(), "stale target");
+                }
+                (2.., Err(PostFailure::Unknown(error))) => {
+                    assert!(!error.to_string().contains(&input.text));
+                }
+                (_, other) => panic!("unexpected post classification: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn native_release_requires_explicit_confirmation() {
+        let directory = crate::private_tempdir().unwrap();
+        let input = Input {
+            kind: "key_up".into(),
+            ..Input::default()
+        };
+        let mut native = fixture(directory.path(), "printf false");
+        assert!(
+            native
+                .release(&input, Instant::now() + Duration::from_secs(1))
+                .is_err()
+        );
+        let mut native = fixture(directory.path(), "printf true");
+        native
+            .release(&input, Instant::now() + Duration::from_secs(1))
+            .unwrap();
+    }
+    #[test]
+    fn native_driver_helper_counts_are_per_event_not_per_action() {
+        use crate::{Computer, Request};
+        use std::collections::HashMap;
+        let directory = crate::private_tempdir().unwrap();
+        let window = Window {
+            id: 1,
+            pid: 123,
+            birth: "fixture".into(),
+            alpha: 1.,
+            bounds: crate::Rect {
+                x: 0.,
+                y: 0.,
+                width: 200.,
+                height: 100.,
+            },
+            ..Window::default()
+        };
+        let body = format!(
+            r#"
+            printf '%s\n' "$1" >> "$0.calls"
+            case "$1" in
+            permissions) printf '%s' '{{"supported":true,"accessibility":true,"screen_capture":true,"post_events":true,"gui_session":true}}' ;;
+            windows) printf '%s' '[{}]' ;;
+            held) printf false ;;
+            checked_post) printf '%s' '{{"posted":true}}' ;;
+            *) printf true ;;
+            esac
+        "#,
+            serde_json::to_string(&window).unwrap()
+        );
+        for (action, expected, posts) in [("click", 15, 3), ("type", 11, 4), ("press", 11, 4)] {
+            let mut computer = Computer {
+                backend: Some(Box::new(fixture(directory.path(), &body))),
+                refs: HashMap::from([("owned".into(), window.clone())]),
+                focused: "owned".into(),
+            };
+            let request = Request {
+                action: action.into(),
+                window: "owned".into(),
+                text: if action == "type" {
+                    "ab".into()
+                } else {
+                    String::new()
+                },
+                key: if action == "press" {
+                    "Cmd+A".into()
+                } else {
+                    String::new()
+                },
+                ..Request::default()
+            };
+            let calls = directory.path().join("post-helper.calls");
+            std::fs::write(&calls, "").unwrap();
+            let began = Instant::now();
+            computer.run(&request, &AtomicBool::new(false)).unwrap();
+            let methods = std::fs::read_to_string(calls).unwrap();
+            let methods = methods.lines().collect::<Vec<_>>();
+            eprintln!(
+                "owned protocol fixture {action}: {} helper launches, {posts} checked posts, {:?}; not native input latency",
+                methods.len(),
+                began.elapsed()
+            );
+            assert_eq!(methods.len(), expected);
+            assert_eq!(
+                methods
+                    .iter()
+                    .filter(|method| **method == "checked_post")
+                    .count(),
+                posts
+            );
+            assert!(!methods.contains(&"focused"));
+        }
     }
 }
