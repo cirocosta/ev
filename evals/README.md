@@ -2,7 +2,8 @@
 
 Start small, keep the oracle fixed, retain failed traces, and compare the same
 work before and after a change. Paid live runs are opt-in and separate from the
-normal test suite.
+normal test suite. The historical budgets of 30 DeepSeek sessions and 24 Jev
+requests are exhausted. New paid runs need a separately authorized budget.
 
 Live runners are intended only for an owned disposable microVM, never a personal
 host. The caller must confirm that boundary with `--disposable-vm`; the flag is an
@@ -20,9 +21,11 @@ separate; these changes do not remove the product's `ask` permission mode.
 - [Benchmark map, October 2026](benchmarks-2026-10.md)
 - [DeepSeek V4.1 Flash primary-source notes](deepseek-v4.1.md)
 - [Bass dependency-graph and tracing ideas](bass.md)
-- [Structured concurrency proposal](concurrency-design.md)
+- [Staged read resolution and future proposals](concurrency-design.md)
 
-The concurrency document is a design, not an implementation. Live raw evidence
+The concurrency document separates the staged defer/resolve slice from future
+ref/agent proposals. Historical paid screens did not exercise deferred reads.
+Live raw evidence
 belongs in ignored scratch; do not commit credentials, model journals, executables
 or synthetic run directories. External benchmark code is untrusted code and may
 require large images, credentials, privileged VMs or network/firewall changes;

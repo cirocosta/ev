@@ -1,7 +1,8 @@
 # DeepSeek V4.1 Flash: harness research
 
-Sources checked 2026-10-28. Separate model-author guidance, serving-provider
-behavior, and experiments in ev.
+Historical source inspection: 2026-10-28. This archive preserves the original
+research claims and links; the source port does not re-fetch external sources.
+Separate model-author guidance, serving-provider behavior, and experiments in ev.
 
 ## Model identity
 
@@ -66,7 +67,8 @@ Task score is only one dimension. Ev's explicit programs and nested-call records
 provide inspectable structure, logical budgets, local data reduction, and a path
 to custom visualizations and controlled scheduling. A shell script can obscure
 intermediate operations. Those benefits do not make tools sandboxed or effects
-reversible, and the existing VM is serial rather than a general DAG executor.
+reversible. Existing eager calls remain serial; staged deferred reads are
+separate from a general DAG executor.
 
 A structured concurrency primitive could keep dependency scheduling, bounded
 in-flight work, cancellation, result collection, and per-node progress inside ev

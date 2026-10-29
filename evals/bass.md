@@ -2,8 +2,9 @@
 
 Source inspection at
 [`vito/bass@6b23e590a23b81d21453a7cf80f0770490950b6d`](https://github.com/vito/bass/tree/6b23e590a23b81d21453a7cf80f0770490950b6d).
-The authorized reference clone is in ignored `.agi.local/bass`. No Bass builds or
-runtime experiments were performed. This is inspiration, not a dependency plan.
+The original investigation retained a reference clone in ignored scratch.
+This source port does not include it. No Bass builds or runtime experiments
+were performed. This is inspiration, not a dependency plan.
 
 ## Separate a recipe from execution
 
@@ -26,8 +27,9 @@ input state. See the
 [architecture](https://github.com/vito/bass/blob/6b23e590a23b81d21453a7cf80f0770490950b6d/README.md#L167-L194)
 and [conversion](https://github.com/vito/bass/blob/6b23e590a23b81d21453a7cf80f0770490950b6d/pkg/runtimes/buildkit.go#L1687-L1714).
 
-Ev needs its own admission, authority, recovery and budget semantics. Current
-synchronous `Host::call` cannot become concurrent merely by adding graph syntax.
+Ev needs its own admission, authority, recovery and budget semantics. The eager
+synchronous `Host::call` path stays serial. Staged resolution needs its own
+owned admission and collection path; graph syntax alone does not supply one.
 BuildKit's build assumptions do not cover arbitrary mutable ev tools.
 
 ## Record the graph as events
@@ -59,6 +61,6 @@ hermeticity. Ev reads may change, and tools can write files or mutate external
 systems. A serializable recipe is not proof of purity, deduplication safety or
 permission. Cache policy needs an explicit supported domain and invalidation.
 
-The [proposed concurrency experiment](concurrency-design.md) starts with bounded
+The [staged read slice and future proposals](concurrency-design.md) starts with bounded
 independent reads, not general effects. The next syntax eval should compare
 recipe/dependency representations only after the execution contract is defined.
