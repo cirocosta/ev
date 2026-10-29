@@ -142,3 +142,34 @@ fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
         assert_eq!(after[2], before[2], "an unrelated view is reused");
     }
 }
+
+/// A move during a press tells hover listeners the button is still down:
+/// a move without it would end a drag, as a selection's does.
+#[gpui::test]
+fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
+    let seen = Rc::new(Cell::new(None));
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let seen = seen.clone();
+        let (view, _) = counted(
+            move |_| {
+                let seen = seen.clone();
+                div()
+                    .size_full()
+                    .on_mouse_move(move |event: &gpui::MouseMoveEvent, _, _| {
+                        seen.set(Some(event.pressed_button));
+                    })
+            },
+            cx,
+        );
+        Root(vec![view])
+    });
+    draw(cx);
+    let at = point(px(50.), px(25.));
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+    let handle = cx.update(|window, _| window.window_handle());
+    let platform_window = cx.test_window(handle);
+    let origin = platform_window.bounds().origin;
+    platform_window.simulate_move(origin - point(px(5.), px(0.)));
+    cx.run_until_parked();
+    assert_eq!(seen.get(), Some(Some(gpui::MouseButton::Left)));
+}
