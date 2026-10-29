@@ -1,5 +1,8 @@
 # Benchmark map: October 2026
 
+This is an archived source survey. Links and external benchmark claims were
+retained from PR 572 and were not re-fetched during the issue 581 source port.
+
 Primary-source survey checked on 2026-10-28. This is a representative map, not a
 usage ranking: we did not collect a population-wide corpus of model reports.
 Coding-agent reports inspected from [DeepSeek][ds], [Anthropic][claude],
@@ -69,7 +72,7 @@ need contamination caveats; public data does not establish train/test separation
    and failure draining. A benchmark's success rate does not prove safe parallelism.
 
 Start with ev's small [codemode eval](codemode/README.md), then add representative
-stateful workflows. Do not download and execute an entire benchmark on this Mac
+stateful workflows. Do not download and execute an entire benchmark on a host
 without checking disk, credentials, licenses, network/firewall changes, and code
 execution requirements. Code licenses do not automatically cover every dataset
 or embedded repository. No external benchmark was executed for this survey.

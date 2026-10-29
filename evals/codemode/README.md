@@ -3,13 +3,15 @@
 Compare instruction changes using deterministic tasks and a real ev server.
 Python's standard library is sufficient. These are paid model calls, not part
 of the default test suite. The default model is
-`deepseek/deepseek-v4.1-flash-1017` through OpenRouter.
+`deepseek/deepseek-v4.1-flash-1017` through OpenRouter. The historical
+30-session budget is exhausted. The live command below requires a new explicit
+budget and an owned disposable microVM; it grants neither.
 
 ```sh
-python3 -m unittest discover -s evals/codemode -v
+uv run python -m unittest discover -s evals/codemode -v
 cargo build -p ev-cli
 # set OPENROUTER_API_KEY locally; never put it in command arguments
-python3 evals/codemode/run.py --binary target/debug/ev \
+uv run python evals/codemode/run.py --binary target/debug/ev \
   --out .agi.local/codemode-eval/candidate --seeds 0,1 --run --disposable-vm
 ```
 
@@ -64,7 +66,10 @@ Missing/partial journals, failed turns, nonzero client exits, and timeouts canno
 pass. Offline summaries reconcile the manifest's complete task/seed matrix:
 missing or malformed result files remain failed cases in the denominator;
 duplicate matrix entries and unexpected result directories are rejected.
-The runner reserves 20 seconds of each 30–180 second case budget for
+Issued codemode calls without results cannot pass. Cases that issued codemode
+remain in the first-program denominator even when their first result is missing;
+unknown first-program validity remains distinct from failure and no codemode use.
+The runner reserves 20 seconds of each 30-180 second case budget for
 cleanup. It asks the server to shut down gracefully with SIGINT, then escalates
 to SIGKILL if necessary. This reaps the owned server and client; it is not a
 general descendant-process sandbox.
