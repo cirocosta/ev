@@ -93,47 +93,60 @@ impl Presentations {
 }
 
 fn write_report(chrome: &mut Chrome, report: Presentation, clock_written: &mut bool) {
-    let mut args = serde_json::json!({"renderer": report.renderer, "sequence": report.sequence});
-    let name = match report.event {
-        PresentationEvent::Submitted => "presentation_submit",
+    let renderer = report.renderer;
+    let sequence = report.sequence;
+    match report.event {
+        PresentationEvent::Submitted => chrome.instant_at(
+            "presentation_submit",
+            report.at,
+            format_args!("\"renderer\":{renderer},\"sequence\":{sequence}"),
+        ),
         PresentationEvent::Callback {
             presented_time,
             clock,
         } => {
             if !*clock_written {
+                let media_time = if clock.media_time.is_finite() {
+                    format_args!("{:?}", clock.media_time)
+                } else {
+                    format_args!("null")
+                };
                 chrome.instant_at(
                     "presentation_clock",
                     clock.at,
-                    &serde_json::json!({
-                        "media_time": clock.media_time,
-                        "uncertainty_us": clock.uncertainty.as_secs_f64() * 1e6,
-                        "calibration": "single bracket; no drift correction",
-                    }),
+                    format_args!(
+                        "\"media_time\":{media_time},\"uncertainty_us\":{:?},\"calibration\":\"single bracket; no drift correction\"",
+                        clock.uncertainty.as_secs_f64() * 1e6,
+                    ),
                 );
                 *clock_written = true;
             }
             let positive = presented_time.is_finite() && presented_time > 0.;
-            args["status"] = serde_json::json!(if positive {
+            let status = if positive {
                 "positive"
             } else if presented_time == 0. {
                 "unavailable"
             } else {
                 "invalid"
-            });
-            args["raw_presented_time"] = if presented_time.is_finite() {
-                serde_json::json!(presented_time)
+            };
+            // debug formatting round-trips finite floats; nonfinite raw times
+            // retain their string spelling instead of becoming JSON null.
+            let raw_time = if presented_time.is_finite() {
+                format_args!("{presented_time:?}")
             } else {
-                serde_json::json!(presented_time.to_string())
+                format_args!("\"{presented_time}\"")
             };
             let mapped = clock.instant(presented_time);
-            args["mapped"] = serde_json::json!(mapped.is_some());
+            let is_mapped = mapped.is_some();
+            let args = format_args!(
+                "\"renderer\":{renderer},\"sequence\":{sequence},\"status\":\"{status}\",\"raw_presented_time\":{raw_time},\"mapped\":{is_mapped}"
+            );
             if let Some(at) = mapped {
-                chrome.instant_at("presentation", at, &args);
+                chrome.instant_at("presentation", at, args);
             }
-            "presentation_callback"
+            chrome.instant_at("presentation_callback", report.at, args);
         }
-    };
-    chrome.instant_at(name, report.at, &args);
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +199,86 @@ mod tests {
         assert_eq!(buffer.len(), 1);
         assert_eq!(buffer[0].sequence, 10000);
         assert_eq!(queue.overflow.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn scalar_boundaries_keep_json_types_and_event_metadata() {
+        let path = std::env::temp_dir().join(format!(
+            "ev-presentation-scalars-{}.json",
+            std::process::id()
+        ));
+        let at = Instant::now();
+        let mut chrome = Chrome::create(path.to_str().unwrap(), at).unwrap();
+        let cases = [
+            (f64::NAN, f64::NEG_INFINITY, "invalid"),
+            (f64::INFINITY, -0., "unavailable"),
+            (f64::NEG_INFINITY, f64::from_bits(1), "positive"),
+            (f64::NAN, f64::MAX, "positive"),
+        ];
+        for (media_time, presented_time, _) in cases {
+            write_report(
+                &mut chrome,
+                Presentation {
+                    renderer: 7,
+                    sequence: 1,
+                    at,
+                    event: PresentationEvent::Callback {
+                        presented_time,
+                        clock: PresentationClock {
+                            media_time,
+                            at,
+                            uncertainty: Duration::ZERO,
+                        },
+                    },
+                },
+                &mut false,
+            );
+        }
+        chrome.flush();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let events: Vec<serde_json::Value> =
+            serde_json::from_str(&format!("{}]", text.trim_end().trim_end_matches(','))).unwrap();
+        assert_eq!(events.len(), 1 + 2 * cases.len());
+        for (pair, (_, raw, status)) in events[1..].as_chunks::<2>().0.iter().zip(cases) {
+            let raw = if raw.is_finite() {
+                let value = &pair[1]["args"]["raw_presented_time"];
+                assert!(value.is_number());
+                assert_eq!(value.as_f64().unwrap().to_bits(), raw.to_bits());
+                value.clone()
+            } else {
+                serde_json::json!(raw.to_string())
+            };
+            for (event, name, args) in [
+                (
+                    &pair[0],
+                    "presentation_clock",
+                    serde_json::json!({
+                        "media_time": null, "uncertainty_us": 0.,
+                        "calibration": "single bracket; no drift correction",
+                    }),
+                ),
+                (
+                    &pair[1],
+                    "presentation_callback",
+                    serde_json::json!({
+                        "renderer": 7, "sequence": 1, "status": status,
+                        "raw_presented_time": raw, "mapped": false,
+                    }),
+                ),
+            ] {
+                // arbitrary_precision preserves number spelling; compare the
+                // timestamp numerically before checking the complete schema.
+                assert_eq!(event["ts"].as_f64(), Some(0.));
+                assert_eq!(
+                    *event,
+                    serde_json::json!({
+                        "name": name, "cat": "presentation", "ph": "i", "s": "p",
+                        "ts": event["ts"], "pid": 1, "tid": std::process::id(), "args": args,
+                    })
+                );
+            }
+        }
     }
 
     #[test]
