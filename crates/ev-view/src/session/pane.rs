@@ -743,6 +743,127 @@ mod tests {
         }
     }
 
+    struct QuestionSplit {
+        session: Entity<SessionView>,
+        width: Pixels,
+    }
+
+    impl Render for QuestionSplit {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.session.read(cx).measured_surface(
+                div()
+                    .debug_selector(|| "question-surface".into())
+                    .w(self.width)
+                    .h(px(700.))
+                    .child(self.session.clone())
+                    .into_any_element(),
+                self.session.downgrade(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn split_question_footer_tracks_surface_after_wrapping(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.update(|_, cx| {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        });
+        view.update(cx, |view, cx| {
+            view.workbench_mode(true, cx);
+            view.transcript.state.question = Some(serde_json::from_value(serde_json::json!({
+                "id":"q", "call_id":"c", "questions":[
+                    {"question":"Where should saved text go?", "options":[{"title":"Matching session"},{"title":"Scratch draft"}]},
+                    {"question":"Short?", "options":[{"title":"Yes"}]}
+                ]
+            })).unwrap());
+            view.sync_question(cx);
+            cx.notify();
+        });
+        let split = cx.update(|window, cx| {
+            window.replace_root(cx, |_, _| QuestionSplit {
+                session: view.clone(),
+                width: px(500.),
+            })
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        let editor = view.read_with(cx, |view, _| view.asking.editor.clone());
+        for width in [500., 700., 500.] {
+            split.update(cx, |split, cx| {
+                split.width = px(width);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            redraw_transcript(&view, cx);
+            assert_eq!(
+                cx.debug_bounds("question-footer").unwrap().bottom(),
+                px(684.)
+            );
+            for answer in [
+                "short".to_string(),
+                "wrapped custom answer ".repeat(80),
+                "short".to_string(),
+                "wrapped custom answer ".repeat(80),
+            ] {
+                cx.update(|window, cx| {
+                    view.read_with(cx, |view, cx| view.focus_box(window, cx));
+                    editor.update(cx, |editor, cx| {
+                        editor.replace_text_in_range(
+                            Some(0..editor.text().len()),
+                            &answer,
+                            window,
+                            cx,
+                        );
+                    });
+                });
+                for phase in ["first", "vsync", "settled"] {
+                    match phase {
+                        "vsync" => {
+                            cx.simulate_vsync();
+                        }
+                        "settled" => cx.run_until_parked(),
+                        _ => {}
+                    }
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    let surface = cx.debug_bounds("question-surface").unwrap();
+                    let footer = cx.debug_bounds("question-footer").unwrap();
+                    let state = view.read_with(cx, |view, _| {
+                        (
+                            view.panes.size.height.get(),
+                            view.panes.size.slot.get(),
+                            view.panes.size.stale.get(),
+                        )
+                    });
+                    assert_eq!(
+                        footer.bottom(),
+                        surface.bottom() - px(16.),
+                        "width={width}, len={}, {phase}, {state:?}",
+                        answer.len()
+                    );
+                }
+                let before = cx.debug_bounds("question-footer").unwrap();
+                view.update(cx, |view, cx| view.panes.redraw_box(cx));
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear());
+                assert_eq!(
+                    cx.debug_bounds("question-footer").unwrap(),
+                    before,
+                    "uncaching moved the footer"
+                );
+                redraw_transcript(&view, cx);
+            }
+        }
+        view.update(cx, |view, cx| view.question_step(1, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(
+            cx.debug_bounds("question-footer").unwrap().bottom(),
+            px(684.)
+        );
+    }
+
     #[gpui::test]
     fn dock_and_draft_controls_stay_inside_a_vertically_split_surface(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);

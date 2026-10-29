@@ -208,6 +208,7 @@ pub fn composer(
         .child(actions(question, form, view));
     center(
         div()
+            .debug_selector(|| "question-column".into())
             .w_full()
             .max_w(px(theme::READING_MEASURE))
             .flex()
@@ -215,6 +216,7 @@ pub fn composer(
             .child(shell)
             .child(
                 div()
+                    .debug_selector(|| "question-footer".into())
                     .mt_2()
                     .flex()
                     .flex_wrap()
