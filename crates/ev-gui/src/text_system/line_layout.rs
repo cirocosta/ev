@@ -428,7 +428,8 @@ impl LineText<'_> {
 /// across windows: each window's finished frame advances the clock.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LineLayoutEviction {
-    /// Frames between sweeps.
+    /// Frames between visits to a shard. Compatible periods split their
+    /// maintenance across up to four shards.
     pub sweep_frames: u32,
     /// A sweep drops layouts unused for longer than this many frames.
     pub idle_frames: u32,
@@ -473,16 +474,26 @@ pub struct LineLayoutCacheStats {
 pub(crate) struct LineLayoutCache {
     platform_text_system: Arc<dyn PlatformTextSystem>,
     eviction: LineLayoutEviction,
+    sweep_step: u32,
+    shard_count: usize,
     frame: AtomicU32,
     state: Mutex<CacheState>,
 }
 
+const LINE_CACHE_SHARDS: usize = 4;
+
 #[derive(Default)]
 struct CacheState {
-    lines: HashTable<Arc<LineEntry>>,
-    wrapped: HashTable<Arc<WrappedEntry>>,
+    shards: [CacheShard; LINE_CACHE_SHARDS],
+    sweep_cursor: usize,
     bytes: usize,
     stats: LineLayoutCacheStats,
+}
+
+#[derive(Default)]
+struct CacheShard {
+    lines: HashTable<Arc<LineEntry>>,
+    wrapped: HashTable<Arc<WrappedEntry>>,
 }
 
 pub(crate) struct LineEntry {
@@ -636,12 +647,21 @@ impl LineLayoutCache {
         platform_text_system: Arc<dyn PlatformTextSystem>,
         eviction: LineLayoutEviction,
     ) -> Self {
+        let period = eviction.sweep_frames.max(1);
+        let shard_count = 1 << period.trailing_zeros().min(2);
         Self {
             platform_text_system,
             eviction,
+            sweep_step: period / shard_count,
+            shard_count: shard_count as usize,
             frame: AtomicU32::new(0),
             state: Mutex::default(),
         }
+    }
+
+    fn shard(&self, line_hash: u64) -> usize {
+        // keep the table's low bucket bits and high tag bits independent.
+        ((line_hash >> 32) as usize) & (self.shard_count - 1)
     }
 
     fn frame(&self) -> u32 {
@@ -651,8 +671,8 @@ impl LineLayoutCache {
     pub fn stats(&self) -> LineLayoutCacheStats {
         let state = self.state.lock();
         LineLayoutCacheStats {
-            lines: state.lines.len(),
-            wrapped_lines: state.wrapped.len(),
+            lines: state.shards.iter().map(|shard| shard.lines.len()).sum(),
+            wrapped_lines: state.shards.iter().map(|shard| shard.wrapped.len()).sum(),
             bytes: state.bytes,
             ..state.stats
         }
@@ -660,22 +680,27 @@ impl LineLayoutCache {
 
     pub fn clear(&self) {
         let state = &mut *self.state.lock();
-        state.lines.clear();
-        state.wrapped.clear();
+        for shard in &mut state.shards {
+            shard.wrapped.clear();
+            shard.lines.clear();
+        }
+        state.sweep_cursor = 0;
         state.bytes = 0;
     }
 
-    /// Advances the frame clock; called once per window frame. Every
-    /// `sweep_frames` it drops the layouts that went unused.
+    /// Advances the frame clock; called once per window frame. A sweep
+    /// visits one shard, spreading cache maintenance across frames.
     pub fn finish_frame(&self) {
         let frame = self.frame.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if frame % self.eviction.sweep_frames.max(1) == 0 {
+        if frame % self.sweep_step == 0 {
             self.sweep(frame);
         }
     }
 
     fn sweep(&self, frame: u32) {
         let state = &mut *self.state.lock();
+        // pressure is sampled for each shard; freeing one can restore
+        // the longer idle age before the next shard is visited.
         let idle_frames = if state.bytes > self.eviction.byte_budget {
             self.eviction.sweep_frames
         } else {
@@ -684,20 +709,23 @@ impl LineLayoutCache {
         let keep = |last_used: &AtomicU32| {
             frame.wrapping_sub(last_used.load(Ordering::Relaxed)) <= idle_frames
         };
-        let mut bytes = 0;
+        let cursor = state.sweep_cursor;
+        state.sweep_cursor = (cursor + 1) & (self.shard_count - 1);
+        let shard = &mut state.shards[cursor];
+        let mut removed_bytes = 0;
         // a wrapped line touches its unwrapped line, so keeping a wrapped
-        // line keeps the line it holds.
-        state.wrapped.retain(|entry| {
+        // line keeps the line it holds. both use the unwrapped line's shard.
+        shard.wrapped.retain(|entry| {
             let kept = keep(&entry.last_used);
-            bytes += if kept { entry.bytes } else { 0 };
+            removed_bytes += if kept { 0 } else { entry.bytes };
             kept
         });
-        state.lines.retain(|entry| {
+        shard.lines.retain(|entry| {
             let kept = keep(&entry.last_used);
-            bytes += if kept { entry.bytes } else { 0 };
+            removed_bytes += if kept { 0 } else { entry.bytes };
             kept
         });
-        state.bytes = bytes;
+        state.bytes -= removed_bytes;
     }
 
     pub fn layout_wrapped_line(
@@ -719,7 +747,7 @@ impl LineLayoutCache {
                 && entry.max_lines == max_lines
                 && entry.line.matches(text_ref, font_size, runs, None)
         };
-        if let Some(entry) = self.find_wrapped(hash, eq, frame, uses) {
+        if let Some(entry) = self.find_wrapped(line_hash, hash, eq, frame, uses) {
             return entry;
         }
 
@@ -747,7 +775,7 @@ impl LineLayoutCache {
                 && entry.max_lines == max_lines
                 && entry.line.same_key(line)
         };
-        if let Some(entry) = self.find_wrapped(hash, eq, frame, uses) {
+        if let Some(entry) = self.find_wrapped(line.hash, hash, eq, frame, uses) {
             return entry;
         }
         self.insert_wrapped(line.clone(), hash, wrap_width, max_lines, frame, uses)
@@ -755,13 +783,14 @@ impl LineLayoutCache {
 
     fn find_wrapped(
         &self,
+        line_hash: u64,
         hash: u64,
         eq: impl FnMut(&Arc<WrappedEntry>) -> bool,
         frame: u32,
         uses: &mut LayoutUses,
     ) -> Option<Arc<WrappedEntry>> {
         let state = &mut *self.state.lock();
-        let entry = state.wrapped.find(hash, eq)?;
+        let entry = state.shards[self.shard(line_hash)].wrapped.find(hash, eq)?;
         state.stats.hits += 1;
         entry.touch(frame);
         uses.current.push(UsedLayout::Wrapped(entry.clone()));
@@ -812,11 +841,12 @@ impl LineLayoutCache {
                 && existing.max_lines == max_lines
                 && existing.line.same_key(&entry.line)
         };
-        let entry = match state.wrapped.find(hash, eq) {
+        let shard = self.shard(entry.line.hash);
+        let entry = match state.shards[shard].wrapped.find(hash, eq) {
             Some(existing) => existing.clone(),
             None => {
                 state.bytes += entry.bytes;
-                state
+                state.shards[shard]
                     .wrapped
                     .insert_unique(hash, entry.clone(), |entry| entry.hash);
                 entry
@@ -854,7 +884,7 @@ impl LineLayoutCache {
             let state = &mut *self.state.lock();
             let eq =
                 |entry: &Arc<LineEntry>| entry.matches(text.text, font_size, runs, force_width);
-            if let Some(entry) = state.lines.find(hash, eq) {
+            if let Some(entry) = state.shards[self.shard(hash)].lines.find(hash, eq) {
                 state.stats.hits += 1;
                 entry.touch(frame);
                 return entry.clone();
@@ -906,11 +936,12 @@ impl LineLayoutCache {
         state.stats.shaped += 1;
         let eq =
             |existing: &Arc<LineEntry>| existing.matches(&entry.text, font_size, runs, force_width);
-        if let Some(existing) = state.lines.find(hash, eq) {
+        let shard = self.shard(hash);
+        if let Some(existing) = state.shards[shard].lines.find(hash, eq) {
             return existing.clone();
         }
         state.bytes += entry.bytes;
-        state
+        state.shards[shard]
             .lines
             .insert_unique(hash, entry.clone(), |entry| entry.hash);
         entry
@@ -1120,6 +1151,194 @@ mod tests {
         ));
         wrapped(None, Some(2), uses);
         assert_eq!(cache.stats().wrapped, 4);
+    }
+
+    const SHARD_RUNS: &[FontRun] = &[FontRun {
+        len: 10,
+        font_id: FontId(1),
+    }];
+
+    fn text_in_shard(cache: &LineLayoutCache, shard: usize) -> SharedString {
+        (0..10_000)
+            .map(|i| SharedString::new(format!("item {i:05}")))
+            .find(|text| cache.shard(line_hash(text, px(12.), SHARD_RUNS, None)) == shard)
+            .expect("a key in every active shard")
+    }
+
+    fn assert_retained_bytes(cache: &LineLayoutCache) {
+        let state = cache.state.lock();
+        let bytes: usize = state
+            .shards
+            .iter()
+            .map(|shard| {
+                shard.lines.iter().map(|entry| entry.bytes).sum::<usize>()
+                    + shard.wrapped.iter().map(|entry| entry.bytes).sum::<usize>()
+            })
+            .sum();
+        assert_eq!(state.bytes, bytes);
+    }
+
+    #[test]
+    fn a_lines_wrap_variants_share_its_shard() {
+        let cache = cache(QUICK);
+        let uses = &mut LayoutUses::default();
+        for shard in 0..cache.shard_count {
+            let text = text_in_shard(&cache, shard);
+            for width in [px(20.), px(40.)] {
+                cache.layout_wrapped_line(
+                    LineText::from(&text),
+                    px(12.),
+                    SHARD_RUNS,
+                    Some(width),
+                    None,
+                    uses,
+                );
+            }
+            let state = cache.state.lock();
+            assert_eq!(state.shards[shard].lines.len(), 1);
+            assert_eq!(state.shards[shard].wrapped.len(), 2);
+        }
+        assert_eq!(cache.stats().shaped, cache.shard_count as u64);
+        assert_retained_bytes(&cache);
+    }
+
+    #[test]
+    fn sweep_cursor_visits_all_shards_across_frame_wrap() {
+        for period in [0u32, 1, 2, 3, 4, 6, 12, 64, 96] {
+            let normalized = period.max(1);
+            let cache = cache(LineLayoutEviction {
+                sweep_frames: period,
+                idle_frames: normalized * 2,
+                byte_budget: usize::MAX,
+            });
+            let start_frame = u32::MAX - normalized - 4;
+            cache.frame.store(start_frame, Ordering::Relaxed);
+            let texts: Vec<_> = (0..cache.shard_count)
+                .map(|shard| text_in_shard(&cache, shard))
+                .collect();
+            let uses = &mut LayoutUses::default();
+            let mut visits = vec![None; cache.shard_count];
+            for tick in 0..normalized * 4 + 32 {
+                for text in &texts {
+                    cache.layout_wrapped_line(
+                        LineText::from(text),
+                        px(12.),
+                        SHARD_RUNS,
+                        Some(px(30.)),
+                        None,
+                        uses,
+                    );
+                }
+                uses.finish_frame();
+                let cursor = cache.state.lock().sweep_cursor;
+                let scheduled = cache.frame().wrapping_add(1) % cache.sweep_step == 0;
+                cache.finish_frame();
+                if scheduled {
+                    if let Some(previous) = visits[cursor].replace(tick) {
+                        assert!(tick - previous <= normalized, "period {period}");
+                    }
+                    assert_eq!(
+                        cache.state.lock().sweep_cursor,
+                        (cursor + 1) & (cache.shard_count - 1),
+                    );
+                }
+                assert_eq!(cache.stats().lines, cache.shard_count);
+                assert_eq!(cache.stats().wrapped_lines, cache.shard_count);
+                assert_retained_bytes(&cache);
+            }
+            assert!(cache.frame() < start_frame);
+            assert!(visits.iter().all(Option::is_some));
+            assert_eq!(cache.stats().shaped, cache.shard_count as u64);
+            frames(&cache, uses, normalized * 3 + 8);
+            assert_eq!(cache.stats().lines, 0);
+            assert_eq!(cache.stats().wrapped_lines, 0);
+            assert_eq!(cache.stats().bytes, 0);
+        }
+    }
+
+    #[test]
+    fn each_shard_observes_current_byte_pressure() {
+        let mut cache = cache(LineLayoutEviction {
+            idle_frames: 1000,
+            ..QUICK
+        });
+        let uses = &mut LayoutUses::default();
+        for shard in 0..2 {
+            let text = text_in_shard(&cache, shard);
+            cache.layout_wrapped_line(
+                LineText::from(&text),
+                px(12.),
+                SHARD_RUNS,
+                Some(px(30.)),
+                None,
+                uses,
+            );
+        }
+        cache.eviction.byte_budget = cache.stats().bytes - 1;
+        cache.frame.store(100, Ordering::Relaxed);
+        cache.finish_frame();
+        assert_eq!(cache.stats().lines, 1);
+        assert_retained_bytes(&cache);
+        assert!(cache.stats().bytes <= cache.eviction.byte_budget);
+        // the next shard uses the longer age after pressure was relieved.
+        cache.finish_frame();
+        assert_eq!(cache.stats().lines, 1);
+        assert_eq!(cache.stats().wrapped_lines, 1);
+        assert_retained_bytes(&cache);
+    }
+
+    #[test]
+    fn clear_drops_every_shard_and_restarts_accounting() {
+        let cache = cache(QUICK);
+        let uses = &mut LayoutUses::default();
+        let text = text_in_shard(&cache, 0);
+        let first =
+            cache.layout_wrapped_line(LineText::from(&text), px(12.), SHARD_RUNS, None, None, uses);
+        for shard in 1..cache.shard_count {
+            cache.layout_wrapped_line(
+                LineText::from(&text_in_shard(&cache, shard)),
+                px(12.),
+                SHARD_RUNS,
+                None,
+                None,
+                uses,
+            );
+        }
+        cache.clear();
+        assert_eq!(cache.stats().lines, 0);
+        assert_eq!(cache.stats().wrapped_lines, 0);
+        assert_eq!(cache.stats().bytes, 0);
+        let again =
+            cache.layout_wrapped_line(LineText::from(&text), px(12.), SHARD_RUNS, None, None, uses);
+        assert!(!Arc::ptr_eq(&first, &again));
+        assert_eq!(first.line.text(), again.line.text());
+        assert_retained_bytes(&cache);
+    }
+
+    #[test]
+    fn concurrent_duplicates_admit_one_line_and_wrap() {
+        let cache = cache(QUICK);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let cache = &cache;
+                scope.spawn(move || {
+                    let uses = &mut LayoutUses::default();
+                    for _ in 0..16 {
+                        cache.layout_wrapped_line(
+                            LineText::from("hello"),
+                            px(12.),
+                            RUNS,
+                            Some(px(20.)),
+                            None,
+                            uses,
+                        );
+                    }
+                });
+            }
+        });
+        assert_eq!(cache.stats().lines, 1);
+        assert_eq!(cache.stats().wrapped_lines, 1);
+        assert_retained_bytes(&cache);
     }
 
     #[test]
