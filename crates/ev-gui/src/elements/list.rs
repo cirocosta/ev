@@ -165,6 +165,7 @@ pub struct ListPrepaintState {
 #[derive(Clone)]
 enum ListItem {
     Unmeasured {
+        estimated_height: Pixels,
         focus_handle: Option<FocusHandle>,
     },
     Measured {
@@ -174,6 +175,15 @@ enum ListItem {
 }
 
 impl ListItem {
+    fn height(&self) -> Pixels {
+        match self {
+            Self::Unmeasured {
+                estimated_height, ..
+            } => *estimated_height,
+            Self::Measured { size, .. } => size.height,
+        }
+    }
+
     fn size(&self) -> Option<Size<Pixels>> {
         if let ListItem::Measured { size, .. } = self {
             Some(*size)
@@ -184,7 +194,7 @@ impl ListItem {
 
     fn focus_handle(&self) -> Option<FocusHandle> {
         match self {
-            ListItem::Unmeasured { focus_handle } | ListItem::Measured { focus_handle, .. } => {
+            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
                 focus_handle.clone()
             }
         }
@@ -192,7 +202,7 @@ impl ListItem {
 
     fn contains_focused(&self, window: &Window, cx: &App) -> bool {
         match self {
-            ListItem::Unmeasured { focus_handle } | ListItem::Measured { focus_handle, .. } => {
+            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
                 focus_handle
                     .as_ref()
                     .is_some_and(|handle| handle.contains_focused(window, cx))
@@ -286,6 +296,9 @@ impl ListState {
         focus_handles: impl IntoIterator<Item = Option<FocusHandle>>,
     ) {
         let state = &mut *self.0.borrow_mut();
+        let focus_handles: Vec<_> = focus_handles.into_iter().collect();
+        let count = focus_handles.len();
+        let fallback = state.estimated_item_height();
 
         if state
             .item_anchor
@@ -296,13 +309,26 @@ impl ListState {
         }
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
-        old_items.seek_forward(&Count(old_range.end), Bias::Right);
+        let replaced = old_items.slice(&Count(old_range.end), Bias::Right);
+        let estimate = if count > 0 && replaced.summary().height > px(0.) {
+            replaced.summary().height / count as f32
+        } else {
+            fallback
+        };
+        let mut previous = replaced.iter();
 
-        let mut spliced_count = 0;
         new_items.extend(
             focus_handles.into_iter().map(|focus_handle| {
-                spliced_count += 1;
-                ListItem::Unmeasured { focus_handle }
+                // invalidation forgets exact sizes, not the geometry used by pending input.
+                let height = if old_range.len() == count {
+                    previous.next().map_or(estimate, ListItem::height)
+                } else {
+                    estimate
+                };
+                ListItem::Unmeasured {
+                    estimated_height: if height > px(0.) { height } else { fallback },
+                    focus_handle,
+                }
             }),
             (),
         );
@@ -319,7 +345,7 @@ impl ListState {
                 *item_ix = old_range.start;
                 *offset_in_item = px(0.);
             } else if old_range.end <= *item_ix {
-                *item_ix = *item_ix - (old_range.end - old_range.start) + spliced_count;
+                *item_ix = *item_ix - old_range.len() + count;
             }
         }
     }
@@ -560,6 +586,16 @@ impl ListState {
 }
 
 impl StateInner {
+    fn estimated_item_height(&self) -> Pixels {
+        let summary = self.items.summary();
+        if summary.height > px(0.) {
+            summary.height / summary.count as f32
+        } else {
+            // an empty list starts with one line per row until layout measures it.
+            px(20.)
+        }
+    }
+
     fn visible_range(&self, height: Pixels, scroll_top: &ListOffset) -> Range<usize> {
         let mut cursor = self.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
@@ -1147,8 +1183,14 @@ impl Element for List {
             .last_layout_bounds
             .is_none_or(|last_bounds| last_bounds.size.width != bounds.size.width)
         {
+            let fallback = state.estimated_item_height();
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
+                    estimated_height: if item.height() > px(0.) {
+                        item.height()
+                    } else {
+                        fallback
+                    },
                     focus_handle: item.focus_handle(),
                 }),
                 (),
@@ -1237,9 +1279,12 @@ impl sum_tree::Item for ListItem {
 
     fn summary(&self, _: ()) -> Self::Summary {
         match self {
-            ListItem::Unmeasured { focus_handle } => ListItemSummary {
+            ListItem::Unmeasured {
+                estimated_height,
+                focus_handle,
+            } => ListItemSummary {
                 count: 1,
-                height: px(0.),
+                height: *estimated_height,
                 has_focus_handles: focus_handle.is_some(),
             },
             ListItem::Measured {
@@ -1755,6 +1800,123 @@ mod test {
                 (after.item_ix, after.offset_in_item),
                 (before.item_ix, before.offset_in_item)
             );
+        });
+    }
+
+    struct FixedRows(crate::ListState);
+
+    impl Render for FixedRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            list(self.0.clone(), |_, _, _| {
+                div().h(px(100.)).w_full().into_any_element()
+            })
+            .size_full()
+        }
+    }
+
+    fn fixed_rows(cx: &mut TestAppContext) -> (crate::ListState, &mut crate::VisualTestContext) {
+        let state = crate::ListState::new(2, crate::ListAlignment::Top, px(400.));
+        let (_, cx) = cx.add_window_view(|_, _| FixedRows(state.clone()));
+        cx.simulate_resize(size(px(100.), px(100.)));
+        state.scroll_to(crate::ListOffset {
+            item_ix: 0,
+            offset_in_item: px(50.),
+        });
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        (state, cx)
+    }
+
+    #[gpui::test]
+    fn wheel_after_invalidation_moves_only_by_its_delta(cx: &mut TestAppContext) {
+        let (state, cx) = fixed_rows(cx);
+        state.splice(1..2, 1);
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10.))),
+            ..Default::default()
+        });
+        assert_eq!(state.logical_scroll_top().item_ix, 0);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(40.));
+    }
+
+    #[gpui::test]
+    fn horizontal_wheel_after_invalidation_keeps_vertical_position(cx: &mut TestAppContext) {
+        let (state, cx) = fixed_rows(cx);
+        state.splice(1..2, 1);
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(10.), px(0.))),
+            ..Default::default()
+        });
+        assert_eq!(state.logical_scroll_top().item_ix, 0);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(50.));
+    }
+
+    #[gpui::test]
+    fn wheel_does_not_skip_a_cold_inserted_row(cx: &mut TestAppContext) {
+        let (state, cx) = fixed_rows(cx);
+        state.splice(0..0, 1);
+        state.scroll_to(crate::ListOffset::default());
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+            ..Default::default()
+        });
+        assert_eq!(state.logical_scroll_top().item_ix, 0);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(10.));
+    }
+
+    #[gpui::test]
+    fn count_changing_splice_retains_estimated_scroll_extent(cx: &mut TestAppContext) {
+        let (state, cx) = fixed_rows(cx);
+        state.splice(1..2, 3);
+        assert!((state.0.borrow().items.summary().height - px(200.)).abs() < px(0.001));
+        cx.simulate_events([crate::PlatformInput::ScrollWheel(ScrollWheelEvent {
+            position: point(px(50.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10.))),
+            ..Default::default()
+        })]);
+        assert_eq!(state.logical_scroll_top().item_ix, 0);
+        assert_eq!(state.logical_scroll_top().offset_in_item, px(40.));
+    }
+
+    #[gpui::test]
+    fn invalidated_zero_height_row_receives_a_scrollable_estimate(cx: &mut TestAppContext) {
+        let (view, cx) = resizing_top(cx, 0.);
+        cx.update(|window, cx| {
+            view.update(cx, |v, _| {
+                assert_eq!(
+                    v.list
+                        .0
+                        .borrow()
+                        .items
+                        .iter()
+                        .next()
+                        .unwrap()
+                        .size()
+                        .unwrap()
+                        .height,
+                    px(0.)
+                );
+                v.height.set(px(100.));
+                v.list.splice(0..1, 1);
+                v.list.scroll_to(crate::ListOffset::default());
+            });
+            window.dispatch_event(
+                crate::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: point(px(1.), px(1.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.list.logical_scroll_top().item_ix, 0);
+                assert_eq!(v.list.logical_scroll_top().offset_in_item, px(10.));
+            });
         });
     }
 
