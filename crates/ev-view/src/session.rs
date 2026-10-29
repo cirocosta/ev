@@ -263,6 +263,7 @@ pub struct SessionView {
     /// The stream has replayed the log and now sends events as they
     /// happen; a turn that starts from then on opens.
     replayed: bool,
+    plan_draft: planning::Draft,
     /// While a first replay folds away from the drawing thread, the
     /// batches that arrived after it, in order.
     prefolding: Option<Vec<Vec<crate::feed::Followed>>>,
@@ -492,6 +493,7 @@ impl SessionView {
             _question: Self::question_events(&asking.editor, cx),
             asking,
             replayed: false,
+            plan_draft: planning::Draft::default(),
             prefolding: None,
             memory: None,
             label: None,
@@ -782,6 +784,7 @@ mod listing;
 mod local;
 mod naming;
 mod pane;
+mod planning;
 #[cfg(test)]
 mod prefold_tests;
 pub(crate) mod prompts;

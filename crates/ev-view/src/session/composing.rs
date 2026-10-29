@@ -676,7 +676,7 @@ impl SessionView {
                 Err(err) => view.failed("change Plan mode", &err),
                 Ok(()) => view.notice = Some(if enabled {
                     "Plan mode is on. Send a prompt to create or revise the draft; entering mode does not create a file."
-                } else { "Plan mode is off. The plan remains available." }.into()),
+                } else { "Plan mode is off." }.into()),
             }
             cx.notify();
         });
@@ -1001,7 +1001,7 @@ impl SessionView {
             },
             chips,
             send_focus: self.initial.as_ref().map(|initial| initial.send.clone()),
-            planning: self.transcript.state.planning.as_ref(),
+            planning: self.planning_document(view),
             attachments: self.attachment_row(view),
             voice,
             control: if self.fork_composer.is_some() {
@@ -1469,6 +1469,15 @@ mod tests {
                 } else {
                     "off"
                 }));
+                if !enabled {
+                    assert!(
+                        !v.notice
+                            .as_deref()
+                            .unwrap()
+                            .contains("plan remains available"),
+                        "mode exit alone does not establish that a draft exists"
+                    );
+                }
                 assert!(v.transcript.state.turn.is_none());
                 assert_eq!(v.transcript.state.queue(), []);
             });

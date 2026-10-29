@@ -1605,6 +1605,10 @@ mod tests {
     }
 
     fn server(file: &FileContent) -> (Client, std::thread::JoinHandle<String>) {
+        server_reads(file, 1)
+    }
+
+    fn server_reads(file: &FileContent, count: usize) -> (Client, std::thread::JoinHandle<String>) {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
@@ -1613,35 +1617,39 @@ mod tests {
         );
         let response = serde_json::to_string(file).unwrap();
         let worker = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            let mut requests = String::new();
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.strip_prefix("Content-Length: ") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    request.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                request.push_str(&String::from_utf8(body).unwrap());
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
                 .unwrap();
-            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.strip_prefix("Content-Length: ") {
-                    length = value.trim().parse().unwrap();
-                }
-                request.push_str(&line);
+                requests.push_str(&request);
             }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            request.push_str(&String::from_utf8(body).unwrap());
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response.len(),
-                response
-            )
-            .unwrap();
-            request
+            requests
         });
         (client, worker)
     }
@@ -1750,6 +1758,46 @@ mod tests {
         });
     }
 
+    #[test]
+    fn planning_probe_preserves_dirty_editor_target_and_operation() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let file = FileContent {
+            git_head: None,
+            path: ".ev.local/plans/session.md".into(),
+            content: "# Draft".into(),
+            version: "plan-v1".into(),
+        };
+        let (client, worker) = server(&file);
+        let generation = view.update(&mut cx, |v, cx| {
+            assert!(v.dirty_file(cx));
+            v.client = client;
+            v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                enabled: false,
+                path: file.path.clone(),
+            });
+            v.files.operation = Operation::Save;
+            let generation = v.files.generation;
+            v.refresh_plan(cx);
+            generation
+        });
+        cx.run_until_parked();
+        assert!(
+            worker
+                .join()
+                .unwrap()
+                .contains("/file?path=.ev.local%2Fplans%2Fsession.md")
+        );
+        view.read_with(&cx, |v, cx| {
+            assert_eq!(v.files.generation, generation);
+            assert!(v.files.operation == Operation::Save);
+            assert_eq!(v.files.target.as_ref().unwrap().path, "a.rs");
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), "draft");
+            assert_eq!(v.files.version, "v1");
+            assert!(v.dirty_file(cx));
+        });
+    }
+
     #[gpui::test]
     fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut gpui::TestAppContext) {
         let path = ".ev.local/plans/session.md";
@@ -1759,14 +1807,17 @@ mod tests {
             content: "# Draft".into(),
             version: "v2".into(),
         };
-        let (client, worker) = server(&file);
+        let (client, worker) = server_reads(&file, 2);
         let (view, cx) = cx.add_window_view(move |_, cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed("machine".into(), "session".into(), crate::bench_client(),
                 crate::subagent::Clients::default(), rx, cx);
+            view.client = client;
             let events = [
                 serde_json::json!({"type":"session","session":{"id":"session","cwd":"/work"}}),
                 serde_json::json!({"type":"planning","planning":{"enabled":true,"client":"viewer"}}),
+                serde_json::json!({"type":"planning","planning":{"enabled":false,"client":"viewer"}}),
+                serde_json::json!({"type":"live"}),
             ].into_iter().enumerate().map(|(index, mut value)| {
                 value["seq"] = (index as u64 + 1).into();
                 value["time"] = "2026-10-18T12:00:00Z".into();
@@ -1778,7 +1829,6 @@ mod tests {
         cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(800.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        view.update(cx, |v, _| v.client = client);
         let link = cx
             .debug_bounds("planning-document")
             .expect("Plan mode exposes its known path");

@@ -235,7 +235,7 @@ pub struct Composer<'a> {
     pub mode: Mode,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
-    pub planning: Option<&'a ev_protocol::PlanningState>,
+    pub planning: Option<AnyElement>,
     /// The images that go with the next message, as chips.
     pub attachments: Option<AnyElement>,
     /// The voice's bar, while the voice is on the session.
@@ -382,10 +382,7 @@ impl Composer<'_> {
         );
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
-        column = column.children(
-            self.planning
-                .map(|plan| planning_document(plan, self.choice.view)),
-        );
+        column = column.children(self.planning);
         column = column.children(self.aside);
         if let Some(notice) = self.notice {
             column = column.child(
@@ -418,34 +415,6 @@ impl Composer<'_> {
         };
         center(column.children(chips).child(shell).child(footer))
     }
-}
-
-fn planning_document(plan: &ev_protocol::PlanningState, view: &Entity<SessionView>) -> gpui::Div {
-    let view = view.clone();
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .pb_1()
-        .text_xs()
-        .child(
-            div()
-                .text_color(if plan.enabled {
-                    theme::planning()
-                } else {
-                    theme::faint()
-                })
-                .child(if plan.enabled { "Plan mode" } else { "Plan" }),
-        )
-        .child(
-            clickable("planning-document")
-                .debug_selector(|| "planning-document".into())
-                .text_color(theme::muted())
-                .hover(|s| s.text_color(theme::planning()))
-                .on_click(move |_, _, cx| view.update(cx, SessionView::open_plan))
-                .child(plan.path.clone()),
-        )
 }
 
 /// Unavailable commands explain their prerequisite without pushing the send button offscreen.

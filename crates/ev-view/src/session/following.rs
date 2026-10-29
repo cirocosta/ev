@@ -304,12 +304,23 @@ impl SessionView {
             && self.activity != "compacting"
             && !self.strip.open;
         let mut ended = false;
+        let mut check_plan = false;
         let mut spent = Spent::default();
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
         for message in batch {
             if let Followed::Signal(Signal::Event(e)) = &message {
                 let kind = e.kind.as_str();
+                check_plan |= (kind == TYPE_LIVE && !self.replayed)
+                    || (self.replayed
+                        && matches!(
+                            kind,
+                            "planning"
+                                | TYPE_TURN_END
+                                | TYPE_WORKSPACE_BASE
+                                | TYPE_WORKSPACE_READY
+                                | TYPE_WORKSPACE_ERROR
+                        ));
                 lifecycle |= kind == TYPE_DELEGATION
                     || children && matches!(kind, TYPE_APPROVAL | TYPE_DECISION);
                 setup_changed |= matches!(
@@ -337,6 +348,8 @@ impl SessionView {
                     self.connection = Connection::Lost(why);
                 }
                 Followed::Signal(Signal::Reset) => {
+                    self.invalidate_plan();
+                    check_plan = false;
                     streamed |= self.forget();
                     reset = true;
                 }
@@ -356,6 +369,9 @@ impl SessionView {
                 // `apply` spreads replays out before they get here.
                 Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
+        }
+        if check_plan && self.replayed {
+            self.refresh_plan(cx);
         }
         // a live turn end may leave files changed; replayed ones are history.
         if ended && was_replayed {
