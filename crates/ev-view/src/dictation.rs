@@ -1,15 +1,7 @@
-//! Local, transient dictation helper. Only worker threads touch the process.
-use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::time::{Duration, Instant};
+//! Local transient dictation; policy, capture, and network stay off the UI.
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
-
-// bound the encoded helper line, including JSON escaping and envelope bytes.
-// transcription separately caps backend messages and raw text at 1 MiB;
-// those are different units. oversized helper lines deliberately fail closed.
-const MAX_TEXT: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
@@ -70,41 +62,9 @@ impl Updates {
     }
 }
 
-/// What the supervising thread waits for: the view's commands and the
-/// helper's phase changes. It never polls.
-enum Signal {
-    Finish,
-    Cancel,
-    Ready,
-    Finishing,
-    Ended,
-}
-
-/// Where the helper is, as the supervisor sees it. Each stage has a
-/// backstop past the helper's own limit (10 s to start, 5 min of
-/// recording, 15 s to finish), which reports an error of its own first.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    Starting,
-    Recording,
-    Finishing,
-}
-
-impl Stage {
-    fn limit(self) -> Duration {
-        Duration::from_secs(match self {
-            Self::Starting => 12,
-            Self::Recording => 302,
-            Self::Finishing => 17,
-        })
-    }
-}
-
-/// One helper process. Its threads gather frames into `Updates` and wake
-/// the view through the receiver `start` returns, at most one wake
-/// pending, so a busy helper costs the view one update per frame it draws.
+/// Owns one in-process attempt. Drop signals cancellation without waiting.
 pub struct Helper {
-    command: mpsc::Sender<Signal>,
+    session: Option<ev_voice::dictate::Session>,
     updates: Arc<Mutex<Updates>>,
 }
 
@@ -137,7 +97,6 @@ impl Output {
 
 impl Helper {
     pub fn start(cues: crate::sound::Dictation) -> (Self, async_channel::Receiver<()>) {
-        let (command, receive) = mpsc::channel();
         let (wake, woken) = async_channel::bounded(1);
         let updates = Arc::new(Mutex::new(Updates::default()));
         let output = Output {
@@ -145,25 +104,46 @@ impl Helper {
             wake,
             cues: Arc::new(Mutex::new(cues)),
         };
-        let signals = command.clone();
-        std::thread::spawn(move || {
-            let mut command = Command::new(executable());
-            command.args(["dictate", "--stdio"]);
-            if let Err(error) = run_command(&mut command, &signals, &receive, &output) {
-                output.push(Frame::Error { error });
+        let sink = output.clone();
+        let session = match ev_voice::dictate::Session::start(configure, move |update| {
+            use ev_voice::dictate::Update;
+            let frame = match update {
+                Update::Ready => Frame::Ready,
+                Update::Finishing => Frame::Finishing,
+                Update::Preview(text) => Frame::Preview { text },
+                Update::Level(level) => {
+                    // the meter clamps this unit-interval value; f32 precision is sufficient.
+                    #[allow(clippy::cast_possible_truncation)]
+                    let level = level as f32;
+                    Frame::Level { level }
+                }
+                Update::Final(text) => Frame::Final { text },
+                Update::Error(error) => Frame::Error { error },
+                Update::Stopped => {
+                    sink.stopped();
+                    return;
+                }
+            };
+            sink.push(frame);
+        }) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                output.push(Frame::Error {
+                    error: error.to_string(),
+                });
+                None
             }
-        });
-        (Self { command, updates }, woken)
+        };
+        (Self { session, updates }, woken)
     }
 
     /// A helper without a process, whose updates the caller writes.
     #[cfg(any(test, feature = "perf"))]
     pub(crate) fn fixture() -> (Self, Arc<Mutex<Updates>>) {
-        let (command, _) = mpsc::channel();
         let updates = Arc::new(Mutex::new(Updates::default()));
         (
             Self {
-                command,
+                session: None,
                 updates: updates.clone(),
             },
             updates,
@@ -171,7 +151,9 @@ impl Helper {
     }
 
     pub fn finish(&self) {
-        let _ = self.command.send(Signal::Finish);
+        if let Some(session) = &self.session {
+            session.finish();
+        }
     }
     pub fn take(&self) -> Updates {
         let mut updates = self.updates.lock().unwrap();
@@ -183,141 +165,51 @@ impl Helper {
     }
 }
 
-impl Drop for Helper {
-    fn drop(&mut self) {
-        let _ = self.command.send(Signal::Cancel);
+struct Auth(ev_provider::dictation::Subscription);
+impl ev_voice::realtime::TokenSource for Auth {
+    fn credentials(&self, force: bool) -> Result<ev_voice::realtime::Credentials, ev_voice::Error> {
+        self.credentials_cancellable(force, &std::sync::atomic::AtomicBool::new(false))
+    }
+    fn credentials_cancellable(
+        &self,
+        force: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<ev_voice::realtime::Credentials, ev_voice::Error> {
+        let credentials = self.0.credentials(force, cancel)?;
+        Ok(ev_voice::realtime::Credentials {
+            token: credentials.token,
+            account_id: credentials.account,
+        })
     }
 }
-
-fn executable() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("EV_BIN") {
-        return path.into();
-    }
-    if let Ok(path) = std::env::current_exe()
-        && let Some(parent) = path.parent()
-    {
-        let sibling = parent.join("ev");
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-    "ev".into()
-}
-
-/// Reads the helper's frames until a terminal one, which end of output
-/// also is, and tells the supervisor about phase changes.
-fn read_frames(stdout: impl Read, output: &Output, signals: &mpsc::Sender<Signal>) {
-    let mut reader = BufReader::new(stdout);
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = reader
-            .by_ref()
-            .take((MAX_TEXT + 1) as u64)
-            .read_until(b'\n', &mut line);
-        let frame = match read {
-            Ok(0) => Frame::Error { error: "Dictation helper closed before a final result. Try again.".into() },
-            Ok(_) if line.len() <= MAX_TEXT => match serde_json::from_slice(&line) {
-                Ok(frame) => frame,
-                Err(_) => Frame::Error { error: "Invalid dictation helper response. Update ev and try again.".into() },
-            },
-            _ => Frame::Error { error: "Dictation response exceeded its limit or could not be read. Try a shorter recording.".into() },
-        };
-        let signal = match frame {
-            Frame::Ready => Some(Signal::Ready),
-            Frame::Finishing => Some(Signal::Finishing),
-            Frame::Final { .. } | Frame::Error { .. } => Some(Signal::Ended),
-            Frame::Preview { .. } | Frame::Level { .. } => None,
-        };
-        output.push(frame);
-        if let Some(signal) = signal {
-            let ended = matches!(signal, Signal::Ended);
-            let _ = signals.send(signal);
-            if ended {
-                return;
-            }
-        }
-    }
-}
-
-fn run_command(
-    command: &mut Command,
-    signals: &mpsc::Sender<Signal>,
-    receive: &mpsc::Receiver<Signal>,
-    output: &Output,
-) -> Result<(), String> {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| {
-            "Could not start dictation. Install ev beside ev-view or set EV_BIN.".to_string()
-        })?;
-    let mut stdin = child.stdin.take();
-    let stdout = child.stdout.take().unwrap();
-    let reader = {
-        let (output, signals) = (output.clone(), signals.clone());
-        std::thread::spawn(move || read_frames(stdout, &output, &signals))
+fn configure() -> Result<ev_voice::dictate::Config, ev_voice::Error> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or("Cannot locate home directory")?;
+    let path = |key: &str, default| -> Result<std::path::PathBuf, std::io::Error> {
+        std::path::absolute(
+            std::env::var_os(key)
+                .filter(|value| !value.is_empty())
+                .map_or(default, Into::into),
+        )
     };
-    let result = supervise(&mut stdin, receive);
-    drop(stdin);
-    reap(&mut child);
-    let _ = reader.join();
-    // cancellation can drop the view before the helper has released capture.
-    // report the cut only after reaping, including malformed/failed helpers.
-    output.stopped();
-    result
+    configure_at(
+        path("EV_HOME", home.join(".ev"))?,
+        path("CODEX_HOME", home.join(".codex"))?,
+        std::env::vars().collect(),
+    )
 }
-
-fn reap(child: &mut std::process::Child) {
-    // native capture shutdown can drain for two seconds. let the helper
-    // release its microphone child before the supervisor's hard backstop.
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < deadline {
-        if child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Sends the view's finish to the helper and waits until the helper ends,
-/// the view cancels, or a phase outlives its backstop.
-fn supervise(
-    stdin: &mut Option<std::process::ChildStdin>,
-    receive: &mpsc::Receiver<Signal>,
-) -> Result<(), String> {
-    let mut stage = Stage::Starting;
-    let mut since = Instant::now();
-    loop {
-        let next = match receive.recv_timeout(stage.limit().saturating_sub(since.elapsed())) {
-            Ok(Signal::Finish) if stage != Stage::Finishing => {
-                if stdin
-                    .as_mut()
-                    .is_none_or(|input| input.write_all(b"finish\n").is_err())
-                {
-                    return Err("Could not finish dictation. Try again.".into());
-                }
-                Stage::Finishing
-            }
-            Ok(Signal::Ready) if stage == Stage::Starting => Stage::Recording,
-            Ok(Signal::Finishing) => Stage::Finishing,
-            Ok(Signal::Cancel | Signal::Ended) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Ok(());
-            }
-            Ok(_) => continue,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err("Dictation timed out. Check microphone access and try again.".into());
-            }
-        };
-        if next != stage {
-            stage = next;
-            since = Instant::now();
-        }
-    }
+fn configure_at(
+    home: std::path::PathBuf,
+    codex: std::path::PathBuf,
+    environment: std::collections::BTreeMap<String, String>,
+) -> Result<ev_voice::dictate::Config, ev_voice::Error> {
+    let policy = ev_provider::dictation::Subscription::new(home, codex, environment)?;
+    Ok(ev_voice::dictate::Config {
+        input: None,
+        endpoint: None,
+        auth: Arc::new(Auth(policy)),
+    })
 }
 
 /// Whether the event being handled holds the left Option key alone of
@@ -356,6 +248,31 @@ pub fn shortcut(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_dictation_policy_is_checked_without_opening_credentials_or_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let codex = root.path().join("absent-codex");
+        let store =
+            ev_provider::config::Store::new(home.clone(), codex.clone(), Default::default());
+        let (mut config, revision) = store.config().unwrap();
+        config.defaults.dictation.enabled = false;
+        store.save(&revision, config).unwrap();
+        assert!(
+            configure_at(home, codex.clone(), Default::default())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("disabled")
+        );
+        assert!(!codex.exists());
+    }
+
+    #[test]
+    fn viewer_dictation_has_no_process_launch_path() {
+        assert!(!include_str!("dictation.rs").contains(concat!("Command", "::new")));
+    }
 
     const WIRE_FIXTURE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -446,66 +363,6 @@ mod tests {
         assert_eq!(take(), None, "one pair per capture, with no late restart");
     }
 
-    #[cfg(target_os = "macos")]
-    #[gpui::test]
-    fn canceled_and_failed_processes_sound_the_cut_after_reaping(cx: &mut gpui::TestAppContext) {
-        for cancel in [false, true] {
-            let (mut output, _) = output();
-            let take = cx.update(|cx| {
-                let take = crate::sound::test_sink(cx);
-                output.cues = Arc::new(Mutex::new(crate::sound::Dictation::new(cx)));
-                take
-            });
-            let (signals, receive) = mpsc::channel();
-            let worker_signals = signals.clone();
-            let worker_output = output.clone();
-            let worker = std::thread::spawn(move || {
-                let mut command = Command::new("/bin/sh");
-                command.args([
-                    "-c",
-                    "printf '%s\\n' '{\"type\":\"ready\"}'; IFS= read -r action; exit 3",
-                ]);
-                run_command(&mut command, &worker_signals, &receive, &worker_output)
-            });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !output.updates.lock().unwrap().ready {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(take(), Some(crate::sound::Cue::DictationStart));
-            signals
-                .send(if cancel {
-                    Signal::Cancel
-                } else {
-                    Signal::Finish
-                })
-                .unwrap();
-            worker.join().unwrap().unwrap();
-            assert_eq!(take(), Some(crate::sound::Cue::DictationStop));
-            output.stopped();
-            assert_eq!(take(), None);
-        }
-    }
-
-    #[test]
-    fn shared_wire_finishing_precedes_final_and_terminal_wins() {
-        let (output, woken) = output();
-        let (signals, received) = mpsc::channel();
-        read_frames(WIRE_FIXTURE.as_bytes(), &output, &signals);
-        assert_eq!(woken.len(), 1, "one wake stays pending however many frames");
-        let phases: Vec<_> = received.try_iter().collect();
-        assert!(matches!(
-            phases[..],
-            [Signal::Ready, Signal::Finishing, Signal::Ended]
-        ));
-        let updates = output.updates.lock().unwrap();
-        assert!(updates.ready);
-        assert!(updates.finishing);
-        assert_eq!(updates.preview.as_deref(), Some("say \"hello\"\n世界"));
-        assert_eq!(updates.level, Some(0.5));
-        assert_eq!(updates.terminal, Some(Ok("say \"hello\"\n世界".into())));
-    }
-
     #[test]
     fn frames_coalesce_and_terminal_wins() {
         let mut updates = Updates::default();
@@ -527,11 +384,6 @@ mod tests {
         assert_eq!(updates.level, Some(0.));
         assert_eq!(updates.terminal, Some(Ok("final".into())));
     }
-    #[test]
-    fn recording_watchdog_allows_five_minutes() {
-        assert!(Stage::Recording.limit() > Duration::from_secs(300));
-    }
-
     #[test]
     fn shortcut_rejects_repeat_right_option_and_extra_modifiers() {
         let alt = gpui::Modifiers {
@@ -561,124 +413,5 @@ mod tests {
         ] {
             assert!(!shortcut("space", false, modifiers, || true));
         }
-    }
-}
-
-#[cfg(test)]
-mod process_tests {
-    use super::*;
-
-    fn spawn(
-        script: &'static str,
-    ) -> (
-        mpsc::Sender<Signal>,
-        Output,
-        std::thread::JoinHandle<Result<(), String>>,
-    ) {
-        let (signals, receive) = mpsc::channel();
-        let (output, _) = super::tests::output();
-        let (worker_signals, worker_output) = (signals.clone(), output.clone());
-        let worker = std::thread::spawn(move || {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", script]);
-            run_command(&mut command, &worker_signals, &receive, &worker_output)
-        });
-        (signals, output, worker)
-    }
-
-    #[test]
-    fn protocol_rejects_oversized_malformed_and_unconfirmed_close() {
-        for input in [b"{broken}\n".to_vec(), vec![b'x'; MAX_TEXT + 1], Vec::new()] {
-            let (output, _) = super::tests::output();
-            let (signals, _received) = mpsc::channel();
-            read_frames(std::io::Cursor::new(input), &output, &signals);
-            assert!(
-                output
-                    .updates
-                    .lock()
-                    .unwrap()
-                    .terminal
-                    .as_ref()
-                    .unwrap()
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn actual_helper_process_streams_and_finalizes_only_after_finish() {
-        let (signals, output, worker) = spawn(
-            "printf '%s\\n' '{\"type\":\"ready\"}' '{\"type\":\"preview\",\"text\":\"世界\"}'; IFS= read -r action; test \"$action\" = finish || exit 1; printf '%s\\n' '{\"type\":\"final\",\"text\":\"hello world\"}'",
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !output.updates.lock().unwrap().ready {
-            assert!(Instant::now() < deadline, "fixture did not start");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(output.updates.lock().unwrap().terminal.is_none());
-        signals.send(Signal::Finish).unwrap();
-        worker.join().unwrap().unwrap();
-        let updates = output.updates.lock().unwrap();
-        assert_eq!(updates.preview.as_deref(), Some("世界"));
-        assert_eq!(updates.terminal, Some(Ok("hello world".into())));
-    }
-
-    #[test]
-    fn a_helper_that_exits_early_ends_the_supervisor_at_once() {
-        let started = Instant::now();
-        let (_signals, output, worker) = spawn("exit 3");
-        worker.join().unwrap().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(
-            output
-                .updates
-                .lock()
-                .unwrap()
-                .terminal
-                .as_ref()
-                .unwrap()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn cancellation_allows_native_capture_cleanup_before_reaping() {
-        let (signals, output, worker) = spawn(
-            "printf '%s\\n' '{\"type\":\"ready\"}'; IFS= read -r action; sleep 0.2; printf '%s\\n' '{\"type\":\"error\",\"error\":\"capture released\"}'",
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !output.updates.lock().unwrap().ready {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        signals.send(Signal::Cancel).unwrap();
-        worker.join().unwrap().unwrap();
-        assert_eq!(
-            output.updates.lock().unwrap().terminal,
-            Some(Err("capture released".into()))
-        );
-    }
-
-    #[test]
-    fn cancellation_before_ready_reaps_a_blocked_process() {
-        let (signals, output, worker) = spawn("IFS= read -r action; exit 0");
-        signals.send(Signal::Cancel).unwrap();
-        worker.join().unwrap().unwrap();
-        assert!(!output.updates.lock().unwrap().ready);
-    }
-
-    #[test]
-    fn process_launch_error_is_actionable_and_does_not_include_os_details() {
-        let (signals, receive) = mpsc::channel();
-        let (output, _) = super::tests::output();
-        let error = run_command(
-            &mut Command::new("/nonexistent/ev-dictation-fixture"),
-            &signals,
-            &receive,
-            &output,
-        )
-        .unwrap_err();
-        assert!(error.contains("Install ev"));
-        assert!(!error.contains("/nonexistent"));
     }
 }

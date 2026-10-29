@@ -11,6 +11,8 @@ ev-view-document = { path = "../ev-view-document" }
 ev-view-editor = { path = "../ev-view-editor" }
 chrono.workspace = true
 ev-client.workspace = true
+ev-voice = { path = "../ev-voice" }
+ev-provider = { path = "../ev-provider" }
 ev-mermaid.workspace = true
 ev-protocol.workspace = true
 gpui.workspace = true
@@ -29,6 +31,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
 ev-view-document = { path = "../ev-view-document", features = ["test-support"] }
 ev-view-editor = { path = "../ev-view-editor", features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }

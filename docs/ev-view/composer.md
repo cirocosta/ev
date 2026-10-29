@@ -252,11 +252,11 @@ Hold left Option-Space, or click the microphone in the footer, to dictate
 the left Option key from the current event's device bits
 (`dictation::left_option`), because class-level modifier flags drop them.
 
-[dictation.rs](../../crates/ev-view/src/dictation.rs) runs `ev dictate
---stdio` (from `EV_BIN`, a sibling `ev` binary, or `PATH`) and reads
-newline-delimited JSON frames: `ready`, `finishing`, `preview`, `level`,
-`final`, `error`. Helper threads collect them into `Updates` and wake the
-view through a channel with at most one pending wake, so nothing polls.
+[dictation.rs](../../crates/ev-view/src/dictation.rs) calls `ev-voice` in-process.
+A lazy audio worker owns AVAudioEngine and pauses it between attempts; it never
+records while idle. Provider policy precedes capture; credentials and network
+cannot delay first-PCM readiness. Typed updates coalesce into one pending view
+wake. `ev dictate --stdio` remains an alternate frontend to the same backend.
 
 In the box, a dictation is one reversible transaction
 ([editor/dictating.rs](../../crates/ev-view-ui/src/editor/dictating.rs)):
