@@ -166,6 +166,7 @@ pub struct Editor {
     /// Text an input method is composing.
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
+    horizontal_scroll: Pixels,
     /// Counts changes to the text, so a layout of older text is not used.
     revision: u64,
     selecting: bool,
@@ -204,6 +205,7 @@ impl Editor {
             reversed: false,
             marked: None,
             shaped: None,
+            horizontal_scroll: px(0.),
             revision: 0,
             selecting: false,
             goal: None,
@@ -925,7 +927,7 @@ impl EntityInputHandler for Editor {
     fn bounds_for_range(
         &mut self,
         range: Range<usize>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
@@ -940,8 +942,8 @@ impl EntityInputHandler for Editor {
             end.x
         };
         Some(Bounds::from_corners(
-            bounds.origin + start,
-            bounds.origin + point(right, start.y + shaped.line_height),
+            shaped.bounds.origin + start,
+            shaped.bounds.origin + point(right, start.y + shaped.line_height),
         ))
     }
 
@@ -1240,12 +1242,14 @@ impl Element for EditorElement {
         let line_height = window.line_height();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
+        let single = matches!(self.editor.read(cx).lines, Lines::Single);
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let height = shape(window, &text, &runs, font_size, width)
+            let wrap = if single { None } else { width };
+            let height = shape(window, &text, &runs, font_size, wrap)
                 .iter()
                 .fold(px(0.), |sum, line| sum + line.size(line_height).height)
                 .max(line_height);
@@ -1271,33 +1275,46 @@ impl Element for EditorElement {
         let line_height = window.line_height();
         let mut lines = Vec::new();
         let (mut start, mut top) = (0, px(0.));
-        for line in shape(window, &text, &runs, font_size, Some(bounds.size.width)) {
+        let single = matches!(self.editor.read(cx).lines, Lines::Single);
+        let wrap = (!single).then_some(bounds.size.width);
+        for line in shape(window, &text, &runs, font_size, wrap) {
             let (len, height) = (line.len(), line.size(line_height).height);
             lines.push((start, top, line));
             start += len + 1;
             top += height;
         }
         let editor = self.editor.read(cx);
-        let shaped = Shaped {
+        let mut shaped = Shaped {
             revision: editor.revision,
             bounds,
             line_height,
             lines,
         };
+        if single && !editor.text.is_empty() {
+            let caret = shaped.position(editor.cursor()).x;
+            let visible = (bounds.size.width - px(2.)).max(px(0.));
+            let width = shaped
+                .lines
+                .first()
+                .map_or(px(0.), |(_, _, line)| line.size(line_height).width);
+            let scroll = editor.horizontal_scroll.min((width - visible).max(px(0.)));
+            let scroll = scroll.min(caret).max(caret - visible).max(px(0.));
+            shaped.bounds.origin.x -= scroll;
+        }
         let (cursor, selection) = if editor.selected.is_empty() {
             let at = if editor.text.is_empty() {
                 point(px(0.), px(0.))
             } else {
                 shaped.position(editor.cursor())
             };
-            let caret = Bounds::new(bounds.origin + at, size(px(1.5), line_height));
+            let caret = Bounds::new(shaped.bounds.origin + at, size(px(1.5), line_height));
             (Some(fill(caret, theme::accent())), Vec::new())
         } else {
             let color = gpui::Hsla::from(theme::link()).opacity(0.25);
             let rects = shaped
                 .cover(&editor.selected)
                 .into_iter()
-                .map(|r| fill(Bounds::new(bounds.origin + r.origin, r.size), color))
+                .map(|r| fill(Bounds::new(shaped.bounds.origin + r.origin, r.size), color))
                 .collect();
             (None, rects)
         };
@@ -1338,7 +1355,7 @@ impl Element for EditorElement {
             return;
         };
         for (_, top, line) in &shaped.lines {
-            let origin = bounds.origin + point(px(0.), *top);
+            let origin = shaped.bounds.origin + point(px(0.), *top);
             let _ = line.paint_background(
                 origin,
                 shaped.line_height,
@@ -1352,7 +1369,7 @@ impl Element for EditorElement {
             window.paint_quad(quad);
         }
         for (_, top, line) in &shaped.lines {
-            let origin = bounds.origin + point(px(0.), *top);
+            let origin = shaped.bounds.origin + point(px(0.), *top);
             let _ = line.paint(
                 origin,
                 shaped.line_height,
@@ -1367,8 +1384,10 @@ impl Element for EditorElement {
         {
             window.paint_quad(cursor);
         }
-        self.editor
-            .update(cx, |editor, _| editor.shaped = Some(shaped));
+        self.editor.update(cx, |editor, _| {
+            editor.horizontal_scroll = bounds.origin.x - shaped.bounds.origin.x;
+            editor.shaped = Some(shaped);
+        });
     }
 }
 
@@ -1431,6 +1450,9 @@ impl Render for Editor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .w_full()
+            .when(matches!(self.lines, Lines::Single), |view| {
+                view.overflow_hidden()
+            })
             .child(EditorElement {
                 editor: cx.entity(),
             })
