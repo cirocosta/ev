@@ -1559,7 +1559,10 @@ fn run_group(
     } else {
         run_status(calls, false)
     };
-    let last = calls.last().filter(|_| running);
+    // aggregate activity can stay live for thinking or an earlier process.
+    let last = calls
+        .last()
+        .filter(|call| running && (thinking.is_none() || call.result.is_none()));
     let line = call_line(ElementId::NamedInteger(
         if thinking.is_some() {
             "activity"
@@ -1611,6 +1614,7 @@ fn run_group(
             div()
                 .ml_2()
                 .min_w_0()
+                .debug_selector(|| "activity-command-preview".into())
                 .child(activity_text(call, cwd, theme::faint())),
         )
     } else {

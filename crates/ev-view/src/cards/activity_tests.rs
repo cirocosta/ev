@@ -175,6 +175,9 @@ enum Kind {
     Unified,
     ToolsOnly,
     Thinking,
+    ThinkingAfterTools,
+    BackgroundBeforeCompletedTool,
+    PendingTool,
     Plan,
     Tests,
 }
@@ -249,6 +252,26 @@ impl Render for Activity {
                 &self.view,
             ),
             Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
+            Kind::ThinkingAfterTools | Kind::BackgroundBeforeCompletedTool | Kind::PendingTool => {
+                let mut first = tool.clone();
+                if matches!(self.kind, Kind::BackgroundBeforeCompletedTool) {
+                    first.result.as_mut().unwrap().text =
+                        r#"{"id":"sh1","running":true,"exit_code":null,"output":""}"#.into();
+                }
+                if matches!(self.kind, Kind::PendingTool) {
+                    tool.result = None;
+                }
+                activity(
+                    0,
+                    key(0),
+                    &[&first, &tool],
+                    "/work",
+                    true,
+                    (true, 0),
+                    usize::from(matches!(self.kind, Kind::ThinkingAfterTools)),
+                    &self.view,
+                )
+            }
             Kind::Plan => plan(
                 0,
                 key(0),
@@ -287,6 +310,28 @@ impl Render for Activity {
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
+}
+
+#[gpui::test]
+fn unified_running_header_does_not_preview_completed_tools(cx: &mut TestAppContext) {
+    let view = session(cx);
+    for kind in [
+        Kind::ThinkingAfterTools,
+        Kind::BackgroundBeforeCompletedTool,
+        Kind::PendingTool,
+    ] {
+        let (_, cx) = cx.add_window_view(|_, _| Activity {
+            view: view.clone(),
+            width: 720.,
+            kind,
+        });
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds("activity-command-preview").is_some(),
+            matches!(kind, Kind::PendingTool),
+            "{kind:?}: only a pending final tool should have an active preview"
+        );
+    }
 }
 
 #[gpui::test]
