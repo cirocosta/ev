@@ -376,7 +376,7 @@ fn only_the_dots_breathe() {
 fn hiding_sidebar_retires_moving_dots() {
     for collapse in [false, true] {
         let mut cx = TestAppContext::single();
-        let waiting = session(1);
+        let waiting = session(0);
         let (root, cx) = window(&mut cx, listing(std::iter::once(waiting)), true);
         frame(&root, cx);
         let halos = root.read_with(cx, |root, _| {
@@ -411,6 +411,24 @@ fn hiding_sidebar_retires_moving_dots() {
             assert!(root.breath.is_some());
         });
     }
+}
+
+#[test]
+fn question_sidebar_is_idle_without_animation_dots() {
+    let mut cx = TestAppContext::single();
+    let question = session(1);
+    assert_eq!(
+        crate::attention::mark("mac", &question, Some(&Seen::new(at(150)))),
+        crate::attention::Mark::Question
+    );
+    let (root, cx) = window(&mut cx, listing(std::iter::once(question)), true);
+    frame(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert!(root.spots.borrow().is_empty());
+        assert!(root.frames.get().is_none());
+        assert!(root.breath.is_none());
+    });
+    assert_eq!(idle(cx).frames, 0);
 }
 
 #[test]
