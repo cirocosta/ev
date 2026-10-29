@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use ev_client::{SESSION_CLOSED, SESSION_RUNNING, SessionInfo};
+use ev_client::{SESSION_CLOSED, SessionInfo};
 
 use super::Key;
 use crate::crumbs::{Crumb, Trail};
@@ -112,36 +112,6 @@ pub(super) fn is_child((_, child): Entry, (_, parent): Entry) -> bool {
         .is_some_and(|link| link.session == parent.id)
 }
 
-/// What a machine is doing in a few characters, such as
-/// `2 running, 1 shell`; empty when nothing runs or keeps a shell. What
-/// waits shows as a blue count beside it.
-pub(super) fn activity(sessions: &[SessionInfo]) -> String {
-    let running = sessions
-        .iter()
-        .filter(|s| s.status == SESSION_RUNNING)
-        .count();
-    let shells = open_shells(sessions);
-    match (running, shells) {
-        (0, 0) => String::new(),
-        (0, n) => format!("{n} {}", shells_noun(n)),
-        (n, 0) => format!("{n} running"),
-        (n, m) => format!("{n} running, {m} {}", shells_noun(m)),
-    }
-}
-
-/// How many shells the sessions that are still open keep.
-pub(super) fn open_shells(sessions: &[SessionInfo]) -> usize {
-    sessions
-        .iter()
-        .filter(|s| !archived(s))
-        .map(|s| s.shells as usize)
-        .sum()
-}
-
-pub(super) fn shells_noun(n: usize) -> &'static str {
-    if n == 1 { "shell" } else { "shells" }
-}
-
 /// One page grouped by explicit project association.
 pub fn machine_projects<'a>(
     machine: &'a str,
@@ -168,58 +138,6 @@ pub(crate) fn archived(s: &SessionInfo) -> bool {
     s.status == SESSION_CLOSED
 }
 
-/// A place in a list of projects: a project, or the row that shows the
-/// archived projects after it.
-pub(super) enum Slot<'a> {
-    Project(String, Vec<Entry<'a>>),
-    Archived(usize),
-}
-
-/// Projects with a live session, then a row for those whose sessions
-/// all closed, and those projects when `shown`.
-pub(super) fn project_slots<'a>(
-    groups: Vec<(String, Vec<Entry<'a>>)>,
-    shown: bool,
-    configured: &HashSet<String>,
-) -> Vec<Slot<'a>> {
-    let (live, gone): (Vec<_>, Vec<_>) = groups.into_iter().partition(|(key, members)| {
-        configured.contains(key) || members.is_empty() || members.iter().any(|e| !archived(e.1))
-    });
-    let mut out: Vec<Slot> = live.into_iter().map(|(k, m)| Slot::Project(k, m)).collect();
-    if !gone.is_empty() {
-        out.push(Slot::Archived(gone.len()));
-    }
-    if shown {
-        out.extend(gone.into_iter().map(|(k, m)| Slot::Project(k, m)));
-    }
-    out
-}
-
-/// Where a project's new sessions start: where its most recently updated
-/// live session runs, or its most recently updated one once all closed.
-pub(super) fn newest<'a>(members: &[Entry<'a>]) -> Entry<'a> {
-    members
-        .iter()
-        .copied()
-        .max_by(|(am, a), (bm, b)| {
-            (!archived(a))
-                .cmp(&!archived(b))
-                .then_with(|| a.updated.cmp(&b.updated))
-                .then_with(|| bm.cmp(am))
-                .then_with(|| b.id.cmp(&a.id))
-        })
-        .expect("a project has members")
-}
-
-/// What a project's header counts: its live sessions, or all of them
-/// once every one closed.
-pub(super) fn live_count(members: &[Entry]) -> usize {
-    match members.iter().filter(|e| !archived(e.1)).count() {
-        0 => members.len(),
-        n => n,
-    }
-}
-
 /// Sessions grouped by project, in the order given.
 pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'a>>)> {
     let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
@@ -238,34 +156,6 @@ pub(super) fn by_project<'a>(sessions: &[Entry<'a>]) -> Vec<(String, Vec<Entry<'
         }
     }
     groups
-}
-
-/// Catalog keys supplement real sessions; no synthetic session stands for a project.
-pub(super) fn configured_groups<'a>(
-    sessions: &[Entry<'a>],
-    machines: &[MachineSessions],
-    machine: Option<&str>,
-) -> (Vec<(String, Vec<Entry<'a>>)>, HashSet<String>) {
-    let mut groups = by_project(sessions);
-    let configured: HashSet<String> = machines
-        .iter()
-        .filter(|m| machine.is_none_or(|name| name == m.server.machine))
-        .flat_map(|m| {
-            m.work_projects
-                .iter()
-                .flatten()
-                .filter(|p| !p.archived)
-                .map(|p| format!("{PROJECT_PREFIX}{}", p.id))
-        })
-        .collect();
-    let missing: Vec<_> = configured
-        .iter()
-        .filter(|key| !groups.iter().any(|(k, _)| k == *key))
-        .cloned()
-        .collect();
-    groups.extend(missing.into_iter().map(|key| (key, Vec::new())));
-    groups.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    (groups, configured)
 }
 
 /// The group a session files under: only an explicit project
@@ -478,22 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_organizational_projects_have_stable_sidebar_slots() {
-        let mut machines = crate::root::fixture::listing(std::iter::empty());
-        machines[0].work_projects = Ok(vec![ev_client::WorkProject {
-            archived: false,
-            id: "stable".into(),
-            name: "Research".into(),
-            description: None,
-        }]);
-        let (groups, registered) = configured_groups(&[], &machines, None);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, "\0project:stable");
-        assert_eq!(groups[0].1, []);
-        assert!(registered.contains("\0project:stable"));
-    }
-
-    #[test]
     fn creation_order_has_stable_ties_and_missing_times() {
         let mut known = session("z", "/w", "", None);
         known.created = Some(known.updated);
@@ -541,30 +415,6 @@ mod tests {
     }
 
     #[test]
-    fn placement_chooses_recent_live_member_independent_of_display_order() {
-        let mut closed = session("closed", "/w", "", None);
-        closed.status = "closed".into();
-        let mut recent = session("recent", "/w", "", None);
-        recent.updated = closed.updated - chrono::Duration::hours(1);
-        let mut old = session("old", "/w", "", None);
-        old.updated = recent.updated - chrono::Duration::hours(1);
-        assert_eq!(
-            newest(&[("mac", &old), ("mac", &closed), ("mac", &recent)])
-                .1
-                .id,
-            "recent"
-        );
-        recent.status = "closed".into();
-        old.status = "closed".into();
-        assert_eq!(
-            newest(&[("mac", &old), ("mac", &closed), ("mac", &recent)])
-                .1
-                .id,
-            "closed"
-        );
-    }
-
-    #[test]
     fn project_names_preserve_path_edges() {
         for (key, expected) in [
             (GENERAL_KEY, "Unassigned"),
@@ -584,44 +434,6 @@ mod tests {
         ] {
             assert_eq!(project_name(key), expected, "key {key:?}");
         }
-    }
-
-    #[test]
-    fn activity_preserves_count_wording() {
-        assert_eq!(activity(&[]), "");
-        for (running, shells, expected) in [
-            (0, 0, ""),
-            (1, 0, "1 running"),
-            (3, 0, "3 running"),
-            (0, 1, "1 shell"),
-            (0, 3, "3 shells"),
-            (1, 1, "1 running, 1 shell"),
-            (2, 3, "2 running, 3 shells"),
-        ] {
-            let mut idle = session("idle", "/w", "", None);
-            idle.shells = shells;
-            let mut sessions = vec![idle];
-            for _ in 0..running {
-                let mut active = session("active", "/w", "", None);
-                active.status = SESSION_RUNNING.into();
-                sessions.push(active);
-            }
-            assert_eq!(activity(&sessions), expected);
-        }
-    }
-
-    #[test]
-    fn activity_counts_shells() {
-        let mut running = session("a", "/w", "", None);
-        running.status = "running".into();
-        running.shells = 1;
-        let mut idle = session("b", "/w", "", None);
-        idle.shells = 1;
-        let mut closed = session("c", "/w", "", None);
-        closed.status = "closed".into();
-        closed.shells = 3;
-        assert_eq!(activity(&[running, idle, closed]), "1 running, 2 shells");
-        assert_eq!(activity(&[session("d", "/w", "", None)]), "");
     }
 
     #[test]

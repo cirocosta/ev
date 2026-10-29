@@ -188,8 +188,6 @@ pub(super) struct Shape {
     /// Archived, or delegated by a conversation that is.
     gone: Vec<bool>,
     descendants: Vec<usize>,
-    /// Over each subtree, its root included: how many are not gone.
-    live: Vec<usize>,
     /// Every conversation after its parent.
     order: Vec<usize>,
 }
@@ -201,10 +199,6 @@ pub(super) struct Marks {
     own: Vec<Mark>,
     /// The most pressing mark among each conversation's descendants.
     hidden: Vec<Mark>,
-    /// Over each subtree, its root included: how many need the reader,
-    /// and whether one runs.
-    needing: Vec<usize>,
-    running: Vec<bool>,
 }
 
 impl Marks {
@@ -214,22 +208,13 @@ impl Marks {
             .map(|&(m, s)| attention::mark(m, s, Some(seen)))
             .collect();
         let mut hidden = vec![Mark::Quiet; marks.len()];
-        let mut needing: Vec<usize> = marks.iter().map(|m| usize::from(m.needs_you())).collect();
-        let mut running: Vec<bool> = marks.iter().map(|&m| m == Mark::Running).collect();
         for &i in shape.order.iter().rev() {
             if let Some(p) = shape.parent[i] {
                 // marks order most pressing first.
                 hidden[p] = hidden[p].min(hidden[i]).min(marks[i]);
-                needing[p] += needing[i];
-                running[p] |= running[i];
             }
         }
-        Self {
-            own: marks,
-            hidden,
-            needing,
-            running,
-        }
+        Self { own: marks, hidden }
     }
 }
 
@@ -333,11 +318,9 @@ impl Shape {
         }
         let roots = (0..n).filter(|&i| parent[i].is_none()).collect();
         let mut descendants = vec![0; n];
-        let mut live: Vec<usize> = gone.iter().map(|&g| usize::from(!g)).collect();
         for &i in order.iter().rev() {
             if let Some(p) = parent[i] {
                 descendants[p] += descendants[i] + 1;
-                live[p] += live[i];
             }
         }
         Some(Self {
@@ -349,7 +332,6 @@ impl Shape {
             roots,
             gone,
             descendants,
-            live,
             order,
         })
     }
@@ -435,36 +417,6 @@ impl<'a> Forest<'a> {
     pub(super) fn top(&self, i: usize) -> (Entry<'a>, bool) {
         let top = self.ancestors(i).last().unwrap_or(i);
         (self.entries[top], self.shape.gone[top])
-    }
-
-    /// How many live conversations the trees of `roots` hold, or how
-    /// many they hold at all once every one closed, as a project counts.
-    pub(super) fn live_count(&self, roots: &[Entry]) -> usize {
-        let (live, all) =
-            roots
-                .iter()
-                .filter_map(|&entry| self.find(entry))
-                .fold((0, 0), |(live, all), i| {
-                    (
-                        live + self.shape.live[i],
-                        all + self.shape.descendants[i] + 1,
-                    )
-                });
-        if live == 0 { all } else { live }
-    }
-
-    /// How many in the trees of `roots` need the reader, and whether
-    /// one runs.
-    pub(super) fn tally(&self, roots: &[Entry]) -> (usize, bool) {
-        roots.iter().filter_map(|&entry| self.find(entry)).fold(
-            (0, false),
-            |(needing, running), i| {
-                (
-                    needing + self.marks.needing[i],
-                    running || self.marks.running[i],
-                )
-            },
-        )
     }
 
     /// Visits the tree at `root` depth first, into the unfolded branches.

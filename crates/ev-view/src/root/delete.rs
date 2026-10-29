@@ -1,8 +1,5 @@
 //! Deleting archived sessions for good: a plan captured from the listing,
 //! a confirmation, and requests sent off the UI thread, children first.
-use super::ancestry::{Forest, top_level};
-use super::listing::{Slot, configured_groups, project_slots};
-use super::sidebar::Archive;
 use super::{Key, Root, archived, entries};
 use crate::cards::clickable;
 use crate::theme;
@@ -145,51 +142,6 @@ impl Root {
             cx.notify();
         }
         cx.stop_propagation();
-    }
-
-    pub(super) fn delete_group(&mut self, archive: &Archive, cx: &mut Context<Self>) {
-        let Ok(machines) = &self.machines else {
-            return;
-        };
-        // the same order as the sidebar, so children attach to the same copy.
-        let mut all = entries(machines);
-        super::listing::sort_created(&mut all);
-        let machine = match archive {
-            Archive::Sessions(group) => group.machine.as_deref(),
-            Archive::Projects(machine) => machine.as_deref(),
-        };
-        // match the sidebar's scope and top level, so this deletes what its
-        // archived row shows.
-        let scoped: Vec<_> = all
-            .iter()
-            .copied()
-            .filter(|(m, _)| machine.is_none_or(|name| name == *m))
-            .collect();
-        let forest = Forest::new(&scoped, &self.seen);
-        let top = top_level(forest.as_ref(), &scoped);
-        let (groups, configured) = configured_groups(&top, machines, machine);
-        let mut gone = false;
-        let mut roots = Vec::new();
-        for slot in project_slots(groups, true, &configured) {
-            match slot {
-                Slot::Archived(_) => gone = true,
-                Slot::Project(key, members) => {
-                    let selected = match archive {
-                        Archive::Sessions(group) => key == group.key,
-                        Archive::Projects(_) => gone,
-                    };
-                    if selected {
-                        roots.extend(
-                            members
-                                .into_iter()
-                                .filter(|(_, s)| archived(s))
-                                .map(|(m, s)| (m.to_string(), s.id.clone())),
-                        );
-                    }
-                }
-            }
-        }
-        self.prepare_delete(roots, cx);
     }
 
     pub(super) fn prepare_delete(&mut self, roots: Vec<Key>, cx: &mut Context<Self>) {
@@ -641,7 +593,6 @@ fn backdrop() -> gpui::Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::root::PROJECT_PREFIX;
 
     fn target(machine: &str, id: &str, parent: Option<&str>, status: &str) -> Target {
         let session = serde_json::from_value(serde_json::json!({
@@ -1070,7 +1021,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn bulk_delete_matches_sidebar_roots(cx: &mut gpui::TestAppContext) {
+    fn library_selection_preserves_catalog_and_owned_descendant_safety(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use gpui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -1109,33 +1062,21 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            for machine in [None, Some("mac".to_string())] {
-                for archive in [
-                    Archive::Projects(machine.clone()),
-                    Archive::Sessions(super::super::sidebar::Group {
-                        machine,
-                        key: format!("{PROJECT_PREFIX}b"),
-                    }),
-                ] {
-                    root.deletion = None;
-                    root.delete_group(&archive, cx);
-                    let ids: Vec<_> = root
-                        .deletion
-                        .as_ref()
-                        .unwrap()
-                        .targets
-                        .iter()
-                        .map(|t| t.key.1.as_str())
-                        .collect();
-                    assert_eq!(ids, ["child", "archived"]);
-                }
+            for machine in [None, Some("mac")] {
+                let keys = root.archive_records().into_iter().filter(|r| {
+                    machine.is_none_or(|m| m == r.machine) && r.session.project_id.as_deref() == Some("b")
+                }).map(|r| (r.machine, r.session.id)).collect();
+                root.prepare_delete(keys, cx);
+                let plan = root.deletion.as_ref().unwrap();
+                let ids: Vec<_> = plan.targets.iter().map(|t| t.key.1.as_str()).collect();
+                assert_eq!(ids, ["child", "archived"], "owned children cross machines, but a live external parent blocks its archived child");
+                assert!(root.listed(&("mac".into(), "configured".into())).is_some());
             }
         });
     }
 
     #[gpui::test]
-    fn group_delete_takes_what_the_archived_row_shows(cx: &mut gpui::TestAppContext) {
-        use super::super::sidebar::{Group, Side};
+    fn archive_library_records_match_captured_delete_targets(cx: &mut gpui::TestAppContext) {
         use gpui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -1166,31 +1107,17 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            let group = Group::project(format!("{PROJECT_PREFIX}b"));
-            let archive = Archive::Sessions(group.clone());
-            root.opened.insert(group);
-            root.archives.insert(archive.clone());
-            for id in ["origin", "old"] {
-                root.unfolded.insert(("mac".into(), id.into()));
-            }
-            let machines = root.machines.as_ref().unwrap();
-            let mut shown = HashSet::new();
-            let mut archived_rows = false;
-            for row in root.side_rows(None).0 {
-                match row.side {
-                    Side::Archived { archive: a, .. } => archived_rows = a == archive,
-                    Side::Project { .. } | Side::NewGeneral => archived_rows = false,
-                    Side::Session { at: (mi, si), .. } if archived_rows => {
-                        shown.insert(machines[mi].sessions.as_deref().unwrap()[si].id.clone());
-                    }
-                    _ => {}
-                }
-            }
+            let records = root.archive_records();
+            let keys: Vec<_> = records
+                .iter()
+                .map(|r| (r.machine.clone(), r.session.id.clone()))
+                .collect();
+            let shown: HashSet<_> = keys.iter().map(|key| key.1.clone()).collect();
             assert_eq!(
                 shown,
                 HashSet::from(["fork".into(), "old".into(), "kid".into()])
             );
-            root.delete_group(&archive, cx);
+            root.prepare_delete(keys, cx);
             let targets: HashSet<String> = root
                 .deletion
                 .as_ref()

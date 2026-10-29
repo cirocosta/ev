@@ -196,9 +196,7 @@ impl Root {
             self.forests
                 .borrow_mut()
                 .forest(None, &ordered, &self.seen, self.listing_changes);
-        let filtering = !activity.query.trim().is_empty()
-            || activity.machine.is_some()
-            || activity.project.is_some();
+        let filtering = activity.filtering();
         let filtered: Vec<Entry> = ordered
             .iter()
             .copied()
@@ -230,12 +228,34 @@ impl Root {
                 forest.unfold(&self.unfolded);
             }
         }
+        self.append_session_roots(&filtered, forest.as_ref(), machines, &mut rows);
+        self.session_list_messages(machines, &mut rows);
+        let found = match place {
+            Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
+                Side::Session { at: (mi, si), .. } => machines[mi]
+                    .sessions
+                    .as_ref()
+                    .is_ok_and(|s| listing::project_key(&s[si]) == key.as_str()),
+                _ => false,
+            }),
+            Some(Reveal::Cluster) => Some(0),
+            None => None,
+        };
+        (rows, found)
+    }
+
+    fn append_session_roots<'a>(
+        &self,
+        filtered: &[Entry<'a>],
+        forest: Option<&super::ancestry::Forest<'a>>,
+        machines: &[crate::feed::MachineSessions],
+        rows: &mut Vec<SideRow>,
+    ) {
         // The earliest member promotes its whole branch, including active children.
         let mut roots = Vec::new();
         let mut included = HashSet::new();
-        for &entry in &filtered {
+        for &entry in filtered {
             let (root, gone) = forest
-                .as_ref()
                 .and_then(|f| Some(f.top(f.find(entry)?)))
                 .unwrap_or((entry, archived(entry.1)));
             if !gone && !archived(root.1) && included.insert((root.0, root.1.id.as_str())) {
@@ -243,15 +263,22 @@ impl Root {
             }
         }
         if forest.is_none() {
-            roots = top_level(None, &filtered)
+            roots = top_level(None, filtered)
                 .into_iter()
                 .filter(|e| !archived(e.1))
                 .collect();
         }
         let at = locate(machines);
         for root in roots {
-            self.session_tree(root, forest.as_ref(), 0., &at, &mut rows);
+            self.session_tree(root, forest, 0., &at, rows);
         }
+    }
+
+    fn session_list_messages(
+        &self,
+        machines: &[crate::feed::MachineSessions],
+        rows: &mut Vec<SideRow>,
+    ) {
         for machine in machines {
             if let Err(why) = &machine.sessions
                 && self
@@ -281,18 +308,6 @@ impl Root {
             };
             rows.push(SideRow::new(0., Side::Message(message.into(), false)));
         }
-        let found = match place {
-            Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
-                Side::Session { at: (mi, si), .. } => machines[mi]
-                    .sessions
-                    .as_ref()
-                    .is_ok_and(|s| listing::project_key(&s[si]) == key.as_str()),
-                _ => false,
-            }),
-            Some(Reveal::Cluster) => Some(0),
-            None => None,
-        };
-        (rows, found)
     }
 
     pub(super) fn hold_session_order(&mut self, pointed: bool, cx: &mut Context<Self>) {

@@ -17,10 +17,10 @@ where pages and panes sit in the window.
 
 | Surface | Kind | Reached from |
 |---|---|---|
-| Machine page | page | sidebar machine row, palette |
-| Connect a machine | modal | sidebar Cluster header |
-| Projects | page | sidebar "Manage projects" |
-| Memory | panel and page | inspector, machine page, project header |
+| Machine page | page | sidebar More menu, palette |
+| Connect a machine | modal | sidebar More menu |
+| Projects | page | sidebar More > Manage projects |
+| Memory | panel and page | inspector, machine page, notification |
 | Settings | page or window | `cmd-,`, app menu, `ev-view settings` |
 | Notifications | bell, center, toasts | top bar bell |
 | Archive library | page | sidebar "Archive" row |
@@ -40,8 +40,7 @@ sparklines, the configured providers, provider call metrics, activity, the
 projects table, running commands, a machine-scoped memory panel, and the
 machine's sessions grouped by project, 25 per page.
 
-You open it from the sidebar, the machine hover card's "Open", a palette
-item, or history; all of these end in `Root::show_machine`.
+You open it from the sidebar More menu, a palette item, or history; all of these end in `Root::show_machine`.
 
 - Only an open machine page polls health. `feed::health` asks every 3 s
   (`HEALTH_EVERY` in [feed.rs](../../crates/ev-view/src/feed.rs)), because
@@ -73,9 +72,8 @@ signals or stops a process; its only actions open the owning session.
 socket under "Advanced". Host suggestions come from your local SSH config,
 and the page says "No hosts are contacted until you connect."
 
-You open it from the "Find SSH hosts" and "Add machine manually" buttons on
-the sidebar's Cluster header (also offered on the new directory session
-page). It shows as a modal overlay; clicking the backdrop or pressing
+You open it from **More > Connect machine** in the sidebar, or the connection
+controls on the new directory session page. It shows as a modal overlay; clicking the backdrop or pressing
 Escape closes it.
 
 - Connect first checks the remote without changing it. Installing or
@@ -91,7 +89,7 @@ Escape closes it.
 [work_project_manager.rs](../../crates/ev-view/src/work_project_manager.rs)
 is the "Projects" page: an organizational catalog of named projects with an
 optional description, independent of repositories. You reach it from the
-sidebar's "Manage projects" row.
+sidebar's **More > Manage projects** action.
 
 - Delete takes two clicks ("Delete", then "Confirm delete").
 - Saves are conditional writes followed by a re-list. On failure your draft
@@ -109,8 +107,8 @@ places:
 - the "Memory" section of the session inspector,
 - the "Memory" section of the machine page,
 - a project memory page ("Facts every session in ... starts with, on every
-  machine."), opened from the bookmark icon that appears when you hover a
-  project header in the sidebar, or from a memory notification.
+  machine."), opened from a memory notification. Project-scoped facts are also
+  available in the session inspector.
 
 You can add ("Remember something"), move, and forget facts, and accept or
 reject suggested ones. `ev-view memory-demo` opens a synthetic panel that

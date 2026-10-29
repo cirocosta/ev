@@ -898,7 +898,6 @@ impl Root {
     ) {
         self.dismiss_file_path_menu(window, cx);
         self.menu = None;
-        self.placing = None;
         self.hide_card(cx);
         let focus = cx.focus_handle();
         let return_focus = window.focused(cx);
@@ -956,9 +955,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if self.file_path_menu.is_some()
-            && (!self.valid_file_path_menu() || self.menu.is_some() || self.placing.is_some())
-        {
+        if self.file_path_menu.is_some() && (!self.valid_file_path_menu() || self.menu.is_some()) {
             self.dismiss_file_path_menu(window, cx);
         }
         let menu = self.file_path_menu.as_ref()?;

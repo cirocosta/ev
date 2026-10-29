@@ -12,8 +12,7 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, div,
 };
 
-use super::fixture::{PROJECTS, SESSIONS, at, listing, session};
-use super::sidebar::{Archive, Group};
+use super::fixture::{SESSIONS, at, listing, session};
 use super::{Root, Seen};
 use crate::feed::{Followed, MachineSessions};
 use crate::perf::{self, Counters};
@@ -44,8 +43,7 @@ fn idle(cx: &mut VisualTestContext) -> Counters {
     }
 }
 
-/// A window whose root lists `machines`; `open` opens every project and
-/// archive, so that every row draws.
+/// A window whose root lists `machines`; `open` unfolds every ancestry branch.
 fn window(
     cx: &mut TestAppContext,
     machines: Vec<MachineSessions>,
@@ -62,16 +60,10 @@ fn window(
     });
     if open {
         root.update(cx, |root, _| {
-            root.archives.insert(Archive::Projects(None));
-            for p in 0..PROJECTS {
-                let group = Group::project(format!(
-                    "{}{}",
-                    super::listing::PROJECT_PREFIX,
-                    super::fixture::project_id(p)
-                ));
-                root.archives.insert(Archive::Sessions(group.clone()));
-                root.opened.insert(group);
-            }
+            root.unfolded = super::entries(root.machines.as_ref().unwrap())
+                .into_iter()
+                .map(|(m, s)| (m.to_string(), s.id.clone()))
+                .collect();
         });
     }
     (root, cx)
@@ -95,16 +87,36 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
         archived: false,
     }]);
     let (root, cx) = window(cx, machines, false);
-    root.update(cx, |root, cx| {
-        root.replace();
-        root.opened.insert(Group::project(format!("\0project:{}", "f".repeat(32))));
-        let (rows, _) = root.side_rows(None);
-        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::Project { group, count: (0, 0), .. } if group.key == format!("\0project:{}", "f".repeat(32)))));
-        assert!(rows.iter().any(|r| matches!(&r.side, super::sidebar::Side::New { auto: Some(_), .. })));
-        assert_eq!(root.start_of(&[]).unwrap().0, format!("\0project:{}", "f".repeat(32)));
-        cx.notify();
-    });
+    root.update(cx, |root, _| root.replace());
     frame(&root, cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(
+            root.start_of(&[]).unwrap().0,
+            format!("\0project:{}", "f".repeat(32))
+        );
+    });
+    for selector in [
+        "session-filters-project",
+        "session-filter-choice/project/\0project:ffffffffffffffffffffffffffffffff",
+        "session-filters-new",
+    ] {
+        let bounds = cx
+            .debug_bounds(selector)
+            .expect("empty project creation control");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+    }
+    root.read_with(cx, |root, cx| {
+        assert_eq!(
+            root.activity.borrow().project.as_deref(),
+            Some("\0project:ffffffffffffffffffffffffffffffff")
+        );
+        assert!(
+            root.new_session.as_ref().unwrap().read(cx).has_draft(cx),
+            "the project reference seeded the draft"
+        );
+    });
     assert_eq!(idle(cx).frames, 0);
 }
 
@@ -128,10 +140,6 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
 
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
-        root.opened.insert(Group::project(format!(
-            "{}{project}",
-            super::listing::PROJECT_PREFIX
-        )));
         root.replace();
         cx.notify();
     });
@@ -353,8 +361,13 @@ fn only_the_dots_breathe() {
         "a breath redrew more than the halos"
     );
     assert_eq!(after.2, before.2 + 30, "a breath is one frame of the halos");
-    // folded projects draw no dots, so nothing breathes.
-    root.update(cx, |root, _| root.projects_folded = true);
+    // filtering every dot out retires the animation rather than polling hidden rows.
+    root.update(cx, |root, cx| {
+        root.session_filter_event(
+            &super::session_filters::Event::Query("no matching conversation".into()),
+            cx,
+        );
+    });
     frame(&root, cx);
     root.read_with(cx, |root, _| assert!(root.breath.is_none()));
 }

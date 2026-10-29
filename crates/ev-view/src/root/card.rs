@@ -76,7 +76,6 @@ impl Act {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Hover {
     Session(Key),
-    Machine(String),
 }
 
 /// Who has control of `s`, when acting takes it from another client.

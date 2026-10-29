@@ -54,6 +54,10 @@ impl Activity {
         desired
     }
 
+    pub fn filtering(&self) -> bool {
+        !self.query.trim().is_empty() || self.machine.is_some() || self.project.is_some()
+    }
+
     /// The caller resolves the project label from its catalog, not from execution paths.
     pub fn matches(&self, (machine, s): Entry<'_>, project_label: &str) -> bool {
         if self.machine.as_deref().is_some_and(|key| key != machine)
@@ -256,8 +260,8 @@ mod tests {
             keys(&ordered),
             [("m", "a"), ("m", "b"), ("m", "new"), ("other", "a")]
         );
-        assert!(std::ptr::eq(ordered[0].1, &current_a));
-        assert!(std::ptr::eq(ordered[1].1, &current_b));
+        assert!(std::ptr::eq(ordered[0].1, &raw const current_a));
+        assert!(std::ptr::eq(ordered[1].1, &raw const current_b));
         assert_eq!(ordered[0].1.title, "new metadata");
         assert_eq!(model.order.len(), 4);
     }

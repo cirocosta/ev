@@ -61,7 +61,6 @@ impl Root {
         self.settings.focus_pending = true;
         self.hide_card(cx);
         self.menu = None;
-        self.placing = None;
         self.sync_focus(cx);
         cx.notify();
     }

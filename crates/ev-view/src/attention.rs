@@ -14,7 +14,7 @@ use ev_client::{
 };
 use ev_protocol::{TURN_INTERRUPTED, Time};
 use gpui::{
-    Bounds, Context, Div, IntoElement, Pixels, Render, Rgba, Styled, Window, div, prelude::*, px,
+    Bounds, Context, IntoElement, Pixels, Render, Rgba, Styled, Window, div, prelude::*, px,
 };
 use serde::{Deserialize, Serialize};
 
@@ -264,26 +264,6 @@ impl Render for Halos {
                 }),
         )
     }
-}
-
-/// A quiet count of sessions that need the reader: blue figures on a
-/// faint blue tint, for a folded group whose dots are hidden.
-pub fn badge(count: usize) -> Div {
-    let tint = theme::fade(theme::attention(), 0.14);
-    div()
-        .flex_none()
-        .h(px(15.))
-        .min_w(px(15.))
-        .px(px(5.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(tint)
-        .text_color(theme::attention())
-        .text_size(px(10.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .child(count.to_string())
 }
 
 /// How a session is, in words that agree with its dot.

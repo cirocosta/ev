@@ -1,6 +1,4 @@
-//! What draws each row of the sidebar: section and project headers,
-//! machines, sessions with the conversations they started, and the rows
-//! that start a session or show what was archived.
+//! Session-feed rows, ancestry controls, preparation status and archive navigation.
 
 use gpui::{
     AnyElement, Context, Div, MouseButton, MouseDownEvent, ParentElement, Styled, div, prelude::*,
@@ -9,15 +7,12 @@ use gpui::{
 
 use super::ancestry::STEP;
 use super::card::{self, Hover};
-use super::listing::{Entry, activity, archived};
-use super::sidebar::{
-    Archive, At, Group, MINOR_ROW_HEIGHT, ROW_HEIGHT, SIDE_PAD, Side, SideRow, toggle,
-};
+use super::listing::{Entry, archived};
+use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side, SideRow, toggle};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
-use crate::cards::{chevron, clickable};
-use crate::feed::MachineSessions;
+use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::theme;
 
@@ -48,306 +43,13 @@ impl Root {
                     .on_drop(
                         cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
                             super::project::Drag::Session(key) => {
-                                root.begin_archive_review(key, cx)
-                            }
-                            super::project::Drag::Project(id) => {
-                                root.begin_project_archive(id.clone(), cx)
+                                root.begin_archive_review(key, cx);
                             }
                         }),
                     )
                     .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
                     .child("Archive"),
             )
-            .into_any_element()
-    }
-
-    /// A machine's row: its name opens the machine's page, and its
-    /// chevron folds its sessions.
-    fn machine_header(
-        &self,
-        m: &MachineSessions,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let name = m.server.machine.clone();
-        let shown = matches!(&self.page, Some(Page::Machine(p)) if p.read(cx).machine == name);
-        let (dot, state) = match &m.sessions {
-            Ok(_) if m.stale.is_some() => (theme::faint(), "offline".to_string()),
-            Ok(sessions) => (theme::added(), activity(sessions)),
-            Err(_) => (theme::danger(), "unreachable".to_string()),
-        };
-        let needing = match &m.sessions {
-            Ok(sessions) => {
-                let mine: Vec<Entry> = sessions.iter().map(|s| (name.as_str(), s)).collect();
-                self.needing(&mine)
-            }
-            Err(_) => 0,
-        };
-        let page = name.clone();
-        let hover = Hover::Machine(name.clone());
-        let card = (self.card.as_ref() == Some(&hover) && self.placing.is_none())
-            .then(|| self.machine_card(m, cx));
-        clickable(gpui::ElementId::Name(format!("machine/{name}").into()))
-            .relative()
-            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
-                root.hovered(hover.clone(), *on, cx);
-            }))
-            .h(px(ROW_HEIGHT))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .text_sm()
-            .when(shown, |row| row.bg(theme::selected()))
-            .when(!shown, |row| row.hover(|h| h.bg(theme::hover())))
-            .on_click(cx.listener(move |root, _, _, cx| root.show_machine(&page, cx)))
-            .child(div().min_w_0().truncate().child(name.clone()))
-            .child(
-                div()
-                    .ml_1p5()
-                    .flex_none()
-                    .size(px(5.))
-                    .rounded_full()
-                    .bg(dot),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .pl_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(state)
-                    .children((needing > 0 && !open).then(|| attention::badge(needing)))
-                    .child(
-                        clickable(gpui::ElementId::Name(format!("fold/{name}").into()))
-                            .h(px(20.))
-                            .flex()
-                            .items_center()
-                            .rounded_sm()
-                            .hover(|h| h.bg(theme::hover()))
-                            .on_click(cx.listener(move |root, _, _, cx| {
-                                cx.stop_propagation();
-                                toggle(&mut root.opened_machines, name.clone());
-                                cx.notify();
-                            }))
-                            .child(chevron(open)),
-                    ),
-            )
-            .children(card)
-            .into_any_element()
-    }
-
-    /// A section's header, such as Projects, which folds the section.
-    fn section_header(
-        label: &'static str,
-        open: bool,
-        needing: usize,
-        cx: &mut Context<Self>,
-        on_toggle: impl Fn(&mut Self) + 'static,
-    ) -> AnyElement {
-        section_row(label)
-            .on_click(cx.listener(move |root, _, _, cx| {
-                on_toggle(root);
-                cx.notify();
-            }))
-            .child(div().flex_1())
-            // the rows' dots say it while the section is open.
-            .children((needing > 0 && !open).then(|| div().mr_1().child(attention::badge(needing))))
-            .when(label == "Cluster", |row| {
-                row.child(super::connect::controls(cx, Self::open_connection))
-            })
-            .child(chevron(open))
-            .into_any_element()
-    }
-
-    /// A project's header, which folds its group's sessions.
-    pub(super) fn project_row(
-        &self,
-        group: &Group,
-        (count, needing): (usize, usize),
-        running: bool,
-        open: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let key = group.key.as_str();
-        // a project keyed by its origin has memory; a local path has none.
-        let has_memory = !key.starts_with('/') && key.contains('/');
-        // only the header under the pointer builds its memory button, so
-        // the headers in view build no hidden ones.
-        let hovered = self.header_hover.as_ref() == Some(group);
-        let memory = (has_memory && hovered).then(|| {
-            let key = key.to_string();
-            clickable(gpui::ElementId::Name(format!("memory/{group}").into()))
-                .absolute()
-                .right(px(28.))
-                .top(px((ROW_HEIGHT - 18.) / 2.))
-                .size(px(18.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.))
-                .hover(|b| b.bg(theme::selected()))
-                .on_click(cx.listener(move |root, _, _, cx| root.show_memory(&key, cx)))
-                .child(icons::icon(Icon::Bookmark, 11., theme::faint()))
-        });
-        let (hover, toggled) = (group.clone(), group.clone());
-        let drop_group = group.clone();
-        let header = clickable(gpui::ElementId::Name(format!("project/{group}").into()))
-            .debug_selector(|| format!("project/{group}"))
-            .when(key.starts_with(super::listing::PROJECT_PREFIX), |row| {
-                row.on_drag(
-                    super::project::Drag::Project(
-                        key.trim_start_matches(super::listing::PROJECT_PREFIX)
-                            .to_owned(),
-                    ),
-                    |drag, _, _, cx| cx.new(|_| drag.clone()),
-                )
-                .on_drop(cx.listener(
-                    move |root, drag: &super::project::Drag, _, cx| {
-                        if let super::project::Drag::Session(key) = drag {
-                            root.drop_project_session(key, &drop_group, cx);
-                        }
-                    },
-                ))
-            })
-            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
-                if *on {
-                    root.header_hover = Some(hover.clone());
-                } else if root.header_hover.as_ref() == Some(&hover) {
-                    root.header_hover = None;
-                }
-                cx.notify();
-            }))
-            .flex()
-            .items_center()
-            .h(px(ROW_HEIGHT))
-            .px_2()
-            .rounded_md()
-            .text_sm()
-            .hover(|h| h.bg(theme::hover()))
-            .on_click(cx.listener(move |root, _, _, cx| {
-                toggle(&mut root.opened, toggled.clone());
-                cx.notify();
-            }))
-            .child(div().min_w_0().truncate().child(self.project_label(key)))
-            .child(
-                div()
-                    .ml_1p5()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme::faint())
-                    .child(count.to_string()),
-            )
-            .child(div().flex_1())
-            .children(
-                (needing > 0 && !open)
-                    .then(|| div().ml_2().mr_1().child(attention::badge(needing))),
-            )
-            // a folded project still says that work runs in it.
-            .children((running && needing == 0).then(|| attention::dot(Mark::Running, None)))
-            .when(has_memory, |h| h.child(div().w(px(20.)).flex_none()))
-            .child(chevron(open).ml_2());
-        match memory {
-            Some(memory) => div()
-                .relative()
-                .child(header)
-                .child(memory)
-                .into_any_element(),
-            None => header.into_any_element(),
-        }
-    }
-
-    /// A delicate row atop a project that starts a session, outlined in
-    /// dashes only under the pointer. In a project across machines it
-    /// starts where Auto places it; its chevron, a right click, or an
-    /// Option-click opens the placement menu instead.
-    fn new_row(
-        group: &Group,
-        entry: Option<Entry>,
-        auto: Option<&(String, String)>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (machine, cwd) = new_target(group, entry, auto);
-        let key = group.key.clone();
-        let project = (group.machine.is_none()
-            && group.key != super::listing::GENERAL_KEY
-            && !group.key.starts_with(super::listing::PROJECT_PREFIX))
-        .then(|| group.key.clone());
-        let target = project.as_ref().map(|_| machine.clone());
-        let (clicked, pressed) = (project.clone(), project.clone());
-        let id = format!("new/{group}");
-        dashed_row(gpui::ElementId::Name(id.clone().into()), "New session")
-            .group("new-row")
-            .on_click(cx.listener(move |root, e: &gpui::ClickEvent, _, cx| {
-                // a right click opens the menu on its way down.
-                if !e.standard_click() {
-                    return;
-                }
-                if let Some(project) = clicked.clone().filter(|_| e.modifiers().alt) {
-                    root.open_placing(project, e.position(), cx);
-                    return;
-                }
-                root.start_project(&key, Some(&machine), cwd.clone(), cx);
-            }))
-            .when_some(pressed, |row, project| {
-                row.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |root, e: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        root.open_placing(project.clone(), e.position, cx);
-                    }),
-                )
-            })
-            .children(project.map(|project| Self::place_button(&id, project, target, cx)))
-            .into_any_element()
-    }
-
-    /// A faint row that shows or hides what was archived under it. While
-    /// open, it offers to delete what it shows, under the pointer.
-    fn archived_row(
-        archive: &Archive,
-        label: String,
-        shown: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let toggled = archive.clone();
-        let group = format!("archived/{archive}");
-        clickable(gpui::ElementId::Name(group.clone().into()))
-            .group(group.clone())
-            .flex()
-            .items_center()
-            .h(px(MINOR_ROW_HEIGHT))
-            .px_2()
-            .rounded_md()
-            .text_xs()
-            .text_color(theme::faint())
-            .hover(|h| h.bg(theme::hover()).text_color(theme::muted()))
-            .on_click(cx.listener(move |root, _, _, cx| {
-                toggle(&mut root.archives, toggled.clone());
-                cx.notify();
-            }))
-            .child(label)
-            .child(chevron(shown).ml_1())
-            .when(shown, |row| {
-                let deleting = archive.clone();
-                row.child(
-                    clickable(gpui::ElementId::Name(format!("delete/{archive}").into()))
-                        .ml_auto()
-                        .px_1()
-                        .rounded_sm()
-                        .opacity(0.)
-                        .group_hover(group, |b| b.opacity(1.))
-                        .hover(|b| b.text_color(theme::danger()))
-                        .on_click(cx.listener(move |root, _, _, cx| {
-                            cx.stop_propagation();
-                            root.delete_group(&deleting, cx);
-                        }))
-                        .child("Delete all..."),
-                )
-            })
             .into_any_element()
     }
 
@@ -413,26 +115,6 @@ impl Root {
         let body = match &row.side {
             Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
-            Side::Projects { open, needing } => {
-                Self::section_header("Projects", *open, *needing, cx, |root| {
-                    root.projects_folded = !root.projects_folded;
-                })
-            }
-            Side::Cluster { open } => Self::section_header("Cluster", *open, 0, cx, |root| {
-                root.cluster_folded = !root.cluster_folded;
-            }),
-            Side::Project {
-                group,
-                count,
-                running,
-                open,
-            } => self.project_row(group, *count, *running, *open, cx),
-            Side::Archived {
-                archive,
-                label,
-                shown,
-            } => Self::archived_row(archive, label.clone(), *shown, cx),
-            Side::New { group, at, auto } => Self::new_row(group, entry(*at), auto.as_ref(), cx),
             Side::Session {
                 at,
                 descendants,
@@ -448,47 +130,6 @@ impl Root {
                 }
                 None => div().into_any_element(),
             },
-            Side::Machine(mi) => match machines.get(*mi) {
-                Some(m) => {
-                    let open = self.opened_machines.contains(&m.server.machine);
-                    self.machine_header(m, open, cx)
-                }
-                None => div().into_any_element(),
-            },
-            Side::ArchiveLibrary => section_row("Archive")
-                .on_drop(
-                    cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
-                        super::project::Drag::Session(key) => root.begin_archive_review(key, cx),
-                        super::project::Drag::Project(id) => {
-                            root.begin_project_archive(id.clone(), cx);
-                        }
-                    }),
-                )
-                .debug_selector(|| "archive-library".into())
-                .when(matches!(self.page, Some(Page::Archive(_))), |row| {
-                    row.bg(theme::selected())
-                })
-                .on_click(cx.listener(|root, _, _, cx| root.show_archive(None, cx)))
-                .into_any_element(),
-            Side::NewGeneral => dashed_row("new-general".into(), "Start without a project")
-                .on_click(cx.listener(|root, _, _, cx| root.show_new_session(cx)))
-                .into_any_element(),
-            Side::NewDirectory => dashed_row("new-directory".into(), "New directory session")
-                .on_click(cx.listener(|root, _, _, cx| root.show_directory(cx)))
-                .into_any_element(),
-            Side::ManageProjects => dashed_row("manage-projects".into(), "Manage projects")
-                .on_click(cx.listener(|root, _, _, cx| root.show_work_projects(cx)))
-                .into_any_element(),
-            Side::MachineError(mi) => div()
-                .px_2()
-                .text_xs()
-                .text_color(theme::danger())
-                .children(
-                    machines
-                        .get(*mi)
-                        .and_then(|m| m.sessions.as_deref().err().cloned()),
-                )
-                .into_any_element(),
         };
         frame(row, body)
     }
@@ -546,24 +187,17 @@ impl Root {
         let (machine, s) = entry;
         // a subagent of an archived session is archived with it.
         let gone = archived(s) || parent_gone;
-        let selected = (self.sidebar_keyboard
-            && self
-                .sidebar_cursor
-                .as_ref()
-                .is_some_and(|(m, id)| m == machine && *id == s.id))
-            || self
-                .selected
-                .as_ref()
-                .is_some_and(|(m, id)| m == machine && *id == s.id);
         let machine = machine.to_string();
-        let id = s.id.clone();
         let untitled = s.display_title().is_empty();
         let title = if untitled {
             "No input yet".to_string()
         } else {
             s.display_title().to_string()
         };
-        let kids = Self::branch(entry, fold, cx);
+        // filtered matches are forced open; do not offer an ignored fold action.
+        let kids = (!self.activity.borrow().filtering())
+            .then(|| Self::branch(entry, fold, cx))
+            .flatten();
         let mark = attention::mark(machine.as_str(), s, Some(&self.seen));
         let key: Key = (machine.clone(), s.id.clone());
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
@@ -581,38 +215,15 @@ impl Root {
         } else {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };
-        let drag_key = key.clone();
         let draggable = s.parent.is_none() && !gone;
-        let menu_key = key;
         let stale = self.stale(&machine);
-        let voice = self.voice_mark(&s.id, cx);
         let detail = format!(
             "{} · {}",
             self.project_label(&super::listing::project_key(s)),
             machine
         );
         let shown = mark.min(hidden);
-        let status = if stale {
-            "Offline"
-        } else {
-            match shown {
-                Mark::Approval => "Approval",
-                Mark::Question => "Question",
-                Mark::Running => "Working",
-                Mark::Unread => "New result",
-                Mark::Failed => "Failed",
-                Mark::Quiet => "",
-            }
-        };
-        let status_color = if stale {
-            theme::faint()
-        } else {
-            match shown {
-                Mark::Approval | Mark::Question | Mark::Unread => theme::accent(),
-                Mark::Failed => theme::danger(),
-                _ => theme::muted(),
-            }
-        };
+        let (status, status_color) = session_status(shown, stale);
         let age = s
             .created
             .into_iter()
@@ -620,37 +231,8 @@ impl Root {
             .chain(s.ended.as_ref().map(|end| end.time))
             .max()
             .unwrap_or(s.updated);
-        clickable(gpui::ElementId::Name(format!("{machine}/{}", s.id).into()))
-            .debug_selector(|| format!("{machine}/{}", s.id))
-            .group("session-row")
-            .when(draggable, |row| {
-                row.on_drag(super::project::Drag::Session(drag_key), |drag, _, _, cx| {
-                    cx.new(|_| drag.clone())
-                })
-            })
+        self.session_row_control(&key, draggable, cx)
             .when(stale, |row| row.opacity(0.55))
-            .relative()
-            .flex()
-            .px_2()
-            .py_1p5()
-            .items_center()
-            .min_h(px(52.))
-            .rounded_md()
-            .when(selected, |row| row.bg(theme::selected()))
-            .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
-            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
-                root.hovered(hover.clone(), *on, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |root, e: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    root.open_menu(menu_key.clone(), e.position, cx);
-                }),
-            )
-            .on_click(cx.listener(move |root, _, _, cx| {
-                root.activate_session_row((machine.clone(), id.clone()), cx);
-            }))
             .child(attention::dot(shown, Some(&self.spots)))
             .child(
                 div()
@@ -674,7 +256,7 @@ impl Root {
                                     .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
                                     .child(title),
                             )
-                            .children(voice)
+                            .children(self.voice_mark(&s.id, cx))
                             .children(kids)
                             .child(
                                 div()
@@ -707,6 +289,50 @@ impl Root {
             )
             .children(card)
             .into_any_element()
+    }
+
+    fn session_row_control(
+        &self,
+        key: &Key,
+        draggable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let selected = (self.sidebar_keyboard && self.sidebar_cursor.as_ref() == Some(key))
+            || self.selected.as_ref() == Some(key);
+        let (machine, id) = key.clone();
+        let hover = Hover::Session(key.clone());
+        let drag_key = key.clone();
+        let menu_key = key.clone();
+        clickable(gpui::ElementId::Name(format!("{machine}/{id}").into()))
+            .debug_selector(|| format!("{machine}/{id}"))
+            .group("session-row")
+            .when(draggable, |row| {
+                row.on_drag(super::project::Drag::Session(drag_key), |drag, _, _, cx| {
+                    cx.new(|_| drag.clone())
+                })
+            })
+            .relative()
+            .flex()
+            .px_2()
+            .py_1p5()
+            .items_center()
+            .min_h(px(52.))
+            .rounded_md()
+            .when(selected, |row| row.bg(theme::selected()))
+            .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
+            .on_hover(cx.listener(move |root, on: &bool, _, cx| {
+                root.hovered(hover.clone(), *on, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |root, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    root.open_menu(menu_key.clone(), e.position, cx);
+                }),
+            )
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.activate_session_row((machine.clone(), id.clone()), cx);
+            }))
     }
 
     /// The mark of the session the voice is on.
@@ -835,100 +461,27 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The header of a section, such as Projects, before what follows its
-/// label.
-pub(super) fn section_row(label: &'static str) -> gpui::Stateful<Div> {
-    clickable(gpui::ElementId::Name(format!("section/{label}").into()))
-        .mt_4()
-        .flex()
-        .items_center()
-        .h(px(MINOR_ROW_HEIGHT))
-        .px_2()
-        .rounded_md()
-        .text_xs()
-        .text_color(theme::faint())
-        .hover(|h| h.bg(theme::hover()))
-        .child(label)
-}
-
-/// A delicate row that starts something, such as a session, outlined in
-/// dashes only under the pointer.
-pub(super) fn dashed_row(id: gpui::ElementId, label: &'static str) -> gpui::Stateful<Div> {
-    clickable(id)
-        .flex()
-        .items_center()
-        .h(px(MINOR_ROW_HEIGHT))
-        .my(px(2.))
-        .px_2()
-        .rounded_md()
-        .border_1()
-        .border_dashed()
-        .border_color(gpui::transparent_black())
-        .text_xs()
-        .text_color(theme::faint())
-        .hover(|h| h.border_color(theme::border()).text_color(theme::muted()))
-        .child(
-            icons::icon(Icon::Plus, 11., theme::faint())
-                .mr(px(3.))
-                .flex_none(),
-        )
-        .child(label)
-}
-
-fn new_target(
-    group: &Group,
-    entry: Option<Entry>,
-    auto: Option<&(String, String)>,
-) -> (String, String) {
-    if group.key == super::listing::GENERAL_KEY {
-        return (group.machine.clone().unwrap_or_default(), String::new());
-    }
-    if let Some(machine) = &group.machine {
-        return (
-            machine.clone(),
-            entry.map(|(_, s)| s.cwd.clone()).unwrap_or_default(),
-        );
-    }
-    auto.cloned()
-        .or_else(|| entry.map(|(m, s)| (m.to_string(), s.cwd.clone())))
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn general_group_never_uses_member_or_auto_cwd_or_machine() {
-        let member = super::super::fixture::session(1);
-        let auto = ("auto".into(), "/auto".into());
-        let mut group = Group::project(super::super::listing::GENERAL_KEY.into());
-        assert_eq!(
-            new_target(&group, Some(("newest", &member)), Some(&auto)),
-            (String::new(), String::new())
-        );
-        group.machine = Some("chosen".into());
-        assert_eq!(
-            new_target(&group, Some(("newest", &member)), Some(&auto)),
-            ("chosen".into(), String::new())
-        );
-    }
-
-    #[test]
-    fn empty_machine_project_keeps_selected_machine_not_auto() {
-        let group = Group {
-            key: "host/repo".into(),
-            machine: Some("xps".into()),
-        };
-        let other = ("mac".into(), "/other".into());
-        assert_eq!(
-            new_target(&group, None, None),
-            ("xps".into(), String::new())
-        );
-        assert_eq!(new_target(&group, None, Some(&other)).0, "xps");
-        assert_eq!(
-            new_target(&Group::project("host/repo".into()), None, Some(&other)),
-            other
-        );
-    }
+fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
+    let status = if stale {
+        "Offline"
+    } else {
+        match shown {
+            Mark::Approval => "Approval",
+            Mark::Question => "Question",
+            Mark::Running => "Working",
+            Mark::Unread => "New result",
+            Mark::Failed => "Failed",
+            Mark::Quiet => "",
+        }
+    };
+    let status_color = if stale {
+        theme::faint()
+    } else {
+        match shown {
+            Mark::Approval | Mark::Question | Mark::Unread => theme::accent(),
+            Mark::Failed => theme::danger(),
+            _ => theme::muted(),
+        }
+    };
+    (status, status_color)
 }

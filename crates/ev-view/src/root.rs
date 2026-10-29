@@ -29,7 +29,6 @@ mod history;
 #[cfg(test)]
 mod idle;
 mod listing;
-mod machine_card;
 mod new_session;
 mod open;
 mod palette;
@@ -72,7 +71,7 @@ pub(crate) use listing::{
 };
 pub use open::OpenTarget;
 use open::{Page, Wanted};
-use sidebar::{Archive, Group, SideRow};
+use sidebar::SideRow;
 
 /// A session by machine name and id.
 type Key = (String, String);
@@ -178,15 +177,6 @@ pub struct Root {
     connection_return: Option<FocusHandle>,
     connection_wanted: Option<bool>,
     connection_selection: Option<(gpui::EntityId, String)>,
-    /// Whether the reader folded the projects or the cluster section.
-    projects_folded: bool,
-    cluster_folded: bool,
-    /// Machines the reader opened in the cluster, by name; they start
-    /// folded.
-    opened_machines: HashSet<String>,
-    /// The project groups the reader opened, in both sections; they
-    /// start folded.
-    opened: HashSet<Group>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<Key>,
     /// The sidebar's forests, kept from frame to frame: their trees
@@ -203,9 +193,6 @@ pub struct Root {
     /// Where each listed session is, built once per listing: the tab
     /// strip looks every tab up on every frame.
     listed_at: std::cell::RefCell<ListedAt>,
-    /// The lists whose archived sessions or projects the reader asked
-    /// to see.
-    archives: HashSet<Archive>,
     /// The conversation at the top of the sidebar when a listing replaced
     /// the one its rows address, for the next splice to find again.
     side_anchor: Option<sidebar::SideAnchor>,
@@ -233,9 +220,6 @@ pub struct Root {
     /// time it built its rows, with the hash of what it read then: the
     /// pane shows it while that holds, rather than read every session.
     facts: std::cell::RefCell<Option<(u64, Facts)>>,
-    /// The project header under the pointer: the only one with a
-    /// memory button.
-    header_hover: Option<Group>,
     /// The row under the pointer, the row whose hover card shows, and
     /// whether the pointer is on that card.
     hover: Option<Hover>,
@@ -251,8 +235,6 @@ pub struct Root {
     placements: Placements,
     /// The machine the reader last chose for each project.
     prefs: Preferences,
-    /// The project whose placement menu shows, and where.
-    placing: Option<(String, Point<Pixels>)>,
     /// An action that takes control from another client, armed by a
     /// first click.
     armed: Option<(Key, card::Act)>,
@@ -713,16 +695,11 @@ impl Root {
             connection_return: None,
             connection_wanted: None,
             connection_selection: None,
-            projects_folded: false,
-            cluster_folded: false,
-            opened_machines: HashSet::new(),
-            opened: HashSet::new(),
             unfolded: HashSet::new(),
             forests: std::cell::RefCell::default(),
             listing_changes: 0,
             side_built: None,
             listed_at: std::cell::RefCell::default(),
-            archives: HashSet::new(),
             titles: Titles::default(),
             side_anchor: None,
             bound: None,
@@ -737,7 +714,6 @@ impl Root {
             scroll_to: None,
             seen,
             hover: None,
-            header_hover: None,
             facts: std::cell::RefCell::default(),
             card: None,
             card_hovered: false,
@@ -748,7 +724,6 @@ impl Root {
             file_path_menu: None,
             placements: Placements::default(),
             prefs: Preferences::default(),
-            placing: None,
             armed: None,
             deletion: None,
             sending: HashSet::new(),
@@ -1063,21 +1038,6 @@ impl Root {
         }
     }
 
-    /// How many of `sessions` need the reader, and whether any runs: one
-    /// mark per session, as for `needing`.
-    fn tally(&self, sessions: &[Entry]) -> (usize, bool) {
-        let mut needing = 0;
-        let mut running = false;
-        for (m, s) in sessions {
-            match attention::mark(m, s, Some(&self.seen)) {
-                mark if mark.needs_you() => needing += 1,
-                attention::Mark::Running => running = true,
-                _ => {}
-            }
-        }
-        (needing, running)
-    }
-
     /// How many listed sessions need the reader.
     fn needing(&self, sessions: &[Entry]) -> usize {
         sessions
@@ -1238,14 +1198,15 @@ mod attention_tests {
                 "reviewing the parent clears the blue count"
             );
             let (rows, _) = root.side_rows(None);
-            assert!(
-                rows.iter()
-                    .any(|row| matches!(row.side, sidebar::Side::Project { count: (_, 0), .. }))
-            );
-            assert!(
-                rows.iter()
-                    .any(|row| matches!(row.side, sidebar::Side::Projects { needing: 0, .. }))
-            );
+            assert_eq!(rows.len(), 1, "the reviewed branch is listed once");
+            assert!(matches!(
+                rows[0].side,
+                sidebar::Side::Session {
+                    hidden: attention::Mark::Quiet,
+                    descendants: 1,
+                    ..
+                }
+            ));
         });
     }
 }

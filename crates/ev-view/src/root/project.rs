@@ -6,7 +6,6 @@ use super::starting::Plan;
 #[derive(Clone)]
 pub(super) enum Drag {
     Session(super::Key),
-    Project(String),
 }
 impl gpui::Render for Drag {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
@@ -18,7 +17,6 @@ impl gpui::Render for Drag {
             .text_color(crate::theme::text())
             .child(match self {
                 Self::Session(_) => "Move conversation",
-                Self::Project(_) => "Archive project",
             })
     }
 }
@@ -206,7 +204,6 @@ mod tests {
     }
 
     const DRAG_SESSION: &str = "mac/00000000000000000000000000000005";
-    const DRAG_PROJECT: &str = "project/p/\0project:ffffffffffffffffffffffffffffffff";
 
     fn drag_between(cx: &mut gpui::VisualTestContext, from: &'static str, to: &'static str) {
         let from = cx.debug_bounds(from).expect("drag source visible").center();
@@ -239,7 +236,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sidebar_project_drag_to_archive_requires_scope_confirmation(cx: &mut TestAppContext) {
+    fn selected_project_menu_requires_archive_scope_confirmation(cx: &mut TestAppContext) {
         let project = ev_client::WorkProject {
             archived: false,
             id: "f".repeat(32),
@@ -251,7 +248,19 @@ mod tests {
             (200, serde_json::json!([project])),
         ]);
         let (root, cx) = drag_root(cx, Some(client), false);
-        drag_between(cx, DRAG_PROJECT, "archive-library");
+        for selector in [
+            "session-filters-project",
+            "session-filter-choice/project/\0project:ffffffffffffffffffffffffffffffff",
+            "session-filters-more",
+            "session-filter-choice/archive-project",
+        ] {
+            let at = cx
+                .debug_bounds(selector)
+                .expect("project archive control")
+                .center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            draw_drag(cx);
+        }
         root.read_with(cx, |root, cx| {
             assert!(root.project_archive.is_some());
             let review = root.archive_review.as_ref().unwrap().read(cx);
@@ -267,14 +276,12 @@ mod tests {
         assert_eq!(
             requests.join().unwrap().len(),
             2,
-            "drop must not PUT catalog state"
+            "selecting the action must not PUT catalog state"
         );
     }
 
     #[gpui::test]
-    fn sidebar_session_drag_to_project_posts_association_without_moving_files(
-        cx: &mut TestAppContext,
-    ) {
+    fn filtered_session_menu_posts_identity_without_moving_files(cx: &mut TestAppContext) {
         let project_id = "f".repeat(32);
         let (client, requests) = super::super::archive_review::tests::stub(vec![(
             200,
@@ -282,7 +289,23 @@ mod tests {
         )]);
         let (root, cx) = drag_root(cx, Some(client), true);
         let id = format!("{:032x}", 5);
-        drag_between(cx, DRAG_SESSION, DRAG_PROJECT);
+        root.update(cx, |root, cx| {
+            root.session_filter_event(
+                &super::super::session_filters::Event::Project(Some(format!(
+                    "\0project:{}",
+                    super::super::fixture::project_id(5)
+                ))),
+                cx,
+            );
+        });
+        draw_drag(cx);
+        open_move_picker(&root, cx);
+        let at = cx
+            .debug_bounds("move-project/ffffffffffffffffffffffffffffffff")
+            .unwrap()
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        draw_drag(cx);
         root.read_with(cx, |root, _| {
             let session = root.listed(&("mac".into(), id)).unwrap();
             assert_eq!(session.project_id.as_deref(), Some(project_id.as_str()));
@@ -292,6 +315,7 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["project_id"], project_id);
         assert_eq!(requests[0]["expected_revision"], 0);
+        assert_eq!(requests[0]["request_id"].as_str().unwrap().len(), 32);
     }
 
     fn open_move_picker(root: &gpui::Entity<Root>, cx: &mut gpui::VisualTestContext) {
