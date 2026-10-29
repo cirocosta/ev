@@ -105,6 +105,37 @@ fn find(view: &Entity<SessionView>, cx: &mut VisualTestContext, query: &str) {
 }
 
 #[gpui::test]
+fn deferred_search_reveal_yields_to_new_scroll_intent(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    find(&view, cx, "allocations");
+    let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let mut bounds = view.list.viewport_bounds();
+            bounds.origin.y += px(500.);
+            let state = view.feed_search.as_mut().unwrap();
+            state.reveal.set(Some(bounds));
+            state.pending_reveal = true;
+            view.search_reveal_attempts = 0;
+            view.prepare_search_reveal(window, cx);
+            // manual input can arrive before the deferred reveal runs.
+            view.scroll_intent_generation
+                .set(view.scroll_intent_generation.get().wrapping_add(1));
+        });
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let after = view.list.logical_scroll_top();
+        assert_eq!(
+            (after.item_ix, after.offset_in_item),
+            (before.item_ix, before.offset_in_item)
+        );
+        assert_eq!(view.search_reveal_attempts, 0, "stale reveal must not run");
+        assert!(!view.feed_search.as_ref().unwrap().pending_reveal);
+    });
+}
+
+#[gpui::test]
 fn feed_search_native_navigation_reveals_folded_tool_and_preserves_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let original = view.read_with(cx, |view, _| view.editor.entity_id());

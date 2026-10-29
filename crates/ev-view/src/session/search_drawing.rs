@@ -227,6 +227,7 @@ impl SessionView {
         state.pending_reveal = false;
         let reveal = state.reveal.clone();
         let generation = self.search_generation;
+        let intent_generation = self.scroll_intent_generation.get();
         let view = cx.weak_entity();
         let viewport = self.list.viewport_bounds();
         let center = if viewport.size.height > px(0.) {
@@ -243,6 +244,13 @@ impl SessionView {
                         .as_ref()
                         .is_none_or(|state| !Rc::ptr_eq(&state.reveal, &reveal))
                 {
+                    return;
+                }
+                // manual navigation supersedes even an already queued reveal.
+                if intent_generation != view.scroll_intent_generation.get() {
+                    if let Some(state) = &mut view.feed_search {
+                        state.pending_reveal = false;
+                    }
                     return;
                 }
                 let bounds = reveal.take();

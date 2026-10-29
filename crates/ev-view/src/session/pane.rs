@@ -159,6 +159,9 @@ fn draw_transcript(
                     .set(view.scroll_intent_generation.get().wrapping_add(1));
                 view.stream_anchor.set(None);
                 view.list.cancel_scroll_anchor();
+                if let Some(state) = &mut view.feed_search {
+                    state.pending_reveal = false;
+                }
                 // observe intent before nested scrolling or an unmeasured list
                 // can consume the wheel. any movement invalidates the latest hint.
                 if view.at_tail.replace(false) {
@@ -172,6 +175,9 @@ fn draw_transcript(
                     .set(view.scroll_intent_generation.get().wrapping_add(1));
                 view.stream_anchor.set(None);
                 view.list.cancel_scroll_anchor();
+                if let Some(state) = &mut view.feed_search {
+                    state.pending_reveal = false;
+                }
                 if view.at_tail.replace(false) {
                     view.panes.redraw_transcript(cx);
                 }
