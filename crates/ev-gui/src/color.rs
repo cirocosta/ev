@@ -827,6 +827,11 @@ impl Background {
         background
     }
 
+    /// Whether it is one fully opaque color.
+    pub(crate) fn is_opaque_solid(&self) -> bool {
+        self.tag == BackgroundTag::Solid && self.solid.is_opaque()
+    }
+
     /// Returns whether the background color is transparent.
     pub fn is_transparent(&self) -> bool {
         match self.tag {
