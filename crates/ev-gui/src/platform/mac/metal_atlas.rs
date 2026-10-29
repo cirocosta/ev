@@ -90,10 +90,7 @@ impl MetalAtlasState {
         texture_kind: AtlasTextureKind,
     ) -> Option<AtlasTile> {
         {
-            let textures = match texture_kind {
-                AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
-                AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-            };
+            let textures = self.textures_mut(texture_kind);
 
             if let Some(tile) = textures
                 .iter_mut()
@@ -142,10 +139,7 @@ impl MetalAtlasState {
         texture_descriptor.set_usage(usage);
         let metal_texture = self.device.new_texture(&texture_descriptor);
 
-        let texture_list = match kind {
-            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
-            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
-        };
+        let texture_list = self.textures_mut(kind);
 
         let index = texture_list.free_list.pop();
 
