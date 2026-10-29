@@ -236,8 +236,9 @@ CONTRIBUTING requires `perf::animate` for viewer animations.
 Tracing is off unless `EV_VIEW_TRACE` is set to a comma-separated list:
 
 - `1` (or any other word): a line a second on stderr with frame counts,
-  phase times (`layout`, `prepaint`, `paint`), and per-view spans; `json`
-  writes the same as JSON lines.
+  phase times (`layout`, `prepaint`, `paint`), per-view spans, and on macOS
+  the frames the display showed and dropped, with their time from commit
+  to the screen; `json` writes the same as JSON lines.
 - `signpost`: `os_signpost` intervals for Instruments.
 - `chrome:PATH`: a Chrome trace event file for Perfetto, with instructions
   retired per frame and GPU busy time.
