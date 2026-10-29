@@ -10,6 +10,7 @@ use crate::{
 };
 use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;
+use ev_protocol::coordination::CoordinationIdentity;
 use ev_protocol::peer::{
     MAX_PAGE, MAX_PAGE_BYTES, MAX_RECORD_TEXT, Mail, MailReceipt, PeerAddress, PeerEdge, PeerList,
     PeerPage, PeerRecord, PeerSummary,
@@ -83,6 +84,7 @@ struct Folds {
 /// One unloaded journal as a passive read sees it.
 pub(crate) struct Folded {
     summary: PeerSummary,
+    identity: CoordinationIdentity,
     lines: Vec<Bytes>,
     bytes: usize,
 }
@@ -134,6 +136,16 @@ impl Manager {
         id: &str,
         read: impl FnOnce(PeerSummary, &[Bytes]) -> T,
     ) -> Result<T> {
+        self.passive_with_identity(id, |summary, _, lines| read(summary, lines))
+    }
+
+    /// Exact identity from the same validated committed fold as the records.
+    /// The public peer summary deliberately omits authority fields and old edges.
+    pub(crate) fn passive_with_identity<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(PeerSummary, &CoordinationIdentity, &[Bytes]) -> T,
+    ) -> Result<T> {
         validate_id(id)?;
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             let owner = lock(&session.inner);
@@ -141,7 +153,11 @@ impl Manager {
                 return Err(SessionError::not_found());
             }
             // journal records exclude a write whose durability is uncertain.
-            return Ok(read(summary(&owner.state, true), owner.journal.lines()));
+            return Ok(read(
+                summary(&owner.state, true),
+                &coordination_identity(&owner.state),
+                owner.journal.lines(),
+            ));
         }
         let path = self.path(id);
         let metadata = std::fs::symlink_metadata(&path).map_err(|_| SessionError::not_found())?;
@@ -152,7 +168,11 @@ impl Manager {
         // later read folds again rather than reuse what this one saw.
         let stamp = crate::stamp(&metadata);
         if let Some(folded) = self.passive.get(id, &stamp) {
-            return Ok(read(folded.summary.clone(), &folded.lines));
+            return Ok(read(
+                folded.summary.clone(),
+                &folded.identity,
+                &folded.lines,
+            ));
         }
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
@@ -167,13 +187,25 @@ impl Manager {
         if text(&state.session, "id") != id || state.delete.is_some() {
             return Err(SessionError::not_found());
         }
+        let identity = coordination_identity(&state);
+        let identity_bytes = std::mem::size_of::<CoordinationIdentity>()
+            + identity.address.session.len()
+            + identity.machine.len()
+            + identity.parent.as_ref().map_or(0, |parent| {
+                parent.session.len() + parent.machine.len() + parent.call.len()
+            });
         let folded = std::sync::Arc::new(Folded {
             summary: summary(&state, true),
-            bytes: lines.iter().map(Bytes::len).sum(),
+            identity,
+            bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes,
             lines,
         });
         self.passive.insert(id, stamp, folded.clone());
-        Ok(read(folded.summary.clone(), &folded.lines))
+        Ok(read(
+            folded.summary.clone(),
+            &folded.identity,
+            &folded.lines,
+        ))
     }
 
     /// One session's summary, delegation edges, and public records after
@@ -423,6 +455,20 @@ fn admissible(state: &AuthoritativeState) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+fn coordination_identity(state: &AuthoritativeState) -> CoordinationIdentity {
+    CoordinationIdentity {
+        address: PeerAddress {
+            session: state.view.session.id.clone(),
+            machine: String::new(),
+        },
+        // discovery may change after this fold is cached; fill it at the call.
+        machine: String::new(),
+        parent: state.view.session.parent.clone(),
+        companion: state.view.session.companion.is_some(),
+        closed: state.closed,
+    }
 }
 
 pub(crate) fn summary(state: &AuthoritativeState, edges: bool) -> PeerSummary {
