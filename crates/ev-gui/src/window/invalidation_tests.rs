@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    self as gpui, AnyView, Context, Entity, IntoElement, PlatformWindow as _, Render,
+    self as gpui, AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
     StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
 };
 
@@ -91,4 +91,54 @@ fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
         after[0] > before[0] && after[1] > before[1],
         "both hovers changed"
     );
+}
+
+/// Focusing draws again the focused element's view and the views that
+/// read focus, and reuses the others.
+#[gpui::test]
+fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
+    let mut renders = Vec::new();
+    let mut handle = None;
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let focus: FocusHandle = cx.focus_handle();
+        handle = Some(focus.clone());
+        let track = focus.clone();
+        let (input, a) = counted(
+            move |_| {
+                div()
+                    .size_full()
+                    .track_focus(&track)
+                    .focus(|s| s.bg(rgb(0x00ff00)))
+            },
+            cx,
+        );
+        let read = focus.clone();
+        let (reader, b) = counted(
+            move |window| {
+                let focused = read.is_focused(window);
+                div().size_full().when(focused, |d| d.bg(rgb(0x0000ff)))
+            },
+            cx,
+        );
+        let (other, c) = counted(|_| div().size_full(), cx);
+        renders.extend([a, b, c]);
+        Root(vec![input, reader, other])
+    });
+    let handle = handle.unwrap();
+    draw(cx);
+    for focus in [true, false] {
+        let before = counts(&renders);
+        cx.update(|window, _| {
+            if focus {
+                window.focus(&handle);
+            } else {
+                window.blur();
+            }
+        });
+        draw(cx);
+        let after = counts(&renders);
+        assert!(after[0] > before[0], "the focused element's view draws");
+        assert!(after[1] > before[1], "the view that read focus draws");
+        assert_eq!(after[2], before[2], "an unrelated view is reused");
+    }
 }

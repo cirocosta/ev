@@ -586,6 +586,19 @@ impl DispatchTree {
         view_path
     }
 
+    /// The innermost view around the element of `focus_id`.
+    pub fn focused_view(&self, focus_id: FocusId) -> Option<EntityId> {
+        let mut current_node_id = self.focusable_node_ids.get(&focus_id).copied();
+        while let Some(node_id) = current_node_id {
+            let node = self.node(node_id);
+            if node.view_id.is_some() {
+                return node.view_id;
+            }
+            current_node_id = node.parent;
+        }
+        None
+    }
+
     pub fn node(&self, node_id: DispatchNodeId) -> &DispatchNode {
         &self.nodes[node_id.0]
     }
