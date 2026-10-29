@@ -135,12 +135,12 @@ The bar, transcript, and inspector are separate views (`pane::Panes` in
 [session/pane.rs](../../crates/ev-view/src/session/pane.rs)), so a keystroke
 or a sidebar dot frame reuses the drawn transcript.
 
-`at_tail` says whether new content may scroll into view; `keep_tail` keeps
-the last row there. Upward wheel input (caught in the capture phase, before
-nested scrollers consume it) or a click pauses following and shows "Jump to
-latest"; only that button (click, Enter, or Space) resumes, not scrolling
-back down. A conversation opens on its last user message unless a saved
-position or a running turn decides otherwise (`open_transcript`).
+A conversation opens once on its last user message after replay, even if a
+turn is still running. A saved position, active search, or intervening reader
+input takes precedence (`open_transcript`). Passive later updates preserve the
+reading position. "Jump to latest" (click, Enter, or Space) reveals the end
+once, without enabling ongoing following. `at_tail` tracks the latest-position
+hint; new transcript content, wheel input, or a reading click invalidates it.
 
 ## Cards
 
