@@ -66,7 +66,12 @@ Missing/partial journals, failed turns, nonzero client exits, and timeouts canno
 pass. Offline summaries reconcile the manifest's complete task/seed matrix:
 missing or malformed result files remain failed cases in the denominator;
 duplicate matrix entries and unexpected result directories are rejected.
-Issued codemode calls without results cannot pass. Cases that issued codemode
+Every issued direct or nested tool call needs one matching result in its own
+turn. Missing results, duplicate identities/results and mismatched nested
+parent/call identities cannot pass. Reusing IDs in a later turn is allowed;
+a later result never fills a gap in an earlier turn. An interrupted nested
+outcome also cannot pass, even when a matching result record exists.
+Cases that issued codemode
 remain in the first-program denominator even when their first result is missing;
 unknown first-program validity remains distinct from failure and no codemode use.
 The runner reserves 20 seconds of each 30-180 second case budget for

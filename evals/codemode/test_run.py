@@ -325,6 +325,168 @@ class EvalTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertEqual(summary[field], expected)
 
+    def test_summary_accounts_for_direct_and_nested_tool_evidence(self):
+        direct_call = {"message": {"tool_calls": [{"id": "read", "name": "read_file"}]}}
+        direct_result = {
+            "message": {"role": "tool", "tool_call_id": "read", "failed": False}
+        }
+        outer_call = {
+            "message": {"tool_calls": [{"id": "program", "name": "codemode"}]}
+        }
+        nested_call = {
+            "type": "codemode.call",
+            "codemode_call": {
+                "parent": "program",
+                "call": {"id": "nested", "name": "read_file"},
+            },
+        }
+        nested_result = {
+            "type": "codemode.result",
+            "codemode_result": {
+                "parent": "program",
+                "call": "nested",
+                "text": "ok",
+                "failed": False,
+            },
+        }
+        outer_result = {
+            "message": {"role": "tool", "tool_call_id": "program", "failed": False}
+        }
+        done = {"type": "turn.end", "turn_end": {"status": "done"}}
+        good = [outer_call, nested_call, nested_result, outer_result]
+        for events in ([direct_call, direct_result], good):
+            with self.subTest(positive=events):
+                self.assertEqual(self.summary_fixture([*events, done])["correct"], 1)
+        variants = {
+            "missing direct result": [direct_call],
+            "duplicate direct result": [direct_call, direct_result, direct_result],
+            "duplicate direct identity": [direct_call, direct_call, direct_result],
+            "result before call": [direct_result, direct_call],
+            "missing nested result": [outer_call, nested_call, outer_result],
+            "wrong nested parent": [
+                outer_call,
+                nested_call,
+                {
+                    "type": "codemode.result",
+                    "codemode_result": {"parent": "wrong", "call": "nested"},
+                },
+                outer_result,
+            ],
+            "wrong nested identity": [
+                outer_call,
+                nested_call,
+                {
+                    "type": "codemode.result",
+                    "codemode_result": {"parent": "program", "call": "wrong"},
+                },
+                outer_result,
+            ],
+            "malformed nested identity": [
+                outer_call,
+                nested_call,
+                {
+                    "type": "codemode.result",
+                    "codemode_result": {"parent": "program", "call": []},
+                },
+                outer_result,
+            ],
+            "duplicate nested result": [*good[:3], nested_result, outer_result],
+            "duplicate nested identity": [
+                outer_call,
+                nested_call,
+                nested_call,
+                nested_result,
+                outer_result,
+            ],
+            "unknown nested outcome": [
+                outer_call,
+                nested_call,
+                {
+                    "type": "codemode.result",
+                    "codemode_result": {
+                        "parent": "program",
+                        "call": "nested",
+                        "interrupted": True,
+                    },
+                },
+                outer_result,
+            ],
+        }
+        for name, events in variants.items():
+            with self.subTest(negative=name):
+                summary = self.summary_fixture([*events, done])
+                self.assertEqual(len(summary["cases"]), 1)
+                self.assertEqual(summary["program_tasks"], int(events[0] == outer_call))
+                self.assertEqual(summary["correct"], 0)
+
+    def turn_identity_fixture(self):
+        start = {"type": "turn.start"}
+        done = {"type": "turn.end", "turn_end": {"status": "done"}}
+        call = {"message": {"tool_calls": [{"id": "p", "name": "codemode"}]}}
+        result = {"message": {"role": "tool", "tool_call_id": "p", "failed": False}}
+        nested = {
+            "type": "codemode.call",
+            "codemode_call": {"parent": "p", "call": {"id": "n", "name": "read_file"}},
+        }
+        observed = {
+            "type": "codemode.result",
+            "codemode_result": {
+                "parent": "p",
+                "call": "n",
+                "text": "ok",
+                "failed": False,
+            },
+        }
+        complete = [call, nested, observed, result]
+        return start, done, call, result, nested, complete
+
+    def test_summary_allows_completed_tool_id_reuse_across_turns(self):
+        start, done, call, result, nested, complete = self.turn_identity_fixture()
+        summary = self.summary_fixture([start, *complete, done, start, *complete, done])
+        self.assertEqual(summary["correct"], 1)
+        case = summary["cases"][0]
+        self.assertEqual(case["program_calls"], 2)
+        self.assertEqual(case["missing_program_results"], 0)
+        self.assertTrue(case["first_program_ok"])
+        self.assertFalse(case["recovered"])
+
+    def test_summary_retains_missing_results_at_turn_boundaries(self):
+        start, done, call, result, nested, complete = self.turn_identity_fixture()
+        for first in ([call], [call, nested, result]):
+            for boundary in ([done, start], [start]):
+                with self.subTest(missing=first, boundary=boundary):
+                    summary = self.summary_fixture(
+                        [start, *first, *boundary, *complete, done]
+                    )
+                    self.assertEqual(summary["correct"], 0)
+                    self.assertEqual(summary["program_tasks"], 1)
+                    case = summary["cases"][0]
+                    self.assertEqual(case["program_calls"], 2)
+                    if first == [call]:
+                        self.assertEqual(case["missing_program_results"], 1)
+                        self.assertIsNone(case["first_program_ok"])
+                    else:
+                        self.assertEqual(case["missing_nested_results"], 1)
+
+    def test_summary_preserves_failure_recovery_with_reused_ids(self):
+        start, done, call, result, nested, complete = self.turn_identity_fixture()
+        failed = {
+            "message": {
+                "role": "tool",
+                "tool_call_id": "p",
+                "failed": True,
+                "text": "first failure",
+            }
+        }
+        summary = self.summary_fixture(
+            [start, call, failed, done, start, call, result, done]
+        )
+        self.assertEqual(summary["correct"], 1)
+        case = summary["cases"][0]
+        self.assertFalse(case["first_program_ok"])
+        self.assertTrue(case["recovered"])
+        self.assertEqual(case["program_errors"], ["first failure"])
+
     def test_summary_rejects_duplicate_manifest_cases(self):
         with tempfile.TemporaryDirectory() as directory:
             arm = Path(directory) / "arm"
