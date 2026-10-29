@@ -383,7 +383,16 @@ impl MetalRenderer {
         if self.path_sample_count > 1 {
             let mut msaa_descriptor = texture_descriptor;
             msaa_descriptor.set_texture_type(metal::MTLTextureType::D2Multisample);
-            msaa_descriptor.set_storage_mode(metal::MTLStorageMode::Private);
+            // the samples live only within the pass that clears, draws and
+            // resolves them: Apple GPUs keep them in tile memory, saving a
+            // texture four times the window's size.
+            let storage = if self.gpu.device.supports_family(metal::MTLGPUFamily::Apple1) {
+                metal::MTLStorageMode::Memoryless
+            } else {
+                metal::MTLStorageMode::Private
+            };
+            msaa_descriptor.set_storage_mode(storage);
+            msaa_descriptor.set_usage(metal::MTLTextureUsage::RenderTarget);
             msaa_descriptor.set_sample_count(self.path_sample_count as _);
             self.path_intermediate_msaa_texture =
                 Some(self.gpu.device.new_texture(&msaa_descriptor));
