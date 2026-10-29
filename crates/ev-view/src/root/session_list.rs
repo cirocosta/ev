@@ -1,6 +1,8 @@
 //! A single session feed, with explicit filters and interaction-held identities.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+
+use rustc_hash::FxHashSet;
 
 use gpui::{Context, KeyDownEvent, ListOffset, Window, px};
 
@@ -94,7 +96,7 @@ impl Root {
 
     pub(super) fn sync_session_filters(&mut self, cx: &mut Context<Self>) {
         let mut projects = BTreeMap::new();
-        let mut associations = HashSet::new();
+        let mut associations = FxHashSet::default();
         let mut machines = Vec::new();
         if let Ok(listing) = &self.machines {
             for machine in listing {
@@ -191,16 +193,17 @@ impl Root {
             }
         }
         let mut activity = self.activity.borrow_mut();
-        let mut unique = HashSet::new();
+        let mut unique = FxHashSet::default();
         let ordered: Vec<Entry> = activity
             .ordered(&all, Some(&self.seen))
             .into_iter()
             .filter(|entry| unique.insert((entry.0, entry.1.id.as_str())))
             .collect();
+        let ownership = ownership_entries(&all, &ordered);
         let full =
             self.forests
                 .borrow_mut()
-                .forest(None, &ordered, &self.seen, self.listing_changes);
+                .forest(None, &ownership, &self.seen, self.listing_changes);
         let filtering = activity.filtering();
         let filtered: Vec<Entry> = ordered
             .iter()
@@ -258,7 +261,7 @@ impl Root {
     ) {
         // The earliest member promotes its whole branch, including active children.
         let mut roots = Vec::new();
-        let mut included = HashSet::new();
+        let mut included = FxHashSet::default();
         for &entry in filtered {
             let (root, gone) = forest
                 .and_then(|f| Some(f.top(f.find(entry)?)))
@@ -396,6 +399,18 @@ impl Root {
         window.prevent_default();
         cx.notify();
     }
+}
+
+// ownership ignores activity order but must use the same canonical records.
+fn ownership_entries<'a>(all: &[Entry<'a>], canonical: &[Entry<'a>]) -> Vec<Entry<'a>> {
+    let mut chosen: FxHashSet<_> = canonical
+        .iter()
+        .map(|&(machine, session)| (machine, std::ptr::from_ref(session)))
+        .collect();
+    all.iter()
+        .copied()
+        .filter(|&(machine, session)| chosen.remove(&(machine, std::ptr::from_ref(session))))
+        .collect()
 }
 
 #[cfg(test)]
