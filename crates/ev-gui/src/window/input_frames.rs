@@ -13,14 +13,37 @@ pub(super) struct InputFrames {
 }
 
 impl InputFrames {
-    pub fn new(active: bool, steady_refresh: bool, age: Duration) -> Self {
+    /// What recent input asks of a refresh. With `reduced_power`, as in
+    /// Low Power Mode, unchanged scenes are not presented again to hold a
+    /// variable-rate display's rate up: it may drop, as the system wants.
+    pub fn new(active: bool, steady_refresh: bool, age: Duration, reduced_power: bool) -> Self {
         let recent = age < Duration::from_secs(1);
         Self {
             // restarting the display link between wheel events loses frame
             // cadence, and macOS scrolls windows without focus too.
             keep_clock_running: recent,
-            present: active && recent && !steady_refresh,
+            present: active && recent && !steady_refresh && !reduced_power,
         }
+    }
+}
+
+/// Which refreshes present a frame only to advance glyph fades: every
+/// one, or with reduced power every other one, as the fades are polish.
+#[derive(Default)]
+pub(super) struct FadeCadence {
+    skipped: bool,
+}
+
+impl FadeCadence {
+    pub fn present(&mut self, fading: bool, reduced_power: bool) -> bool {
+        if !fading {
+            return false;
+        }
+        if !reduced_power {
+            return true;
+        }
+        self.skipped = !self.skipped;
+        !self.skipped
     }
 }
 
@@ -30,16 +53,33 @@ mod tests {
 
     #[test]
     fn fixed_refresh_keeps_input_clock_without_representing() {
-        let demand = InputFrames::new(true, true, Duration::from_millis(500));
+        let demand = InputFrames::new(true, true, Duration::from_millis(500), false);
         assert!(demand.keep_clock_running);
         assert!(!demand.present);
     }
 
     #[test]
     fn variable_refresh_repeats_presentations_during_input() {
-        let demand = InputFrames::new(true, false, Duration::from_millis(500));
+        let demand = InputFrames::new(true, false, Duration::from_millis(500), false);
         assert!(demand.keep_clock_running);
         assert!(demand.present);
+    }
+
+    #[test]
+    fn reduced_power_keeps_the_clock_but_presents_nothing_unchanged() {
+        let demand = InputFrames::new(true, false, Duration::from_millis(500), true);
+        assert!(demand.keep_clock_running, "scrolling keeps its cadence");
+        assert!(!demand.present);
+    }
+
+    #[test]
+    fn reduced_power_presents_fades_every_other_refresh() {
+        let mut cadence = FadeCadence::default();
+        let full: Vec<_> = (0..4).map(|_| cadence.present(true, false)).collect();
+        assert_eq!(full, [true; 4]);
+        let reduced: Vec<_> = (0..4).map(|_| cadence.present(true, true)).collect();
+        assert_eq!(reduced.iter().filter(|p| **p).count(), 2);
+        assert!(!cadence.present(false, true), "no fade, no present");
     }
 
     #[test]
@@ -47,12 +87,12 @@ mod tests {
         for steady in [false, true] {
             for active in [false, true] {
                 for age in [Duration::from_secs(1), Duration::from_secs(2)] {
-                    let demand = InputFrames::new(active, steady, age);
+                    let demand = InputFrames::new(active, steady, age, false);
                     assert!(!demand.keep_clock_running);
                     assert!(!demand.present);
                 }
             }
-            let demand = InputFrames::new(false, steady, Duration::ZERO);
+            let demand = InputFrames::new(false, steady, Duration::ZERO, false);
             assert!(demand.keep_clock_running);
             assert!(!demand.present);
         }

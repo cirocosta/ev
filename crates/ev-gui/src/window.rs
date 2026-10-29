@@ -1115,6 +1115,7 @@ impl Window {
             let last_input_timestamp = last_input_timestamp.clone();
             let last_draw_timestamp = last_draw_timestamp.clone();
             let fade_until = fade_until.clone();
+            let mut fades = input_frames::FadeCadence::default();
             move |request_frame_options| {
                 let due = next_frame_callbacks.take();
                 if !due.is_empty() {
@@ -1134,9 +1135,13 @@ impl Window {
                     active.get(),
                     request_frame_options.steady_refresh,
                     last_input_timestamp.get().elapsed(),
+                    request_frame_options.reduced_power,
                 );
                 // a frame shown again advances the fades its glyphs draw on the GPU.
-                let fading = crate::animation_clock() < fade_until.get();
+                let fading = fades.present(
+                    crate::animation_clock() < fade_until.get(),
+                    request_frame_options.reduced_power,
+                );
                 let present = request_frame_options.require_presentation
                     || needs_present.get()
                     || input.present

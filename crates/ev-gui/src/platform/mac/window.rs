@@ -2221,6 +2221,36 @@ extern "C" fn display_layer(this: &Object, _: Sel, _: id) {
     }
 }
 
+/// Whether the system asks for less work: Low Power Mode is on, or the
+/// Mac runs serious or critical hot. Read at most once a second, as each
+/// display link frame asks.
+fn reduced_power() -> bool {
+    thread_local! {
+        static READ: Cell<Option<(std::time::Instant, bool)>> = const { Cell::new(None) };
+    }
+    if let Some((at, reduced)) = READ.get()
+        && at.elapsed() < std::time::Duration::from_secs(1)
+    {
+        return reduced;
+    }
+    // NSProcessInfoThermalStateSerious and Critical.
+    const SERIOUS: NSInteger = 2;
+    let reduced = unsafe {
+        let info: id = msg_send![class!(NSProcessInfo), processInfo];
+        // Low Power Mode came to the Mac with macOS 12.
+        let knows: BOOL = msg_send![info, respondsToSelector: sel!(isLowPowerModeEnabled)];
+        let low: BOOL = if knows == YES {
+            msg_send![info, isLowPowerModeEnabled]
+        } else {
+            NO
+        };
+        let thermal: NSInteger = msg_send![info, thermalState];
+        low == YES || thermal >= SERIOUS
+    };
+    READ.set(Some((std::time::Instant::now(), reduced)));
+    reduced
+}
+
 /// Whether `screen` refreshes at one fixed rate: a variable-rate display,
 /// as ProMotion, has a longer longest interval than its shortest.
 unsafe fn steady_refresh(screen: id) -> bool {
@@ -2248,6 +2278,7 @@ unsafe extern "C" fn step(view: *mut c_void) {
         drop(lock);
         let more = callback(RequestFrameOptions {
             steady_refresh,
+            reduced_power: reduced_power(),
             ..Default::default()
         });
         window_state.lock().request_frame_callback = Some(callback);
