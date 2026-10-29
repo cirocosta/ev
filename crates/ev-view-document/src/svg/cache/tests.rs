@@ -286,7 +286,7 @@ fn entry_cap_evicts_lru_but_retains_recent_and_pending_entries(cx: &mut TestAppC
 
 #[gpui::test]
 fn byte_cap_releases_old_images_and_accounts_for_sources(cx: &mut TestAppContext) {
-    cx.update(|cx| {
+    let old = cx.update(|cx| {
         let mut cache = Cache::default();
         insert_ready(&mut cache, 0, 1, MAX_BYTES / 2);
         insert_ready(&mut cache, 1, 2, MAX_BYTES / 2);
@@ -297,13 +297,15 @@ fn byte_cap_releases_old_images_and_accounts_for_sources(cx: &mut TestAppContext
         cache.make_room(512, false, cx);
         assert!(!cache.entries.contains_key(&0));
         assert!(cache.entries.contains_key(&1));
-        assert!(
-            old.upgrade().is_none(),
-            "eviction must release the retained CPU image"
-        );
         assert_eq!(cache.bytes, cache.entries[&1].source.len() + MAX_BYTES / 2);
         assert!(cache.bytes + 512 <= MAX_BYTES);
+        old
     });
+    // the atlas lets go of a dropped image once the update ends.
+    assert!(
+        old.upgrade().is_none(),
+        "eviction must release the retained CPU image"
+    );
 }
 
 #[gpui::test]

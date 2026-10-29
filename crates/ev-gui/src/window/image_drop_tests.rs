@@ -92,3 +92,64 @@ fn dropping_an_image_removes_it_once_and_redraws_its_views(cx: &mut TestAppConte
         "the other cached view is reused"
     );
 }
+
+struct Dropping {
+    pic: Entity<Pic>,
+    image: Arc<RenderImage>,
+    drop_now: Rc<Cell<bool>>,
+}
+
+impl Render for Dropping {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (image, drop_now) = (self.image.clone(), self.drop_now.clone());
+        div()
+            .size_full()
+            .child(
+                AnyView::from(self.pic.clone())
+                    .cached(StyleRefinement::default().w(px(100.)).h(px(100.))),
+            )
+            // a cache that evicts as views paint, as diagram tiles do.
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _, cx| {
+                        if drop_now.take() {
+                            cx.drop_image(image.clone());
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+/// An image dropped while a frame paints leaves its tile alone for that
+/// frame, then has the view that painted it draw again in the next.
+#[gpui::test]
+fn an_image_dropped_while_painting_redraws_its_view_next(cx: &mut TestAppContext) {
+    let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(4, 4))]));
+    let renders = Rc::new(Cell::new(0));
+    let drop_now = Rc::new(Cell::new(false));
+    let (root, cx) = cx.add_window_view(|_, cx| Dropping {
+        pic: cx.new(|_| Pic {
+            image: image.clone(),
+            renders: renders.clone(),
+        }),
+        image: image.clone(),
+        drop_now: drop_now.clone(),
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    let removals = cx.test_platform.sprite_atlas.removals();
+    let drawn = renders.get();
+    // the window draws as soon as the root asks: that frame drops the
+    // image, and the next draws its view again.
+    drop_now.set(true);
+    root.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(!drop_now.get(), "a frame painted and dropped the image");
+    assert_eq!(cx.test_platform.sprite_atlas.removals() - removals, 1);
+    assert!(
+        renders.get() > drawn,
+        "the view that painted it draws again"
+    );
+}
