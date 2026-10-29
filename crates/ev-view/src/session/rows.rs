@@ -1247,6 +1247,8 @@ pub(super) fn activity_label_with(
     context: Option<RunContext<'_>>,
     views: Option<&ToolCache>,
 ) -> String {
+    use std::fmt::Write as _;
+
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let end = turn.items[start..]
         .iter()
@@ -1305,9 +1307,12 @@ pub(super) fn activity_label_with(
             _ => {}
         }
     }
-    let mut label = format!("Activity · {tools} tools · {thinking} thinking");
+    let mut label = format!("Activity · {tools} tools");
+    if thinking > 0 {
+        write!(label, " · {thinking} thinking").unwrap();
+    }
     if failed > 0 {
-        label.push_str(&format!(" · {failed} failed"));
+        write!(label, " · {failed} failed").unwrap();
     }
     if live {
         label.push_str(" · running");
@@ -1771,7 +1776,7 @@ mod tests {
         let mut folds = Folds::default();
         folds.open.insert(0);
         assert_eq!(activity_ranges(turn), [(1, 6)]);
-        assert_eq!(activity_label(turn, 1), "Activity · 4 tools · 0 thinking");
+        assert_eq!(activity_label(turn, 1), "Activity · 4 tools");
         let project = |folds: &Folds| {
             shaped_rows_with_originals(&t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
                 .into_iter()
@@ -1832,10 +1837,7 @@ mod tests {
                 }),
                 Some(&ToolCache::default()),
             );
-            assert!(
-                label.starts_with("Activity · 1 tools · 0 thinking"),
-                "{label}"
-            );
+            assert!(label.starts_with("Activity · 1 tools"), "{label}");
             assert_eq!(label.ends_with("running"), running, "{label}");
         }
         let mut t = foreground_shells(1);
