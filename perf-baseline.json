@@ -1,5 +1,5 @@
 {
-  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames); session.settle_25k, session.settle_300k, session.open_300k and window.resize_300k added provisionally (load 3-5), and session.settle and window.resize_answers re-recorded provisionally, after answers are laid out over frames at guessed heights; session.settle_300k, window.resize_300k and window.resize_answers re-recorded provisionally (load 1.9), and markdown.scroll's counts, after frames build only the answer blocks they lay out; notify.question.maximum and sidebar.question.context added provisionally (load 36) with question context disclosures; svg.production cases added provisionally (load 23) with static SVG visuals; sidebar counts re-recorded when Projects gained its New directory session row (+32 allocations per sidebar frame); window.switch counts re-recorded (+4% allocations, +3-7% instructions) when a switch also draws the conversation tabs, and transcript.fork_hover added provisionally (load 10), with conversation tabs and forks; counts of the transcript, scroll, resize, stream, settle, session.first_frame and comment.toggle cases re-recorded when each transcript row lost a wrapper div (round 11); counts of session.settle_300k, session.open_300k, window.resize_300k, window.resize_answers and markdown.scroll re-recorded when texts reserved for unbuilt answer blocks stopped allocating a layout each, and again when they share one builder; counts of the sidebar cases with session rows and window.switch re-recorded when a sidebar session row lost its inner flex row; counts of mcp.collapsed, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded when a folded call card became a block, and with goal.audit and the mcp cases again when call lines lost the wrappers around their mark and disclosure icons; counts of diff.scroll, the changes cases and comment.toggle re-recorded when diff lines took their row id instead of a boxed child id; counts of the settle, scroll, resize, markdown.scroll and mcp.collapsed/pending cases re-recorded when comment anchors without a button stopped taking a layout node; counts of sidebar.folded and the processes cases re-recorded when chevrons lost their wrapper divs, and explorer.scroll and explorer.badges when explorer rows lost their chevron column div; transcript.scroll, transcript.toggle, window.scroll, window.switch, the window.resize cases, markdown.scroll, diff.scroll, images.scroll, session.stream, the session.settle cases, session.open_300k, comment.toggle, the changes and mcp cases, sidebar.thousand, sidebar.scroll, sidebar.folded, sidebar.open, sidebar.card, sidebar.placing, explorer.scroll, explorer.badges, the processes cases with rows and goal.audit re-recorded quiet (load 1.5) at the end of round 11; preview.rich_scroll added provisionally (load 2.6) with fitted preview tables and colored code fences.; diagram.scroll, diagram.eventmodeling, diagram.gantt, diagram.swimlane and preview.mermaid_scroll re-recorded, and diagram.raster and diagram.raster_large added, when diagrams stopped drawing GPUI paths (lines and shapes are tiles made on a worker; the raster cases time that worker); composer.model_menu added provisionally with the model menu grouped by provider (46 models); changes.open counts re-recorded after hiding conversation controls in Changes mode gave the diff more height and rendered more lines; sidebar.two_thousand, window.tabs, notify.report and session.compacting added provisionally (load 2.3) to cover the sidebar sort, conversation tabs, window-local notices and the compaction clock, then counts of sidebar.thousand, sidebar.two_thousand and window.tabs re-recorded when the sidebar grouped sessions with FxHash and skipped seen lookups for old turns; images.tool_scroll added provisionally (load 6) with expanded browser screenshot calls; counts of changes.open, changes.step, diff.scroll and comment.toggle re-recorded when diff lines painted inside scene layers (their quads skip GPUI's bounds tree); counts of explorer.scroll, explorer.badges and explorer.file_type re-recorded when the files tree painted in one scene layer; palette.open and palette.type added provisionally (load 6) with the Cmd-K palette over 2000 sessions, then their counts re-recorded when matches narrow as the query grows and keys lowercase in place; counts of model.update.open, session.replayed and transcript.toggle re-recorded after the round-12 audit recovered their regressions since b37a2c1 (tool cache keys hashed with FxHash, plain diff paths checked in one pass, edit totals kept across fold toggles); counts of the sidebar cases, window.tabs, window.switch, routines.editor and palette.open re-recorded when a status dot became one element instead of a slot and a dot div; timing budgets unchanged.; session.status.open and session.status.folded added provisionally on Apple M4 Pro (Mac16,8), macOS 26.7, with live status pane reuse; historical entries unchanged; counts of mcp.collapsed, mcp.expanded, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded for explicit failed-call summaries and unified edit groups; diff.scroll and comment.toggle counts re-recorded for nested diff gutters with their edit run explicitly open (9,600 diff rows); timing budgets unchanged.; sidebar.plan added provisionally for the focus-first five-step hover card; existing cases and budgets unchanged; palette allocation/instruction counts re-recorded for explicit scopes, field-aware ranking, highlighted results, selected context and stable pointer identities after allocation reuse and restrictive-query narrowing on current GPUI; timing thresholds and absolute budgets unchanged; timing comparisons UNVERIFIED at load 5.42",
+  "note": "Apple M2 (Mac14,2), macOS 15.6.1, load 2.67, at d59d72e (firm entries); entries marked provisional were recorded at a high load; session.stream re-recorded quiet (load under 2.5) after streamed blocks became rows; timeline and model.update cases re-recorded quiet after per-event work shrank; transcript.scroll, diff and comment cases re-recorded quiet after hover-only comment buttons (transcript.scroll now includes the review diff rows); sidebar cases re-recorded quiet after the list draws only rows in view; timeline.first_frame re-recorded quiet as every frame of the open, laid out over frames; window.scroll recorded quiet; session.open and model.load re-recorded quiet (load 2.84) after large event payloads were boxed; delegation.update recorded quiet (load 2.0); editor.visual_block, editor.block_* and editor.long_line_map recorded at load 2.36 after visual selection and sparse block edits; editor.long_line_map, editor.block_delete and editor.block_change re-recorded at load 2.92 after the ASCII grapheme fast path; session.decode and window.switch recorded at load 2.69; delegation.long, timeline.open and transcript.toggle recorded at load 2.40; session.decode re-recorded at load 1.70 after decoding in place; editor.scroll, editor.type and editor.visual_block re-recorded at load 2.15 after the editor fills the window (more rows in view); session.replayed and session.first_frame recorded at load 2.33; memory.page_first_frame and memory.page_hover recorded at load 3.7 after the project page became a list; markdown.scroll re-recorded at load 1.64 after answers lay out only the blocks near the view; allocs (median allocations per sample, on the drawing thread) recorded for every case with --write-allocs on baeea26 plus the allocation gate (counts do not move with load); refs, processes, inspector.skills and explorer.badges cases added provisionally; editor.type, editor.scroll, editor.visual_block, editor.block_delete, editor.block_undo and editor.block_redo re-recorded at load 2.53 after 13/20 px editor type (29% more rows in view; at the old metrics the frame allocates as before); model.update.open re-recorded at load 1.93 after diff line counts are cached across layouts (PR #232; f6b0545 counted every unbuilt diff again on each layout); mcp cases added provisionally (load 2.3); instructions (median per sample on the drawing thread, fewest of 3 runs at loads 2.5-13) recorded for every case at 7a3e897 when the instruction gate came in (counts hardly move with load); explorer.file_type added provisionally (load 20) when file edits stopped redrawing every pane; session.settle added provisionally (load 6-20): the frame in which a streamed answer lands lays it out whole; window.resize_answers added provisionally (load 6-20): an answer in view is laid out whole at each width; explorer.scroll and explorer.badges re-recorded provisionally (load 4-6) after the explorer reuses its flattened rows until the tree changes; transcript.scroll, markdown.scroll, window.scroll, diff.scroll and images.scroll re-recorded quiet (load 2.9) after their wheel step redraws only the transcript's pane, as a real wheel does (the bar, inspector and box were drawn again on every step, ~30% of those frames); session.settle_25k, session.settle_300k, session.open_300k and window.resize_300k added provisionally (load 3-5), and session.settle and window.resize_answers re-recorded provisionally, after answers are laid out over frames at guessed heights; session.settle_300k, window.resize_300k and window.resize_answers re-recorded provisionally (load 1.9), and markdown.scroll's counts, after frames build only the answer blocks they lay out; notify.question.maximum and sidebar.question.context added provisionally (load 36) with question context disclosures; svg.production cases added provisionally (load 23) with static SVG visuals; sidebar counts re-recorded when Projects gained its New directory session row (+32 allocations per sidebar frame); window.switch counts re-recorded (+4% allocations, +3-7% instructions) when a switch also draws the conversation tabs, and transcript.fork_hover added provisionally (load 10), with conversation tabs and forks; counts of the transcript, scroll, resize, stream, settle, session.first_frame and comment.toggle cases re-recorded when each transcript row lost a wrapper div (round 11); counts of session.settle_300k, session.open_300k, window.resize_300k, window.resize_answers and markdown.scroll re-recorded when texts reserved for unbuilt answer blocks stopped allocating a layout each, and again when they share one builder; counts of the sidebar cases with session rows and window.switch re-recorded when a sidebar session row lost its inner flex row; counts of mcp.collapsed, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded when a folded call card became a block, and with goal.audit and the mcp cases again when call lines lost the wrappers around their mark and disclosure icons; counts of diff.scroll, the changes cases and comment.toggle re-recorded when diff lines took their row id instead of a boxed child id; counts of the settle, scroll, resize, markdown.scroll and mcp.collapsed/pending cases re-recorded when comment anchors without a button stopped taking a layout node; counts of sidebar.folded and the processes cases re-recorded when chevrons lost their wrapper divs, and explorer.scroll and explorer.badges when explorer rows lost their chevron column div; transcript.scroll, transcript.toggle, window.scroll, window.switch, the window.resize cases, markdown.scroll, diff.scroll, images.scroll, session.stream, the session.settle cases, session.open_300k, comment.toggle, the changes and mcp cases, sidebar.thousand, sidebar.scroll, sidebar.folded, sidebar.open, sidebar.card, sidebar.placing, explorer.scroll, explorer.badges, the processes cases with rows and goal.audit re-recorded quiet (load 1.5) at the end of round 11; preview.rich_scroll added provisionally (load 2.6) with fitted preview tables and colored code fences.; diagram.scroll, diagram.eventmodeling, diagram.gantt, diagram.swimlane and preview.mermaid_scroll re-recorded, and diagram.raster and diagram.raster_large added, when diagrams stopped drawing GPUI paths (lines and shapes are tiles made on a worker; the raster cases time that worker); composer.model_menu added provisionally with the model menu grouped by provider (46 models); changes.open counts re-recorded after hiding conversation controls in Changes mode gave the diff more height and rendered more lines; sidebar.two_thousand, window.tabs, notify.report and session.compacting added provisionally (load 2.3) to cover the sidebar sort, conversation tabs, window-local notices and the compaction clock, then counts of sidebar.thousand, sidebar.two_thousand and window.tabs re-recorded when the sidebar grouped sessions with FxHash and skipped seen lookups for old turns; images.tool_scroll added provisionally (load 6) with expanded browser screenshot calls; counts of changes.open, changes.step, diff.scroll and comment.toggle re-recorded when diff lines painted inside scene layers (their quads skip GPUI's bounds tree); counts of explorer.scroll, explorer.badges and explorer.file_type re-recorded when the files tree painted in one scene layer; palette.open and palette.type added provisionally (load 6) with the Cmd-K palette over 2000 sessions, then their counts re-recorded when matches narrow as the query grows and keys lowercase in place; counts of model.update.open, session.replayed and transcript.toggle re-recorded after the round-12 audit recovered their regressions since b37a2c1 (tool cache keys hashed with FxHash, plain diff paths checked in one pass, edit totals kept across fold toggles); counts of the sidebar cases, window.tabs, window.switch, routines.editor and palette.open re-recorded when a status dot became one element instead of a slot and a dot div; timing budgets unchanged.; session.status.open and session.status.folded added provisionally on Apple M4 Pro (Mac16,8), macOS 26.7, with live status pane reuse; historical entries unchanged; counts of mcp.collapsed, mcp.expanded, mcp.pending, transcript.scroll, transcript.toggle and window.scroll re-recorded for explicit failed-call summaries and unified edit groups; diff.scroll and comment.toggle counts re-recorded for nested diff gutters with their edit run explicitly open (9,600 diff rows); timing budgets unchanged.; sidebar.plan added provisionally for the focus-first five-step hover card; existing cases and budgets unchanged; palette allocation/instruction counts re-recorded for explicit scopes, field-aware ranking, highlighted results, selected context and stable pointer identities after allocation reuse and restrictive-query narrowing on current GPUI; timing thresholds and absolute budgets unchanged; timing comparisons UNVERIFIED at load 5.42; PR #604 corrected moving-scroll, visible-stream and multi-peer fixtures plus render.window re-recorded with five rounds on Apple M2 (Mac14,2), macOS 15.6.1, load 2.74, at f7cf4e59 (source f7cf4e59); only these 23 entries replaced: diff.scroll, images.scroll, images.tool_scroll, inspector.scroll, markdown.scroll, render.scroll, render.stream, render.window, session.settle, session.settle_25k, session.settle_300k, session.stream, stress.huge_scroll, stress.huge_stream, stress.sessions_stream, stress.windows_idle, stress.windows_stream, transcript.scroll, window.scroll, workbench.companion, workbench.focus, workbench.three_peers, workbench.two_peers; other entries retain historical provenance; absolute budgets and regression tolerances unchanged",
   "cases": {
     "changes.open": {
       "p50_us": 1438,
@@ -200,13 +200,13 @@
       "instructions": 1597037
     },
     "diff.scroll": {
-      "p50_us": 788,
-      "p95_us": 818,
-      "p99_us": 843,
-      "max_us": 890,
+      "p50_us": 373,
+      "p95_us": 418,
+      "p99_us": 465,
+      "max_us": 472,
       "samples": 200,
-      "allocs": 1443,
-      "instructions": 8397731
+      "allocs": 900,
+      "instructions": 4431290
     },
     "editor.block_change": {
       "p50_us": 4447,
@@ -338,33 +338,31 @@
       "provisional": true
     },
     "images.scroll": {
-      "p50_us": 306,
-      "p95_us": 400,
-      "p99_us": 434,
-      "max_us": 441,
+      "p50_us": 153,
+      "p95_us": 190,
+      "p99_us": 216,
+      "max_us": 253,
       "samples": 200,
-      "allocs": 921,
-      "instructions": 3772373
+      "allocs": 671,
+      "instructions": 1952940
     },
     "images.tool_scroll": {
-      "p50_us": 420,
-      "p95_us": 569,
-      "p99_us": 613,
-      "max_us": 618,
+      "p50_us": 175,
+      "p95_us": 212,
+      "p99_us": 236,
+      "max_us": 239,
       "samples": 200,
-      "allocs": 984,
-      "instructions": 4296248,
-      "provisional": true
+      "allocs": 736,
+      "instructions": 2185258
     },
     "inspector.scroll": {
-      "p50_us": 6946,
-      "p95_us": 7226,
-      "p99_us": 0,
-      "max_us": 7639,
+      "p50_us": 384,
+      "p95_us": 2552,
+      "p99_us": 2593,
+      "max_us": 2634,
       "samples": 200,
-      "allocs": 94,
-      "instructions": 3310796,
-      "provisional": true
+      "allocs": 1119,
+      "instructions": 4335497
     },
     "inspector.skills": {
       "p50_us": 5161,
@@ -377,13 +375,13 @@
       "provisional": true
     },
     "markdown.scroll": {
-      "p50_us": 554,
-      "p95_us": 1651,
-      "p99_us": 2850,
-      "max_us": 4443,
+      "p50_us": 234,
+      "p95_us": 635,
+      "p99_us": 664,
+      "max_us": 1507,
       "samples": 200,
-      "allocs": 1617,
-      "instructions": 7125244
+      "allocs": 329,
+      "instructions": 3162468
     },
     "markdown.stream": {
       "p50_us": 0,
@@ -679,6 +677,33 @@
       "instructions": 3082929,
       "provisional": true
     },
+    "render.scroll": {
+      "p50_us": 1101,
+      "p95_us": 1373,
+      "p99_us": 2930,
+      "max_us": 7820,
+      "samples": 200,
+      "allocs": 1120,
+      "instructions": 3947433
+    },
+    "render.stream": {
+      "p50_us": 858,
+      "p95_us": 1288,
+      "p99_us": 2165,
+      "max_us": 7307,
+      "samples": 416,
+      "allocs": 604,
+      "instructions": 3060051
+    },
+    "render.window": {
+      "p50_us": 929,
+      "p95_us": 1362,
+      "p99_us": 5119,
+      "max_us": 5119,
+      "samples": 60,
+      "allocs": 244,
+      "instructions": 1298869
+    },
     "session.compacting": {
       "p50_us": 192,
       "p95_us": 209,
@@ -745,31 +770,31 @@
       "instructions": 124391134
     },
     "session.settle": {
-      "p50_us": 1722,
-      "p95_us": 1889,
-      "p99_us": 1889,
-      "max_us": 1889,
+      "p50_us": 1051,
+      "p95_us": 1084,
+      "p99_us": 1084,
+      "max_us": 1084,
       "samples": 12,
-      "allocs": 7203,
-      "instructions": 20525014
+      "allocs": 5837,
+      "instructions": 13224258
     },
     "session.settle_25k": {
-      "p50_us": 4410,
-      "p95_us": 6419,
-      "p99_us": 6466,
-      "max_us": 6466,
+      "p50_us": 572,
+      "p95_us": 1178,
+      "p99_us": 1923,
+      "max_us": 1923,
       "samples": 48,
-      "allocs": 3612,
-      "instructions": 69959312
+      "allocs": 1670,
+      "instructions": 7401774
     },
     "session.settle_300k": {
-      "p50_us": 5293,
-      "p95_us": 5632,
-      "p99_us": 12567,
-      "max_us": 12741,
-      "samples": 188,
-      "allocs": 7724,
-      "instructions": 74991954
+      "p50_us": 872,
+      "p95_us": 1341,
+      "p99_us": 6385,
+      "max_us": 7143,
+      "samples": 180,
+      "allocs": 2342,
+      "instructions": 12485170
     },
     "session.status.folded": {
       "p50_us": 575,
@@ -792,13 +817,13 @@
       "provisional": true
     },
     "session.stream": {
-      "p50_us": 604,
-      "p95_us": 698,
-      "p99_us": 750,
-      "max_us": 2567,
+      "p50_us": 222,
+      "p95_us": 247,
+      "p99_us": 283,
+      "max_us": 351,
       "samples": 416,
-      "allocs": 1494,
-      "instructions": 7232683
+      "allocs": 613,
+      "instructions": 2962268
     },
     "sidebar.card": {
       "p50_us": 1036,
@@ -911,6 +936,51 @@
       "allocs": 2828,
       "instructions": 12447564,
       "provisional": true
+    },
+    "stress.huge_scroll": {
+      "p50_us": 342,
+      "p95_us": 570,
+      "p99_us": 613,
+      "max_us": 613,
+      "samples": 60,
+      "allocs": 1120,
+      "instructions": 4062362
+    },
+    "stress.huge_stream": {
+      "p50_us": 334,
+      "p95_us": 447,
+      "p99_us": 819,
+      "max_us": 819,
+      "samples": 60,
+      "allocs": 644,
+      "instructions": 4126400
+    },
+    "stress.sessions_stream": {
+      "p50_us": 1894,
+      "p95_us": 2163,
+      "p99_us": 3439,
+      "max_us": 3439,
+      "samples": 60,
+      "allocs": 5666,
+      "instructions": 21622780
+    },
+    "stress.windows_idle": {
+      "p50_us": 751,
+      "p95_us": 854,
+      "p99_us": 906,
+      "max_us": 906,
+      "samples": 60,
+      "allocs": 1712,
+      "instructions": 8329552
+    },
+    "stress.windows_stream": {
+      "p50_us": 970,
+      "p95_us": 1156,
+      "p99_us": 1295,
+      "max_us": 1295,
+      "samples": 60,
+      "allocs": 2250,
+      "instructions": 10878071
     },
     "svg.production.cached_panel": {
       "p50_us": 56,
@@ -1050,13 +1120,13 @@
       "provisional": true
     },
     "transcript.scroll": {
-      "p50_us": 532,
-      "p95_us": 554,
-      "p99_us": 573,
-      "max_us": 629,
+      "p50_us": 329,
+      "p95_us": 511,
+      "p99_us": 566,
+      "max_us": 6983,
       "samples": 200,
-      "allocs": 1370,
-      "instructions": 6154408
+      "allocs": 1119,
+      "instructions": 3816334
     },
     "transcript.toggle": {
       "p50_us": 897,
@@ -1135,13 +1205,13 @@
       "instructions": 12589113
     },
     "window.scroll": {
-      "p50_us": 700,
-      "p95_us": 725,
-      "p99_us": 818,
-      "max_us": 818,
+      "p50_us": 374,
+      "p95_us": 589,
+      "p99_us": 1710,
+      "max_us": 1710,
       "samples": 100,
-      "allocs": 1501,
-      "instructions": 8056881
+      "allocs": 1113,
+      "instructions": 4257395
     },
     "window.switch": {
       "p50_us": 3832,
@@ -1171,6 +1241,42 @@
       "allocs": 738,
       "instructions": 6142950,
       "provisional": true
+    },
+    "workbench.companion": {
+      "p50_us": 432,
+      "p95_us": 606,
+      "p99_us": 2385,
+      "max_us": 2385,
+      "samples": 100,
+      "allocs": 1230,
+      "instructions": 5053066
+    },
+    "workbench.focus": {
+      "p50_us": 1480,
+      "p95_us": 1570,
+      "p99_us": 1973,
+      "max_us": 1973,
+      "samples": 60,
+      "allocs": 5010,
+      "instructions": 18234014
+    },
+    "workbench.three_peers": {
+      "p50_us": 493,
+      "p95_us": 758,
+      "p99_us": 1910,
+      "max_us": 1910,
+      "samples": 100,
+      "allocs": 1373,
+      "instructions": 5730030
+    },
+    "workbench.two_peers": {
+      "p50_us": 429,
+      "p95_us": 546,
+      "p99_us": 1459,
+      "max_us": 1459,
+      "samples": 100,
+      "allocs": 1230,
+      "instructions": 5057757
     }
   }
 }
