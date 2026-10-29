@@ -222,6 +222,11 @@ pub fn planning() -> Rgba {
     rgb(if is_dark() { 0x00b3_9ddb } else { 0x0070_50a0 })
 }
 
+/// composer's teal goal accent, distinct from fork amber and planning violet.
+pub fn goal() -> Rgba {
+    rgb(if is_dark() { 0x005e_d6c0 } else { 0x000f_766e })
+}
+
 /// What needs the reader: a calm blue that holds in both palettes.
 pub fn attention() -> Rgba {
     pick(|p| p.attention)
@@ -399,6 +404,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn composer_goal_accent_is_theme_aware_and_distinct() {
+        let mut colors = Vec::new();
+        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
+            set_appearance(appearance);
+            colors.push(goal());
+            for other in [accent(), planning(), link(), muted()] {
+                assert_ne!(goal(), other);
+            }
+        }
+        assert_ne!(colors[0], colors[1]);
+        set_appearance(WindowAppearance::Light);
     }
 
     #[test]
