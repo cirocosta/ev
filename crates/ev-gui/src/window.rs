@@ -3428,15 +3428,21 @@ impl Window {
 
         cx.layout_id_buffer.clear();
         cx.layout_id_buffer.extend(children);
+        self.request_layout_slice(style, &cx.layout_id_buffer)
+    }
+
+    /// skips the temporary child-id buffer when the caller already has a slice.
+    #[must_use]
+    pub(crate) fn request_layout_slice(&mut self, style: Style, children: &[LayoutId]) -> LayoutId {
+        self.invalidator.debug_assert_prepaint();
+
         let rem_size = self.rem_size();
         let scale_factor = self.scale_factor();
 
-        self.layout_engine.as_mut().unwrap().request_layout(
-            style,
-            rem_size,
-            scale_factor,
-            &cx.layout_id_buffer,
-        )
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .request_layout(style, rem_size, scale_factor, children)
     }
 
     /// Add a node to the layout tree for the current frame. Instead of taking a `Style` and children,
