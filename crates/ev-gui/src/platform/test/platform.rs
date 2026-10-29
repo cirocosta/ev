@@ -27,6 +27,8 @@ pub(crate) struct TestPlatform {
     pub(crate) prompts: RefCell<TestPrompts>,
     pub opened_url: RefCell<Option<String>>,
     pub text_system: Arc<dyn PlatformTextSystem>,
+    /// Shared by every window, as the GPU's atlas is on macOS.
+    pub(crate) sprite_atlas: Arc<super::TestAtlas>,
     weak: Weak<Self>,
 }
 
@@ -58,6 +60,7 @@ impl TestPlatform {
             weak: weak.clone(),
             opened_url: Default::default(),
             text_system,
+            sprite_atlas: Arc::new(super::TestAtlas::new()),
         })
     }
 
@@ -229,6 +232,7 @@ impl Platform for TestPlatform {
             params,
             self.weak.clone(),
             self.active_display.clone(),
+            self.sprite_atlas.clone(),
         );
         Ok(Box::new(window))
     }

@@ -783,6 +783,7 @@ impl SessionView {
                 error: None,
             },
             window,
+            cx,
         );
         let reference = a.reference.clone();
         Self::decode_preview(id, cx, move || {
@@ -812,6 +813,7 @@ impl SessionView {
                 error: None,
             },
             window,
+            cx,
         );
         Self::decode_preview(id, cx, move || Ok(bytes));
         cx.notify();
@@ -839,6 +841,7 @@ impl SessionView {
                         error: None,
                     },
                     window,
+                    cx,
                 );
                 Self::decode_preview(id, cx, move || Ok(prepared.bytes.clone()));
             }
@@ -855,12 +858,17 @@ impl SessionView {
     }
 
     /// Shows a preview and answers its id, which its decode checks.
-    fn open_preview(&mut self, mut preview: Preview, window: &mut Window) -> u64 {
+    fn open_preview(
+        &mut self,
+        mut preview: Preview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         self.attaching.markup = None;
         if let Some(old) = self.attaching.preview.take()
             && let Some(image) = old.image
         {
-            let _ = window.drop_image(image);
+            cx.drop_image(image, Some(window));
         }
         self.attaching.opened += 1;
         preview.id = self.attaching.opened;

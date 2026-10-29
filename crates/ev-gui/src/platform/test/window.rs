@@ -68,6 +68,7 @@ impl TestWindow {
         params: WindowParams,
         platform: Weak<TestPlatform>,
         display: Rc<dyn PlatformDisplay>,
+        sprite_atlas: Arc<TestAtlas>,
     ) -> Self {
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
@@ -75,7 +76,7 @@ impl TestWindow {
             display,
             platform,
             handle,
-            sprite_atlas: Arc::new(TestAtlas::new()),
+            sprite_atlas,
             title: Default::default(),
             edited: false,
             should_close_handler: None,
@@ -378,6 +379,8 @@ impl PlatformWindow for TestWindow {
 pub(crate) struct TestAtlasState {
     next_id: u32,
     tiles: HashMap<AtlasKey, AtlasTile>,
+    /// Calls to `remove`, for tests of how often an image is dropped.
+    pub(crate) removals: usize,
 }
 
 pub(crate) struct TestAtlas(Mutex<TestAtlasState>);
@@ -387,7 +390,13 @@ impl TestAtlas {
         TestAtlas(Mutex::new(TestAtlasState {
             next_id: 0,
             tiles: HashMap::default(),
+            removals: 0,
         }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn removals(&self) -> usize {
+        self.0.lock().removals
     }
 }
 
@@ -436,6 +445,7 @@ impl PlatformAtlas for TestAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut state = self.0.lock();
+        state.removals += 1;
         state.tiles.remove(key);
     }
 }
