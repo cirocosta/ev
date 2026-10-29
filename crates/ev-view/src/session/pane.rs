@@ -510,10 +510,11 @@ impl Element for Measure {
         match size.slot.get() {
             None => size.stale.set(false),
             // a cached box drew again and took another height: draw it in
-            // place on the next frame.
+            // place on the next frame, which a refresh during a draw would
+            // not ask for.
             Some(slot) if slot != height => {
                 size.stale.set(true);
-                window.refresh();
+                window.request_animation_frame();
             }
             Some(_) => {}
         }
@@ -1216,6 +1217,27 @@ mod tests {
         assert_eq!(height, taller);
         redraw_transcript(&view, cx);
         assert_eq!(boxed(&view, cx), (cached, taller), "a frame redrew the box");
+    }
+
+    /// A box cached at a height its content no longer takes, as when it
+    /// changed unannounced, draws in place on its own next frame.
+    #[gpui::test]
+    fn a_box_cached_at_another_height_draws_in_place_next(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx);
+        cx.run_until_parked();
+        redraw_transcript(&view, cx);
+        let (_, height) = boxed(&view, cx);
+        let wrong = height.map(|height| height + px(40.));
+        view.update(cx, |view, _| view.panes.size.height.set(wrong));
+        // an ancestor's redraw caches the box at the height last noted.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        assert!(view.read_with(cx, |view, _| view.panes.size.stale.get()));
+        cx.simulate_vsync();
+        let (_, drawn) = boxed(&view, cx);
+        assert_eq!(drawn, height, "the box took its own height again");
     }
 
     fn followed(e: ev_protocol::Event) -> crate::feed::Followed {
