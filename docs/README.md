@@ -64,6 +64,12 @@ the ground up; read them in order if you are new to gpui. The
 | [Testing](ev-gui/testing.md) | Test contexts, deterministic scheduling, what tests prove |
 | [Performance](ev-gui/performance.md) | ev's changes from upstream and how to keep frames cheap |
 
+## Designs and execution plans
+
+The [fleet file-workspace PRD](prds/001-fleet-file-workspaces.md) and its
+[request ledger](prds/001-fleet-file-workspaces/requests.md) describe proposed
+work, not current API or viewer behavior.
+
 ## Conventions
 
 Each guide stays at or under 300 lines and links to the source it describes.
