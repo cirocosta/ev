@@ -526,15 +526,29 @@ impl Render for Shortcuts {
         if self.recording.is_some() {
             content = content.child(self.recording_controls(cx));
         }
+        let mut matched = false;
         for composer in [false, true] {
-            content = content.child(if composer { "Composer" } else { "Application" });
+            let mut heading_shown = false;
             for entry in CATALOG.iter().filter(|entry| entry.composer == composer) {
                 let key = model::effective(entry, &self.owner.read(cx).active).unwrap_or("");
                 let text = format!("{} {} {}", entry.name, entry.id, key).to_lowercase();
                 if text.contains(&query) {
+                    if !heading_shown {
+                        content = content.child(if composer { "Composer" } else { "Application" });
+                        heading_shown = true;
+                    }
+                    matched = true;
                     content = content.child(self.row(entry, cx));
                 }
             }
+        }
+        if !matched {
+            content = content.child(
+                div()
+                    .debug_selector(|| "shortcuts-no-results".into())
+                    .text_color(crate::theme::faint())
+                    .child("No shortcuts match your search."),
+            );
         }
         content.overflow_y_scroll()
     }
