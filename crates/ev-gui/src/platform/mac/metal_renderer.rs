@@ -83,12 +83,10 @@ impl InstanceBufferPool {
         self.buffers.clear();
     }
 
-    pub(crate) fn acquire(&mut self, device: &metal::Device) -> InstanceBuffer {
+    pub(crate) fn acquire(&mut self, gpu: &Gpu) -> InstanceBuffer {
         let buffer = self.buffers.pop().unwrap_or_else(|| {
-            device.new_buffer(
-                self.buffer_size as u64,
-                MTLResourceOptions::StorageModeManaged,
-            )
+            gpu.device
+                .new_buffer(self.buffer_size as u64, gpu.buffer_options)
         });
         InstanceBuffer {
             metal_buffer: buffer,
@@ -109,6 +107,7 @@ impl InstanceBufferPool {
 /// for all windows.
 pub(crate) struct Gpu {
     device: metal::Device,
+    buffer_options: MTLResourceOptions,
     command_queue: CommandQueue,
     paths_rasterization_pipeline_state: metal::RenderPipelineState,
     path_sprites_pipeline_state: metal::RenderPipelineState,
@@ -157,6 +156,11 @@ impl Gpu {
             log::error!("unable to access a compatible graphics device");
             std::process::exit(1);
         };
+        let buffer_options = if device.has_unified_memory() {
+            MTLResourceOptions::StorageModeShared
+        } else {
+            MTLResourceOptions::StorageModeManaged
+        };
 
         #[cfg(feature = "runtime_shaders")]
         let library = device
@@ -185,7 +189,7 @@ impl Gpu {
         let unit_vertices = device.new_buffer_with_data(
             unit_vertices.as_ptr() as *const c_void,
             mem::size_of_val(&unit_vertices) as u64,
-            MTLResourceOptions::StorageModeManaged,
+            buffer_options,
         );
 
         let paths_rasterization_pipeline_state = build_path_rasterization_pipeline_state(
@@ -261,6 +265,7 @@ impl Gpu {
 
         Self {
             device,
+            buffer_options,
             command_queue,
             paths_rasterization_pipeline_state,
             path_sprites_pipeline_state,
@@ -428,7 +433,7 @@ impl MetalRenderer {
         }
         let target = self.offscreen.clone()?;
         loop {
-            let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu.device);
+            let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu);
             match self.draw_primitives(scene, &mut instance_buffer, &target, viewport_size) {
                 Ok(command_buffer) => {
                     command_buffer.commit();
@@ -476,7 +481,7 @@ impl MetalRenderer {
         }
 
         loop {
-            let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu.device);
+            let mut instance_buffer = self.instance_buffer_pool.lock().acquire(&self.gpu);
 
             let command_buffer = self.draw_primitives(
                 scene,
@@ -648,10 +653,12 @@ impl MetalRenderer {
 
         command_encoder.end_encoding();
 
-        instance_buffer.metal_buffer.did_modify_range(NSRange {
-            location: 0,
-            length: instance_offset as NSUInteger,
-        });
+        if self.gpu.buffer_options == MTLResourceOptions::StorageModeManaged {
+            instance_buffer.metal_buffer.did_modify_range(NSRange {
+                location: 0,
+                length: instance_offset as NSUInteger,
+            });
+        }
         Ok(command_buffer.to_owned())
     }
 
