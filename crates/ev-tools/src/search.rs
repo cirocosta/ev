@@ -27,6 +27,204 @@ pub(crate) struct GrepArgs {
     limit: usize,
 }
 
+impl GlobArgs {
+    pub(crate) fn validate_recipe(&self) -> Result<()> {
+        recipe_limit(self.limit)?;
+        glob_matcher(&self.pattern).map(|_| ())
+    }
+}
+impl GrepArgs {
+    pub(crate) fn validate_recipe(&self) -> Result<()> {
+        recipe_limit(self.limit)?;
+        Regex::new(&self.query)
+            .map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
+        if !self.include.is_empty() {
+            glob_matcher(&self.include)?;
+        }
+        Ok(())
+    }
+}
+fn recipe_limit(limit: usize) -> Result<()> {
+    if limit > 1000 {
+        return Err(ToolError(
+            "deferred search limit must be at most 1000".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Sequential prepared searches bound retained matches before cloning a line.
+/// Eager search collection and its existing batching policy are unchanged.
+pub(crate) fn prepared_glob(
+    directory: &Path,
+    a: &GlobArgs,
+    cancelled: &AtomicBool,
+) -> Result<(ToolResult, Option<serde_json::Value>)> {
+    let matcher = glob_matcher(&a.pattern)?;
+    let mut hits = PreparedMatches::new(a.limit);
+    walk(
+        &resolve(directory, &a.path),
+        cancelled,
+        &mut |relative, _| {
+            if matcher.matches(relative) {
+                hits.push(relative, None, true)
+            } else {
+                Ok(true)
+            }
+        },
+    )?;
+    Ok(hits.finish())
+}
+
+pub(crate) fn prepared_grep(
+    directory: &Path,
+    a: &GrepArgs,
+    cancelled: &AtomicBool,
+) -> Result<(ToolResult, Option<serde_json::Value>)> {
+    let query =
+        Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
+    let prefilter = whole_file(&a.query);
+    let include = if a.include.is_empty() {
+        None
+    } else {
+        Some(glob_matcher(&a.include)?)
+    };
+    let mut hits = PreparedMatches::new(a.limit);
+    walk(
+        &resolve(directory, &a.path),
+        cancelled,
+        &mut |relative, path| {
+            let named = if relative == "." {
+                path.file_name()
+                    .map_or(relative.into(), |name| name.to_string_lossy())
+            } else {
+                relative.into()
+            };
+            if include
+                .as_ref()
+                .is_some_and(|matcher| !matcher.matches(&named))
+            {
+                return Ok(true);
+            }
+            // one bounded file at a time; no batch of owned matching lines.
+            let Ok(text) = crate::files::read_text_limit(path, 4 << 20) else {
+                return Ok(true);
+            };
+            if prefilter
+                .as_ref()
+                .is_some_and(|matcher| !text.contains('\r') && !matcher.is_match(&text))
+            {
+                return Ok(true);
+            }
+            let mut first = true;
+            for (index, line) in text.lines().enumerate() {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(ToolError("search interrupted".into()));
+                }
+                if query.is_match(line) {
+                    if !hits.push(relative, Some((index + 1, line)), first)? {
+                        return Ok(false);
+                    }
+                    first = false;
+                }
+            }
+            Ok(true)
+        },
+    )?;
+    Ok(hits.finish())
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum BorrowedHit<'a> {
+    Path(&'a str),
+    Line {
+        path: &'a str,
+        line: usize,
+        text: &'a str,
+    },
+}
+
+struct PreparedMatches {
+    lines: Vec<Hit>,
+    facts: SearchFacts,
+    encoded_bytes: usize,
+    limit: usize,
+}
+
+impl PreparedMatches {
+    fn new(limit: usize) -> Self {
+        Self {
+            lines: Vec::new(),
+            facts: SearchFacts::default(),
+            // true is shorter than false, so this also covers limited results.
+            encoded_bytes: b"{\"matches\":[],\"limited\":false}".len(),
+            limit: if limit == 0 { 200 } else { limit },
+        }
+    }
+
+    fn push(&mut self, path: &str, line: Option<(usize, &str)>, first: bool) -> Result<bool> {
+        if self.lines.len() == self.limit {
+            self.facts.limited = true;
+            return Ok(false);
+        }
+        let borrowed = match line {
+            Some((line, text)) => BorrowedHit::Line { path, line, text },
+            None => BorrowedHit::Path(path),
+        };
+        let separator = usize::from(!self.lines.is_empty());
+        let room = crate::codemode::MAX_DATA.saturating_sub(self.encoded_bytes + separator);
+        let bytes = crate::prepared_read::encoded_size(&borrowed, room)?;
+        self.encoded_bytes += separator + bytes;
+        // the complete encoded representation fits before any matching text
+        // or path is cloned into the retained result collection.
+        self.lines.push(Hit {
+            path: path.into(),
+            line: line.map(|(number, text)| (number, text.into())),
+        });
+        if first {
+            self.facts.files += 1;
+        }
+        Ok(true)
+    }
+
+    fn finish(mut self) -> (ToolResult, Option<serde_json::Value>) {
+        self.facts.matches = self.lines.len() as u64;
+        let mut text = if self.lines.is_empty() {
+            "no matches".into()
+        } else {
+            self.lines
+                .iter()
+                .map(Hit::text)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        if self.facts.limited {
+            text.push_str("\n[limit reached; narrow the search]");
+        }
+        let matches: Vec<serde_json::Value> = self
+            .lines
+            .into_iter()
+            .map(|hit| match hit.line {
+                None => serde_json::Value::String(hit.path),
+                Some((line, text)) => serde_json::json!({"path":hit.path,"line":line,"text":text}),
+            })
+            .collect();
+        let data = serde_json::json!({"matches":matches,"limited":self.facts.limited});
+        (
+            ToolResult {
+                text,
+                facts: Some(Facts {
+                    search: Some(self.facts),
+                    ..Facts::default()
+                }),
+                ..ToolResult::default()
+            },
+            Some(data),
+        )
+    }
+}
+
 /// One match: a path relative to the search root, and for content
 /// searches the one-based line and its text.
 struct Hit {
