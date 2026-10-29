@@ -101,39 +101,123 @@ def passed(row, actual, expected):
         and not row.get("timed_out")
         and not row.get("cleanup_errors")
         and not row.get("missing_program_results")
+        and not row.get("missing_tool_results")
+        and not row.get("missing_nested_results")
+        and not row.get("tool_evidence_errors")
         and same(actual, expected)
     )
 
 
+def tool_evidence(events):
+    """Account for issued/result identities without replaying session authority."""
+    issued = {}
+    pending = {}
+    errors = 0
+    missing_tools = missing_nested = 0
+
+    def identity(value):
+        return isinstance(value, str) and bool(value)
+
+    def admit(call, parent):
+        nonlocal errors
+        if (
+            not isinstance(call, dict)
+            or not identity(call.get("id"))
+            or not identity(call.get("name"))
+            or call["id"] in issued
+        ):
+            errors += 1
+            return
+        if parent is not None and (
+            not identity(parent) or issued.get(parent) != ("codemode", None)
+        ):
+            errors += 1
+        issued[call["id"]] = (call["name"], parent)
+        pending[call["id"]] = parent
+
+    def finish(call, parent):
+        nonlocal errors
+        if not identity(call) or call not in pending or pending[call] != parent:
+            errors += 1
+            return
+        del pending[call]
+
+    for event in events:
+        if event.get("type") in ("turn.start", "turn.end"):
+            missing_tools += sum(parent is None for parent in pending.values())
+            missing_nested += sum(parent is not None for parent in pending.values())
+            pending.clear()
+            if event["type"] == "turn.start":
+                issued.clear()
+        message = event.get("message", {})
+        for call in message.get("tool_calls", []):
+            admit(call, None)
+        if message.get("role") == "tool":
+            finish(message.get("tool_call_id"), None)
+        if event.get("type") == "codemode.call":
+            payload = event.get("codemode_call")
+            if not isinstance(payload, dict) or not identity(payload.get("parent")):
+                errors += 1
+            else:
+                admit(payload.get("call"), payload["parent"])
+        if event.get("type") == "codemode.result":
+            payload = event.get("codemode_result")
+            if not isinstance(payload, dict) or not identity(payload.get("parent")):
+                errors += 1
+            else:
+                finish(payload.get("call"), payload["parent"])
+                if payload.get("interrupted"):
+                    errors += 1
+    return {
+        "missing_tool_results": missing_tools
+        + sum(parent is None for parent in pending.values()),
+        "missing_nested_results": missing_nested
+        + sum(parent is not None for parent in pending.values()),
+        "tool_evidence_errors": errors,
+    }
+
+
+def turn_events(events):
+    """Keep implicit fixtures in turn zero and each explicit turn distinct."""
+    turn = 0
+    for index, event in enumerate(events):
+        if event.get("type") == "turn.start":
+            turn += 1
+        yield turn, index, event
+
+
 def measure(events):
-    calls = [c for e in events for c in e.get("message", {}).get("tool_calls", [])]
+    scoped = list(turn_events(events))
+    scoped_calls = [
+        ((turn, call["id"]), call, index)
+        for turn, index, event in scoped
+        for call in event.get("message", {}).get("tool_calls", [])
+    ]
+    calls = [call for _, call, _ in scoped_calls]
     results = {
-        e["message"]["tool_call_id"]: e["message"]
-        for e in events
-        if e.get("message", {}).get("role") == "tool"
+        (turn, event["message"]["tool_call_id"]): event["message"]
+        for turn, _, event in scoped
+        if event.get("message", {}).get("role") == "tool"
     }
-    programs = [results.get(c["id"]) for c in calls if c["name"] == "codemode"]
-    errors = [r["text"] for r in programs if r and r.get("failed")]
-    issued = {
-        c["id"]: i
-        for i, e in enumerate(events)
-        for c in e.get("message", {}).get("tool_calls", [])
-    }
-    program_ids = {c["id"] for c in calls if c["name"] == "codemode"}
+    program_ids = [key for key, call, _ in scoped_calls if call["name"] == "codemode"]
+    program_keys = set(program_ids)
+    programs = [results.get(key) for key in program_ids]
+    errors = [result["text"] for result in programs if result and result.get("failed")]
+    issued = {key: index for key, _, index in scoped_calls}
     first_failure = next(
         (
-            i
-            for i, e in enumerate(events)
-            if e.get("message", {}).get("tool_call_id") in program_ids
-            and e["message"].get("failed")
+            index
+            for turn, index, event in scoped
+            if (turn, event.get("message", {}).get("tool_call_id")) in program_keys
+            and event["message"].get("failed")
         ),
         len(events),
     )
     recovered = any(
-        issued[c] > first_failure
-        and results.get(c) is not None
-        and not results[c].get("failed")
-        for c in program_ids
+        issued[key] > first_failure
+        and results.get(key) is not None
+        and not results[key].get("failed")
+        for key in program_ids
     )
     usage = [e.get("message", {}).get("call", {}).get("usage", {}) for e in events]
     shell = [c for c in calls if c["name"] == "shell"]
@@ -142,6 +226,7 @@ def measure(events):
     ]
     nested_shell = [c for c in nested if c["name"] == "shell"]
     return {
+        **tool_evidence(events),
         "read_fanout_widths": [
             sum(
                 c["name"] in ("read_file", "glob_files", "grep_files")
