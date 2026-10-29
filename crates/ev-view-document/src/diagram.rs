@@ -190,8 +190,11 @@ struct Measured<'a>(&'a TextSystem);
 /// shaping off the windows' line cache is done anew each time.
 struct Memo<M> {
     measure: M,
-    widths: RefCell<HashMap<(u32, u8, bool, bool), HashMap<String, f32>>>,
+    widths: RefCell<HashMap<FontKey, HashMap<String, f32>>>,
 }
+
+/// A font's size bits, weight, and whether it is mono and italic.
+type FontKey = (u32, u8, bool, bool);
 
 impl<M: Measure> Memo<M> {
     fn new(measure: M) -> Self {
@@ -858,7 +861,7 @@ mod tests {
     impl Measure for Counting {
         fn width(&self, text: &str, _: Font) -> f32 {
             self.0.set(self.0.get() + 1);
-            text.len() as f32
+            f32::from(u16::try_from(text.len()).unwrap())
         }
     }
 
@@ -880,7 +883,8 @@ mod tests {
 
         let mut source = String::from("flowchart TD\n");
         for n in 0..200 {
-            source.push_str(&format!("  N{n}[same label] --> N{}[same label]\n", n + 1));
+            use std::fmt::Write as _;
+            let _ = writeln!(source, "  N{n}[same label] --> N{}[same label]", n + 1);
         }
         let diagram = ev_mermaid::parse(&source).unwrap();
         let memo = Memo::new(Counting(Cell::new(0)));
