@@ -26,7 +26,9 @@ pub mod perf;
 mod pods;
 mod prompts;
 mod questions;
+mod read_budget;
 mod runtime;
+pub use read_budget::ReadBudget;
 mod side;
 mod summaries;
 mod unload;
@@ -89,6 +91,7 @@ pub struct Config {
     pub auditor: Option<Arc<dyn GoalAuditor>>,
     pub changed: Option<Changed>,
     pub audit_budget: Arc<AuditBudget>,
+    pub read_budget: Arc<ReadBudget>,
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
@@ -118,6 +121,7 @@ impl Config {
             auditor: None,
             changed: None,
             audit_budget: Arc::new(AuditBudget::default()),
+            read_budget: Arc::new(ReadBudget::default()),
             tool_extensions: None,
             remote_children: None,
             machine: None,
