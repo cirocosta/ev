@@ -21,6 +21,7 @@ pub enum Mode {
     Search,
     Answer,
     Comment,
+    Fork,
     Goal,
     Plan,
 }
@@ -28,6 +29,7 @@ pub enum Mode {
 impl Mode {
     pub fn of(text: &str, planning: bool, goal: bool) -> Self {
         match text.split_whitespace().next() {
+            Some("/fork") if text.starts_with("/fork") => Self::Fork,
             Some("/goal") if text.starts_with("/goal") => Self::Goal,
             Some("/plan")
                 if !text.contains('\n') && (text == "/plan" || text.starts_with("/plan ")) =>
@@ -46,6 +48,7 @@ impl Mode {
             Self::Search => "Search this chat",
             Self::Answer => "Answering question",
             Self::Comment => "Adding a comment",
+            Self::Fork => "Fork",
             Self::Goal => "Goal",
             Self::Plan => "Plan",
         }
@@ -57,6 +60,7 @@ impl Mode {
             Self::Search => Icon::Search,
             Self::Answer => Icon::MessageQuestion,
             Self::Comment => Icon::MessageSquarePlus,
+            Self::Fork => Icon::GitFork,
             Self::Goal => Icon::Target,
             Self::Plan => Icon::ListChecks,
         }
@@ -66,9 +70,30 @@ impl Mode {
         match self {
             Self::Compose => theme::muted(),
             Self::Search | Self::Answer | Self::Comment => theme::link(),
-            Self::Goal => theme::accent(),
+            Self::Fork => theme::accent(),
+            Self::Goal => theme::goal(),
             Self::Plan => theme::planning(),
         }
+    }
+
+    fn footer_indicator(self) -> Option<AnyElement> {
+        if !matches!(self, Self::Fork | Self::Plan | Self::Goal) {
+            return None;
+        }
+        Some(
+            div()
+                .debug_selector(move || format!("composer-mode-indicator-{self:?}"))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .py_1()
+                .text_xs()
+                .text_color(self.color())
+                .child(icons::icon(self.icon(), 13., self.color()))
+                .child(format!("{} mode", self.label()))
+                .into_any_element(),
+        )
     }
 
     /// Shared contour and insets; mode remains recognizable without focus.
@@ -102,19 +127,24 @@ impl Mode {
             .items_start()
             .gap_3()
             .min_w_0()
-            .when(self != Self::Compose, |row| {
-                row.child(
-                    div()
-                        .id("composer-mode-icon")
-                        .debug_selector(|| "composer-mode-icon".into())
-                        .h(px(22.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(self.label())).into())
-                        .child(icons::icon(self.icon(), 16., self.color())),
-                )
-            })
+            .when(
+                matches!(self, Self::Search | Self::Answer | Self::Comment),
+                |row| {
+                    row.child(
+                        div()
+                            .id("composer-mode-icon")
+                            .debug_selector(|| "composer-mode-icon".into())
+                            .h(px(22.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .tooltip(move |_, cx| {
+                                cx.new(|_| crate::cards::Tip(self.label())).into()
+                            })
+                            .child(icons::icon(self.icon(), 16., self.color())),
+                    )
+                },
+            )
     }
 }
 
@@ -215,7 +245,7 @@ pub struct Composer<'a> {
     pub notice: Option<String>,
     /// A side question and its answer, above the box.
     pub aside: Option<AnyElement>,
-    /// A destination chip in the same editor; never another input surface.
+    /// A destination indicator in the footer; never another input surface.
     pub destination: Option<AnyElement>,
     pub destination_status: Option<AnyElement>,
     pub submit_label: Option<&'static str>,
@@ -256,7 +286,13 @@ impl Composer<'_> {
         }
     }
 
-    fn metadata(&self, cx: &gpui::App, actions: gpui::Div) -> gpui::Div {
+    fn metadata(
+        &self,
+        cx: &gpui::App,
+        actions: gpui::Div,
+        destination: Option<AnyElement>,
+        mode: Mode,
+    ) -> gpui::Div {
         let hint = self.hint(cx);
         let hint = if self.dictation == Dictation::Unavailable {
             Hint::Text("@ adds project or working context".into())
@@ -274,8 +310,7 @@ impl Composer<'_> {
         } else {
             Hint::Text(hint)
         };
-        let forking = self.destination.is_some();
-        let settings = if forking {
+        let settings = if destination.is_some() {
             div()
                 .min_w_0()
                 .truncate()
@@ -285,12 +320,8 @@ impl Composer<'_> {
         } else {
             pickers(&self.choice)
         };
-        let hint = if forking {
-            Hint::Text("Recorded context · shared files".into())
-        } else {
-            hint
-        };
-        metadata(&self.control, settings, hint, actions)
+        let indicator = destination.or_else(|| mode.footer_indicator());
+        metadata(&self.control, settings, hint, actions, indicator)
     }
 
     pub fn render(mut self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
@@ -321,7 +352,10 @@ impl Composer<'_> {
             _ => None,
         };
         let forking = self.destination.is_some();
+        // fork drafts are literal text, even when the source is in another mode.
+        let mode = if forking { Mode::Fork } else { self.mode };
         let stop = self.stop.take();
+        let destination = self.destination.take();
         let footer = self.metadata(
             cx,
             action_row(
@@ -331,19 +365,20 @@ impl Composer<'_> {
                         button.track_focus(focus)
                     }),
             ),
+            destination,
+            mode,
         );
         let docked = self.context.is_some();
         let chips = chips(&self.chips, self.choice.view, cx);
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
-        let field = input_with_destination(
+        let field = input_row(
             self.editor,
-            self.mode,
+            mode,
             if docked {
                 (self.surface_height * 0.22).clamp(66., 160.)
             } else {
                 220.
             },
-            self.destination,
         );
         let column = column.children(waiting);
         let mut column = column.children(unavailable.map(unavailable_hint));
@@ -362,16 +397,9 @@ impl Composer<'_> {
                     .child(notice),
             );
         }
-        let shell = self
-            .mode
+        let shell = mode
             .shell(focused)
-            .debug_selector(|| "composer-field".into())
-            .when(forking, |shell| {
-                shell.border_color(theme::fade(
-                    theme::accent(),
-                    if focused { 0.55 } else { 0.3 },
-                ))
-            });
+            .debug_selector(|| "composer-field".into());
         let body = div()
             .children(self.attachments)
             .children(self.voice)
@@ -893,7 +921,14 @@ fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui
 }
 
 /// Model settings and context hints stay outside the input outline.
-fn metadata(control: &Control, pickers: gpui::Div, hint: Hint, actions: gpui::Div) -> gpui::Div {
+fn metadata(
+    control: &Control,
+    pickers: gpui::Div,
+    hint: Hint,
+    actions: gpui::Div,
+    indicator: Option<AnyElement>,
+) -> gpui::Div {
+    let has_indicator = indicator.is_some();
     let (text, mic) = match hint {
         Hint::Text(text) => (Some(text), None),
         Hint::Dictation { active, toggle } => (
@@ -942,7 +977,13 @@ fn metadata(control: &Control, pickers: gpui::Div, hint: Hint, actions: gpui::Di
         .gap_y_2()
         .items_center()
         .text_xs()
-        .child(pickers.pr_3().flex_1().min_w(px(60.)))
+        .child(
+            pickers
+                .pr_3()
+                .min_w(px(60.))
+                .when(!has_indicator, |pickers| pickers.flex_1()),
+        )
+        .children(indicator.map(|indicator| div().flex_none().mr_auto().pr_3().child(indicator)))
         .children(control_status(control).map(|status| {
             div()
                 .debug_selector(|| "composer-control-status".into())
@@ -978,6 +1019,7 @@ fn footer(
         pickers,
         hint,
         action_row(None, submit_button(control, empty, send, None)),
+        None,
     )
 }
 
@@ -999,27 +1041,7 @@ pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::
 }
 
 pub(crate) fn input_row(editor: &Entity<Editor>, mode: Mode, height: f32) -> gpui::Div {
-    input_with_destination(editor, mode, height, None)
-}
-
-fn input_with_destination(
-    editor: &Entity<Editor>,
-    mode: Mode,
-    height: f32,
-    destination: Option<AnyElement>,
-) -> gpui::Div {
-    let row = if let Some(destination) = destination {
-        div()
-            .debug_selector(|| "composer-input-row".into())
-            .flex()
-            .items_start()
-            .gap_3()
-            .min_w_0()
-            .child(destination)
-    } else {
-        mode.row()
-    };
-    row.child(
+    mode.row().child(
         div()
             .id("composer-text")
             .debug_selector(|| "composer-text".into())
@@ -1057,6 +1079,11 @@ mod tests {
             "/go",
             "/goalkeeper",
             "/planner",
+            "/for",
+            "/forked",
+            " /fork prompt",
+            " /plan on",
+            "\t/goal prompt",
             " /goal objective",
         ] {
             assert_eq!(Mode::of(text, false, false), Mode::Compose, "{text:?}");
@@ -1066,7 +1093,10 @@ mod tests {
         for text in ["/goal", "/goal objective", "/goal\nmultiline objective"] {
             assert_eq!(Mode::of(text, true, true), Mode::Goal);
         }
-        for text in ["/plan", "/plan on", "/plan off"] {
+        for text in ["/fork", "/fork prompt", "/fork\nprompt", "/fork\tprompt"] {
+            assert_eq!(Mode::of(text, true, true), Mode::Fork);
+        }
+        for text in ["/plan", "/plan on", "/plan off", "/plan invalid"] {
             assert_eq!(Mode::of(text, false, true), Mode::Plan);
         }
     }
@@ -1084,6 +1114,9 @@ mod tests {
             voice: crate::session::Here::Off,
         };
         for (text, expected) in [
+            ("/fork", Mode::Fork),
+            ("/fork\nprompt", Mode::Fork),
+            ("/fork\tprompt", Mode::Fork),
             ("/plan", Mode::Plan),
             ("/plan on", Mode::Plan),
             ("/plan \ton", Mode::Plan),
@@ -1098,6 +1131,7 @@ mod tests {
                 .unwrap_or_default()
                 .iter()
                 .find_map(|suggestion| match &suggestion.pick {
+                    Pick::Run(Command::Fork) | Pick::With(Command::Fork, _) => Some(Mode::Fork),
                     Pick::Run(Command::Plan) | Pick::With(Command::Plan, _) => Some(Mode::Plan),
                     Pick::Choose(Command::Goal) | Pick::With(Command::Goal, _) => Some(Mode::Goal),
                     _ => None,
@@ -1114,7 +1148,13 @@ mod tests {
 
     #[test]
     fn modes_have_distinct_icons_names_and_palette_accents() {
-        let modes = [Mode::Compose, Mode::Search, Mode::Goal, Mode::Plan];
+        let modes = [
+            Mode::Compose,
+            Mode::Search,
+            Mode::Fork,
+            Mode::Goal,
+            Mode::Plan,
+        ];
         for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
             theme::set_appearance(appearance);
             for (i, mode) in modes.iter().enumerate() {
@@ -1163,7 +1203,13 @@ mod tests {
         for width in [240., 624., 900.] {
             cx.simulate_resize(gpui::size(px(width), px(400.)));
             let mut initial = None;
-            for mode in [Mode::Compose, Mode::Search, Mode::Goal, Mode::Plan] {
+            for mode in [
+                Mode::Compose,
+                Mode::Search,
+                Mode::Fork,
+                Mode::Goal,
+                Mode::Plan,
+            ] {
                 fixture.update(cx, |fixture, cx| {
                     fixture.mode = mode;
                     cx.notify();
@@ -1173,13 +1219,13 @@ mod tests {
                 let text = cx.debug_bounds("composer-text").unwrap();
                 let icon = cx.debug_bounds("composer-mode-icon");
                 assert_eq!(shell.size.width, px(width));
-                if mode == Mode::Compose {
+                if mode != Mode::Search {
                     assert!(icon.is_none());
                 } else {
                     assert!(text.left() > icon.unwrap().right());
                 }
                 assert!(text.right() < shell.right());
-                if mode != Mode::Compose {
+                if mode != Mode::Search {
                     if let Some(bounds) = initial {
                         assert_eq!((shell, text, icon), bounds);
                     } else {

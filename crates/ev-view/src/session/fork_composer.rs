@@ -36,8 +36,7 @@ fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mu
 impl SessionView {
     pub(super) fn open_fork_composer(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
         if self.fork_composer.is_some() {
-            self.notice =
-                Some("Finish the current fork or remove its destination chip first.".into());
+            self.notice = Some("Finish the current fork or exit fork mode first.".into());
             return false;
         }
         if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
@@ -234,11 +233,11 @@ impl SessionView {
         let composer = self.fork_composer.as_ref()?;
         let cancel = view.clone();
         Some(div().id("fork-destination").debug_selector(|| "fork-destination".into()).tab_index(0)
-            .flex_none().flex().items_center().gap_1p5().px_2().py_1().rounded_full()
-            .bg(theme::fade(theme::accent(), 0.10)).text_color(theme::accent()).text_xs()
-            .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("New fork from the recorded message; files stay shared. Remove to return to this session.")).into())
+            .flex_none().flex().items_center().gap_1p5().py_1()
+            .text_color(theme::accent()).text_xs()
+            .tooltip(|_, cx| cx.new(|_| crate::cards::Tip("Send creates a new fork from the recorded message; files stay shared. Exit fork mode to return to this session.")).into())
             .child(icons::icon(if composer.pending { Icon::Loader } else { Icon::GitFork }, 13., theme::accent()))
-            .child("New fork")
+            .child("Fork mode")
             .when(!composer.pending, |chip| chip.cursor_pointer()
                 .child(icons::icon(Icon::X, 11., theme::accent()))
                 .on_click(move |_, _, cx| { cancel.update(cx, SessionView::cancel_fork_composer); }))
@@ -717,6 +716,174 @@ mod tests {
             view.cancel_fork_composer(cx);
             assert!(view.fork_composer.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn send_opens_fork_draft_before_creating_the_edited_fork(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.set_box("/fork explain this", cx);
+            view.send(false, false, cx);
+            let draft = view.fork_composer.as_ref().expect("first Send opens draft");
+            assert!(draft.saved.identity.is_none());
+            assert!(!draft.pending);
+            assert_eq!(view.box_text(cx), "explain this");
+            view.set_box("/goal literal edited prompt", cx);
+            view.send(false, false, cx);
+        });
+        cx.run_until_parked();
+        let requests = worker.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].0.contains("/fork "));
+        assert_eq!(requests[1].1["text"], "/goal literal edited prompt");
+    }
+
+    struct FooterPreview(Entity<SessionView>);
+
+    impl gpui::Render for FooterPreview {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            let composer = self
+                .0
+                .update(cx, |view, cx| view.composer(&self.0, window, cx));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .font_family(theme::SANS)
+                .child(composer)
+        }
+    }
+
+    #[gpui::test]
+    fn typed_mode_commands_show_footer_indicators_without_activating(cx: &mut TestAppContext) {
+        let view = cx.new(make_view);
+        let (_, cx) = cx.add_window_view(|_, _| FooterPreview(view.clone()));
+        for width in [360., 800.] {
+            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            view.update(cx, |view, cx| view.set_box("ordinary message", cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let normal = cx.debug_bounds("composer-text").unwrap();
+            for (text, mode) in [
+                ("/fork", "Fork"),
+                ("/fork explain this", "Fork"),
+                ("/plan", "Plan"),
+                ("/plan on", "Plan"),
+                ("/plan invalid", "Plan"),
+                ("/goal", "Goal"),
+                ("/goal finish this", "Goal"),
+            ] {
+                view.update(cx, |view, cx| view.set_box(text, cx));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear();
+                });
+                let indicator_selector = match mode {
+                    "Fork" => "composer-mode-indicator-Fork",
+                    "Plan" => "composer-mode-indicator-Plan",
+                    "Goal" => "composer-mode-indicator-Goal",
+                    _ => unreachable!(),
+                };
+                let shell = cx.debug_bounds("composer-field").unwrap();
+                let footer = cx.debug_bounds("composer-footer").unwrap();
+                let indicator = cx.debug_bounds(indicator_selector).unwrap();
+                let text_bounds = cx.debug_bounds("composer-text").unwrap();
+                assert_eq!(text_bounds.left(), normal.left());
+                assert_eq!(text_bounds.size.width, normal.size.width);
+                let send = cx.debug_bounds("composer-send-button").unwrap();
+                assert!(send.left() >= footer.left() && send.right() <= footer.right());
+                assert!(send.top() >= shell.bottom() && send.bottom() <= footer.bottom());
+                assert!(indicator.top() >= shell.bottom());
+                assert!(indicator.bottom() <= footer.bottom());
+                assert!(indicator.left() >= footer.left() && indicator.right() <= footer.right());
+                assert!(cx.debug_bounds("composer-mode-icon").is_none());
+                assert!(cx.debug_bounds("fork-destination").is_none());
+                assert!(cx.debug_bounds("composer-picker-Model").is_some());
+                assert!(cx.debug_bounds("composer-picker-Effort").is_some());
+                view.read_with(cx, |view, cx| {
+                    assert!(view.fork_composer.is_none());
+                    assert_eq!(view.editor.read(cx).text(), text);
+                });
+            }
+            view.update(cx, |view, cx| view.set_box("ordinary message", cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            view.read_with(cx, |view, cx| {
+                assert_eq!(
+                    crate::composer::Mode::of(view.editor.read(cx).text(), false, false),
+                    crate::composer::Mode::Compose
+                );
+            });
+            for indicator in [
+                "composer-mode-indicator-Fork",
+                "composer-mode-indicator-Plan",
+                "composer-mode-indicator-Goal",
+            ] {
+                assert!(cx.debug_bounds(indicator).is_none());
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn fork_mode_stays_in_footer_without_narrowing_the_editor(cx: &mut TestAppContext) {
+        let view = cx.new(make_view);
+        let (_, cx) = cx.add_window_view(|_, _| FooterPreview(view.clone()));
+        for width in [360., 800.] {
+            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let normal = cx.debug_bounds("composer-text").unwrap();
+            view.update(cx, |view, cx| {
+                assert!(view.open_fork_composer("/plan keep this draft literal".into(), cx));
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let field = cx.debug_bounds("composer-field").unwrap();
+            let text = cx.debug_bounds("composer-text").unwrap();
+            let footer = cx.debug_bounds("composer-footer").unwrap();
+            let mode = cx.debug_bounds("fork-destination").unwrap();
+            let send = cx.debug_bounds("composer-send-button").unwrap();
+            assert!(
+                mode.top() >= field.bottom() && mode.bottom() <= footer.bottom(),
+                "fork mode belongs in the footer at {width}: {mode:?}, {field:?}, {footer:?}"
+            );
+            assert_eq!(text.left(), normal.left(), "no chip column at {width}");
+            assert_eq!(
+                text.size.width, normal.size.width,
+                "full-width draft at {width}"
+            );
+            assert!(cx.debug_bounds("composer-mode-icon").is_none());
+            for bounds in [mode, send] {
+                assert!(bounds.left() >= footer.left() && bounds.right() <= footer.right());
+                assert!(bounds.top() >= field.bottom() && bounds.bottom() <= footer.bottom());
+            }
+            cx.simulate_click(mode.center(), gpui::Modifiers::default());
+            view.read_with(cx, |view, cx| {
+                assert!(view.fork_composer.is_none());
+                assert_eq!(view.editor.read(cx).text(), "/plan keep this draft literal");
+            });
+            view.update(cx, |view, cx| view.set_box("", cx));
+        }
     }
 
     #[gpui::test]
