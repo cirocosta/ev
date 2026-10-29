@@ -271,6 +271,8 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
         view.apply(batch(history), cx);
         let origin = location(&view.transcript, "build");
         let origin_row = Row::Item(origin.0, origin.1);
+        let activity_row = Row::Activity(origin.0, origin.1);
+        assert!(view.rows.iter().any(|(row, _)| *row == activity_row));
         let origin_ix = view.rows.iter().position(|(row, _)| *row == origin_row).unwrap();
         let from = view.transcript.entries.len() - 1;
         // poison retained shapes: rebuilding even unchanged prose would erase this.
@@ -285,7 +287,8 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
         assert_eq!(after.offset_in_item, top.offset_in_item);
         for (ix, (row, shape)) in before.iter().enumerate() {
             if super::super::rows::row_entry(*row) >= from { continue; }
-            if ix == origin_ix { assert_ne!(view.rows[ix].1, *shape); }
+            // the section summary depends on the process as well as its terminal.
+            if ix == origin_ix || *row == activity_row { assert_ne!(view.rows[ix].1, *shape); }
             else { assert_eq!(view.rows[ix], (*row, *shape), "retained {row:?}"); }
         }
         assert_eq!(view.terminal_surfaces.shapes.borrow().len(), 1);

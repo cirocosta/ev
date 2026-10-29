@@ -301,9 +301,8 @@ impl SessionView {
                 mapped(ix).map(|at| (ix, at))
             } else if range.end > top.item_ix {
                 let viewport = self.list.viewport_bounds();
-                let mut changed_terminal = false;
                 let mut anchor = None;
-                let mut replacement = new.iter().enumerate();
+                let mut next = 0;
                 for ix in top.item_ix.max(range.start)..self.rows.len() {
                     let Some(bounds) = self.list.bounds_for_item(ix) else {
                         break;
@@ -312,27 +311,16 @@ impl SessionView {
                         break;
                     }
                     let row = self.rows[ix].0;
-                    let key = match row {
-                        Row::Item(e, i) | Row::Nested(e, i) => Some(Key::top(e, i)),
-                        Row::Child(call, Step::Item(e, i) | Step::Nested(e, i)) => {
-                            Some(Key::child(call, e, i))
-                        }
-                        _ => None,
-                    };
-                    let terminal = key.is_some_and(|key| {
-                        self.shell_transcript(key)
-                            .and_then(|t| t.shells.process((key.entry, key.item)))
-                            .is_some_and(|p| p.origin == (key.entry, key.item))
-                    });
-                    changed_terminal |= terminal && range.contains(&ix);
-                    if changed_terminal && !terminal && bounds.top() >= viewport.top() {
+                    // any passive reflow can move the stable content below it.
+                    if bounds.top() >= viewport.top() {
                         let at = if ix < range.end {
-                            // candidates follow transcript order; never rescan a large batch.
-                            let Some((at, updated)) = replacement.find(|(_, (r, _))| *r == row)
-                            else {
-                                break;
+                            let Some(at) = new[next..].iter().position(|(r, _)| *r == row) else {
+                                // a removed row must not hide a later stable reading edge.
+                                continue;
                             };
-                            (updated == &self.rows[ix]).then_some(range.start + at)
+                            let at = next + at;
+                            next = at + 1;
+                            (new[at] == self.rows[ix]).then_some(range.start + at)
                         } else {
                             mapped(ix)
                         };
@@ -684,7 +672,9 @@ impl SessionView {
     }
 
     pub fn toggle_activity(&mut self, key: Key, cx: &mut Context<Self>) {
-        let anchor = if !self.folds.activities.contains(&key) {
+        let anchor = if self.folds.activities.contains(&key) {
+            None
+        } else {
             self.rows
                 .get(self.list.logical_scroll_top().item_ix)
                 .and_then(|(row, _)| {
@@ -697,8 +687,6 @@ impl SessionView {
                     (own == Some(key) || parent == Some(key))
                         .then_some(super::rows::activity_header(key))
                 })
-        } else {
-            None
         };
         flip(&mut self.folds.activities, key);
         self.mark_latest_unseen();

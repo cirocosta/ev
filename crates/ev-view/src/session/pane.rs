@@ -158,7 +158,6 @@ fn draw_transcript(
                 view.scroll_intent_generation
                     .set(view.scroll_intent_generation.get().wrapping_add(1));
                 view.stream_anchor.set(None);
-                view.list.cancel_scroll_anchor();
                 if let Some(state) = &mut view.feed_search {
                     state.pending_reveal = false;
                 }

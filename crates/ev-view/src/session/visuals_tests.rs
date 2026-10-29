@@ -1556,6 +1556,11 @@ fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext)
             view.update(cx, |view, cx| {
                 view.jump_to_latest();
                 view.settle_latest_jump(cx);
+                // compare a measured reading position, not an unresolved past-end jump.
+                view.list.scroll_to(gpui::ListOffset {
+                    item_ix: 1,
+                    offset_in_item: px(80.),
+                });
             });
         } else {
             before = Some(view.read_with(cx, |view, _| view.list.logical_scroll_top()));
@@ -1722,21 +1727,34 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
         cx.notify();
         (call, wake)
     });
-    for _ in 0..4 {
-        draw(cx);
-    }
+    draw(cx);
+    draw(cx);
     let header = cx.debug_bounds("terminal-header").unwrap();
     cx.simulate_click(header.center(), Modifiers::default());
-    for _ in 0..4 {
-        draw(cx);
-    }
+    draw(cx);
+    draw(cx);
     let before = cx.debug_bounds("table-viewport").unwrap();
     let terminal = cx.debug_bounds("process-terminal").unwrap();
     let viewport = view.read_with(cx, |view, _| view.list.viewport_bounds());
     assert!(before.top() >= viewport.top() && before.bottom() <= viewport.bottom());
     view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
-    for poll in ["poll-1", "poll-2"] {
-        view.update(cx, |view, cx| {
+    let mut expected_top = before.top();
+    for (poll, x, y) in [
+        ("poll-1", 0., 0.),
+        ("poll-2", 0., -5.),
+        ("poll-3", 0., 5.),
+        ("poll-4", 20., 0.),
+    ] {
+        let events = [point(px(0.), px(0.)), point(px(x), px(y))].map(|delta| {
+            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position: point(viewport.right() - px(2.), viewport.top() + px(100.)),
+                delta: gpui::ScrollDelta::Pixels(delta),
+                ..Default::default()
+            })
+        });
+        cx.simulate_events_with(events, |index, _, cx| {
+            if index != 0 { return; }
+            view.update(cx, |view, cx| {
             let seq = view.children[&call].transcript.state.last_seq;
             let batch = [
                 json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":poll,"name":"shell","arguments":{"action":"poll","id":"sh-child"}}]}}),
@@ -1753,22 +1771,73 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
             })
             .collect();
             view.child_changed(call, batch, cx);
+            });
         });
-        for _ in 0..4 {
-            draw(cx);
-        }
+        expected_top += px(y);
+        draw(cx);
+        draw(cx);
         let after = cx.debug_bounds("table-viewport").unwrap();
-        let grown = cx.debug_bounds("process-terminal").unwrap();
+        let height = cx.debug_bounds("process-terminal").unwrap().size.height;
+        assert!(height > terminal.size.height, "terminal must grow");
         assert!(
-            grown.size.height > terminal.size.height,
-            "terminal must grow"
-        );
-        assert!(
-            (after.top() - before.top()).abs() <= px(1.),
-            "child output moved paused narration by {:?}",
-            after.top() - before.top()
+            (after.top() - expected_top).abs() <= px(1.),
+            "child output moved narration away from the wheel position by {:?}",
+            after.top() - expected_top
         );
     }
+}
+
+#[gpui::test]
+fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, &"Earlier paragraph.\n\n".repeat(4));
+    for event in [
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+        json!({"type":"message","message":{"role":"assistant","text":"| Reading marker | Value |\n|---|---|\n| Stable narration | 42 |"}}),
+        json!({"type":"message","message":{"role":"assistant","text":"Content below.\n\n".repeat(50)}}),
+    ] {
+        feed_event(&view, cx, event);
+    }
+    view.update(cx, |view, cx| {
+        view.folds.open.extend(view.turn_entries());
+        view.folds
+            .full
+            .extend([Key::top(0, 0), Key::top(1, 0), Key::top(1, 1)]);
+        view.relayout(false);
+        let ix = view
+            .rows
+            .iter()
+            .position(|row| row.0 == Row::Item(0, 0))
+            .unwrap();
+        view.list.scroll_to(gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: px(50.),
+        });
+        view.mark_latest_unseen();
+        cx.notify();
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let before = cx.debug_bounds("table-viewport").unwrap();
+    view.update(cx, |view, cx| {
+        let ix = view
+            .rows
+            .iter()
+            .position(|row| row.0 == Row::Turn(1))
+            .unwrap();
+        view.splice_after_events(ix..ix + 1, &[]);
+        view.rows.remove(ix);
+        cx.notify();
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let after = cx.debug_bounds("table-viewport").unwrap();
+    assert!(
+        (after.top() - before.top()).abs() <= px(1.),
+        "removal moved narration by {:?}",
+        after.top() - before.top()
+    );
 }
 
 #[gpui::test]
