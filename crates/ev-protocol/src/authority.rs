@@ -68,8 +68,11 @@ pub struct AuthoritativeState {
     last_input: Option<usize>,
     last_planning: Option<usize>,
     memory_records: Vec<usize>,
-    /// The open nested call of a code-mode call, with its parent call id.
-    nested: Option<(model::ToolCall, String)>,
+    /// Open nested calls in durable admission order.
+    nested: Vec<crate::CodeModeCall>,
+    /// Recipe identities stay used after their results close.
+    nested_recipes: BTreeSet<(String, u32)>,
+    nested_stages: BTreeMap<String, u32>,
     /// Every nested call id of the current turn, which must stay unique.
     nested_ids: BTreeSet<String>,
     /// Of the messages since the turn started: every tool call id and
@@ -519,10 +522,22 @@ impl AuthoritativeState {
             .collect()
     }
 
-    /// The nested call a code-mode call is still waiting on, with the id
-    /// of that code-mode call. Close it before its parent.
-    pub fn open_nested_call(&self) -> Option<(model::ToolCall, String)> {
-        self.nested.clone()
+    /// Open nested calls in admission order, each with its parent id.
+    /// Reconcile every child before closing its parent.
+    pub fn open_nested_calls(&self) -> Vec<(model::ToolCall, String)> {
+        self.nested
+            .iter()
+            .map(|c| {
+                (
+                    model::ToolCall {
+                        id: c.call.id.clone(),
+                        name: c.call.name.clone(),
+                        arguments: c.call.arguments.clone(),
+                    },
+                    c.parent.clone(),
+                )
+            })
+            .collect()
     }
 
     pub fn session_facts(&self) -> Vec<Value> {
@@ -604,6 +619,10 @@ impl AuthoritativeState {
                 self.view.check_project_association(e)
             }
             "message" => {
+                match &message {
+                    Some(fields) => self.check_nested_ids(fields)?,
+                    None => self.check_nested_ids(&MessageFields::of(&raw["message"]))?,
+                }
                 return match message {
                     Some(message) => Ok(Some(message)),
                     None => self.admit_message(payload(raw, "message")?).map(Some),
@@ -841,13 +860,22 @@ impl AuthoritativeState {
         Ok(())
     }
 
+    fn check_nested_ids(&self, fields: &MessageFields<'_>) -> Result<()> {
+        if self.nested_ids.contains(fields.tool_call_id.as_ref())
+            || fields
+                .tool_calls
+                .iter()
+                .any(|(id, _)| self.nested_ids.contains(id))
+        {
+            return Err("duplicate tool call id".into());
+        }
+        Ok(())
+    }
+
     fn check_codemode_call(&self, e: &Event) -> Result<()> {
         let c = e.codemode_call.as_deref().ok_or("missing code-mode call")?;
         if self.turn.is_none() {
             return Err("code-mode calls need an active turn".into());
-        }
-        if self.nested.is_some() {
-            return Err("code-mode calls run one at a time".into());
         }
         if !self
             .turn_open
@@ -865,6 +893,51 @@ impl AuthoritativeState {
         if self.nested_ids.contains(&call.id) || self.turn_call_ids.contains(&call.id) {
             return Err("duplicate tool call id".into());
         }
+        if let Some(read) = &c.deferred {
+            if read.recipe >= crate::CODEMODE_MAX_RECIPES
+                || read.stage >= crate::CODEMODE_MAX_RECIPES
+            {
+                return Err("deferred recipe and stage must be below 32".into());
+            }
+            if !crate::CODEMODE_READ_TOOLS.contains(&call.name.as_str()) {
+                return Err("deferred calls require an allowlisted read tool".into());
+            }
+            if self
+                .nested_recipes
+                .contains(&(c.parent.clone(), read.recipe))
+            {
+                return Err("duplicate deferred recipe under parent".into());
+            }
+            if self
+                .nested_stages
+                .get(&c.parent)
+                .is_some_and(|stage| read.stage < *stage)
+            {
+                return Err("deferred stages cannot move backwards".into());
+            }
+        }
+        if self.nested.len() >= crate::CODEMODE_MAX_OPEN_READS {
+            return Err("too many open code-mode reads".into());
+        }
+        if !self.nested.is_empty() {
+            let Some(read) = &c.deferred else {
+                return Err(
+                    "code-mode calls run one at a time unless marked reads share a stage".into(),
+                );
+            };
+            if self.nested.iter().any(|open| {
+                open.parent != c.parent
+                    || !crate::CODEMODE_READ_TOOLS.contains(&open.call.name.as_str())
+                    || open
+                        .deferred
+                        .as_ref()
+                        .is_none_or(|other| other.stage != read.stage)
+            }) {
+                return Err(
+                    "overlapping code-mode reads require the same marked parent and stage".into(),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -873,10 +946,31 @@ impl AuthoritativeState {
             .codemode_result
             .as_deref()
             .ok_or("missing code-mode result")?;
-        match &self.nested {
-            Some((call, parent)) if call.id == r.call && *parent == r.parent => Ok(()),
-            _ => Err("a code-mode result needs its open nested call".into()),
+        let Some(call) = self
+            .nested
+            .iter()
+            .find(|c| c.call.id == r.call && c.parent == r.parent)
+        else {
+            return Err("a code-mode result needs its open nested call".into());
+        };
+        if call.deferred.is_some() && r.interrupted && r.run.is_some() {
+            return Err("an unknown interrupted read cannot claim run timing".into());
         }
+        if let Some(execution) = &r.execution {
+            if call.deferred.is_none() || r.interrupted {
+                return Err("execution facts require a marked non-interrupted read".into());
+            }
+            match execution {
+                crate::DeferredExecution::NotStarted { .. } if !r.failed || r.run.is_some() => {
+                    return Err("a not-started read must fail without run timing".into());
+                }
+                crate::DeferredExecution::Finished { .. } if r.run.is_none() => {
+                    return Err("a finished read requires actual run timing".into());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn check_review(&self, r: &Value) -> Result<()> {
@@ -1038,6 +1132,8 @@ impl AuthoritativeState {
     fn start_turn(&mut self) {
         self.turn_messages = self.message_records.len();
         self.nested_ids.clear();
+        self.nested_recipes.clear();
+        self.nested_stages.clear();
         self.turn_call_ids.clear();
         self.turn_answered.clear();
         self.turn_open.clear();
@@ -1050,17 +1146,17 @@ impl AuthoritativeState {
     fn retain_codemode(&mut self, raw: &Value, e: &Event) {
         if let Some(c) = e.codemode_call.as_deref() {
             self.nested_ids.insert(c.call.id.clone());
-            self.nested = Some((
-                model::ToolCall {
-                    id: c.call.id.clone(),
-                    name: c.call.name.clone(),
-                    arguments: c.call.arguments.clone(),
-                },
-                c.parent.clone(),
-            ));
+            if let Some(read) = &c.deferred {
+                self.nested_recipes.insert((c.parent.clone(), read.recipe));
+                self.nested_stages.insert(c.parent.clone(), read.stage);
+            }
+            self.nested.push(c.clone());
             return;
         }
-        self.nested = None;
+        if let Some(result) = e.codemode_result.as_deref() {
+            self.nested
+                .retain(|call| call.parent != result.parent || call.call.id != result.call);
+        }
         let edit = &raw["codemode_result"]["facts"]["edit"];
         if present(edit, "path") {
             self.touched.insert(text(edit, "path").into());
@@ -1147,15 +1243,15 @@ impl AuthoritativeState {
         e: &Event,
         message: Option<&MessageFields<'_>>,
     ) -> Result<()> {
-        let Some((_, parent)) = &self.nested else {
+        if self.nested.is_empty() {
             return Ok(());
-        };
+        }
         let answers = message.map_or_else(
             || text(&raw["message"], "tool_call_id"),
             |m| &*m.tool_call_id,
         );
         match e.kind.as_str() {
-            "message" if answers == parent.as_str() => {
+            "message" if self.nested.iter().any(|c| answers == c.parent) => {
                 Err("a code-mode call cannot finish while its nested call is open".into())
             }
             "turn.end" => Err("a turn cannot end while a code-mode nested call is open".into()),
@@ -3360,14 +3456,270 @@ mod admission_tests {
             json!({"parent":parent,"call":id,"text":"rows","facts":{"edit":{"path":"/w"}}}),
         )
     }
+    fn marked(seq: u64, parent: &str, id: &str, recipe: u32, stage: u32) -> Value {
+        let mut raw = nested(seq, parent, id, "read_file");
+        raw["codemode_call"]["deferred"] = json!({
+            "recipe":recipe,"stage":stage,"demanded_at":"2026-10-29T00:00:00Z"
+        });
+        raw
+    }
+
+    #[test]
+    fn deferred_admission_rejects_mixing_and_invalid_metadata_without_mutation() {
+        let state = codemode_turn();
+        for (first, second) in [
+            (
+                nested(5, "outer", "n1", "shell"),
+                marked(6, "outer", "n2", 0, 0),
+            ),
+            (
+                marked(5, "outer", "n1", 0, 0),
+                nested(6, "outer", "n2", "shell"),
+            ),
+            (
+                marked(5, "outer", "n1", 0, 0),
+                marked(6, "outer", "n2", 1, 1),
+            ),
+            (
+                marked(5, "outer", "n1", 0, 0),
+                marked(6, "outer", "n2", 0, 0),
+            ),
+        ] {
+            let mut copy = state.clone();
+            copy.apply(&first).unwrap();
+            let before = copy.clone();
+            assert!(copy.apply(&second).is_err());
+            assert_eq!(copy, before);
+        }
+        for raw in [
+            marked(5, "outer", "n1", 32, 0),
+            marked(5, "outer", "n1", 0, 32),
+            {
+                let mut raw = marked(5, "outer", "n1", 0, 0);
+                raw["codemode_call"]["call"]["name"] = json!("shell");
+                raw
+            },
+            {
+                let mut raw = marked(5, "outer", "n1", 0, 0);
+                raw["codemode_call"]["deferred"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("demanded_at");
+                raw
+            },
+        ] {
+            let mut copy = state.clone();
+            assert!(copy.apply(&raw).is_err(), "{raw}");
+            assert_eq!(copy, state);
+        }
+    }
+
+    #[test]
+    fn deferred_stages_and_ordinals_survive_closure() {
+        let mut state = codemode_turn();
+        state.apply(&marked(5, "outer", "n1", 0, 2)).unwrap();
+        state.apply(&nested_result(6, "outer", "n1")).unwrap();
+        assert!(state.apply(&marked(7, "outer", "n2", 0, 2)).is_err());
+        assert!(state.apply(&marked(7, "outer", "n1", 1, 2)).is_err());
+        assert!(state.apply(&marked(7, "outer", "n2", 1, 1)).is_err());
+        state.apply(&marked(7, "outer", "n2", 1, 2)).unwrap();
+        state.apply(&nested_result(8, "outer", "n2")).unwrap();
+        state.apply(&marked(9, "outer", "n3", 2, 4)).unwrap();
+        let native = event(
+            10,
+            "message",
+            "message",
+            json!({"role":"assistant","tool_calls":[
+                {"id":"n1","name":"read_file","arguments":{}}
+            ]}),
+        );
+        assert!(
+            state.apply(&native).is_err(),
+            "closed nested ids remain reserved"
+        );
+        let answer = event(
+            10,
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"n1","text":"spoofed"}),
+        );
+        assert!(
+            state.apply(&answer).is_err(),
+            "nested replies cannot enter model context"
+        );
+        let line = bytes::Bytes::from(serde_json::to_vec(&answer).unwrap());
+        assert!(
+            state.apply_line(&answer, &line).is_err(),
+            "line replay also rejects nested replies as messages"
+        );
+    }
+
+    #[test]
+    fn deferred_closure_matches_both_ids_and_keeps_admission_order() {
+        let mut state = codemode_turn();
+        state
+            .apply(&event(
+                5,
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[
+                    {"id":"other","name":"codemode","arguments":{}}
+                ]}),
+            ))
+            .unwrap();
+        state.apply(&marked(6, "outer", "n1", 0, 0)).unwrap();
+        assert!(state.apply(&marked(7, "other", "n2", 0, 0)).is_err());
+        state.apply(&marked(7, "outer", "n2", 1, 0)).unwrap();
+        state.apply(&marked(8, "outer", "n3", 2, 0)).unwrap();
+        assert!(state.apply(&nested_result(9, "other", "n2")).is_err());
+        state.apply(&nested_result(9, "outer", "n2")).unwrap();
+        assert_eq!(
+            state
+                .open_nested_calls()
+                .into_iter()
+                .map(|(c, _)| c.id)
+                .collect::<Vec<_>>(),
+            ["n1", "n3"]
+        );
+        let result = event(
+            10,
+            "message",
+            "message",
+            json!({"role":"tool","tool_call_id":"outer","text":"done"}),
+        );
+        assert!(state.apply(&result).is_err());
+        state.apply(&nested_result(10, "outer", "n1")).unwrap();
+        assert!(state.apply(&nested_result(11, "outer", "n1")).is_err());
+        state.apply(&nested_result(11, "outer", "n3")).unwrap();
+        state.apply(&marked(12, "other", "n4", 0, 0)).unwrap();
+    }
+
+    #[test]
+    fn deferred_open_hard_cap_allows_32_and_blocks_another_call() {
+        let mut state = codemode_turn();
+        for recipe in 0..32 {
+            state
+                .apply(&marked(
+                    5 + u64::from(recipe),
+                    "outer",
+                    &format!("n{recipe}"),
+                    recipe,
+                    0,
+                ))
+                .unwrap();
+        }
+        assert_eq!(state.open_nested_calls().len(), 32);
+        let before = state.clone();
+        assert!(
+            state
+                .apply(&nested(37, "outer", "extra", "read_file"))
+                .is_err()
+        );
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn not_started_execution_rejects_timestamp_extras() {
+        let mut state = codemode_turn();
+        state.apply(&marked(5, "outer", "n1", 0, 0)).unwrap();
+        let before = state.clone();
+        for field in ["start", "finished_at", "joined_at"] {
+            let mut result = nested_result(6, "outer", "n1");
+            result["codemode_result"]["failed"] = json!(true);
+            result["codemode_result"]["execution"] = json!({"state":"not_started"});
+            result["codemode_result"]["execution"][field] = json!("2026-10-29T00:00:00Z");
+            assert!(
+                state.apply(&result).is_err(),
+                "not-started cannot retain {field}"
+            );
+            assert_eq!(state, before);
+        }
+        let mut result = nested_result(6, "outer", "n1");
+        result["codemode_result"]["failed"] = json!(true);
+        result["codemode_result"]["execution"] = json!({"state":"not_started"});
+        state.apply(&result).unwrap();
+    }
+
+    #[test]
+    fn deferred_execution_facts_require_a_known_worker_lifetime() {
+        let mut state = codemode_turn();
+        state.apply(&marked(5, "outer", "n1", 0, 0)).unwrap();
+        let mut result = nested_result(6, "outer", "n1");
+        result["codemode_result"]["execution"] = json!({"state":"not_started"});
+        assert!(state.apply(&result).is_err(), "not-started must fail");
+        result["codemode_result"]["failed"] = json!(true);
+        state.apply(&result).unwrap();
+        state.apply(&marked(7, "outer", "n2", 1, 0)).unwrap();
+        let mut result = nested_result(8, "outer", "n2");
+        result["codemode_result"]["execution"] = json!({"state":"finished","queue_ms":2,
+            "finished_at":"2026-10-28T00:00:00Z","joined_at":"2026-10-27T00:00:00Z","cleanup_ms":3});
+        assert!(
+            state.apply(&result).is_err(),
+            "finished requires actual run"
+        );
+        result["codemode_result"]["run"] = json!({"start":"2026-10-29T00:00:00Z","duration_ms":1});
+        state.apply(&result).unwrap(); // wall clocks may move backwards.
+        state.apply(&marked(9, "outer", "n3", 2, 0)).unwrap();
+        let mut result = nested_result(10, "outer", "n3");
+        result["codemode_result"]["failed"] = json!(true);
+        result["codemode_result"]["interrupted"] = json!(true);
+        result["codemode_result"]["execution"] = json!({"state":"not_started"});
+        assert!(
+            state.apply(&result).is_err(),
+            "unknown recovery has no execution facts"
+        );
+        result["codemode_result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("execution");
+        state.apply(&result).unwrap();
+        state
+            .apply(&nested(11, "outer", "legacy", "read_file"))
+            .unwrap();
+        let mut result = nested_result(12, "outer", "legacy");
+        result["codemode_result"]["failed"] = json!(true);
+        result["codemode_result"]["execution"] = json!({"state":"not_started"});
+        assert!(
+            state.apply(&result).is_err(),
+            "execution requires marked admission"
+        );
+    }
+
+    #[test]
+    fn marked_reads_admit_and_complete_in_reverse_order() {
+        let mut state = codemode_turn();
+        let before = state.messages();
+        for (seq, id, recipe) in [(5, "n1", 0), (6, "n2", 1)] {
+            let mut raw = nested(seq, "outer", id, "read_file");
+            raw["codemode_call"]["deferred"] = json!({
+                "recipe":recipe,"stage":0,"demanded_at":"2026-10-29T00:00:00Z"
+            });
+            state
+                .apply(&raw)
+                .expect("same-stage marked reads may overlap");
+        }
+        state.apply(&nested_result(7, "outer", "n2")).unwrap();
+        let end = event(8, "turn.end", "turn_end", json!({"id":"t","status":"done"}));
+        assert!(
+            state.apply(&end).is_err(),
+            "the first admission is still open"
+        );
+        state.apply(&nested_result(8, "outer", "n1")).unwrap();
+        assert_eq!(state.messages(), before, "nested reads stay out of context");
+    }
+
     #[test]
     fn nested_calls_stay_out_of_context_and_close_in_order() {
         let mut state = codemode_turn();
         let messages = state.messages();
         state.apply(&nested(5, "outer", "n1", "read_file")).unwrap();
         assert_eq!(
-            state.open_nested_call().map(|(c, p)| (c.id, p)),
-            Some(("n1".into(), "outer".into()))
+            state
+                .open_nested_calls()
+                .into_iter()
+                .map(|(c, p)| (c.id, p))
+                .collect::<Vec<_>>(),
+            vec![("n1".into(), "outer".into())]
         );
         let finish = event(
             6,
@@ -3385,7 +3737,7 @@ mod admission_tests {
         let end = event(6, "turn.end", "turn_end", json!({"id":"t","status":"done"}));
         assert!(state.apply(&end).is_err());
         state.apply(&nested_result(6, "outer", "n1")).unwrap();
-        assert!(state.open_nested_call().is_none());
+        assert_eq!(state.open_nested_calls().len(), 0);
         assert!(state.touched.contains("/w"));
         assert_eq!(
             state.messages(),

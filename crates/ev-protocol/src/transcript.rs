@@ -1507,8 +1507,9 @@ mod tests {
             ];
             if nested {
                 values.push(("message", json!({"role":"assistant","tool_calls":[{"id":"outer","name":"codemode","arguments":{}}]})));
-                for id in ["a", "b"] {
-                    values.push(("codemode.call", json!({"parent":"outer","call":{"id":id,"name":"read_file","arguments":{"path":"file"}}})));
+                for (recipe, id) in [(0, "a"), (1, "b")] {
+                    values.push(("codemode.call", json!({"parent":"outer","call":{"id":id,"name":"read_file","arguments":{"path":"file"}},
+                        "deferred":{"recipe":recipe,"stage":0,"demanded_at":time}})));
                 }
             } else {
                 values.push((
@@ -1524,7 +1525,7 @@ mod tests {
                 values.push(if nested {
                     (
                         "codemode.result",
-                        json!({"parent":"outer","call":id,"facts":facts}),
+                        json!({"parent":"outer","call":id,"text":id,"facts":facts}),
                     )
                 } else {
                     (
@@ -1557,6 +1558,18 @@ mod tests {
             assert_eq!(results[0].1.seq, total);
             assert_eq!(results[1].0, "b");
             assert_eq!(results[1].1.seq, total - 1);
+            if nested {
+                assert_eq!(results[0].1.text, "a");
+                assert_eq!(results[1].1.text, "b");
+                assert_eq!(
+                    transcript.parent(transcript.entries.len() - 1, 1),
+                    Some("outer")
+                );
+                assert_eq!(
+                    transcript.parent(transcript.entries.len() - 1, 2),
+                    Some("outer")
+                );
+            }
             assert_eq!(results[0].1.time, results[1].1.time);
             assert_eq!(
                 results[0]
