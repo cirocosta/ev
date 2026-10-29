@@ -20,6 +20,10 @@ guard CommandLine.arguments.count == 7,
 guard let source = CGEventSource(stateID: .privateState) else { fail("create input source") }
 source.localEventsSuppressionInterval = 0
 let started = ProcessInfo.processInfo.systemUptime
+var firstPostedUnixMs: Double?
+var lastPostedUnixMs: Double?
+var firstPostedUptime: Double?
+var lastPostedUptime: Double?
 for index in 0..<count {
     let remaining = started + Double(index) / hz - ProcessInfo.processInfo.systemUptime
     if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
@@ -36,6 +40,21 @@ for index in 0..<count {
     }
     event.flags = []
     event.location = CGPoint(x: x, y: y)
+    let postedUnixMs = Date().timeIntervalSince1970 * 1000
+    let postedUptime = ProcessInfo.processInfo.systemUptime
     event.post(tap: .cghidEventTap)
+    if firstPostedUnixMs == nil {
+        firstPostedUnixMs = postedUnixMs
+        firstPostedUptime = postedUptime
+    }
+    lastPostedUnixMs = postedUnixMs
+    lastPostedUptime = postedUptime
 }
-print("posted=\(count) hz=\(hz) elapsed_s=\(ProcessInfo.processInfo.systemUptime - started) pid=\(pid)")
+let metadata: [String: Any] = [
+    "pid": Int(pid), "posted": count, "pixels": Int(delta), "hz": hz, "x": x, "y": y,
+    "first_posted_unix_ms": firstPostedUnixMs!, "last_posted_unix_ms": lastPostedUnixMs!,
+    "first_posted_uptime_s": firstPostedUptime!, "last_posted_uptime_s": lastPostedUptime!,
+]
+let output = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys])
+FileHandle.standardOutput.write(output)
+FileHandle.standardOutput.write(Data("\n".utf8))
