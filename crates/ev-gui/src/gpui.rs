@@ -90,7 +90,10 @@ pub use keymap::*;
 pub use layout_engine::{AvailableSpace, LayoutId};
 pub use path_builder::*;
 pub use platform::*;
-pub use presented::{Presented, observe_presents};
+pub use presented::{
+    Presentation, PresentationClock, PresentationEvent, Presented, observe_presentations,
+    observe_presents,
+};
 pub use refineable::*;
 pub use reveal::{FADE_MS, Reveal, animation_clock};
 pub use scene::*;

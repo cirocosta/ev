@@ -11,6 +11,13 @@
 //! - `chrome:PATH`: a Chrome trace event file of the same intervals,
 //!   with the instructions each frame retired and the GPU's busy time,
 //!   for Perfetto (ui.perfetto.dev).
+//! - `presentations`: only with a successfully opened `chrome:PATH`, adds
+//!   bounded submission/callback details. Zero native times mean unavailable;
+//!   loss counters and unmatched sequences mean incomplete coverage. Drains
+//!   need subsequent activity; neither CPU-only tracing nor idle frames change.
+//!   Match renderer/sequence pairs and sort positive `presentation` timestamps
+//!   for cadence; reused scenes do not imply changing pixels. Clock uncertainty
+//!   is a single bracket, not a drift estimate or a GPU execution measurement.
 //!
 //! A frame's phases come from the root view: `layout` from its render
 //! until the first element prepaints (nested views render as they are
@@ -33,6 +40,7 @@ pub mod cpu;
 mod gpu;
 #[cfg(feature = "trace")]
 mod gpui_spans;
+mod presentations;
 #[cfg(target_os = "macos")]
 mod signpost;
 #[cfg(not(target_os = "macos"))]
@@ -108,6 +116,7 @@ struct Trace {
     print: Print,
     signposts: Option<Signposts>,
     chrome: Option<Chrome>,
+    presentations: Option<presentations::Presentations>,
     since: Instant,
     parts: Vec<(&'static CStr, Tally)>,
     frame: Option<Frame>,
@@ -192,6 +201,7 @@ thread_local! {
         print: Print::Off,
         signposts: None,
         chrome: None,
+        presentations: None,
         since: Instant::now(),
         parts: Vec::new(),
         frame: None,
@@ -239,6 +249,8 @@ pub fn started() {
                     Ok(chrome) => t.chrome = Some(chrome),
                     Err(err) => eprintln!("ev-view trace: {path}: {err}"),
                 }
+            } else if output == "presentations" {
+                // activated below, only after the Chrome sink opened.
             } else if output == "json" {
                 print = Some(Print::Json);
             } else {
@@ -246,6 +258,9 @@ pub fn started() {
             }
         }
         gpui::observe_presents(presented);
+        if presentations::requested(&spec, t.chrome.is_some()) {
+            t.presentations = Some(presentations::Presentations::enable());
+        }
         let quiet = t.signposts.is_some() || t.chrome.is_some();
         t.print = print.unwrap_or(if quiet { Print::Off } else { Print::Text });
         let mut gpu = gpu::Gpu::new();
@@ -512,6 +527,9 @@ impl Trace {
         self.gpu_ns = gpu_ns;
         let (presents, dropped, glass, glass_worst) = display_reports();
         if let Some(chrome) = &mut self.chrome {
+            if let Some(presentations) = &mut self.presentations {
+                presentations.drain(chrome);
+            }
             if let Some(gpu) = gpu {
                 chrome.counter("gpu", &format!("\"busy_ms\":{:.2}", ms(gpu)));
             }
