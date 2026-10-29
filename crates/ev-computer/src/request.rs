@@ -7,6 +7,10 @@ use serde_json::Value;
 pub struct Request {
     pub action: String,
     pub window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<bool>,
     pub x: f64,
     pub y: f64,
     pub to_x: f64,
@@ -34,13 +38,14 @@ impl Request {
             .unwrap_or_default();
         let (required, optional) = match action {
             "diagnostics" | "windows" => ("", ""),
-            "screenshot" | "focus" => ("window", ""),
-            "move" => ("window x y", ""),
-            "click" => ("window x y", "button count"),
-            "drag" => ("window x y to_x to_y", ""),
-            "scroll" => ("window x y direction", "amount"),
-            "press" => ("window key", ""),
-            "type" => ("window text", ""),
+            "screenshot" => ("window", ""),
+            "focus" => ("window", "screenshot"),
+            "move" => ("window x y", "focus screenshot"),
+            "click" => ("window x y", "button count focus screenshot"),
+            "drag" => ("window x y to_x to_y", "focus screenshot"),
+            "scroll" => ("window x y direction", "amount focus screenshot"),
+            "press" => ("window key", "focus screenshot"),
+            "type" => ("window text", "focus screenshot"),
             "bounds" => ("window screen_x screen_y width height", ""),
             _ => return Err("unknown computer action; start with diagnostics or windows".into()),
         };
@@ -92,6 +97,15 @@ impl Request {
         ) {
             return Err("unknown computer action".into());
         }
+        let input = matches!(
+            self.action.as_str(),
+            "move" | "click" | "drag" | "scroll" | "press" | "type"
+        );
+        if self.focus.is_some() && !input
+            || self.screenshot.is_some() && !(input || self.action == "focus")
+        {
+            return Err("focus/screenshot options are not supported for this action".into());
+        }
         if !matches!(self.action.as_str(), "diagnostics" | "windows")
             && (self.window.is_empty() || self.window.len() > 128)
         {
@@ -137,8 +151,14 @@ impl Request {
             None
         } else {
             Some(format!(
-                "computer {} window {} (shared desktop; input is not sandboxed)",
-                self.action, self.window
+                "computer {} window {}{} (shared desktop; input is not sandboxed)",
+                self.action,
+                self.window,
+                if self.focus == Some(true) {
+                    " with initial focus"
+                } else {
+                    ""
+                }
             ))
         }
     }
@@ -166,6 +186,42 @@ mod tests {
                 .effect()
                 .is_none()
         );
+    }
+    #[test]
+    fn combined_input_options_parse_without_weakening_other_actions() {
+        for valid in [
+            r#"{"action":"type","window":"w","text":"hello","focus":true,"screenshot":true}"#,
+            r#"{"action":"focus","window":"w","screenshot":true}"#,
+        ] {
+            assert!(Request::parse(valid.as_bytes()).is_ok(), "{valid}");
+        }
+        for invalid in [
+            r#"{"action":"windows","focus":false}"#,
+            r#"{"action":"screenshot","window":"w","screenshot":false}"#,
+            r#"{"action":"bounds","window":"w","screen_x":0,"screen_y":0,"width":200,"height":100,"focus":true}"#,
+            r#"{"action":"type","window":"w","text":"hello","focus":"true"}"#,
+            r#"{"action":"type","window":"w","text":"hello","screenshot":null}"#,
+        ] {
+            assert!(Request::parse(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+    }
+    #[test]
+    fn direct_validation_rejects_irrelevant_option_presence() {
+        for action in ["diagnostics", "windows", "screenshot", "bounds"] {
+            let request = Request {
+                action: action.into(),
+                window: "w".into(),
+                focus: Some(false),
+                ..Request::default()
+            };
+            assert!(request.validate().is_err(), "{action}");
+        }
+        let request =
+            Request::parse(br#"{"action":"type","window":"w","text":"private","focus":true}"#)
+                .unwrap();
+        let effect = request.effect().unwrap();
+        assert!(effect.contains("initial focus"));
+        assert!(!effect.contains("private"));
     }
     #[test]
     fn effect_never_discloses_typed_content() {

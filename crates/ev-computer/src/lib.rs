@@ -8,6 +8,7 @@ pub use request::Request;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    fmt::Write as _,
     io::Cursor,
     sync::{
         Mutex,
@@ -76,6 +77,7 @@ pub struct Permissions {
 pub struct Observation {
     pub text: String,
     pub image: Vec<u8>,
+    pub failed: bool,
 }
 
 #[derive(Debug)]
@@ -126,6 +128,14 @@ impl Computer {
         self.run(request, cancel)
     }
     pub fn run(&mut self, request: &Request, cancel: &AtomicBool) -> Result<Observation, Error> {
+        let result = self.run_inner(request, cancel);
+        match &result {
+            Ok(observation) if !observation.failed => {}
+            _ => self.focused.clear(),
+        }
+        result
+    }
+    fn run_inner(&mut self, request: &Request, cancel: &AtomicBool) -> Result<Observation, Error> {
         request.validate()?;
         let deadline = Instant::now() + Duration::from_secs(15);
         let _guard = loop {
@@ -171,18 +181,21 @@ impl Computer {
             );
         }
         check(cancel, deadline)?;
+        let mut activation = "not requested";
         let result = (|| -> Result<(), Error> {
+            if request.action == "focus" || request.focus == Some(true) {
+                activation = "attempted";
+                self.focused.clear();
+                self.backend()?.focus(&window)?;
+                // activate once; subsequent checked posts stop on focus theft.
+                check(cancel, deadline)?;
+                self.verify(&window)?;
+                self.backend()?.focused(&window)?;
+                self.focused.clone_from(&request.window);
+                activation = "verified";
+            }
             match request.action.as_str() {
-                "focus" => {
-                    self.focused.clear();
-                    self.backend()?.focus(&window)?;
-                    // the native activation waits boundedly without repeatedly taking focus.
-                    check(cancel, deadline)?;
-                    self.verify(&window)?;
-                    self.backend()?.focused(&window)?;
-                    self.focused.clone_from(&request.window);
-                    Ok(())
-                }
+                "focus" => Ok(()),
                 "bounds" => {
                     let result = self.backend()?.bounds(
                         &window,
@@ -199,7 +212,21 @@ impl Computer {
                 _ => self.input(&window, request, cancel, deadline),
             }
         })();
-        result.map_err(|error|format!("computer action failed; its outcome may be partial or unknown. Inspect the window before repeating input; do not retry blindly: {error}"))?;
+        result.map_err(|error| {
+            let input = if activation == "attempted" { "input none; cleanup not required; " } else { "" };
+            format!("computer action failed; activation {activation}; {input}its outcome may be partial or unknown. Capture was not attempted. Inspect the window before repeating input; do not retry blindly: {error}")
+        })?;
+        Ok(self.observe_completed(&window, request, activation, cancel, deadline))
+    }
+
+    fn observe_completed(
+        &mut self,
+        window: &Window,
+        request: &Request,
+        activation: &str,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Observation {
         let note = match request.action.as_str() {
             "focus" => {
                 "Target focus verified. Input still shares the desktop; focus can change before delivery."
@@ -211,10 +238,32 @@ impl Computer {
                 "Input was posted, not proof the app handled it; inspect the window or take a screenshot."
             }
         };
-        Ok(Observation {
-            text: note.into(),
-            image: Vec::new(),
-        })
+        let input = if matches!(request.action.as_str(), "focus" | "bounds") {
+            "not requested"
+        } else {
+            "complete"
+        };
+        let mut observation = Observation {
+            text: format!("{note}\nactivation {activation}; input {input}; cleanup complete"),
+            ..Observation::default()
+        };
+        if request.screenshot == Some(true) {
+            match check(cancel, deadline).and_then(|()| self.screenshot(window)) {
+                Ok(capture) => {
+                    let _ = write!(observation.text, "\ncapture complete: {}", capture.text);
+                    observation.image = capture.image;
+                }
+                Err(error) => {
+                    // input is already settled; a failed observation must not invite replay.
+                    observation.failed = true;
+                    let _ = write!(
+                        observation.text,
+                        "\ncapture failed after the action completed: {error}. Do not repeat input; inspect or retry only the screenshot."
+                    );
+                }
+            }
+        }
+        observation
     }
     fn backend(&mut self) -> Result<&mut (dyn Backend + '_), Error> {
         match self.backend.as_mut() {
@@ -469,6 +518,9 @@ mod tests {
         cancel_on_windows: Option<Arc<AtomicBool>>,
         check_gate: bool,
         focus: bool,
+        focus_calls: usize,
+        capture_image: Option<Vec<u8>>,
+        captures: usize,
         focus_error: Option<&'static str>,
         fail_post: Option<usize>,
         unknown_post: Option<usize>,
@@ -501,6 +553,7 @@ mod tests {
         fn focus(&mut self, _: &Window) -> Result<(), Error> {
             let mut state = self.0.lock().unwrap();
             state.focus = true;
+            state.focus_calls += 1;
             Ok(())
         }
         fn focused(&mut self, _: &Window) -> Result<(), Error> {
@@ -561,7 +614,12 @@ mod tests {
             self.post(event)
         }
         fn capture(&mut self, _: &Window) -> Result<Vec<u8>, Error> {
-            Err("unused screenshot".into())
+            let mut state = self.0.lock().unwrap();
+            state.captures += 1;
+            state
+                .capture_image
+                .clone()
+                .ok_or_else(|| "injected capture failure".into())
         }
     }
     impl Mock {
@@ -629,6 +687,142 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&list.text).unwrap();
         let reference = value["windows"][0]["window"].as_str().unwrap().to_owned();
         (computer, state, reference)
+    }
+    #[test]
+    fn combined_focus_posts_once_without_a_separate_focus_call() {
+        let (mut computer, state, reference) = computer();
+        let request = Request::parse(
+            serde_json::json!({"action":"press","window":reference,"key":"a","focus":true})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        computer.run(&request, &AtomicBool::new(false)).unwrap();
+        let state = state.lock().unwrap();
+        assert_eq!(state.focus_calls, 1);
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+    }
+
+    #[test]
+    fn combined_focus_does_not_reactivate_after_theft() {
+        let (mut computer, state, reference) = computer();
+        state.lock().unwrap().lose_focus_on_post = true;
+        let request = Request::parse(
+            serde_json::json!({"action":"press","window":reference,"key":"a","focus":true})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let error = computer.run(&request, &AtomicBool::new(false)).unwrap_err();
+        let state = state.lock().unwrap();
+        assert_eq!(state.focus_calls, 1);
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+        assert_eq!(state.releases, 1);
+        assert!(error.to_string().contains("input partial"));
+    }
+
+    #[test]
+    fn combined_capture_failure_keeps_confirmed_input_and_never_retries() {
+        let (mut computer, state, reference) = computer();
+        let request = Request::parse(serde_json::json!({"action":"press","window":reference,"key":"a","focus":true,"screenshot":true}).to_string().as_bytes()).unwrap();
+        let result = computer.run(&request, &AtomicBool::new(false)).unwrap();
+        assert!(result.text.contains("input complete"), "{}", result.text);
+        assert!(result.text.contains("capture failed"), "{}", result.text);
+        assert!(result.failed);
+        assert_eq!(result.image, [] as [u8; 0]);
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+        assert_eq!(state.captures, 1);
+    }
+
+    #[test]
+    fn combined_capture_returns_valid_image_after_complete_input() {
+        use image::ImageEncoder;
+        let (mut computer, state, reference) = computer();
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &vec![0; 200 * 100 * 4],
+                200,
+                100,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        state.lock().unwrap().capture_image = Some(png);
+        let request = Request::parse(serde_json::json!({"action":"press","window":reference,"key":"a","focus":true,"screenshot":true}).to_string().as_bytes()).unwrap();
+        let result = computer.run(&request, &AtomicBool::new(false)).unwrap();
+        assert!(!result.failed);
+        assert_ne!(result.image, [] as [u8; 0]);
+        assert!(result.text.contains("input complete"));
+        assert!(result.text.contains("capture complete"));
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+        assert_eq!(state.captures, 1);
+    }
+
+    #[test]
+    fn focus_capture_posts_no_input_and_defaults_still_require_focus() {
+        let (mut computer, state, reference) = computer();
+        let plain = Request {
+            action: "press".into(),
+            window: reference.clone(),
+            key: "a".into(),
+            ..Request::default()
+        };
+        assert!(computer.run(&plain, &AtomicBool::new(false)).is_err());
+        assert_eq!(state.lock().unwrap().posted, [] as [String; 0]);
+        let request = Request::parse(
+            serde_json::json!({"action":"focus","window":reference,"screenshot":true})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let result = computer.run(&request, &AtomicBool::new(false)).unwrap();
+        assert!(result.failed);
+        assert!(result.text.contains("activation verified"));
+        assert!(result.text.contains("input not requested"));
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, [] as [String; 0]);
+        assert_eq!(state.focus_calls, 1);
+    }
+
+    #[test]
+    fn unknown_text_down_releases_without_repeating_the_payload() {
+        let (mut computer, state, reference) = computer();
+        {
+            let mut state = state.lock().unwrap();
+            state.unknown_post = Some(0);
+            state.lose_focus_on_post = true;
+        }
+        let payload = "private entire prompt 👩‍🔬";
+        let request = Request::parse(
+            serde_json::json!({"action":"type","window":reference,"text":payload,"focus":true})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let error = computer.run(&request, &AtomicBool::new(false)).unwrap_err();
+        assert!(error.to_string().contains("input unknown"));
+        assert!(!error.to_string().contains(payload));
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["text_down", "text_up"]);
+        assert_eq!(state.inputs[0].text, payload);
+        assert_eq!(state.inputs[1].text, "");
+        assert_eq!(state.releases, 1);
+    }
+
+    #[test]
+    fn cancellation_after_text_down_keeps_release_payload_free() {
+        let (mut computer, state, reference) = computer();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        state.lock().unwrap().cancel_on_post = Some(cancelled.clone());
+        let request = Request::parse(serde_json::json!({"action":"type","window":reference,"text":"private text","focus":true}).to_string().as_bytes()).unwrap();
+        let error = computer.run(&request, &cancelled).unwrap_err();
+        assert!(error.to_string().contains("input partial"));
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["text_down", "text_up"]);
+        assert_eq!(state.inputs[1].text, "");
+        assert_eq!(state.releases, 1);
     }
 
     #[test]

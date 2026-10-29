@@ -90,8 +90,8 @@ impl ToolExtension for ComputerTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![spec(
             "computer",
-            "Observe and control native windows on the execution host. diagnostics checks permissions; windows returns opaque handles. Other actions require window. Input requires the target already focused; coordinates are window-local points. screenshot explicitly returns its image. OS input is not a sandbox; never blindly retry an uncertain mutation.",
-            json!({"action":{"type":"string","enum":["diagnostics","windows","screenshot","focus","move","click","drag","scroll","press","type","bounds"]},"window":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":2000},"key":{"type":"string"},"text":{"type":"string","description":"At most 4096 UTF-8 bytes"},"screen_x":{"type":"number"},"screen_y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}),
+            "Observe and control native windows on the execution host. diagnostics checks permissions; windows returns opaque handles. Other actions require window. Input requires prior focus unless focus:true requests initial activation; later focus theft stops input. Coordinates are window-local points. screenshot:true on input or focus returns a final image; capture failure does not undo input. OS input is not a sandbox; never blindly retry an uncertain mutation.",
+            json!({"action":{"type":"string","enum":["diagnostics","windows","screenshot","focus","move","click","drag","scroll","press","type","bounds"]},"window":{"type":"string"},"focus":{"type":"boolean","description":"Opt into initial focus on input actions; default false"},"screenshot":{"type":"boolean","description":"Return a final screenshot after input or focus; default false"},"x":{"type":"number"},"y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":2000},"key":{"type":"string"},"text":{"type":"string","description":"At most 4096 UTF-8 bytes"},"screen_x":{"type":"number"},"screen_y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"}}),
             &["action"],
         )]
     }
@@ -117,12 +117,14 @@ impl ToolExtension for ComputerTools {
                     .map_err(|_| ToolError("computer owner failed".into()))?
                     .execute(&request, cancelled)
                     .map_err(|e| ToolError(e.to_string()))?;
-                Ok(screenshot_result(
+                let mut result = screenshot_result(
                     observation.text,
                     &observation.image,
                     "Computer screenshot",
                     &self.blobs,
-                ))
+                );
+                result.failed |= observation.failed;
+                Ok(result)
             })()
             .unwrap_or_else(ToolResult::failure),
         )
@@ -281,5 +283,38 @@ impl ToolExtension for McpTools {
         if let Ok(mut manager) = self.manager.lock() {
             manager.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod computer_tests {
+    use super::*;
+
+    #[test]
+    fn computer_schema_advertises_combined_observation() {
+        let tools = ComputerTools::new("schema", Arc::new(|_| Err(ToolError("unused".into()))));
+        let specs = tools.specs();
+        let properties = &specs[0].parameters["properties"];
+        assert_eq!(properties["focus"]["type"], "boolean");
+        assert_eq!(properties["screenshot"]["type"], "boolean");
+    }
+
+    #[test]
+    fn screenshot_storage_failure_preserves_completed_input_evidence() {
+        let blobs: BlobStore = Arc::new(|_| Err(ToolError("fixture storage failure".into())));
+        let result = screenshot_result(
+            "activation verified; input complete; cleanup complete".into(),
+            b"fixture image",
+            "Computer screenshot",
+            &blobs,
+        );
+        assert!(result.failed);
+        assert!(result.text.contains("input complete"));
+        assert!(
+            result
+                .text
+                .contains("store screenshot: fixture storage failure")
+        );
+        assert_eq!(result.attachments, [] as [ev_protocol::model::Attachment; 0]);
     }
 }
