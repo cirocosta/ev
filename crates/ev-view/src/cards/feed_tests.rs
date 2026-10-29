@@ -26,7 +26,7 @@ impl Render for PlanPreview {
 }
 
 #[gpui::test]
-fn plan_steps_share_the_activity_title_edge(cx: &mut TestAppContext) {
+fn plan_steps_use_one_nested_level_below_the_title(cx: &mut TestAppContext) {
     let view = cx.new(|cx| {
         let (_, rx) = async_channel::unbounded();
         SessionView::with_feed(
@@ -42,7 +42,7 @@ fn plan_steps_share_the_activity_title_edge(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear());
     let title = cx.debug_bounds("activity-title").unwrap();
     let step = cx.debug_bounds("plan-step-text").unwrap();
-    assert_eq!(title.left(), step.left());
+    assert_eq!(step.left() - title.left(), px(MARK_WIDTH));
     assert!(
         step.size.height > px(20.),
         "the step must wrap at this width"

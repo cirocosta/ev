@@ -1425,7 +1425,7 @@ pub fn test_case(
         .into_any_element()
 }
 
-/// the plan's goal and steps share the title edge and the outer activity guide.
+/// the goal shares the title edge; steps use one level of nested indentation.
 pub fn plan(
     row: usize,
     key: Key,
@@ -1470,12 +1470,16 @@ pub fn plan(
     });
     card.children(goal)
         .child(
-            div().pl(px(DISCLOSURE_WIDTH)).flex().flex_col().children(
-                plan.steps
-                    .iter()
-                    .enumerate()
-                    .map(|(i, step)| steps(i, plan_step(step))),
-            ),
+            div()
+                .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                .flex()
+                .flex_col()
+                .children(
+                    plan.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, step)| steps(i, plan_step(step))),
+                ),
         )
         .into_any_element()
 }
