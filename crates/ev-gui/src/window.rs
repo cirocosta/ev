@@ -923,6 +923,8 @@ pub struct Window {
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
+    /// The mouse button held down, as the last mouse event told.
+    pressed_button: Option<MouseButton>,
     capslock: Capslock,
     scale_factor: f32,
     pub(crate) bounds_observers: SubscriberSet<(), AnyObserver>,
@@ -1356,6 +1358,7 @@ impl Window {
             mouse_position,
             mouse_hit_test: HitTest::default(),
             modifiers,
+            pressed_button: None,
             capslock,
             scale_factor,
             bounds_observers: SubscriberSet::new(),
@@ -1863,7 +1866,8 @@ impl Window {
             self.dispatch_event(
                 PlatformInput::MouseMove(MouseMoveEvent {
                     position: mouse_position,
-                    pressed_button: None,
+                    // a drag goes on: a move without its button ends one.
+                    pressed_button: self.pressed_button,
                     modifiers: self.modifiers,
                 }),
                 cx,
@@ -3883,16 +3887,19 @@ impl Window {
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
                 self.mouse_position = mouse_move.position;
+                self.pressed_button = mouse_move.pressed_button;
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
                 self.mouse_position = mouse_down.position;
+                self.pressed_button = Some(mouse_down.button);
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
                 self.mouse_position = mouse_up.position;
+                self.pressed_button = None;
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
