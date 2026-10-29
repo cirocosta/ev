@@ -1160,7 +1160,9 @@ impl Element for Scope {
             // focus came back without a press, as when a window that
             // held this selection is active again: draw its highlights.
             light(&self.id);
-            self.selection.redraw(cx);
+            // a notify during the draw asks for no frame; this view's next
+            // frame builds the texts that paint highlights.
+            window.request_animation_frame();
         }
         self.selection.0.borrow_mut().state = Some(state);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -2070,6 +2072,37 @@ mod tests {
         cx.simulate_keystrokes("escape");
         draw(cx);
         assert_eq!(renders.get(), before, "the view beside it is reused");
+    }
+
+    /// A cached view whose scope has focus but is no longer lit, as after
+    /// other windows' selections pushed it out, lights it on its own next
+    /// frame: lighting it in prepaint changes what its render builds.
+    #[gpui::test]
+    fn a_focused_scope_lights_again_in_its_next_frame(cx: &mut TestAppContext) {
+        LIT.with(|lit| lit.borrow_mut().clear());
+        let renders = Rc::new(std::cell::Cell::new(0));
+        let (pair, cx) = cx.add_window_view(|_, cx| {
+            use gpui::AppContext as _;
+            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
+        });
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
+        draw(cx);
+        let held = pair.read_with(cx, |pair, _| pair.0.clone());
+        let selection = held.read_with(cx, |held, _| held.0.clone().unwrap());
+        let (from, to) = (at(&selection, 0, 0), at(&selection, 0, 5));
+        drag(cx, from, to);
+        draw(cx);
+        let lit = |cx: &mut VisualTestContext| {
+            held.read_with(cx, |held, _| held.0.as_ref().unwrap().0.borrow().lit)
+        };
+        assert!(lit(cx));
+        LIT.with(|lit| lit.borrow_mut().clear());
+        // the window draws the notified view at once, unlit.
+        held.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!lit(cx), "drawn unlit, it lights for the next frame");
+        cx.simulate_vsync();
+        assert!(lit(cx), "the next frame draws its highlights");
     }
 
     /// Only the scope a press begins in gives its texts elements that
