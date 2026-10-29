@@ -43,8 +43,7 @@ use unavailable::{gpu, signpost};
 use std::cell::{Cell, RefCell};
 use std::ffi::CStr;
 use std::fmt::Write as _;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
@@ -132,23 +131,34 @@ static STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// What the display reported since the last line: frames presented and
 /// dropped, and the presented ones' time from commit to the screen.
-static PRESENTED: AtomicU64 = AtomicU64::new(0);
-static DROPPED: AtomicU64 = AtomicU64::new(0);
-static GLASS_US: AtomicU64 = AtomicU64::new(0);
-static GLASS_WORST_US: AtomicU64 = AtomicU64::new(0);
+#[derive(Default)]
+struct DisplayReports {
+    presented: u64,
+    dropped: u64,
+    total_us: u64,
+    worst_us: u64,
+}
+
+static DISPLAY_REPORTS: Mutex<DisplayReports> = Mutex::new(DisplayReports {
+    presented: 0,
+    dropped: 0,
+    total_us: 0,
+    worst_us: 0,
+});
 
 /// Notes a display report; the renderer calls it on any thread.
 fn presented(report: gpui::Presented) {
+    let mut reports = DISPLAY_REPORTS.lock().unwrap();
     match report.latency {
         Some(seconds) => {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let us = (seconds.max(0.) * 1e6) as u64;
-            PRESENTED.fetch_add(1, Ordering::Relaxed);
-            GLASS_US.fetch_add(us, Ordering::Relaxed);
-            GLASS_WORST_US.fetch_max(us, Ordering::Relaxed);
+            reports.presented += 1;
+            reports.total_us += us;
+            reports.worst_us = reports.worst_us.max(us);
         }
         None => {
-            DROPPED.fetch_add(1, Ordering::Relaxed);
+            reports.dropped += 1;
         }
     }
 }
@@ -156,16 +166,14 @@ fn presented(report: gpui::Presented) {
 /// The display's reports since the last call: presented, dropped, and the
 /// mean and worst time to the screen.
 fn display_reports() -> (u64, u64, Duration, Duration) {
-    let presented = PRESENTED.swap(0, Ordering::Relaxed);
-    let dropped = DROPPED.swap(0, Ordering::Relaxed);
-    let total = GLASS_US.swap(0, Ordering::Relaxed);
-    let worst = GLASS_WORST_US.swap(0, Ordering::Relaxed);
-    let mean = total.checked_div(presented).unwrap_or(0);
+    // a report's count and latency belong to the same reporting interval.
+    let reports = std::mem::take(&mut *DISPLAY_REPORTS.lock().unwrap());
+    let mean = reports.total_us.checked_div(reports.presented).unwrap_or(0);
     (
-        presented,
-        dropped,
+        reports.presented,
+        reports.dropped,
         Duration::from_micros(mean),
-        Duration::from_micros(worst),
+        Duration::from_micros(reports.worst_us),
     )
 }
 
@@ -579,5 +587,38 @@ impl Trace {
         self.slow = 0;
         self.animated = 0;
         self.since = Instant::now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_reports_keep_each_frames_latency_with_its_count() {
+        let _ = display_reports();
+        let ready = std::sync::Barrier::new(2);
+        let mut total = 0;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                ready.wait();
+                for _ in 0..100_000 {
+                    presented(gpui::Presented {
+                        latency: Some(0.001),
+                    });
+                }
+            });
+            ready.wait();
+            for _ in 0..100_000 {
+                let (count, dropped, mean, worst) = display_reports();
+                total += count;
+                assert_eq!(dropped, 0);
+                let expected = Duration::from_micros(if count == 0 { 0 } else { 1000 });
+                assert_eq!(mean, expected);
+                assert_eq!(worst, expected);
+            }
+        });
+        total += display_reports().0;
+        assert_eq!(total, 100_000);
     }
 }
