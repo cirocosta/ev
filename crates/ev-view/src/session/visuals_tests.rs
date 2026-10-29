@@ -1680,6 +1680,98 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx, "Earlier answer.");
+    let (call, _wake) = view.update(cx, |view, cx| {
+        let wake = view.stage_inline_child(cx);
+        view.changing.open = false;
+        let call = *view.children.keys().next().unwrap();
+        let events = [
+            json!({"type":"session","session":{"id":"child","cwd":"/w"}}),
+            json!({"type":"turn.start","turn_start":{"id":"child-turn"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"build","name":"shell","arguments":{"action":"run","command":"cargo test"}}]}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"build","text":json!({"id":"sh-child","running":true,"exit_code":null,"output":"starting\n"}).to_string()}}),
+            json!({"type":"message","message":{"role":"assistant","text":"| Reading marker | Value |\n|---|---|\n| Unchanged child narration | 42 |"}}),
+            json!({"type":"message","message":{"role":"assistant","text":"Enough content below the reading marker.\n\n".repeat(50)}}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, mut value)| {
+            value["seq"] = (ix + 1).into();
+            value["time"] = "2026-10-29T12:00:00Z".into();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect::<Vec<ev_protocol::Event>>();
+        view.children.get_mut(&call).unwrap().transcript =
+            ev_protocol::Transcript::from_events(&events);
+        view.folds = Folds::default();
+        view.folds.open.extend(view.turn_entries());
+        view.folds.calls.insert(Key::top(call.0, call.1));
+        view.folds.full.insert(Key::child(call, 0, 2));
+        view.relayout(true);
+        let ix = view
+            .rows
+            .iter()
+            .position(|row| row.0 == Row::Child(call, rows::Step::Item(0, 0)))
+            .unwrap();
+        view.list.scroll_to(gpui::ListOffset {
+            item_ix: ix,
+            offset_in_item: px(10.),
+        });
+        view.at_tail.set(false);
+        cx.notify();
+        (call, wake)
+    });
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let header = cx.debug_bounds("terminal-header").unwrap();
+    cx.simulate_click(header.center(), Modifiers::default());
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let before = cx.debug_bounds("table-viewport").unwrap();
+    let terminal = cx.debug_bounds("process-terminal").unwrap();
+    let viewport = view.read_with(cx, |view, _| view.list.viewport_bounds());
+    assert!(before.top() >= viewport.top() && before.bottom() <= viewport.bottom());
+    view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
+    for poll in ["poll-1", "poll-2"] {
+        view.update(cx, |view, cx| {
+            let seq = view.children[&call].transcript.state.last_seq;
+            let batch = [
+                json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":poll,"name":"shell","arguments":{"action":"poll","id":"sh-child"}}]}}),
+                json!({"type":"message","message":{"role":"tool","tool_call_id":poll,"text":json!({"id":"sh-child","running":true,"exit_code":null,"output":"new output line\n".repeat(3)}).to_string()}}),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(ix, mut value)| {
+                value["seq"] = (seq + ix as u64 + 1).into();
+                value["time"] = "2026-10-29T12:00:01Z".into();
+                Followed::Signal(ev_client::Signal::Event(Box::new(
+                    serde_json::from_value(value).unwrap(),
+                )))
+            })
+            .collect();
+            view.child_changed(call, batch, cx);
+        });
+        for _ in 0..4 {
+            draw(cx);
+        }
+        let after = cx.debug_bounds("table-viewport").unwrap();
+        let grown = cx.debug_bounds("process-terminal").unwrap();
+        assert!(
+            grown.size.height > terminal.size.height,
+            "terminal must grow"
+        );
+        assert!(
+            (after.top() - before.top()).abs() <= px(1.),
+            "child output moved paused narration by {:?}",
+            after.top() - before.top()
+        );
+    }
+}
+
+#[gpui::test]
 fn whitespace_live_keeps_previous_answer_latest(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"meaningful answer ".repeat(500));
     feed_event(

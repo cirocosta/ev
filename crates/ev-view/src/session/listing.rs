@@ -312,8 +312,18 @@ impl SessionView {
                         break;
                     }
                     let row = self.rows[ix].0;
-                    let terminal = matches!(row, Row::Item(e, i) | Row::Nested(e, i)
-                        if self.transcript.shells.process((e, i)).is_some_and(|p| p.origin == (e, i)));
+                    let key = match row {
+                        Row::Item(e, i) | Row::Nested(e, i) => Some(Key::top(e, i)),
+                        Row::Child(call, Step::Item(e, i) | Step::Nested(e, i)) => {
+                            Some(Key::child(call, e, i))
+                        }
+                        _ => None,
+                    };
+                    let terminal = key.is_some_and(|key| {
+                        self.shell_transcript(key)
+                            .and_then(|t| t.shells.process((key.entry, key.item)))
+                            .is_some_and(|p| p.origin == (key.entry, key.item))
+                    });
                     changed_terminal |= terminal && range.contains(&ix);
                     if changed_terminal && !terminal && bounds.top() >= viewport.top() {
                         let at = if ix < range.end {

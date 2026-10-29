@@ -791,7 +791,7 @@ impl SessionView {
             self.load_thumbs(cx);
         }
         // a child's rows sit under its call: entries before it keep theirs.
-        self.relayout_from(false, call.0);
+        self.relayout_after_events(false, call.0);
         self.mark_latest_unseen();
         // its rows and the files it changed show in the transcript, the
         // bar and the inspector, never in the box: leave that laid out.
