@@ -204,8 +204,6 @@ impl ListItem {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct ListItemSummary {
     count: usize,
-    rendered_count: usize,
-    unrendered_count: usize,
     height: Pixels,
     has_focus_handles: bool,
 }
@@ -1241,8 +1239,6 @@ impl sum_tree::Item for ListItem {
         match self {
             ListItem::Unmeasured { focus_handle } => ListItemSummary {
                 count: 1,
-                rendered_count: 0,
-                unrendered_count: 1,
                 height: px(0.),
                 has_focus_handles: focus_handle.is_some(),
             },
@@ -1250,8 +1246,6 @@ impl sum_tree::Item for ListItem {
                 size, focus_handle, ..
             } => ListItemSummary {
                 count: 1,
-                rendered_count: 1,
-                unrendered_count: 0,
                 height: size.height,
                 has_focus_handles: focus_handle.is_some(),
             },
@@ -1266,8 +1260,6 @@ impl sum_tree::ContextLessSummary for ListItemSummary {
 
     fn add_summary(&mut self, summary: &Self) {
         self.count += summary.count;
-        self.rendered_count += summary.rendered_count;
-        self.unrendered_count += summary.unrendered_count;
         self.height += summary.height;
         self.has_focus_handles |= summary.has_focus_handles;
     }
@@ -1563,7 +1555,10 @@ mod test {
                 )
             });
             assert_eq!(before.summary().count, 1_000);
-            assert_eq!(before.summary().rendered_count, 1_000);
+            assert_eq!(
+                before.iter().filter(|item| item.size().is_some()).count(),
+                1_000,
+            );
             assert!(
                 before
                     .iter()

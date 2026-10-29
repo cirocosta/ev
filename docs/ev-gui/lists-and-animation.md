@@ -161,8 +161,8 @@ in the crate's own tests). Nodes sit behind `Arc`, so cloning a tree is a
 reference count, and `slice`, `append` and `extend` share untouched
 subtrees.
 
-A list item's summary is `ListItemSummary { count, rendered_count,
-unrendered_count, height, has_focus_handles }`. A `Dimension` is a quantity
+A list item's summary is `ListItemSummary { count, height, has_focus_handles }`.
+A `Dimension` is a quantity
 accumulated from summaries that a cursor can seek by: the list defines
 `Count` (rows) and `Height` (pixels), and `Dimensions<Count, Height>` tracks
 both. An illustrative tree of six rows, three per leaf:
