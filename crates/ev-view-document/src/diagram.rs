@@ -336,7 +336,9 @@ impl Element for Canvas {
         });
         if overflow > 0. {
             scrollbar(bounds, room, drawn, offset, window);
-            window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, _| {
+            // the offset is read here, as this view paints.
+            let view = window.current_view();
+            window.on_mouse_event(move |e: &ScrollWheelEvent, phase, _, cx| {
                 if phase != DispatchPhase::Bubble || !bounds.contains(&e.position) {
                     return;
                 }
@@ -352,7 +354,7 @@ impl Element for Canvas {
                     let at = s.entry(hash).or_insert(0.);
                     *at = (*at - dx).clamp(0., overflow);
                 });
-                window.refresh();
+                cx.notify(view);
             });
         }
     }
@@ -536,6 +538,74 @@ pub fn settle(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{
+        AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+        ScrollDelta, StyleRefinement, Styled as _, TestAppContext, TouchPhase, div,
+    };
+
+    struct Wide(u64, Rc<Cell<usize>>);
+
+    impl Render for Wide {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.1.set(self.1.get() + 1);
+            div().w(px(150.)).child(canvas(self.0, Rc::new([self.0])))
+        }
+    }
+
+    struct Other(Rc<Cell<usize>>);
+
+    impl Render for Other {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct Both(Entity<Wide>, Entity<Other>);
+
+    impl Render for Both {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cached = || StyleRefinement::default().w(px(150.)).h(px(400.));
+            div()
+                .flex()
+                .size_full()
+                .child(AnyView::from(self.0.clone()).cached(cached()))
+                .child(AnyView::from(self.1.clone()).cached(cached()))
+        }
+    }
+
+    /// Scrolling a wide diagram sideways draws again the view that shows
+    /// it, and reuses the cached view beside it.
+    #[gpui::test]
+    fn a_sideways_scroll_redraws_only_its_diagram(cx: &mut TestAppContext) {
+        let source =
+            "flowchart LR\n  A[alpha] --> B[bravo] --> C[charlie] --> D[delta] --> E[echo]";
+        let hash = hash(source);
+        check(source, hash).unwrap();
+        let (wide, other) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            Both(
+                cx.new(|_| Wide(hash, wide.clone())),
+                cx.new(|_| Other(other.clone())),
+            )
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let before = (wide.get(), other.get());
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(50.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let scrolled = SCROLLED.with(|s| s.borrow().get(&hash).copied());
+        assert!(
+            scrolled.is_some_and(|at| at > 0.),
+            "the diagram overflows and scrolls"
+        );
+        assert!(wide.get() > before.0, "the diagram's view draws again");
+        assert_eq!(other.get(), before.1, "the view beside it is reused");
+    }
 
     #[test]
     fn diagrams_of_a_message_share_one_scale() {

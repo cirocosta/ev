@@ -276,6 +276,9 @@ struct Frame {
     /// Whether this scope paints highlights: only its texts then get an
     /// element of their own, under which they paint.
     lit: bool,
+    /// The view that drew this scope, which a change of its selection
+    /// draws again: its texts are drawn there or in views within it.
+    view: Option<gpui::EntityId>,
     state: Option<Rc<RefCell<State>>>,
     texts: Vec<LeafLayout>,
     backing: Option<Texts>,
@@ -726,23 +729,23 @@ impl Selection {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let selection = self.clone();
         let hitbox = hitbox.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && hitbox.is_hovered(window)
                 && selection.contains(event.position)
             {
-                selection.begin(event.position, window);
+                selection.begin(event.position, window, cx);
                 // an ancestor that tracks focus, such as the session view,
                 // would otherwise take focus back on this same press.
                 window.prevent_default();
             }
         });
         let selection = self.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture {
                 if event.pressed_button == Some(MouseButton::Left) {
-                    selection.extend(event.position, window);
+                    selection.extend(event.position, cx);
                 } else {
                     selection
                         .0
@@ -756,9 +759,9 @@ impl Selection {
             }
         });
         let selection = self.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                selection.extend(event.position, window);
+                selection.extend(event.position, cx);
                 let frame = selection.0.borrow();
                 // references must see release to clear their pending click state.
                 frame.state.as_ref().unwrap().borrow_mut().dragging = false;
@@ -811,7 +814,15 @@ impl Selection {
         }
     }
 
-    fn begin(&self, at: Point<Pixels>, window: &mut Window) {
+    /// Draws again the view that drew this scope: its texts read the
+    /// selection as they paint, and lighting it changes what they build.
+    fn redraw(&self, cx: &mut App) {
+        if let Some(view) = self.0.borrow().view {
+            cx.notify(view);
+        }
+    }
+
+    fn begin(&self, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         let Some(position) = self.position(at) else {
             return;
         };
@@ -831,10 +842,12 @@ impl Selection {
             .collect();
         state.dragged = false;
         state.dragging = true;
-        window.refresh();
+        drop(state);
+        drop(frame);
+        self.redraw(cx);
     }
 
-    fn extend(&self, at: Point<Pixels>, window: &mut Window) {
+    fn extend(&self, at: Point<Pixels>, cx: &mut App) {
         let frame = self.0.borrow();
         let mut state = frame.state.as_ref().unwrap().borrow_mut();
         if !state.dragging {
@@ -850,7 +863,9 @@ impl Selection {
         let mut state = frame.state.as_ref().unwrap().borrow_mut();
         if state.end != position {
             state.end = position;
-            window.refresh();
+            drop(state);
+            drop(frame);
+            self.redraw(cx);
         }
     }
 
@@ -864,7 +879,9 @@ impl Selection {
         if key.key == "escape" {
             state.end = state.anchor;
             state.dragging = false;
-            window.refresh();
+            drop(state);
+            drop(frame);
+            self.redraw(cx);
             cx.stop_propagation();
         } else if key.key == "c" && (key.modifiers.platform || key.modifiers.control) {
             drop(state);
@@ -1036,6 +1053,7 @@ pub fn scope_as_search(
             pointer_clip: None,
             lit: lit(&id),
             id: id.clone(),
+            view: None,
             state: None,
             texts: Vec::new(),
             backing: None,
@@ -1114,6 +1132,7 @@ impl Element for Scope {
         );
         {
             let mut frame = self.selection.0.borrow_mut();
+            frame.view = Some(window.current_view());
             frame.clip = clip;
             // scrolling restricts new pointer endpoints, never previously selected bytes.
             frame.pointer_clip = clip.map(|clip| clip.intersect(&window.content_mask().bounds));
@@ -1141,7 +1160,7 @@ impl Element for Scope {
             // focus came back without a press, as when a window that
             // held this selection is active again: draw its highlights.
             light(&self.id);
-            window.refresh();
+            self.selection.redraw(cx);
         }
         self.selection.0.borrow_mut().state = Some(state);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -1982,6 +2001,75 @@ mod tests {
         view.read_with(cx, |view, _| {
             view.selections.iter().map(|s| s.0.borrow().lit).collect()
         })
+    }
+
+    struct Held(Option<Selection>);
+
+    impl Render for Held {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = "first second third";
+            div()
+                .size_full()
+                .child(scope_as(ElementId::Name("held".into()), |selection| {
+                    self.0 = Some(selection.clone());
+                    selection.text(StyledText::new(text), text, Join::BLOCK)
+                }))
+        }
+    }
+
+    struct Beside(Rc<std::cell::Cell<usize>>);
+
+    impl Render for Beside {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct Pair(Entity<Held>, Entity<Beside>);
+
+    impl Render for Pair {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cached = || gpui::StyleRefinement::default().w(px(400.)).h(px(50.));
+            div()
+                .flex()
+                .size_full()
+                .child(gpui::AnyView::from(self.0.clone()).cached(cached()))
+                .child(gpui::AnyView::from(self.1.clone()).cached(cached()))
+        }
+    }
+
+    /// Dragging a selection, and clearing it, draws again the view that
+    /// holds it and reuses the cached view beside it.
+    #[gpui::test]
+    fn a_selection_drag_redraws_only_its_view(cx: &mut TestAppContext) {
+        LIT.with(|lit| lit.borrow_mut().clear());
+        let renders = Rc::new(std::cell::Cell::new(0));
+        let (pair, cx) = cx.add_window_view(|_, cx| {
+            use gpui::AppContext as _;
+            Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
+        });
+        let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
+        draw(cx);
+        let held = pair.read_with(cx, |pair, _| pair.0.clone());
+        let selection = held.read_with(cx, |held, _| held.0.clone().unwrap());
+        let points = [0, 3, 8, 12].map(|byte| at(&selection, 0, byte));
+        let before = renders.get();
+        cx.simulate_mouse_down(points[0], MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        for to in &points[1..] {
+            cx.simulate_mouse_move(*to, Some(MouseButton::Left), gpui::Modifiers::default());
+            draw(cx);
+        }
+        cx.simulate_mouse_up(points[3], MouseButton::Left, gpui::Modifiers::default());
+        draw(cx);
+        let lit = held.read_with(cx, |held, _| held.0.as_ref().unwrap().0.borrow().lit);
+        assert!(lit, "the held scope paints its highlights");
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx), Some("first second".into()));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert_eq!(renders.get(), before, "the view beside it is reused");
     }
 
     /// Only the scope a press begins in gives its texts elements that
