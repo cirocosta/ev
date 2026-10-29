@@ -1,0 +1,426 @@
+use super::DispatchEventResult;
+use crate::{
+    self as gpui, AnyView, Context, DispatchPhase, Entity, ExternalPaths, FileDropEvent,
+    FocusHandle, InputEvent, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, Render, ScrollWheelEvent, StyleRefinement, TestAppContext,
+    VisualTestContext, Window, canvas, deferred, div, point, prelude::*, px,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Down,
+    Up,
+    Move,
+    Wheel,
+    Exit,
+    FileDrop,
+}
+
+#[derive(Debug)]
+struct Call {
+    id: usize,
+    phase: DispatchPhase,
+    local_calls: usize,
+    default_prevented: bool,
+}
+
+#[derive(Default)]
+struct Probe {
+    calls: RefCell<Vec<Call>>,
+    renders: Cell<usize>,
+    stop: Cell<Option<(usize, DispatchPhase)>>,
+    prevent: Cell<Option<(usize, DispatchPhase)>>,
+}
+
+impl Probe {
+    fn trace(&self) -> Vec<(usize, DispatchPhase)> {
+        self.calls
+            .borrow()
+            .iter()
+            .map(|call| (call.id, call.phase))
+            .collect()
+    }
+}
+
+fn register<Event: MouseEvent>(window: &mut Window, id: usize, probe: Rc<Probe>) {
+    let mut local_calls = 0;
+    window.on_mouse_event(move |_: &Event, phase, window, cx| {
+        local_calls += 1;
+        probe.calls.borrow_mut().push(Call {
+            id,
+            phase,
+            local_calls,
+            default_prevented: window.default_prevented(),
+        });
+        if probe.prevent.get() == Some((id, phase)) {
+            window.prevent_default();
+        }
+        if probe.stop.get() == Some((id, phase)) {
+            cx.stop_propagation();
+        }
+    });
+}
+
+fn listener_canvas(entries: Vec<(Kind, usize)>, probe: Rc<Probe>) -> impl IntoElement + Styled {
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            for (kind, id) in entries {
+                match kind {
+                    Kind::Down => register::<MouseDownEvent>(window, id, probe.clone()),
+                    Kind::Up => register::<MouseUpEvent>(window, id, probe.clone()),
+                    Kind::Move => register::<MouseMoveEvent>(window, id, probe.clone()),
+                    Kind::Wheel => register::<ScrollWheelEvent>(window, id, probe.clone()),
+                    Kind::Exit => register::<MouseExitEvent>(window, id, probe.clone()),
+                    Kind::FileDrop => register::<FileDropEvent>(window, id, probe.clone()),
+                }
+            }
+        },
+    )
+}
+
+struct ListenerView {
+    entries: Vec<(Kind, usize)>,
+    deferred_entries: Vec<(Kind, usize)>,
+    probe: Rc<Probe>,
+}
+
+impl Render for ListenerView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.probe.renders.set(self.probe.renders.get() + 1);
+        div()
+            .size_full()
+            .child(listener_canvas(self.entries.clone(), self.probe.clone()).size_full())
+            .child(deferred(
+                listener_canvas(self.deferred_entries.clone(), self.probe.clone()).size_full(),
+            ))
+    }
+}
+
+fn dispatch<Event: InputEvent>(cx: &mut VisualTestContext, event: Event) -> DispatchEventResult {
+    cx.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx))
+}
+
+#[gpui::test]
+fn mouse_types_preserve_capture_then_reverse_bubble_order(cx: &mut TestAppContext) {
+    use DispatchPhase::{Bubble, Capture};
+    let probe = Rc::new(Probe::default());
+    let (_, cx) = cx.add_window_view(|_, _| ListenerView {
+        entries: vec![
+            (Kind::Move, 0),
+            (Kind::Down, 1),
+            (Kind::Up, 2),
+            (Kind::Wheel, 3),
+            (Kind::Exit, 4),
+            (Kind::FileDrop, 5),
+            (Kind::Move, 6),
+            (Kind::Down, 7),
+        ],
+        deferred_entries: Vec::new(),
+        probe: probe.clone(),
+    });
+
+    for (event, expected) in [
+        (MouseMoveEvent::default().to_platform_input(), vec![0, 6]),
+        (MouseDownEvent::default().to_platform_input(), vec![1, 7]),
+        (MouseUpEvent::default().to_platform_input(), vec![2]),
+        (ScrollWheelEvent::default().to_platform_input(), vec![3]),
+        (MouseExitEvent::default().to_platform_input(), vec![4]),
+        (FileDropEvent::Exited.to_platform_input(), vec![5]),
+    ] {
+        probe.calls.borrow_mut().clear();
+        cx.update(|window, cx| window.dispatch_event(event, cx));
+        let expected = expected
+            .iter()
+            .map(|id| (*id, Capture))
+            .chain(expected.iter().rev().map(|id| (*id, Bubble)))
+            .collect::<Vec<_>>();
+        assert_eq!(probe.trace(), expected);
+    }
+}
+
+#[gpui::test]
+fn mouse_propagation_and_default_state_follow_matching_registration_order(cx: &mut TestAppContext) {
+    use DispatchPhase::{Bubble, Capture};
+    let probe = Rc::new(Probe::default());
+    let (_, cx) = cx.add_window_view(|_, _| ListenerView {
+        entries: vec![(Kind::Down, 0), (Kind::Move, 1), (Kind::Down, 2)],
+        deferred_entries: Vec::new(),
+        probe: probe.clone(),
+    });
+    let complete = [(0, Capture), (2, Capture), (2, Bubble), (0, Bubble)];
+    for stop in complete {
+        probe.calls.borrow_mut().clear();
+        probe.stop.set(Some(stop));
+        let result = dispatch(
+            cx,
+            MouseDownEvent {
+                position: point(px(-1000.), px(-1000.)),
+                ..Default::default()
+            },
+        );
+        let last = complete.iter().position(|call| *call == stop).unwrap();
+        assert_eq!(probe.trace(), complete[..=last]);
+        assert!(!result.propagate);
+    }
+
+    probe.stop.set(None);
+    probe.calls.borrow_mut().clear();
+    probe.prevent.set(Some((2, Capture)));
+    let result = dispatch(cx, MouseDownEvent::default());
+    assert_eq!(probe.trace(), complete);
+    assert!(result.propagate);
+    assert!(result.default_prevented);
+    assert_eq!(
+        probe
+            .calls
+            .borrow()
+            .iter()
+            .map(|call| call.default_prevented)
+            .collect::<Vec<_>>(),
+        [false, false, true, true]
+    );
+
+    probe.calls.borrow_mut().clear();
+    probe.prevent.set(None);
+    let result = dispatch(cx, MouseDownEvent::default());
+    assert!(!result.default_prevented);
+    assert!(
+        probe
+            .calls
+            .borrow()
+            .iter()
+            .all(|call| !call.default_prevented)
+    );
+}
+
+struct CachedParent {
+    child: Entity<ListenerView>,
+    probe: Rc<Probe>,
+    show: bool,
+    prefix: bool,
+}
+
+impl Render for CachedParent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .when(self.prefix, |parent| {
+                parent.child(
+                    listener_canvas(
+                        vec![(Kind::Down, 90), (Kind::Wheel, 91)],
+                        self.probe.clone(),
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .when(self.show, |parent| {
+                parent.child(
+                    AnyView::from(self.child.clone())
+                        .cached(StyleRefinement::default().w(px(100.)).h(px(100.))),
+                )
+            })
+            .child(
+                listener_canvas(vec![(Kind::Move, 6)], self.probe.clone())
+                    .absolute()
+                    .size_full(),
+            )
+    }
+}
+
+#[gpui::test]
+fn cached_and_deferred_mouse_callbacks_move_across_both_frame_buffers(cx: &mut TestAppContext) {
+    use DispatchPhase::{Bubble, Capture};
+    let probe = Rc::new(Probe::default());
+    let (parent, cx) = cx.add_window_view(|_, cx| CachedParent {
+        child: cx.new(|_| ListenerView {
+            entries: vec![(Kind::Move, 1), (Kind::Down, 2), (Kind::Move, 3)],
+            deferred_entries: vec![(Kind::Move, 4), (Kind::Down, 5)],
+            probe: probe.clone(),
+        }),
+        probe: probe.clone(),
+        show: true,
+        prefix: false,
+    });
+    let initial_renders = probe.renders.get();
+    for frame in 0..6 {
+        if frame > 0 {
+            parent.update(cx, |parent, cx| {
+                parent.prefix = frame % 2 == 1;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+        }
+        probe.calls.borrow_mut().clear();
+        dispatch(cx, MouseMoveEvent::default());
+        assert_eq!(
+            probe.trace(),
+            [
+                (1, Capture),
+                (3, Capture),
+                (6, Capture),
+                (4, Capture),
+                (4, Bubble),
+                (6, Bubble),
+                (3, Bubble),
+                (1, Bubble),
+            ]
+        );
+        assert_eq!(probe.renders.get(), initial_renders, "cached frame {frame}");
+        for id in [1, 3, 4] {
+            assert_eq!(
+                probe
+                    .calls
+                    .borrow()
+                    .iter()
+                    .find(|call| call.id == id && call.phase == Capture)
+                    .unwrap()
+                    .local_calls,
+                frame * 2 + 1,
+                "callback {id} retained captured state at frame {frame}"
+            );
+        }
+    }
+
+    parent.update(cx, |parent, cx| {
+        parent.show = false;
+        cx.notify();
+    });
+    for _ in 0..2 {
+        cx.update(|window, cx| window.draw(cx).clear());
+        probe.calls.borrow_mut().clear();
+        dispatch(cx, MouseMoveEvent::default());
+        assert_eq!(probe.trace(), [(6, Capture), (6, Bubble)]);
+    }
+    parent.update(cx, |parent, cx| {
+        parent.show = true;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    probe.calls.borrow_mut().clear();
+    dispatch(cx, MouseMoveEvent::default());
+    assert_eq!(probe.renders.get(), initial_renders + 1);
+    assert_eq!(
+        probe
+            .calls
+            .borrow()
+            .iter()
+            .find(|call| call.id == 1 && call.phase == Capture)
+            .unwrap()
+            .local_calls,
+        1,
+        "a restored view creates a fresh callback"
+    );
+}
+
+#[gpui::test]
+fn file_drop_translation_uses_move_up_and_exit_listeners(cx: &mut TestAppContext) {
+    use DispatchPhase::{Bubble, Capture};
+    let probe = Rc::new(Probe::default());
+    let (_, cx) = cx.add_window_view(|_, _| ListenerView {
+        entries: vec![(Kind::Move, 0), (Kind::Up, 1), (Kind::FileDrop, 2)],
+        deferred_entries: Vec::new(),
+        probe: probe.clone(),
+    });
+    for (event, expected, dragging) in [
+        (
+            FileDropEvent::Entered {
+                position: point(px(20.), px(20.)),
+                paths: ExternalPaths::default(),
+            },
+            0,
+            true,
+        ),
+        (
+            FileDropEvent::Pending {
+                position: point(px(30.), px(30.)),
+            },
+            0,
+            true,
+        ),
+        (
+            FileDropEvent::Submit {
+                position: point(px(30.), px(30.)),
+            },
+            1,
+            false,
+        ),
+        (FileDropEvent::Exited, 2, false),
+    ] {
+        probe.calls.borrow_mut().clear();
+        dispatch(cx, event);
+        assert_eq!(probe.trace(), [(expected, Capture), (expected, Bubble)]);
+        assert_eq!(cx.update(|_, cx| cx.has_active_drag()), dragging);
+    }
+}
+
+#[gpui::test]
+fn a_missing_mouse_up_bucket_still_finishes_an_active_drag(cx: &mut TestAppContext) {
+    let probe = Rc::new(Probe::default());
+    let (_, cx) = cx.add_window_view(|_, _| ListenerView {
+        entries: vec![(Kind::Down, 0)],
+        deferred_entries: Vec::new(),
+        probe: probe.clone(),
+    });
+    dispatch(
+        cx,
+        FileDropEvent::Entered {
+            position: point(px(20.), px(20.)),
+            paths: ExternalPaths::default(),
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    dispatch(
+        cx,
+        FileDropEvent::Submit {
+            position: point(px(20.), px(20.)),
+        },
+    );
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    assert!(probe.calls.borrow().is_empty());
+}
+
+struct FocusView {
+    focus: FocusHandle,
+    prevent: Rc<Cell<bool>>,
+}
+
+impl Render for FocusView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let prevent = self.prevent.clone();
+        div().size_full().track_focus(&self.focus).on_mouse_down(
+            MouseButton::Left,
+            move |_, window, _| {
+                if prevent.get() {
+                    window.prevent_default();
+                }
+            },
+        )
+    }
+}
+
+#[gpui::test]
+fn preventing_default_still_suppresses_automatic_focus(cx: &mut TestAppContext) {
+    let prevent = Rc::new(Cell::new(true));
+    let (view, cx) = cx.add_window_view(|_, cx| FocusView {
+        focus: cx.focus_handle(),
+        prevent: prevent.clone(),
+    });
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    assert!(!cx.update(|window, _| focus.is_focused(window)));
+    let event = MouseDownEvent {
+        button: MouseButton::Left,
+        position: point(px(20.), px(20.)),
+        ..Default::default()
+    };
+    dispatch(cx, event.clone());
+    assert!(!cx.update(|window, _| focus.is_focused(window)));
+    prevent.set(false);
+    dispatch(cx, event);
+    assert!(cx.update(|window, _| focus.is_focused(window)));
+}

@@ -58,11 +58,15 @@ mod cached_dependency_tests;
 #[cfg(test)]
 mod debug_selector_tests;
 mod input_frames;
+#[cfg(test)]
+mod mouse_dispatch_tests;
+mod mouse_listeners;
 mod prompts;
 #[cfg(test)]
 mod tooltip_tests;
 
 use crate::util::atomic_incr_if_not_zero;
+use mouse_listeners::MouseListeners;
 pub use prompts::*;
 
 pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
@@ -703,7 +707,7 @@ pub(crate) struct Frame {
     pub(crate) window_active: bool,
     pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
     accessed_element_states: Vec<(GlobalElementId, TypeId)>,
-    pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
+    mouse_listeners: MouseListeners<AnyMouseListener>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
     pub(crate) hitboxes: Vec<Hitbox>,
@@ -753,7 +757,7 @@ impl Frame {
             window_active: false,
             element_states: FxHashMap::default(),
             accessed_element_states: Vec::new(),
-            mouse_listeners: Vec::new(),
+            mouse_listeners: MouseListeners::default(),
             dispatch_tree,
             scene: Scene::default(),
             hitboxes: Vec::new(),
@@ -2459,11 +2463,9 @@ impl Window {
                 .iter_mut()
                 .map(|handler| handler.take()),
         );
-        self.next_frame.mouse_listeners.extend(
-            self.rendered_frame.mouse_listeners
-                [range.start.mouse_listeners_index..range.end.mouse_listeners_index]
-                .iter_mut()
-                .map(|listener| listener.take()),
+        self.next_frame.mouse_listeners.reuse_range(
+            &mut self.rendered_frame.mouse_listeners,
+            range.start.mouse_listeners_index..range.end.mouse_listeners_index,
         );
         self.next_frame.accessed_element_states.extend(
             self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
@@ -3634,13 +3636,16 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        self.next_frame.mouse_listeners.push(Some(Box::new(
-            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
-                if let Some(event) = event.downcast_ref() {
-                    handler(event, phase, window, cx)
-                }
-            },
-        )));
+        self.next_frame.mouse_listeners.push(
+            TypeId::of::<Event>(),
+            Box::new(
+                move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
+                    if let Some(event) = event.downcast_ref() {
+                        handler(event, phase, window, cx)
+                    }
+                },
+            ),
+        );
     }
 
     /// Register a key event listener on the window for the next frame. The type of event
@@ -3905,26 +3910,15 @@ impl Window {
 
         let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
 
-        // Capture phase, events bubble from back to front. Handlers for this phase are used for
-        // special purposes, such as detecting events outside of a given Bounds.
-        for listener in &mut mouse_listeners {
-            let listener = listener.as_mut().unwrap();
-            listener(event, DispatchPhase::Capture, self, cx);
-            if !cx.propagate_event {
-                break;
-            }
-        }
-
-        // Bubble phase, where most normal handlers do their work.
-        if cx.propagate_event {
-            for listener in mouse_listeners.iter_mut().rev() {
-                let listener = listener.as_mut().unwrap();
-                listener(event, DispatchPhase::Bubble, self, cx);
-                if !cx.propagate_event {
-                    break;
-                }
-            }
-        }
+        mouse_listeners.dispatch(event.type_id(), |listener, capture| {
+            let phase = if capture {
+                DispatchPhase::Capture
+            } else {
+                DispatchPhase::Bubble
+            };
+            listener(event, phase, self, cx);
+            cx.propagate_event
+        });
 
         self.rendered_frame.mouse_listeners = mouse_listeners;
 
