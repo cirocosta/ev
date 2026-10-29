@@ -36,13 +36,12 @@ use crate::InspectorElementRegistry;
 use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
-    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, ImageId, KeyBinding,
-    KeyContext, Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels,
-    Platform, PlatformAtlas, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
-    Point, PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render, RenderImage,
-    RenderImageParams, RenderablePromptHandle, Reservation, SharedString, SubscriberSet,
-    Subscription, SvgRenderer, Task, TextSystem, Window, WindowAppearance, WindowHandle, WindowId,
-    WindowInvalidator,
+    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
+    Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels, Platform,
+    PlatformAtlas, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point,
+    PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderImageParams,
+    RenderablePromptHandle, Reservation, SharedString, SubscriberSet, Subscription, SvgRenderer,
+    Task, TextSystem, Window, WindowAppearance, WindowHandle, WindowId, WindowInvalidator,
     colors::{Colors, GlobalColors},
     current_platform, hash, init_app_menus,
 };
@@ -50,6 +49,7 @@ use crate::{
 mod async_context;
 mod context;
 mod entity_map;
+mod image_views;
 #[cfg(any(test, feature = "test-support"))]
 mod test_context;
 
@@ -558,7 +558,7 @@ pub struct App {
     /// The sprite atlases of the windows, once each: windows may share one.
     pub(crate) sprite_atlases: SmallVec<[Arc<dyn PlatformAtlas>; 1]>,
     /// The views that painted each image, in any window.
-    pub(crate) image_views: FxHashMap<ImageId, SmallVec<[EntityId; 1]>>,
+    pub(crate) image_views: image_views::ImageViews,
     pub(crate) window_handles: FxHashMap<WindowId, AnyWindowHandle>,
     pub(crate) focus_handles: Arc<FocusMap>,
     pub(crate) keymap: Rc<RefCell<Keymap>>,
@@ -635,7 +635,7 @@ impl App {
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
                 sprite_atlases: SmallVec::new(),
-                image_views: FxHashMap::default(),
+                image_views: image_views::ImageViews::default(),
                 window_update_stack: Vec::new(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(SlotMap::with_key())),
@@ -2082,7 +2082,7 @@ impl App {
             }
         }
         // their cached scenes still point at the image's tile.
-        for view in self.image_views.remove(&image.id).unwrap_or_default() {
+        for view in self.image_views.take(image.id) {
             self.notify(view);
         }
     }

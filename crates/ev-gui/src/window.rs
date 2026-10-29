@@ -887,7 +887,7 @@ pub struct Window {
     sprite_atlas: Arc<dyn PlatformAtlas>,
     /// Images painted this frame and the views that painted them, which
     /// the app keeps so that dropping an image draws those views again.
-    painted_images: Vec<(crate::ImageId, EntityId)>,
+    painted_images: Vec<(Arc<RenderImage>, EntityId)>,
     /// Glyphs this window has drawn: where each one's pixels lie and its
     /// atlas tile, so drawing a glyph again is one lookup, without the
     /// text system's lock or the atlas's. Glyph tiles stay in the atlas.
@@ -2118,10 +2118,7 @@ impl Window {
         self.draw_roots(cx);
         self.dirty_views.clear();
         for (image, view) in self.painted_images.drain(..) {
-            let views = cx.image_views.entry(image).or_default();
-            if !views.contains(&view) {
-                views.push(view);
-            }
+            cx.image_views.painted(&image, view);
         }
         self.next_frame.window_active = self.active.get();
 
@@ -3452,7 +3449,7 @@ impl Window {
             })?
             .expect("Callback above only returns Some");
         if let Some(&view) = self.rendered_entity_stack.last() {
-            self.painted_images.push((data.id, view));
+            self.painted_images.push((data.clone(), view));
         }
         let content_mask = self.content_mask().scale(scale_factor);
         let corner_radii = corner_radii.scale(scale_factor);
