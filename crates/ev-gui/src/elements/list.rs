@@ -613,10 +613,9 @@ impl StateInner {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.item_anchor = None;
         // Drop scroll events after a reset, since we can't calculate
         // the new logical scroll top without the item heights
-        if self.reset {
+        if self.reset || delta.y == px(0.) {
             return;
         }
 
@@ -639,6 +638,16 @@ impl StateInner {
                 offset_in_item,
             });
         }
+
+        let top = self.logical_scroll_top();
+        self.item_anchor = self.item_anchor.and_then(|mut anchor| {
+            anchor.top += current_scroll_top - new_scroll_top;
+            (anchor.top >= anchor.viewport.top()
+                && anchor.top < anchor.viewport.bottom()
+                && anchor.item_ix >= top.item_ix
+                && anchor.item_ix - top.item_ix <= anchor.max_rows)
+                .then_some(anchor)
+        });
 
         if self.scroll_handler.is_some() {
             let visible_range = self.visible_range(height, scroll_top);
@@ -1783,23 +1792,28 @@ mod test {
     }
 
     #[gpui::test]
-    fn passive_top_correction_yields_to_wheel_before_paint(cx: &mut TestAppContext) {
+    fn passive_top_correction_combines_with_wheel_before_paint(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
-        resize_top(&view, cx, 80.);
-        cx.simulate_events([crate::PlatformInput::ScrollWheel(ScrollWheelEvent {
-            position: point(px(1.), px(1.)),
-            delta: ScrollDelta::Pixels(point(px(0.), px(-5.))),
-            ..Default::default()
-        })]);
-        view.read_with(cx, |v, _| assert!(v.list.0.borrow().item_anchor.is_none()));
-        let before = view.read_with(cx, |v, _| v.list.logical_scroll_top());
-        cx.update(|window, cx| window.draw(cx).clear());
-        view.read_with(cx, |v, _| {
-            let after = v.list.logical_scroll_top();
-            assert_eq!(
-                (after.item_ix, after.offset_in_item),
-                (before.item_ix, before.offset_in_item)
+        let before = view.read_with(cx, |v, _| v.list.bounds_for_item(1).unwrap().top());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.height.set(px(80.));
+                v.list
+                    .splice_preserving_item_top(0..1, 1, 1, 1, Some(v.list.logical_scroll_top()));
+                cx.notify();
+            });
+            window.dispatch_event(
+                crate::PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: point(px(1.), px(1.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-5.))),
+                    ..Default::default()
+                }),
+                cx,
             );
+            window.draw(cx).clear();
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.list.bounds_for_item(1).unwrap().top(), before - px(5.));
         });
     }
 
