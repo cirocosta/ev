@@ -187,11 +187,6 @@ fn shaders() -> &'static (metal::Device, metal::Library) {
     })
 }
 
-#[link(name = "QuartzCore", kind = "framework")]
-unsafe extern "C" {
-    fn CACurrentMediaTime() -> f64;
-}
-
 impl Gpu {
     fn new() -> Self {
         let (device, library) = shaders();
@@ -555,7 +550,14 @@ impl MetalRenderer {
                     if let Some(observe) = crate::presented::present_observer() {
                         // the same clock as presentedTime, which is 0 for a
                         // drawable the system dropped.
-                        let committed = unsafe { CACurrentMediaTime() };
+                        let committed = unsafe {
+                            // keep host declarations out of the shader header.
+                            #[link(name = "QuartzCore", kind = "framework")]
+                            unsafe extern "C" {
+                                fn CACurrentMediaTime() -> f64;
+                            }
+                            CACurrentMediaTime()
+                        };
                         let block = ConcreteBlock::new(move |drawable: &metal::DrawableRef| {
                             let at = drawable.presented_time();
                             observe(crate::Presented {
@@ -1551,4 +1553,14 @@ pub struct PathSprite {
 pub struct SurfaceBounds {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn native_shader_library_compiles() {
+        if metal::Device::system_default().is_some() {
+            let _ = super::shaders();
+        }
+    }
 }
