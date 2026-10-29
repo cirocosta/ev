@@ -307,6 +307,9 @@ pub(crate) struct RequestFrameOptions {
     /// Whether the window's display refreshes at one fixed rate, which no
     /// pause in presenting can lower.
     pub(crate) steady_refresh: bool,
+    /// Whether the system asks for less work, as in Low Power Mode or
+    /// when it runs hot: frames that only polish are then skipped.
+    pub(crate) reduced_power: bool,
 }
 
 pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
