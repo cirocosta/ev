@@ -665,7 +665,7 @@ struct RunEnd {
 /// under it.
 #[cfg(test)]
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
-    steps_with(turn, entry, open, scratch, None, None);
+    steps_with(turn, entry, open, scratch, None, None, false);
 }
 
 fn steps_with(
@@ -675,23 +675,26 @@ fn steps_with(
     scratch: &mut Scratch,
     cache: Option<(&ToolCache, Key)>,
     source: Option<RunContext<'_>>,
+    unified: bool,
 ) {
     let Scratch { steps, runs } = scratch;
     runs.clear();
-    each_run_with(
-        turn,
-        source,
-        |item, tool| {
-            cache.map_or_else(
-                || tools::failed(&tool.call, tool.result.as_ref()),
-                |(views, key)| views.failed(Key { item, ..key }, tool),
-            )
-        },
-        |run| {
-            runs.push(run);
-            ControlFlow::Continue(())
-        },
-    );
+    if !unified {
+        each_run_with(
+            turn,
+            source,
+            |item, tool| {
+                cache.map_or_else(
+                    || tools::failed(&tool.call, tool.result.as_ref()),
+                    |(views, key)| views.failed(Key { item, ..key }, tool),
+                )
+            },
+            |run| {
+                runs.push(run);
+                ControlFlow::Continue(())
+            },
+        );
+    }
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let mut item = 0;
@@ -735,7 +738,7 @@ fn child_steps_with(
     views: Option<&ToolCache>,
     originals: bool,
 ) -> Vec<Step> {
-    child_steps_with_ranges::<false>(t, folds, call, views, originals).0
+    child_steps_with_ranges::<false>(t, folds, call, views, originals, false).0
 }
 
 fn child_steps_with_ranges<const RECORD: bool>(
@@ -744,6 +747,7 @@ fn child_steps_with_ranges<const RECORD: bool>(
     call: (usize, usize),
     views: Option<&ToolCache>,
     originals: bool,
+    unified: bool,
 ) -> (Vec<Step>, Vec<RunEnd>) {
     let mut all = Vec::new();
     let mut run_ends = Vec::new();
@@ -763,6 +767,7 @@ fn child_steps_with_ranges<const RECORD: bool>(
                 key: Key::child(call, entry, 0),
                 originals,
             }),
+            unified,
         );
         if RECORD {
             run_ends.reserve(scratch.runs.len());
@@ -854,7 +859,7 @@ pub(super) fn rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<Row> {
-    rows_with_ranges::<false>(t, folds, children, views, from, originals).0
+    rows_with_ranges::<false>(t, folds, children, views, from, originals, false).0
 }
 
 fn rows_with_ranges<const RECORD: bool>(
@@ -864,6 +869,7 @@ fn rows_with_ranges<const RECORD: bool>(
     views: &ToolCache,
     from: usize,
     originals: bool,
+    unified: bool,
 ) -> (Vec<Row>, Vec<RunEnd>) {
     let mut rows = Vec::new();
     let mut run_ends = Vec::new();
@@ -908,6 +914,7 @@ fn rows_with_ranges<const RECORD: bool>(
                 key: Key::top(entry, 0),
                 originals,
             }),
+            unified,
         );
         if RECORD {
             run_ends.reserve(scratch.runs.len());
@@ -948,6 +955,7 @@ fn rows_with_ranges<const RECORD: bool>(
                             (e, i),
                             Some(views),
                             originals,
+                            unified,
                         );
                         let offset = rows.len();
                         run_ends.extend(child_runs.into_iter().map(|run| RunEnd {
@@ -1157,8 +1165,7 @@ pub(super) fn shape_with(
     shape_with_originals(t, folds, children, row, views, false)
 }
 
-/// reuses the run ends discovered while building this complete projection.
-/// standalone row shapes keep their existing lookup path.
+/// display projection uses a single activity disclosure, independent of raw runs.
 pub(super) fn shaped_rows_with_originals(
     t: &Transcript,
     folds: &Folds,
@@ -1167,7 +1174,8 @@ pub(super) fn shaped_rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<(Row, u64)> {
-    let (rows, run_ends) = rows_with_ranges::<true>(t, folds, children, views, from, originals);
+    let (rows, run_ends) =
+        rows_with_ranges::<true>(t, folds, children, views, from, originals, true);
     let mut run_ends = run_ends.into_iter();
     let shaped = rows
         .into_iter()
@@ -1241,14 +1249,12 @@ fn activity_label(turn: &Turn, start: usize) -> String {
     activity_label_with(turn, start, None, None)
 }
 
-pub(super) fn activity_label_with(
-    turn: &Turn,
+pub(super) fn activity_summary<'a>(
+    turn: &'a Turn,
     start: usize,
     context: Option<RunContext<'_>>,
     views: Option<&ToolCache>,
-) -> String {
-    use std::fmt::Write as _;
-
+) -> ActivitySummary<'a> {
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let end = turn.items[start..]
         .iter()
@@ -1257,7 +1263,7 @@ pub(super) fn activity_label_with(
             !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
         })
         .map_or(turn.items.len(), |n| start + n);
-    let (mut tools, mut thinking, mut failed, mut live) = (0, 0, 0, false);
+    let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
     for (index, item) in turn.items[start..end].iter().enumerate() {
         let index = start + index;
         if context.is_some_and(|c| c.hidden(index)) {
@@ -1269,7 +1275,7 @@ pub(super) fn activity_label_with(
                 live |= !ended;
             }
             Item::Tool(tool) if !is_plan(item) => {
-                tools += 1;
+                calls.push(tool);
                 let mut tool_failed = match (context, views) {
                     (Some(context), Some(views)) => views.failed(
                         Key {
@@ -1307,8 +1313,41 @@ pub(super) fn activity_label_with(
             _ => {}
         }
     }
-    let mut label = format!("Activity · {tools} tools");
-    if thinking > 0 {
+    ActivitySummary {
+        calls,
+        thinking,
+        failed,
+        live,
+    }
+}
+
+pub(super) struct ActivitySummary<'a> {
+    pub calls: Vec<&'a ev_protocol::ToolCallItem>,
+    pub thinking: usize,
+    pub failed: usize,
+    pub live: bool,
+}
+
+#[cfg(test)]
+fn activity_label_with(
+    turn: &Turn,
+    start: usize,
+    context: Option<RunContext<'_>>,
+    views: Option<&ToolCache>,
+) -> String {
+    use std::fmt::Write as _;
+    let ActivitySummary {
+        calls,
+        thinking,
+        failed,
+        live,
+    } = activity_summary(turn, start, context, views);
+    let mut label = if calls.is_empty() {
+        format!("{thinking} thinking")
+    } else {
+        format!("Activity · {} tools", calls.len())
+    };
+    if thinking > 0 && !calls.is_empty() {
         write!(label, " · {thinking} thinking").unwrap();
     }
     if failed > 0 {
@@ -1323,7 +1362,9 @@ pub(super) fn activity_label_with(
 fn activity_shape(turn: &Turn, context: RunContext<'_>, views: Option<&ToolCache>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
-    activity_label_with(turn, context.key.item, Some(context), views).hash(&mut hash);
+    let summary = activity_summary(turn, context.key.item, Some(context), views);
+    (summary.thinking, summary.failed, summary.live).hash(&mut hash);
+    crate::cards::run_summary_shape(&summary.calls).hash(&mut hash);
     context
         .folds
         .activities
@@ -1753,6 +1794,105 @@ mod tests {
     use ev_protocol::Event;
 
     #[test]
+    fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
+        let mut t = foreground_shells(1);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        turn.items = vec![Item::Thinking {
+            segment: "reason".into(),
+            text: "considering".into(),
+            duration_ms: None,
+            ended: false,
+            truncated: false,
+            interrupted: false,
+        }];
+        let folds = Folds::default();
+        let summary = activity_summary(turn, 0, None, None);
+        assert!(summary.calls.is_empty());
+        assert_eq!(summary.thinking, 1);
+        assert!(summary.live);
+        let context = RunContext {
+            transcript: &t,
+            folds: &folds,
+            key: Key::top(0, 0),
+            originals: false,
+        };
+        let before = activity_shape(t.turns().next().unwrap(), context, None);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        let Item::Thinking { ended, .. } = &mut turn.items[0] else {
+            unreachable!()
+        };
+        *ended = true;
+        let summary = activity_summary(turn, 0, None, None);
+        assert!(!summary.live);
+        let context = RunContext {
+            transcript: &t,
+            folds: &folds,
+            key: Key::top(0, 0),
+            originals: false,
+        };
+        assert_ne!(
+            before,
+            activity_shape(t.turns().next().unwrap(), context, None)
+        );
+
+        let mut t = foreground_shells(1);
+        let before = shape(&t, &folds, &HashMap::new(), Row::Activity(0, 0));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        let Item::Tool(tool) = &mut turn.items[0] else {
+            unreachable!()
+        };
+        tool.result.as_mut().unwrap().run = Some(ev_protocol::Run {
+            start: tool.time,
+            duration_ms: 9999,
+        });
+        assert_ne!(
+            before,
+            shape(&t, &folds, &HashMap::new(), Row::Activity(0, 0))
+        );
+    }
+
+    #[test]
+    fn unified_activity_has_direct_calls_without_inner_run() {
+        let mut t = foreground_shells(4);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        for item in &mut turn.items {
+            if let Item::Tool(tool) = item {
+                tool.call.name = "read_file".into();
+            }
+        }
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let rows = shaped_rows_with_originals(
+            &t,
+            &folds,
+            &HashMap::new(),
+            &ToolCache::default(),
+            0,
+            false,
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|(row, _)| matches!(row, Row::Run(..) | Row::Nested(..)))
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|(row, _)| matches!(row, Row::Item(..)))
+                .count(),
+            4
+        );
+        assert!(folds.runs.is_empty());
+    }
+
+    #[test]
     fn activity_plan_updates_stay_transparent_to_nested_runs() {
         let plans = transcript("plan");
         let plan = plans.turns().next().unwrap().items[1].clone();
@@ -1783,29 +1923,18 @@ mod tests {
                 .map(|r| r.0)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            project(&folds),
-            [
-                Row::Turn(0),
-                Row::Plan(0, 0),
-                Row::Activity(0, 1),
-                Row::Run(0, 1)
-            ]
-        );
+        let direct = [
+            Row::Turn(0),
+            Row::Plan(0, 0),
+            Row::Activity(0, 1),
+            Row::Item(0, 1),
+            Row::Item(0, 2),
+            Row::Item(0, 4),
+            Row::Item(0, 5),
+        ];
+        assert_eq!(project(&folds), direct);
         folds.runs.insert(Key::top(0, 1));
-        assert_eq!(
-            project(&folds),
-            [
-                Row::Turn(0),
-                Row::Plan(0, 0),
-                Row::Activity(0, 1),
-                Row::Run(0, 1),
-                Row::Nested(0, 1),
-                Row::Nested(0, 2),
-                Row::Nested(0, 4),
-                Row::Nested(0, 5)
-            ]
-        );
+        assert_eq!(project(&folds), direct);
         folds.activities.insert(Key::top(0, 1));
         assert_eq!(
             project(&folds),
@@ -2016,20 +2145,27 @@ mod tests {
         t: &Transcript,
         folds: &Folds,
         children: &HashMap<(usize, usize), Child>,
-        shown: &[Row],
         originals: bool,
     ) {
         let expected_views = ToolCache::default();
-        let expected: Vec<_> = shown
-            .iter()
-            .copied()
-            .map(|row| {
-                (
-                    row,
-                    shape_with_originals(t, folds, children, row, Some(&expected_views), originals),
-                )
-            })
-            .collect();
+        let expected: Vec<_> =
+            rows_with_ranges::<false>(t, folds, children, &expected_views, 0, originals, true)
+                .0
+                .into_iter()
+                .map(|row| {
+                    (
+                        row,
+                        shape_with_originals(
+                            t,
+                            folds,
+                            children,
+                            row,
+                            Some(&expected_views),
+                            originals,
+                        ),
+                    )
+                })
+                .collect();
         let views = ToolCache::default();
         let actual = shaped_rows_with_originals(t, folds, children, &views, 0, originals);
         let expected = activity_rows(
@@ -2063,9 +2199,7 @@ mod tests {
                 }
                 for originals in [false, true] {
                     let children = no_children();
-                    let views = ToolCache::default();
-                    let shown = rows_with_originals(&t, &folds, &children, &views, 0, originals);
-                    assert_projection_shapes(&t, &folds, &children, &shown, originals);
+                    assert_projection_shapes(&t, &folds, &children, originals);
                 }
             }
         }
@@ -2079,15 +2213,17 @@ mod tests {
         let children = no_children();
         for from in 0..=t.entries.len() {
             let views = ToolCache::default();
-            let expected: Vec<_> = rows_with_originals(&t, &folds, &children, &views, from, false)
-                .into_iter()
-                .map(|row| {
-                    (
-                        row,
-                        shape_with_originals(&t, &folds, &children, row, Some(&views), false),
-                    )
-                })
-                .collect();
+            let expected: Vec<_> =
+                rows_with_ranges::<false>(&t, &folds, &children, &views, from, false, true)
+                    .0
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row,
+                            shape_with_originals(&t, &folds, &children, row, Some(&views), false),
+                        )
+                    })
+                    .collect();
             let actual = shaped_rows_with_originals(
                 &t,
                 &folds,
@@ -2150,13 +2286,13 @@ mod tests {
             assert!(shown.contains(&Row::Child(second, Step::Run(0, 7))));
             assert!(!shown.contains(&Row::Child(second, Step::Item(0, 0))));
             assert!(!shown.contains(&Row::Child(second, Step::Item(0, 6))));
-            assert_projection_shapes(&t, &folds, &children, &shown, originals);
+            assert_projection_shapes(&t, &folds, &children, originals);
         }
         children.get_mut(&second).unwrap().transcript = Transcript::default();
         let views = ToolCache::default();
         let shown = rows_with_originals(&t, &folds, &children, &views, 0, false);
         assert!(shown.contains(&Row::Child(second, Step::Empty)));
-        assert_projection_shapes(&t, &folds, &children, &shown, false);
+        assert_projection_shapes(&t, &folds, &children, false);
     }
 
     #[test]
@@ -2171,9 +2307,7 @@ mod tests {
                     folds.runs.insert(Key::top(0, 0));
                     folds.shells.insert(Key::top(0, 0));
                 }
-                let views = ToolCache::default();
-                let shown = rows_with_originals(&t, &folds, &children, &views, 0, originals);
-                assert_projection_shapes(&t, &folds, &children, &shown, originals);
+                assert_projection_shapes(&t, &folds, &children, originals);
             }
             folds.runs.clear();
             folds.shells.clear();
@@ -2208,7 +2342,7 @@ mod tests {
                     .count(),
                 if phase == 1 { 2 } else { 3 }
             );
-            assert_projection_shapes(&t, &folds, &children, &shown, false);
+            assert_projection_shapes(&t, &folds, &children, false);
         }
     }
 

@@ -1512,23 +1512,6 @@ pub fn plan_step(step: &Step) -> Div {
         )
 }
 
-/// outer activity disclosure; its contents remain independently virtualized.
-pub fn activity(
-    row: usize,
-    key: Key,
-    label: String,
-    open: bool,
-    view: &Entity<SessionView>,
-) -> AnyElement {
-    let view = view.clone();
-    call_line(ElementId::NamedInteger("activity".into(), row as u64))
-        .debug_selector(|| "activity-group-toggle".into())
-        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_activity(key, cx)))
-        .child(chevron(open))
-        .child(div().text_color(theme::muted()).child(label))
-        .into_any_element()
-}
-
 /// A run of calls between two messages, shown as one line until opened.
 pub fn run(
     row: usize,
@@ -1539,20 +1522,90 @@ pub fn run(
     (running, failed): (bool, usize),
     view: &Entity<SessionView>,
 ) -> AnyElement {
+    run_group(row, key, calls, cwd, open, (running, failed), None, view)
+}
+
+/// activity and legacy run consumers share the same summary presentation.
+#[allow(clippy::too_many_arguments)]
+pub fn activity(
+    row: usize,
+    key: Key,
+    calls: &[&ToolCallItem],
+    cwd: &str,
+    open: bool,
+    status: (bool, usize),
+    thinking: usize,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    run_group(row, key, calls, cwd, open, status, Some(thinking), view)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_group(
+    row: usize,
+    key: Key,
+    calls: &[&ToolCallItem],
+    cwd: &str,
+    open: bool,
+    (running, failed): (bool, usize),
+    thinking: Option<usize>,
+    view: &Entity<SessionView>,
+) -> AnyElement {
     let view = view.clone();
-    let status = run_status(calls, running);
+    let status = if running {
+        Status::Running
+    } else if thinking.is_some() && failed > 0 {
+        Status::Failed(String::new())
+    } else {
+        run_status(calls, false)
+    };
     let last = calls.last().filter(|_| running);
-    let line = call_line(ElementId::NamedInteger("run".into(), row as u64))
-        .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_run(key, cx)))
-        .child(chevron(open))
-        .child(mark(&status, Icon::ListChecks))
-        .child(
-            div()
-                .flex_none()
-                .text_color(theme::muted())
-                .debug_selector(|| "activity-title".into())
-                .child(run_summary::label(calls)),
-        );
+    let line = call_line(ElementId::NamedInteger(
+        if thinking.is_some() {
+            "activity"
+        } else {
+            "run"
+        }
+        .into(),
+        row as u64,
+    ))
+    .when(thinking.is_some(), |line| {
+        line.debug_selector(|| "activity-group-toggle".into())
+    })
+    .when(thinking.is_none(), |line| {
+        line.debug_selector(|| "run-group-toggle".into())
+    })
+    .on_click(move |_, _, cx| {
+        view.update(cx, |v, cx| {
+            if thinking.is_some() {
+                v.toggle_activity(key, cx)
+            } else {
+                v.toggle_run(key, cx)
+            }
+        })
+    })
+    .child(chevron(open))
+    .child(mark(&status, Icon::ListChecks))
+    .child(
+        div()
+            .flex_none()
+            .text_color(theme::muted())
+            .debug_selector(|| "activity-title".into())
+            .child(run_summary::group_label(calls, thinking)),
+    );
+    let line = line.when(
+        !calls.is_empty() && thinking.is_some_and(|n| n > 0),
+        |line| {
+            line.child(
+                div()
+                    .ml_2()
+                    .text_color(theme::faint())
+                    .text_xs()
+                    .debug_selector(|| "activity-thinking-count".into())
+                    .child(format!("{} thinking", thinking.unwrap())),
+            )
+        },
+    );
     let line = if let Some(call) = last {
         line.child(
             div()
@@ -1569,7 +1622,11 @@ pub fn run(
                 .truncate()
                 .text_color(theme::faint())
                 .text_xs()
-                .child(run_summary::tally(calls)),
+                .child(if calls.is_empty() {
+                    String::new()
+                } else {
+                    run_summary::tally(calls)
+                }),
         )
         .children(tests_tally(calls))
     };
@@ -1586,6 +1643,18 @@ pub fn run(
     .children(details(sums(calls)))
     .children(timing(tools::timing::group(calls)))
     .into_any_element()
+}
+
+/// layout follows all metadata displayed by the shared group header.
+pub(crate) fn run_summary_shape(calls: &[&ToolCallItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::hash::DefaultHasher::new();
+    run_summary::label(calls).hash(&mut hash);
+    run_summary::tally(calls).hash(&mut hash);
+    tools::run_changes(calls).hash(&mut hash);
+    tools::run_tests(calls).hash(&mut hash);
+    tools::timing::group(calls).hash(&mut hash);
+    hash.finish()
 }
 
 fn timing(text: Option<String>) -> Option<Div> {

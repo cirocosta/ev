@@ -43,21 +43,25 @@ impl SessionView {
     }
 
     fn activity_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
+        let summary = super::rows::activity_summary(
+            turn,
+            key.item,
+            Some(super::rows::RunContext {
+                transcript: self.shell_transcript(key).expect("activity transcript"),
+                folds: &self.folds,
+                key,
+                originals: self.feed_search.is_some(),
+            }),
+            Some(&self.tool_views),
+        );
         cards::activity(
             ix,
             key,
-            super::rows::activity_label_with(
-                turn,
-                key.item,
-                Some(super::rows::RunContext {
-                    transcript: self.shell_transcript(key).expect("activity transcript"),
-                    folds: &self.folds,
-                    key,
-                    originals: self.feed_search.is_some(),
-                }),
-                Some(&self.tool_views),
-            ),
+            &summary.calls,
+            self.cwd_for(key),
             self.feed_search.is_some() || !self.folds.activities.contains(&key),
+            (summary.live, summary.failed),
+            summary.thinking,
             view,
         )
     }
@@ -1595,9 +1599,7 @@ mod diff_preview_tests {
                         view.rows
                             .iter()
                             .enumerate()
-                            .filter(|(_, (row, _))| {
-                                matches!(row, Row::Child(_, Step::Nested(_, 1)))
-                            })
+                            .filter(|(_, (row, _))| matches!(row, Row::Child(_, Step::Item(_, 1))))
                             .map(|(ix, _)| view.render_row(ix, &self.0, cx)),
                     )
             })
@@ -1641,12 +1643,11 @@ mod diff_preview_tests {
             view.relayout(true);
             view
         });
-        view.update(cx, |view, cx| {
-            view.toggle_run(run, cx);
+        view.update(cx, |view, _cx| {
             assert!(
                 view.rows
                     .iter()
-                    .any(|(row, _)| *row == Row::Child(call, Step::Nested(0, 2)))
+                    .any(|(row, _)| *row == Row::Child(call, Step::Item(0, 2)))
             );
             assert!(!view.folds.calls.contains(&run));
             assert!(!view.folds.calls.contains(&sibling));
@@ -1676,14 +1677,14 @@ mod diff_preview_tests {
         view.update(cx, |view, cx| {
             assert!(view.folds.calls.contains(&run));
             assert!(!view.folds.calls.contains(&sibling));
-            view.toggle_run(run, cx);
+            view.toggle_activity(run, cx);
             assert!(
                 !view
                     .rows
                     .iter()
-                    .any(|(row, _)| matches!(row, Row::Child(_, Step::Nested(..))))
+                    .any(|(row, _)| matches!(row, Row::Child(_, Step::Item(_, 1..=4))))
             );
-            view.toggle_run(run, cx);
+            view.toggle_activity(run, cx);
             assert!(view.folds.calls.contains(&run));
             assert!(!view.folds.calls.contains(&sibling));
         });
@@ -1724,7 +1725,7 @@ mod diff_preview_tests {
                     assert_eq!(
                         view.rows
                             .iter()
-                            .filter(|(row, _)| *row == Row::Nested(0, item))
+                            .filter(|(row, _)| *row == Row::Item(0, item))
                             .count(),
                         1,
                     );

@@ -172,6 +172,9 @@ fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
 enum Kind {
     Tool,
     Run,
+    Unified,
+    ToolsOnly,
+    Thinking,
     Plan,
     Tests,
 }
@@ -225,6 +228,27 @@ impl Render for Activity {
                 (false, 2),
                 &self.view,
             ),
+            Kind::Unified => activity(
+                0,
+                key(0),
+                &[&tool, &tool],
+                "/work",
+                false,
+                (false, 2),
+                1,
+                &self.view,
+            ),
+            Kind::ToolsOnly => activity(
+                0,
+                key(0),
+                &[&tool, &tool],
+                "/work",
+                true,
+                (false, 0),
+                0,
+                &self.view,
+            ),
+            Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
             Kind::Plan => plan(
                 0,
                 key(0),
@@ -270,13 +294,29 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
     let view = session(cx);
     for width in [360., 720.] {
         let mut title_left = None;
-        for kind in [Kind::Tool, Kind::Run, Kind::Plan, Kind::Tests] {
+        for kind in [
+            Kind::Tool,
+            Kind::Run,
+            Kind::Unified,
+            Kind::ToolsOnly,
+            Kind::Thinking,
+            Kind::Plan,
+            Kind::Tests,
+        ] {
             let (_, cx) = cx.add_window_view(|_, _| Activity {
                 view: view.clone(),
                 width,
                 kind,
             });
             draw(cx);
+            if matches!(kind, Kind::Unified | Kind::ToolsOnly | Kind::Thinking) {
+                assert!(cx.debug_bounds("activity-group-toggle").is_some());
+                assert!(cx.debug_bounds("run-group-toggle").is_none());
+                assert_eq!(
+                    cx.debug_bounds("activity-thinking-count").is_some(),
+                    matches!(kind, Kind::Unified)
+                );
+            }
             let card = cx.debug_bounds("activity-card").unwrap();
             let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
             let title = cx.debug_bounds("activity-title").unwrap();
@@ -287,7 +327,7 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
                 left,
                 "{kind:?}: shared title column"
             );
-            if matches!(kind, Kind::Tool | Kind::Run) {
+            if matches!(kind, Kind::Tool | Kind::Run | Kind::Unified) {
                 let timing = cx.debug_bounds("activity-timing").unwrap();
                 assert!(
                     timing.left() >= title.right(),

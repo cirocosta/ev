@@ -1259,7 +1259,7 @@ mod tests {
             let child = Key::child((0, 1), 0, 1);
             view.folds.runs.insert(child);
             view.relayout(false);
-            let nested = Row::Child((0, 1), Step::Nested(0, 2));
+            let nested = Row::Child((0, 1), Step::Item(0, 2));
             let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
             view.list.scroll_to(ListOffset {
                 item_ix,
@@ -1334,7 +1334,7 @@ mod tests {
             let top = view
                 .rows
                 .iter()
-                .position(|(r, _)| *r == Row::Run(0, 1))
+                .position(|(r, _)| *r == Row::Activity(0, 1))
                 .unwrap();
             view.list.scroll_to(ListOffset {
                 item_ix: top,
@@ -1350,7 +1350,7 @@ mod tests {
             let nested = view
                 .rows
                 .iter()
-                .position(|(r, _)| *r == Row::Nested(0, 2))
+                .position(|(r, _)| *r == Row::Item(0, 2))
                 .unwrap();
             view.list.scroll_to(ListOffset {
                 item_ix: nested,
@@ -1392,7 +1392,7 @@ mod tests {
             let nested = view
                 .rows
                 .iter()
-                .position(|(r, _)| *r == Row::Nested(2, 2))
+                .position(|(r, _)| *r == Row::Item(2, 2))
                 .unwrap();
             view.list.scroll_to(ListOffset {
                 item_ix: nested,
@@ -1418,7 +1418,7 @@ mod tests {
             let nested = view
                 .rows
                 .iter()
-                .position(|(r, _)| *r == Row::Child((0, 1), Step::Nested(0, 2)))
+                .position(|(r, _)| *r == Row::Child((0, 1), Step::Item(0, 2)))
                 .unwrap();
             view.list.scroll_to(ListOffset {
                 item_ix: nested,
@@ -1562,7 +1562,7 @@ mod tests {
             assert!(
                 view.rows
                     .iter()
-                    .any(|row| row.0 == Row::Child(call, Step::Nested(0, 2)))
+                    .any(|row| row.0 == Row::Child(call, Step::Item(0, 2)))
             );
         });
     }
@@ -1587,10 +1587,10 @@ mod tests {
             view.transcript = complete;
             view.relayout_from(false, 0);
             assert!(view.folds.runs.contains(&Key::top(0, 1)));
-            assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
-            view.toggle_run(Key::top(0, 1), cx);
+            assert!(view.rows.iter().any(|r| r.0 == Row::Item(0, 2)));
+            view.toggle_activity(Key::top(0, 1), cx);
             assert!(
-                !view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)),
+                !view.rows.iter().any(|r| r.0 == Row::Item(0, 2)),
                 "an explicit collapse must still work"
             );
         });
@@ -1622,7 +1622,7 @@ mod tests {
             view.transcript = complete;
             view.relayout_from(false, 0);
             let top = view.list.logical_scroll_top();
-            assert_eq!(view.rows[top.item_ix].0, Row::Nested(0, 2));
+            assert_eq!(view.rows[top.item_ix].0, Row::Item(0, 2));
             assert_eq!(top.offset_in_item, px(7.));
         });
     }
@@ -1791,14 +1791,14 @@ mod tests {
             assert!(
                 view.rows
                     .iter()
-                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+                    .any(|r| r.0 == Row::Child(call, Step::Item(0, 2)))
             );
-            view.toggle_run(Key::child(call, 0, 1), cx);
+            view.toggle_activity(Key::child(call, 0, 1), cx);
             assert!(
                 !view
                     .rows
                     .iter()
-                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+                    .any(|r| r.0 == Row::Child(call, Step::Item(0, 2)))
             );
             assert!(view.folds.calls.contains(&Key::child(call, 0, 2)));
         });
@@ -1822,20 +1822,17 @@ mod tests {
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.relayout_from(false, 0);
             let top = view.list.logical_scroll_top();
-            assert_eq!(
-                view.rows[top.item_ix].0,
-                Row::Child(call, Step::Nested(0, 2))
-            );
+            assert_eq!(view.rows[top.item_ix].0, Row::Child(call, Step::Item(0, 2)));
             assert_eq!(top.offset_in_item, px(7.));
             assert!(!same_call(
                 Row::Child(call, Step::Item(0, 2)),
-                Row::Child((0, 2), Step::Nested(0, 2))
+                Row::Child((0, 2), Step::Item(0, 2))
             ));
         });
     }
 
     #[test]
-    fn failure_split_preserves_expanded_child_run_chunks() {
+    fn failure_keeps_child_activity_calls_visible() {
         with_fixture("shell", |view, cx| {
             let call = (0, 1);
             install_child(view, 9);
@@ -1850,7 +1847,6 @@ mod tests {
             let mut result = tool.result.take().unwrap();
             view.tool_views.clear();
             view.relayout_from(false, 0);
-            view.toggle_run(Key::child(call, 0, 1), cx);
             let Entry::Turn(turn) =
                 &mut view.children.get_mut(&call).unwrap().transcript.entries[0]
             else {
@@ -1862,21 +1858,20 @@ mod tests {
             result.failed = true;
             tool.result = Some(result);
             view.relayout_from(false, 0);
-            assert!(view.folds.runs.contains(&Key::child(call, 0, 1)));
-            assert!(view.folds.runs.contains(&Key::child(call, 0, 6)));
+            assert!(!view.folds.activities.contains(&Key::child(call, 0, 1)));
             for item in [1, 4, 6, 9] {
                 assert!(
                     view.rows
                         .iter()
-                        .any(|r| r.0 == Row::Child(call, Step::Nested(0, item)))
+                        .any(|r| r.0 == Row::Child(call, Step::Item(0, item)))
                 );
             }
-            view.toggle_run(Key::child(call, 0, 6), cx);
+            view.toggle_activity(Key::child(call, 0, 1), cx);
             assert!(
                 !view
                     .rows
                     .iter()
-                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, 6)))
+                    .any(|r| r.0 == Row::Child(call, Step::Item(0, 6)))
             );
         });
     }
@@ -1977,14 +1972,14 @@ mod tests {
                 view.relayout(false);
                 view.jump((0, 2), cx);
                 assert!(view.folds.runs.contains(&Key::top(0, 1)));
-                assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 2)));
+                assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 2)));
                 assert!(
                     view.rows
                         .iter()
                         .any(|(row, _)| matches!(row, Row::Diff(d) if d.item == 2)),
                     "jump should open a diff from {cwd}"
                 );
-                view.toggle_run(Key::top(0, 1), cx);
+                view.toggle_activity(Key::top(0, 1), cx);
                 assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
             });
         }
@@ -2050,13 +2045,12 @@ mod tests {
                 };
                 let pending = view.tool_view(Key::top(0, 1), pending);
                 view.apply(events[5..8].iter().cloned().map(signal).collect(), cx);
-                assert!(view.rows.iter().any(|(row, _)| *row == Row::Run(0, 1)));
-                assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
-                view.toggle_run(Key::top(0, 1), cx);
+                assert!(view.rows.iter().any(|(row, _)| *row == Row::Activity(0, 1)));
+                assert!(view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
                 assert_eq!(
                     view.rows
                         .iter()
-                        .filter(|(row, _)| matches!(row, Row::Nested(..)))
+                        .filter(|(row, _)| matches!(row, Row::Item(_, 1..=4)))
                         .count(),
                     4
                 );
@@ -2071,8 +2065,10 @@ mod tests {
                     "the result replaces its pending preview"
                 );
                 assert_eq!(
-                    view.rows.iter().any(|(row, _)| matches!(row, Row::Run(..))),
-                    !attachment
+                    view.rows
+                        .iter()
+                        .any(|(row, _)| matches!(row, Row::Activity(..))),
+                    true
                 );
                 view.apply(vec![Followed::Signal(Signal::Reset)], cx);
                 view.apply(events.into_iter().map(signal).collect(), cx);

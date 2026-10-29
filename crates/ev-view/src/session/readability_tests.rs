@@ -105,8 +105,12 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
 }
 
 #[gpui::test]
-fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestAppContext) {
+fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(4, 1), cx);
+    session.update(cx, |v, _| {
+        v.folds.activities.insert(Key::top(0, 1));
+        v.relayout(true);
+    });
     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: session.clone(),
         only: Some(Row::Item(0, 0)),
@@ -115,7 +119,7 @@ fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestA
     cx.update(|window, cx| window.draw(cx).clear());
     let column = cx.debug_bounds("transcript-column").unwrap();
     host.update(cx, |host, cx| {
-        host.only = Some(Row::Run(0, 1));
+        host.only = Some(Row::Activity(0, 1));
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear());
@@ -130,16 +134,17 @@ fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestA
 
     cx.simulate_click(disclosure.center(), gpui::Modifiers::default());
     session.read_with(cx, |session, _| {
-        assert!(session.folds.runs.contains(&Key::top(0, 1)));
+        assert!(!session.folds.activities.contains(&Key::top(0, 1)));
         assert!(
-            session
+            !session
                 .rows
                 .iter()
-                .any(|(row, _)| *row == Row::Nested(0, 1))
+                .any(|(row, _)| matches!(row, Row::Run(..) | Row::Nested(..)))
         );
+        assert!(session.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
     });
     host.update(cx, |host, cx| {
-        host.only = Some(Row::Nested(0, 1));
+        host.only = Some(Row::Item(0, 1));
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear());
@@ -152,7 +157,7 @@ fn run_click_preserves_the_reading_edge_and_insets_expanded_calls(cx: &mut TestA
     let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
     assert_eq!(
         disclosure.left() - expanded.left(),
-        px(40. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH + 1.)
+        px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH + 1.)
     );
     // the file rail's hover target extends four pixels past its content.
     assert_eq!(header.right(), expanded.right() + px(4.));

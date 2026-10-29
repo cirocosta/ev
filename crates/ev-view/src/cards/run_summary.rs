@@ -17,6 +17,13 @@ pub(super) fn label(calls: &[&ToolCallItem]) -> String {
     format!("{} {noun}", calls.len())
 }
 
+pub(super) fn group_label(calls: &[&ToolCallItem], thinking: Option<usize>) -> String {
+    match thinking {
+        Some(count) if calls.is_empty() => format!("{count} thinking"),
+        _ => label(calls),
+    }
+}
+
 pub(super) fn tally(calls: &[&ToolCallItem]) -> String {
     if calls
         .iter()
@@ -83,6 +90,12 @@ fn bounded(tally: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thinking_only_header_has_no_zero_tool_label() {
+        assert_eq!(group_label(&[], Some(1)), "1 thinking");
+        assert_eq!(group_label(&[], Some(2)), "2 thinking");
+    }
+
     #[test]
     fn long_inventories_leave_room_for_status() {
         assert_eq!(
