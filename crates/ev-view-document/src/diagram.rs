@@ -31,7 +31,7 @@ struct Cached {
     parsed: Arc<Result<Diagram, String>>,
     layout: Layout,
     /// The views that drew the diagram, which draw again when its layout
-    /// lands or it scrolls sideways.
+    /// lands.
     views: Views,
 }
 
@@ -213,9 +213,17 @@ fn shared_scale(room: f32, widths: &[f32]) -> f32 {
         .max(MIN_SCALE)
 }
 
+/// How far a diagram that overflows its column is scrolled, and the
+/// views that showed it so: a scroll moves it in each of them. Kept apart
+/// from the layout cache, whose eviction must not forget them.
+#[derive(Default)]
+struct Scrolled {
+    offset: f32,
+    views: Vec<EntityId>,
+}
+
 thread_local! {
-    /// How far each diagram that overflows its column is scrolled.
-    static SCROLLED: RefCell<HashMap<u64, f32>> = RefCell::new(HashMap::new());
+    static SCROLLED: RefCell<HashMap<u64, Scrolled>> = RefCell::new(HashMap::new());
 }
 
 /// A diagram, as wide as its column and as tall as its scene at the scale
@@ -382,7 +390,8 @@ impl Element for Canvas {
         let drawn = scene.width * scale;
         let overflow = (drawn - room).max(0.);
         let hash = self.hash;
-        let offset = SCROLLED.with(|s| s.borrow().get(&hash).copied().unwrap_or(0.).min(overflow));
+        let offset =
+            SCROLLED.with(|s| s.borrow().get(&hash).map_or(0., |s| s.offset.min(overflow)));
         let at = Place {
             x: f32::from(bounds.origin.x) + ((room - drawn) / 2.).max(0.) - offset,
             y: f32::from(bounds.origin.y),
@@ -414,8 +423,14 @@ impl Element for Canvas {
         if overflow > 0. {
             scrollbar(bounds, room, drawn, offset, window);
             // the offset is read as each view that shows the diagram paints.
-            let views = CACHE.with(|cache| cache.borrow().get(&hash).map(|e| e.views.clone()));
             let view = window.current_view();
+            SCROLLED.with(|s| {
+                let mut s = s.borrow_mut();
+                let views = &mut s.entry(hash).or_default().views;
+                if !views.contains(&view) {
+                    views.push(view);
+                }
+            });
             window.on_mouse_event(move |e: &ScrollWheelEvent, phase, _, cx| {
                 if phase != DispatchPhase::Bubble || !bounds.contains(&e.position) {
                     return;
@@ -427,14 +442,14 @@ impl Element for Canvas {
                 if dx.abs() <= dy.abs() {
                     return;
                 }
-                SCROLLED.with(|s| {
+                let views = SCROLLED.with(|s| {
                     let mut s = s.borrow_mut();
-                    let at = s.entry(hash).or_insert(0.);
-                    *at = (*at - dx).clamp(0., overflow);
+                    let scrolled = s.entry(hash).or_default();
+                    scrolled.offset = (scrolled.offset - dx).clamp(0., overflow);
+                    scrolled.views.clone()
                 });
-                match &views {
-                    Some(views) => notify_all(views, cx),
-                    None => cx.notify(view),
+                for view in views {
+                    cx.notify(view);
                 }
             });
         }
@@ -712,6 +727,60 @@ mod tests {
         assert!(right.get() > before.1, "the other view of it does too");
     }
 
+    struct Later(Entity<Wide>, Option<Entity<Wide>>);
+
+    impl Render for Later {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cached = || StyleRefinement::default().w(px(150.)).h(px(400.));
+            div()
+                .flex()
+                .size_full()
+                .child(AnyView::from(self.0.clone()).cached(cached()))
+                .children(
+                    self.1
+                        .clone()
+                        .map(|wide| AnyView::from(wide).cached(cached())),
+                )
+        }
+    }
+
+    /// A view that drew a diagram before the layout cache started over
+    /// still moves with a sideways scroll in a view that drew it after.
+    #[gpui::test]
+    fn a_sideways_scroll_survives_cache_eviction(cx: &mut TestAppContext) {
+        let source = "flowchart LR\n  K[kilo] --> L[lima] --> M[mike] --> N[november] --> O[oscar]";
+        let hash = hash(source);
+        check(source, hash).unwrap();
+        let (left, right) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Later(cx.new(|_| Wide(hash, left.clone())), None));
+        cx.update(|window, cx| window.draw(cx).clear());
+        for n in 0..=KEPT {
+            let other = format!("flowchart LR\n  A{n} --> B{n}");
+            check(&other, super::hash(&other)).unwrap();
+        }
+        check(source, hash).unwrap();
+        view.update(cx, |later, cx| {
+            later.1 = Some(cx.new(|_| Wide(hash, right.clone())));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let before = (left.get(), right.get());
+        cx.simulate_event(ScrollWheelEvent {
+            position: point(px(200.), px(20.)),
+            delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(right.get() > before.1, "the scrolled view draws again");
+        assert!(
+            left.get() > before.0,
+            "the view from before the eviction does too"
+        );
+    }
+
     fn ready(hash: u64) -> bool {
         CACHE.with(|cache| matches!(cache.borrow()[&hash].layout, Layout::Ready(_)))
     }
@@ -775,7 +844,7 @@ mod tests {
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        let scrolled = SCROLLED.with(|s| s.borrow().get(&hash).copied());
+        let scrolled = SCROLLED.with(|s| s.borrow().get(&hash).map(|s| s.offset));
         assert!(
             scrolled.is_some_and(|at| at > 0.),
             "the diagram overflows and scrolls"
