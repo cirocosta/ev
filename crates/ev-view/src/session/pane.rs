@@ -514,7 +514,7 @@ impl Element for Measure {
             // not ask for.
             Some(slot) if slot != height => {
                 size.stale.set(true);
-                window.request_animation_frame();
+                crate::perf::next_frame(window, window.current_view());
             }
             Some(_) => {}
         }
