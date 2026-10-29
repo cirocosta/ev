@@ -19,6 +19,7 @@ FORMAT = "\nUse no subagents. Do not modify files. Finish with ANSWER: <compact 
 
 
 def fixture(root, task, seed):
+    """Return the fixed prompt/oracle; a null root skips writing input files."""
     rng = random.Random(seed)
     if task in ("ledger", "regions"):
         rows = [
@@ -37,12 +38,16 @@ def fixture(root, task, seed):
         # JSON arrays, not Python tuples, are the oracle.
         expected = json.loads(json.dumps(expected))
         if task == "ledger":
-            (root / "ledger.json").write_text(json.dumps(rows))
+            if root is not None:
+                (root / "ledger.json").write_text(json.dumps(rows))
             source = "ledger.json"
         else:
-            (root / "orders").mkdir()
-            for part in range(6):
-                (root / "orders" / f"{part}.json").write_text(json.dumps(rows[part::6]))
+            if root is not None:
+                (root / "orders").mkdir()
+                for part in range(6):
+                    (root / "orders" / f"{part}.json").write_text(
+                        json.dumps(rows[part::6])
+                    )
             source = "all six JSON files in orders/"
         prompt = (
             f"Across {source}, sum cents per region only for rows with paid=true. "
@@ -54,7 +59,8 @@ def fixture(root, task, seed):
             f"{rng.choice(['INFO', 'ERROR'])} service={rng.choice(['api', 'web', 'db'])}"
             for _ in range(1500)
         ]
-        (root / "service.log").write_text("\n".join(lines) + "\n")
+        if root is not None:
+            (root / "service.log").write_text("\n".join(lines) + "\n")
         counts = collections.Counter(
             s.split("=")[1] for s in lines if s.startswith("ERROR ")
         )
@@ -64,7 +70,10 @@ def fixture(root, task, seed):
             '{"errors":{"api":N,"web":N,"db":N}}.'
         )
     else:
-        (root / "small.json").write_text('[{"id":"a","score":2},{"id":"b","score":9}]')
+        if root is not None:
+            (root / "small.json").write_text(
+                '[{"id":"a","score":2},{"id":"b","score":9}]'
+            )
         expected = {"ids": ["b"]}
         prompt = 'Read small.json; return ids with score above 5 as {"ids":[...]}.'
     return prompt + FORMAT, expected
@@ -179,11 +188,13 @@ def stop(process, graceful=False, deadline=None):
     try:
         process.wait(timeout=max(0.01, min(5, deadline - time.monotonic() - 1)))
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait(timeout=max(0.01, deadline - time.monotonic()))
+        pass
+    # the leader can exit while a same-group child ignores the first signal.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait(timeout=max(0.01, deadline - time.monotonic()))
 
 
 def redact(text, key):
@@ -241,7 +252,7 @@ def run(binary, task, seed, out, timeout, key, instructions=""):
                     "--model",
                     MODEL,
                     "--permissions",
-                    "ask",
+                    "full-access",
                     prompt,
                 ],
                 env=env,
@@ -333,15 +344,27 @@ def main():
     p.add_argument("--seeds", default="0")
     p.add_argument("--timeout", type=int, default=180)
     p.add_argument("--run", action="store_true")
+    p.add_argument(
+        "--disposable-vm",
+        action="store_true",
+        help="confirm execution inside an owned disposable microVM, not a personal host",
+    )
     args = p.parse_args()
     tasks, seeds = args.tasks.split(","), [int(s) for s in args.seeds.split(",")]
     if (
         not args.run
+        or not args.disposable_vm
+        or not tasks
+        or not seeds
+        or len(set(tasks)) != len(tasks)
+        or len(set(seeds)) != len(seeds)
         or not 30 <= args.timeout <= 180
         or len(tasks) * len(seeds) > 30
         or any(t not in TASKS for t in tasks)
     ):
-        p.error("require --run, valid tasks, <=30 sessions and timeout 30..180")
+        p.error(
+            "require --run --disposable-vm, unique valid tasks/seeds, <=30 sessions and timeout 30..180"
+        )
     key = os.environ.get("OPENROUTER_API_KEY", "")
     if not key:
         p.error("set OPENROUTER_API_KEY locally; do not pass it as a command argument")
@@ -361,6 +384,8 @@ def main():
         "crates/ev-session/prompts/codemode.md",
     ]
     manifest = {
+        "permissions": "full-access",
+        "execution_boundary": "caller-confirmed disposable microVM",
         "model": MODEL,
         "profile": args.profile,
         "lineage": profile,

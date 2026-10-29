@@ -10,16 +10,18 @@ python3 -m unittest discover -s evals/codemode -v
 cargo build -p ev-cli
 # set OPENROUTER_API_KEY locally; never put it in command arguments
 python3 evals/codemode/run.py --binary target/debug/ev \
-  --out .agi.local/codemode-eval/candidate --seeds 0,1 --run
+  --out .agi.local/codemode-eval/candidate --seeds 0,1 --run --disposable-vm
 ```
 
 The output directory must not exist. Each case starts a fresh private server,
 uses an empty configuration and Codex home, and disables background routines.
-The runner uses `--permissions ask`; noninteractive `ev ask` declines approvals,
-so shell/script attempts are recorded but do not execute. This measures native
-read/composition behavior under denied effects, not full-access tool choice.
-Tools are not sandboxed. Prompts request read-only work and prohibit subagents;
-never run these cases against a personal workspace. Synthetic task directories
+Future live runs require `--disposable-vm` and use `--permissions full-access`.
+Run only inside an owned disposable microVM, not on a personal host. The flag
+records caller acknowledgment; it does not detect or provision a VM. Tools are
+not sandboxed by this runner. Prompts request read-only fixture work and prohibit
+subagents, but shell/Python read/compute work is available. The first 30 historical
+runs used `ask` and declined effects; retain that label and do not pool those
+results with future full-access comparisons. Synthetic task directories
 and private state remain in short temporary paths named in each result.
 
 Cases cover integer aggregation in one file, six files, log counting, and a
@@ -53,11 +55,16 @@ timeout, tool counts, failed program diagnostics, first-program success, recover
 missing results, and model token usage. Missing/partial journals are explicit and
 cannot pass. Script attempts are a heuristic for Python/Node/Ruby/Perl commands,
 not proof that a script ran. A failed nested call may have effects; this runner
-does not retry programs. Client and server process groups are terminated and
-reaped after each case, including timeouts.
+does not retry programs. Client and server process groups are signaled after each case, including
+timeouts and leader exit, and the owned leaders are reaped. Same-group survivors
+receive SIGKILL; this does not reap arbitrary non-child descendants or contain
+processes that escape the group.
 
 Missing/partial journals, failed turns, nonzero client exits, and timeouts cannot
-pass. The runner reserves 20 seconds of each 30–180 second case budget for
+pass. Offline summaries reconcile the manifest's complete task/seed matrix:
+missing or malformed result files remain failed cases in the denominator;
+duplicate matrix entries and unexpected result directories are rejected.
+The runner reserves 20 seconds of each 30–180 second case budget for
 cleanup. It asks the server to shut down gracefully with SIGINT, then escalates
 to SIGKILL if necessary. This reaps the owned server and client; it is not a
 general descendant-process sandbox.

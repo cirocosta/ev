@@ -4,6 +4,15 @@ Start small, keep the oracle fixed, retain failed traces, and compare the same
 work before and after a change. Paid live runs are opt-in and separate from the
 normal test suite.
 
+Live runners are intended only for an owned disposable microVM, never a personal
+host. The caller must confirm that boundary with `--disposable-vm`; the flag is an
+acknowledgment, not VM detection or a host sandbox. Codemode sessions use
+`full-access` so shell/Python and native tools can be compared fairly. Provision
+only the credentials and files needed by the trial; VM teardown owns general
+descendant containment. Local unit tests use synthetic files and loopback peers
+and do not require a VM or paid service. Historical ask-mode results remain
+separate; these changes do not remove the product's `ask` permission mode.
+
 - [Codemode runner and experiment profiles](codemode/README.md)
 - [Jev criteria and example experiments](jev/README.md)
 - [Jev 24-request results](jev/results-2026-10-28.md)
