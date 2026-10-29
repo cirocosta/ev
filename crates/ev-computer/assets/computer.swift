@@ -8,11 +8,13 @@ struct Rect: Codable, Equatable {
     let x: Double; let y: Double; let width: Double; let height: Double
     init(_ rectangle: CGRect) { x=rectangle.origin.x; y=rectangle.origin.y; width=rectangle.width; height=rectangle.height }
 }
-struct Window: Codable {
+struct Window: Codable, Equatable {
     let id: UInt32; let pid: Int32; let app: String; let title: String; let bounds: Rect
     let birth: String; let layer: Int; let alpha: Double; let cursor: Bool
 }
 struct Request: Decodable { let window: Window?; let point: Point?; let bounds: Rect? }
+struct PostRequest: Decodable { let window: Window; let input: Input }
+struct PostResult: Encodable { let posted: Bool; let error: String? }
 struct Input: Decodable {
     let kind: String; let point: Point; let button: UInt32; let count: Int; let key: UInt16; let flags: UInt64
     let text: String; let dx: Int32; let dy: Int32
@@ -167,7 +169,7 @@ func held() -> Bool {
     }
     return false
 }
-func post(_ input: Input) throws {
+func inputEvent(_ input: Input) throws -> CGEvent {
     guard let source=CGEventSource(stateID:.privateState) else { throw Failure("create private input event source") }
     source.localEventsSuppressionInterval=0
     let event: CGEvent?
@@ -189,7 +191,36 @@ func post(_ input: Input) throws {
     value.flags=CGEventFlags(rawValue:input.flags)
     if ["move","down","up","drag","scroll"].contains(input.kind) { value.location=input.point.cg }
     if ["down","up","drag"].contains(input.kind) { value.setIntegerValueField(.mouseEventClickState,value:Int64(input.count)) }
-    value.post(tap:.cghidEventTap)
+    return value
+}
+func postTarget(_ window: Window) throws {
+    guard try windows().contains(window) else { throw Failure("window identity or geometry changed; refresh windows") }
+    guard AXIsProcessTrusted(),CGPreflightPostEventAccess() else { throw Failure("native input permission is unavailable") }
+    try focused(window)
+}
+func dispatchEvent(_ event: CGEvent) {
+    event.post(tap:.cghidEventTap)
+    // immediate helper exit lost queued events in owned-app native tests.
+    Thread.sleep(forTimeInterval:0.25)
+}
+func checkedPost(_ window: Window, _ input: Input,
+                 verify: (Window) throws -> Void = postTarget,
+                 dispatch: (CGEvent) -> Void = dispatchEvent) -> PostResult {
+    do {
+        let event=try inputEvent(input)
+        // keep exact identity and actual focus verification adjacent to dispatch.
+        try verify(window)
+        dispatch(event)
+        return PostResult(posted:true,error:nil)
+    } catch let error as Failure {
+        return PostResult(posted:false,error:error.message)
+    } catch {
+        return PostResult(posted:false,error:"native input preflight failed")
+    }
+}
+func release(_ input: Input) throws {
+    guard ["up","key_up","text_up"].contains(input.kind) else { throw Failure("cleanup accepts only tracked release events") }
+    dispatchEvent(try inputEvent(input))
 }
 
 #if !COMPUTER_FOCUS_TESTS
@@ -201,7 +232,14 @@ do {
     if method=="permissions" { try write(permissions()) }
     else if method=="windows" { try write(windows()) }
     else if method=="held" { try write(held()) }
-    else if method=="post" { try post(JSONDecoder().decode(Input.self,from:bytes));try write(true) }
+    else if method=="checked_post" {
+        if let request=try? JSONDecoder().decode(PostRequest.self,from:bytes) {
+            try write(checkedPost(request.window,request.input))
+        } else {
+            try write(PostResult(posted:false,error:"invalid checked-post request"))
+        }
+    }
+    else if method=="release" { try release(JSONDecoder().decode(Input.self,from:bytes));try write(true) }
     else {
         let request=try JSONDecoder().decode(Request.self,from:bytes)
         guard let window=request.window else { throw Failure("native request lacks window") }

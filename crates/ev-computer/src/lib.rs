@@ -78,6 +78,12 @@ pub struct Observation {
     pub image: Vec<u8>,
 }
 
+#[derive(Debug)]
+enum PostFailure {
+    Rejected(Error),
+    Unknown(Error),
+}
+
 trait Backend: Send {
     fn permissions(&mut self) -> Result<Permissions, Error>;
     fn windows(&mut self) -> Result<Vec<Window>, Error>;
@@ -86,7 +92,14 @@ trait Backend: Send {
     fn receiver(&mut self, window: &Window, point: Point) -> Result<(), Error>;
     fn bounds(&mut self, window: &Window, bounds: Rect) -> Result<(), Error>;
     fn held(&mut self) -> Result<bool, Error>;
-    fn post(&mut self, input: &Input) -> Result<(), Error>;
+    fn checked_post(
+        &mut self,
+        window: &Window,
+        input: &Input,
+        cancel: &AtomicBool,
+        deadline: Instant,
+    ) -> Result<(), PostFailure>;
+    fn release(&mut self, input: &Input, deadline: Instant) -> Result<(), Error>;
     fn capture(&mut self, window: &Window) -> Result<Vec<u8>, Error>;
 }
 
@@ -268,9 +281,7 @@ impl Computer {
     ) -> Result<(), Error> {
         check(cancel, deadline)?;
         self.verify(window)?;
-        self.backend()?
-            .focused(window)
-            .map_err(|error| format!("target is not focused; use focus first: {error}"))?;
+        // actual native focus is checked in the posting helper, immediately before dispatch.
         if let Some(point) = point {
             let mut found = false;
             for candidate in self.backend()?.windows()? {
@@ -298,54 +309,100 @@ impl Computer {
         deadline: Instant,
     ) -> Result<(), Error> {
         if self.focused != request.window {
-            return Err("call computer focus with this window reference before input".into());
+            return Err("input none; cleanup not required; call computer focus with this window reference before input".into());
         }
-        let events = input::inputs(request, window)?;
+        let events = input::inputs(request, window)
+            .map_err(|error| format!("input none; cleanup not required: {error}"))?;
+        let total = events.len();
         let mut held: Vec<Input> = Vec::new();
+        let mut posted = 0;
+        let mut unknown = false;
         let result = (|| {
             for event in events {
                 self.check_input(window, event.point(), cancel, deadline)?;
                 check(cancel, deadline)?;
-                self.backend()?.post(&event)?;
-                if event.release().is_some() {
+                let backend = self.backend()?;
+                let down = event.release().is_some();
+                // a lost reply must not hide a possibly posted down from release cleanup.
+                if down {
                     held.push(event.clone());
                 }
+                let previous_point = held.last().map(|last| last.point);
                 if event.kind == "drag"
                     && let Some(last) = held.last_mut()
                 {
                     last.point = event.point;
                 }
-                if held
-                    .last()
-                    .and_then(Input::release)
-                    .is_some_and(|release| release.kind == event.kind)
-                {
+                match backend.checked_post(window, &event, cancel, deadline) {
+                    Ok(()) => posted += 1,
+                    Err(PostFailure::Rejected(error)) => {
+                        if down {
+                            held.pop();
+                        } else if event.kind == "drag"
+                            && let (Some(last), Some(point)) = (held.last_mut(), previous_point)
+                        {
+                            last.point = point;
+                        }
+                        return Err(format!("native post rejected before dispatch: {error}").into());
+                    }
+                    Err(PostFailure::Unknown(error)) => {
+                        unknown = true;
+                        return Err(format!("native post outcome unknown: {error}").into());
+                    }
+                }
+                if held.last().and_then(Input::release).is_some_and(|release| {
+                    release.kind == event.kind
+                        && release.key == event.key
+                        && release.button == event.button
+                        && release.text == event.text
+                }) {
                     held.pop();
                 }
+                check(cancel, deadline)?;
                 thread::sleep(Duration::from_millis(8));
             }
             Ok::<(), Error>(())
         })();
-        let mut cleanup = None;
+        // cleanup ignores action cancellation and focus, but has its own shared budget.
+        let cleanup_deadline = Instant::now() + Duration::from_secs(2);
+        let mut cleanup_errors = Vec::new();
         for index in (0..held.len()).rev() {
             if let Some(mut event) = held[index].release() {
                 event.flags = if index > 0 { held[index - 1].flags } else { 0 };
-                if let Err(error) = self.backend()?.post(&event) {
-                    cleanup = Some(format!(
-                        "input release failed; a key or mouse button may remain held: {error}"
-                    ));
+                if Instant::now() >= cleanup_deadline {
+                    cleanup_errors.push("release cleanup budget exhausted".to_owned());
+                    break;
+                }
+                if let Err(error) = self.backend()?.release(&event, cleanup_deadline) {
+                    cleanup_errors.push(format!("input release failed: {error}"));
                 }
             }
         }
-        if result.is_err() {
-            self.focused.clear();
+        if result.is_ok() && cleanup_errors.is_empty() {
+            return Ok(());
         }
-        match (result, cleanup) {
-            (Err(error), Some(cleanup)) => Err(format!("{error}; {cleanup}").into()),
-            (Err(error), None) => Err(error),
-            (Ok(()), Some(error)) => Err(error.into()),
-            (Ok(()), None) => Ok(()),
-        }
+        self.focused.clear();
+        let outcome = if unknown {
+            format!("input unknown ({posted} confirmed posts)")
+        } else if posted == 0 {
+            "input none".into()
+        } else if posted == total {
+            format!("input complete ({posted} confirmed posts)")
+        } else {
+            format!("input partial ({posted} confirmed posts)")
+        };
+        let cleanup = if cleanup_errors.is_empty() {
+            "cleanup release posts confirmed (or none required); OS held state is not proven".into()
+        } else {
+            format!(
+                "cleanup uncertain; a key or mouse button may remain held: {}",
+                cleanup_errors.join("; ")
+            )
+        };
+        let error = result
+            .err()
+            .map_or_else(String::new, |error| error.to_string());
+        Err(format!("{outcome}; {cleanup}; {error}").into())
     }
 }
 fn check(cancel: &AtomicBool, deadline: Instant) -> Result<(), Error> {
@@ -360,7 +417,7 @@ fn check(cancel: &AtomicBool, deadline: Instant) -> Result<(), Error> {
 fn text(value: &impl Serialize) -> Result<Observation, Error> {
     Ok(Observation {
         text: serde_json::to_string(value)?,
-        image: Vec::new(),
+        ..Observation::default()
     })
 }
 
@@ -404,6 +461,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // independent failure injection switches.
     struct State {
         windows: Vec<Window>,
         posted: Vec<String>,
@@ -413,6 +471,13 @@ mod tests {
         focus: bool,
         focus_error: Option<&'static str>,
         fail_post: Option<usize>,
+        unknown_post: Option<usize>,
+        steal_before_post: bool,
+        lose_focus_on_post: bool,
+        fail_release: bool,
+        releases: usize,
+        post_budget: Option<Duration>,
+        release_budget: Option<Duration>,
         cancel_on_post: Option<Arc<AtomicBool>>,
     }
     struct Mock(Arc<Mutex<State>>);
@@ -434,7 +499,8 @@ mod tests {
             Ok(state.windows.clone())
         }
         fn focus(&mut self, _: &Window) -> Result<(), Error> {
-            self.0.lock().unwrap().focus = true;
+            let mut state = self.0.lock().unwrap();
+            state.focus = true;
             Ok(())
         }
         fn focused(&mut self, _: &Window) -> Result<(), Error> {
@@ -457,6 +523,48 @@ mod tests {
         fn held(&mut self) -> Result<bool, Error> {
             Ok(false)
         }
+        fn checked_post(
+            &mut self,
+            _: &Window,
+            event: &Input,
+            cancel: &AtomicBool,
+            deadline: Instant,
+        ) -> Result<(), PostFailure> {
+            {
+                let mut state = self.0.lock().unwrap();
+                state.post_budget = Some(deadline.saturating_duration_since(Instant::now()));
+                if state.steal_before_post {
+                    state.focus = false;
+                }
+                if !state.focus {
+                    return Err(PostFailure::Rejected(
+                        "native focus preflight rejected".into(),
+                    ));
+                }
+                if state.fail_post == Some(state.posted.len()) {
+                    state.fail_post = None;
+                    return Err(PostFailure::Rejected("injected posting failure".into()));
+                }
+            }
+            check(cancel, deadline).map_err(PostFailure::Rejected)?;
+            self.post(event).map_err(PostFailure::Unknown)
+        }
+        fn release(&mut self, event: &Input, deadline: Instant) -> Result<(), Error> {
+            {
+                let mut state = self.0.lock().unwrap();
+                state.releases += 1;
+                state.release_budget = Some(deadline.saturating_duration_since(Instant::now()));
+                if state.fail_release {
+                    return Err("injected cleanup failure".into());
+                }
+            }
+            self.post(event)
+        }
+        fn capture(&mut self, _: &Window) -> Result<Vec<u8>, Error> {
+            Err("unused screenshot".into())
+        }
+    }
+    impl Mock {
         fn post(&mut self, event: &Input) -> Result<(), Error> {
             let mut state = self.0.lock().unwrap();
             if state.fail_post == Some(state.posted.len()) {
@@ -471,13 +579,17 @@ mod tests {
             }
             state.inputs.push(event.clone());
             state.posted.push(event.kind.clone());
+            if state.lose_focus_on_post {
+                state.focus = false;
+            }
             if let Some(cancel) = &state.cancel_on_post {
                 cancel.store(true, Ordering::Release);
             }
+            if state.unknown_post == Some(state.posted.len() - 1) {
+                state.unknown_post = None;
+                return Err("injected lost post reply".into());
+            }
             Ok(())
-        }
-        fn capture(&mut self, _: &Window) -> Result<Vec<u8>, Error> {
-            Err("unused screenshot".into())
         }
     }
     fn computer() -> (Computer, Arc<Mutex<State>>, String) {
@@ -518,6 +630,7 @@ mod tests {
         let reference = value["windows"][0]["window"].as_str().unwrap().to_owned();
         (computer, state, reference)
     }
+
     #[test]
     fn focus_preserves_native_verification_error() {
         let (mut computer, state, reference) = computer();
@@ -646,6 +759,202 @@ mod tests {
                 .contains("partial or unknown")
         );
         assert_eq!(state.lock().unwrap().posted, ["key_down", "key_up"]);
+    }
+    fn focused_press() -> (Computer, Arc<Mutex<State>>, Request) {
+        let (mut computer, state, reference) = computer();
+        computer
+            .run(
+                &Request {
+                    action: "focus".into(),
+                    window: reference.clone(),
+                    ..Request::default()
+                },
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        (
+            computer,
+            state,
+            Request {
+                action: "press".into(),
+                window: reference,
+                key: "Cmd+A".into(),
+                ..Request::default()
+            },
+        )
+    }
+    #[test]
+    fn checked_post_rejects_focus_theft_after_driver_checks() {
+        let (mut computer, state, request) = focused_press();
+        state.lock().unwrap().steal_before_post = true;
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("native focus preflight rejected"), "{error}");
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, Vec::<String>::new());
+        assert_eq!(state.releases, 0);
+        assert_eq!(computer.focused, "");
+    }
+    #[test]
+    fn explicit_rejected_down_does_not_get_a_release() {
+        let (mut computer, state, request) = focused_press();
+        state.lock().unwrap().fail_post = Some(0);
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("input none"), "{error}");
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, Vec::<String>::new());
+        assert_eq!(state.releases, 0);
+    }
+    #[test]
+    fn unknown_down_is_released_even_after_focus_loss() {
+        let (mut computer, state, request) = focused_press();
+        {
+            let mut state = state.lock().unwrap();
+            state.unknown_post = Some(0);
+            state.lose_focus_on_post = true;
+            state.check_gate = true;
+        }
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("input unknown"), "{error}");
+        assert!(error.contains("cleanup release posts confirmed"), "{error}");
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+        assert_eq!(state.inputs[0].key, state.inputs[1].key);
+        assert_eq!(state.releases, 1);
+        assert!(state.release_budget.unwrap() <= Duration::from_secs(2));
+        assert_eq!(computer.focused, "");
+    }
+    #[test]
+    fn cancellation_and_cleanup_failure_preserve_partial_evidence() {
+        let (mut computer, state, request) = focused_press();
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = state.lock().unwrap();
+            state.cancel_on_post = Some(cancel.clone());
+            state.fail_release = true;
+        }
+        let error = computer.run(&request, &cancel).unwrap_err().to_string();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(
+            error.contains("input partial (1 confirmed posts)"),
+            "{error}"
+        );
+        assert!(error.contains("cleanup uncertain"), "{error}");
+        assert_eq!(state.lock().unwrap().releases, 1);
+        assert_eq!(computer.focused, "");
+    }
+    #[test]
+    fn unknown_post_and_cleanup_failure_preserve_both_errors() {
+        let (mut computer, state, request) = focused_press();
+        {
+            let mut state = state.lock().unwrap();
+            state.unknown_post = Some(0);
+            state.fail_release = true;
+        }
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("lost post reply"), "{error}");
+        assert!(
+            error.contains("input unknown (0 confirmed posts)"),
+            "{error}"
+        );
+        assert!(error.contains("cleanup uncertain"), "{error}");
+        assert!(error.contains("injected cleanup failure"), "{error}");
+        assert_eq!(computer.focused, "");
+    }
+    #[test]
+    fn checked_post_uses_remaining_action_deadline() {
+        let (mut computer, state, request) = focused_press();
+        let window = computer.refs[&request.window].clone();
+        let gate = DESKTOP.lock().unwrap();
+        let result = computer.input(
+            &window,
+            &request,
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_millis(100),
+        );
+        drop(gate);
+        result.unwrap();
+        let state = state.lock().unwrap();
+        assert!(state.post_budget.unwrap() <= Duration::from_millis(100));
+    }
+    #[test]
+    fn focus_loss_after_a_confirmed_down_does_not_block_release() {
+        let (mut computer, state, request) = focused_press();
+        state.lock().unwrap().lose_focus_on_post = true;
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["key_down", "key_up"]);
+        assert_eq!(state.releases, 1);
+        assert!(
+            error.contains("input partial (1 confirmed posts)"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn uncertain_key_up_retains_the_exact_down_for_release_cleanup() {
+        let (mut computer, state, mut request) = focused_press();
+        request.key = "a".into();
+        state.lock().unwrap().unknown_post = Some(1);
+        let error = computer
+            .run(&request, &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string();
+        let state = state.lock().unwrap();
+        assert_eq!(state.posted, ["key_down", "key_up", "key_up"]);
+        assert_eq!(state.releases, 1);
+        assert!(
+            state
+                .inputs
+                .iter()
+                .all(|event| event.key == state.inputs[0].key)
+        );
+        assert!(
+            error.contains("input unknown (1 confirmed posts)"),
+            "{error}"
+        );
+    }
+    #[test]
+    fn uncertain_second_down_releases_in_reverse_order_with_prior_flags() {
+        let (mut computer, state, request) = focused_press();
+        state.lock().unwrap().unknown_post = Some(1);
+        assert!(computer.run(&request, &AtomicBool::new(false)).is_err());
+        let state = state.lock().unwrap();
+        assert_eq!(state.releases, 2);
+        assert_eq!(state.inputs[2].key, state.inputs[1].key);
+        assert_eq!(state.inputs[2].flags, state.inputs[0].flags);
+        assert_eq!(state.inputs[3].key, state.inputs[0].key);
+        assert_eq!(state.inputs[3].flags, 0);
+    }
+    #[test]
+    fn uncertain_drag_releases_at_the_possibly_posted_position() {
+        let (mut computer, state, mut request) = focused_press();
+        request.action = "drag".into();
+        request.key.clear();
+        request.x = 1.;
+        request.y = 2.;
+        request.to_x = 100.;
+        request.to_y = 60.;
+        state.lock().unwrap().unknown_post = Some(5);
+        assert!(computer.run(&request, &AtomicBool::new(false)).is_err());
+        let state = state.lock().unwrap();
+        assert_eq!(state.releases, 1);
+        let release = state.inputs.last().unwrap();
+        assert_eq!(release.kind, "up");
+        assert_eq!(release.point, state.inputs[state.inputs.len() - 2].point);
     }
     #[test]
     fn png_scrubbing_reencodes_pixels_and_enforces_size() {
