@@ -475,6 +475,8 @@ impl MacWindowState {
         }
     }
 
+    /// Starts the window's display link, making one only when the window
+    /// has none for its display: a live resize starts it on every step.
     fn start_display_link(&mut self) {
         self.stop_display_link();
         unsafe {
@@ -487,17 +489,27 @@ impl MacWindowState {
             }
         }
         let display_id = unsafe { display_id_for_screen(self.native_window.screen()) };
-        if let Some(mut display_link) =
-            DisplayLink::new(display_id, self.native_view.as_ptr() as *mut c_void, step).log_err()
+        let mut display_link = self.display_link.borrow_mut();
+        if display_link
+            .as_ref()
+            .is_none_or(|link| link.display_id() != display_id)
         {
+            *display_link =
+                DisplayLink::new(display_id, self.native_view.as_ptr() as *mut c_void, step)
+                    .log_err();
+        }
+        if let Some(display_link) = display_link.as_mut() {
             display_link.start().log_err();
-            *self.display_link.borrow_mut() = Some(display_link);
-            self.display_link_paused.set(false);
         }
     }
 
+    /// Stops the display link until `start_display_link`, which a frame
+    /// request does not do, unlike for a link stopped for being idle.
     fn stop_display_link(&mut self) {
-        *self.display_link.borrow_mut() = None;
+        if let Some(display_link) = self.display_link.borrow_mut().as_mut() {
+            display_link.stop().log_err();
+        }
+        self.display_link_paused.set(false);
     }
 
     fn is_maximized(&self) -> bool {
