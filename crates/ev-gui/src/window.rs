@@ -61,6 +61,8 @@ mod debug_selector_tests;
 mod image_drop_tests;
 mod input_frames;
 #[cfg(test)]
+mod invalidation_tests;
+#[cfg(test)]
 mod mouse_dispatch_tests;
 mod mouse_listeners;
 #[cfg(test)]
@@ -1798,13 +1800,34 @@ impl Window {
     }
 
     fn bounds_changed(&mut self, cx: &mut App) {
-        self.scale_factor = self.platform_window.scale_factor();
-        self.viewport_size = self.platform_window.content_size();
-        self.display_id = self.platform_window.display().map(|display| display.id());
+        let scale_factor = self.platform_window.scale_factor();
+        let viewport_size = self.platform_window.content_size();
+        let display_id = self.platform_window.display().map(|display| display.id());
+        let resized = scale_factor != self.scale_factor
+            || viewport_size != self.viewport_size
+            || display_id != self.display_id;
+        self.scale_factor = scale_factor;
+        self.viewport_size = viewport_size;
+        self.display_id = display_id;
         // window geometry can change beneath a stationary screen pointer.
-        self.mouse_position = self.platform_window.mouse_position();
-
-        self.refresh();
+        let mouse_position = self.platform_window.mouse_position();
+        if resized {
+            self.mouse_position = mouse_position;
+            self.refresh();
+        } else if mouse_position != self.mouse_position {
+            // a move changes only what lies under the pointer: hover
+            // listeners redraw the views whose hover changed, as on input,
+            // and a frame drawn from the caches checks visible tooltips.
+            self.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: mouse_position,
+                    pressed_button: None,
+                    modifiers: self.modifiers,
+                }),
+                cx,
+            );
+            self.invalidator.set_dirty(true);
+        }
 
         self.bounds_observers
             .clone()
