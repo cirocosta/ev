@@ -441,7 +441,7 @@ class EvalTests(unittest.TestCase):
         return start, done, call, result, nested, complete
 
     def test_summary_allows_completed_tool_id_reuse_across_turns(self):
-        start, done, call, result, nested, complete = self.turn_identity_fixture()
+        start, done, _call, _result, _nested, complete = self.turn_identity_fixture()
         summary = self.summary_fixture([start, *complete, done, start, *complete, done])
         self.assertEqual(summary["correct"], 1)
         case = summary["cases"][0]
@@ -469,7 +469,7 @@ class EvalTests(unittest.TestCase):
                         self.assertEqual(case["missing_nested_results"], 1)
 
     def test_summary_preserves_failure_recovery_with_reused_ids(self):
-        start, done, call, result, nested, complete = self.turn_identity_fixture()
+        start, done, call, result, _nested, _complete = self.turn_identity_fixture()
         failed = {
             "message": {
                 "role": "tool",
