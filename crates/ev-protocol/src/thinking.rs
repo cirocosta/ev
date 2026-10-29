@@ -3,12 +3,12 @@ use crate::{Event, State};
 use serde::{Deserialize, Serialize};
 
 pub const TYPE_THINKING: &str = "thinking";
-pub const THINKING_BYTES: usize = 64 << 10;
-pub const THINKING_EVENTS: usize = 256;
+pub const THINKING_BYTES: usize = 1 << 20;
+pub const THINKING_EVENTS: usize = 4096;
 pub const THINKING_DELTA_BYTES: usize = 4096;
-pub const THINKING_TURN_BYTES: usize = 256 << 10;
-pub const THINKING_TURN_EVENTS: usize = 1024;
-pub const THINKING_TURN_SEGMENTS: usize = 64;
+pub const THINKING_TURN_BYTES: usize = 4 << 20;
+pub const THINKING_TURN_EVENTS: usize = 16384;
+pub const THINKING_TURN_SEGMENTS: usize = 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThinkingBudget {
@@ -150,6 +150,15 @@ mod tests {
         )
     }
     #[test]
+    fn expanded_thinking_capture_budgets() {
+        assert_eq!(THINKING_BYTES, 1 << 20);
+        assert_eq!(THINKING_EVENTS, 4096);
+        assert_eq!(THINKING_TURN_BYTES, 4 << 20);
+        assert_eq!(THINKING_TURN_EVENTS, 16384);
+        assert_eq!(THINKING_TURN_SEGMENTS, 1024);
+        assert_eq!(THINKING_DELTA_BYTES, 4096);
+    }
+    #[test]
     fn turn_byte_and_event_budgets_survive_segment_boundaries() {
         for (chunk, per_segment, total) in [
             (
@@ -193,10 +202,10 @@ mod tests {
     #[test]
     fn turn_segment_budget_is_authoritative() {
         let mut t = initial();
-        for n in 0..64 {
+        for n in 0..THINKING_TURN_SEGMENTS {
             let segment = format!("s{n}");
             t.push(&delta(t.state.last_seq + 1, &segment, "x"));
-            t.push(&event(t.state.last_seq + 1, "thinking", json!({"op":"end","turn":"t","segment":segment,"duration_ms":null,"truncated":n == 63,"interrupted":false})));
+            t.push(&event(t.state.last_seq + 1, "thinking", json!({"op":"end","turn":"t","segment":segment,"duration_ms":null,"truncated":n + 1 == THINKING_TURN_SEGMENTS,"interrupted":false})));
         }
         assert!(
             t.state

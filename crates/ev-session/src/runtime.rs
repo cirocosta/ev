@@ -1539,7 +1539,7 @@ mod compaction_tests {
                 AppendClass::Normal,
             )
             .unwrap();
-        for _ in 0..200 {
+        for _ in 0..ev_protocol::THINKING_TURN_SEGMENTS + 100 {
             session.progress(Progress::Reasoning("evidence".into()));
             session.progress(Progress::Text("answer".into()));
         }
@@ -1551,14 +1551,17 @@ mod compaction_tests {
             .iter()
             .filter(|e| e["type"] == "thinking" && e["thinking"]["op"] == "end")
             .collect::<Vec<_>>();
-        assert!(ends.len() <= 64);
+        assert_eq!(ends.len(), ev_protocol::THINKING_TURN_SEGMENTS);
         assert_eq!(ends.last().unwrap()["thinking"]["truncated"], true);
         assert!(lock(&session.inner).broken.is_none());
         session
             .end_turn(&mut lock(&session.inner), Usage::default(), None, false)
             .unwrap();
         assert!(lock(&session.inner).state.turn.is_none());
-        assert_eq!(lock(&session.inner).state.view.thinking_budget.segments, 64);
+        assert_eq!(
+            lock(&session.inner).state.view.thinking_budget.segments,
+            ev_protocol::THINKING_TURN_SEGMENTS
+        );
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
