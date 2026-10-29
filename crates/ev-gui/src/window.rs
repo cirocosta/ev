@@ -273,7 +273,7 @@ pub(crate) struct FocusRef {
 impl FocusId {
     /// Obtains whether the element associated with this handle is currently focused.
     pub fn is_focused(&self, window: &Window) -> bool {
-        window.focus == Some(*self)
+        window.read_focus() == Some(*self)
     }
 
     /// Obtains whether the element associated with this handle contains the focused
@@ -944,6 +944,9 @@ pub struct Window {
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) focus: Option<FocusId>,
+    /// Views whose drawing read focus since focus last changed: a focus
+    /// change draws them again rather than every view.
+    focus_readers: RefCell<FxHashSet<EntityId>>,
     focus_enabled: bool,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
@@ -1364,6 +1367,7 @@ impl Window {
             refreshing: false,
             activation_observers: SubscriberSet::new(),
             focus: None,
+            focus_readers: RefCell::default(),
             focus_enabled: true,
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -1504,8 +1508,18 @@ impl Window {
 
     /// Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
     pub fn focused(&self, cx: &App) -> Option<FocusHandle> {
-        self.focus
+        self.read_focus()
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
+    }
+
+    /// The focus, noting that the view being drawn read it.
+    fn read_focus(&self) -> Option<FocusId> {
+        if !self.invalidator.not_drawing()
+            && let Some(&view) = self.rendered_entity_stack.last()
+        {
+            self.focus_readers.borrow_mut().insert(view);
+        }
+        self.focus
     }
 
     /// Move focus to the element associated with the given [`FocusHandle`].
@@ -1514,9 +1528,9 @@ impl Window {
             return;
         }
 
-        self.focus = Some(handle.id);
+        let previous = self.focus.replace(handle.id);
         self.clear_pending_keystrokes();
-        self.refresh();
+        self.focus_changed(previous);
     }
 
     /// Remove focus from all elements within this context's window.
@@ -1525,8 +1539,31 @@ impl Window {
             return;
         }
 
-        self.focus = None;
-        self.refresh();
+        let previous = self.focus.take();
+        self.focus_changed(previous);
+    }
+
+    /// Draws again the views that read focus and those of the elements
+    /// that lost and gained it, reusing every other cached view.
+    fn focus_changed(&mut self, previous: Option<FocusId>) {
+        if !self.invalidator.not_drawing() {
+            return;
+        }
+        // drawing them again records who still reads focus.
+        let mut views: SmallVec<[EntityId; 8]> = mem::take(self.focus_readers.get_mut())
+            .into_iter()
+            .collect();
+        let tree = &self.rendered_frame.dispatch_tree;
+        views.extend(
+            [previous, self.focus]
+                .into_iter()
+                .flatten()
+                .filter_map(|focus| tree.focused_view(focus)),
+        );
+        for view in views {
+            self.mark_view_dirty(view);
+        }
+        self.invalidator.set_dirty(true);
     }
 
     /// Blur the window and don't allow anything in it to be focused again.
@@ -4437,7 +4474,7 @@ impl Window {
 
     /// Returns the current context stack.
     pub fn context_stack(&self) -> Vec<KeyContext> {
-        let node_id = self.focus_node_id_in_rendered_frame(self.focus);
+        let node_id = self.focus_node_id_in_rendered_frame(self.read_focus());
         let dispatch_tree = &self.rendered_frame.dispatch_tree;
         dispatch_tree
             .dispatch_path(node_id)
@@ -4448,7 +4485,7 @@ impl Window {
 
     /// Returns all available actions for the focused element.
     pub fn available_actions(&self, cx: &App) -> Vec<Box<dyn Action>> {
-        let node_id = self.focus_node_id_in_rendered_frame(self.focus);
+        let node_id = self.focus_node_id_in_rendered_frame(self.read_focus());
         let mut actions = self.rendered_frame.dispatch_tree.available_actions(node_id);
         for action_type in cx.global_action_listeners.keys() {
             if let Err(ix) = actions.binary_search_by_key(action_type, |a| a.as_any().type_id()) {
@@ -4464,6 +4501,8 @@ impl Window {
     /// Returns key bindings that invoke an action on the currently focused element. Bindings are
     /// returned in the order they were added. For display, the last binding should take precedence.
     pub fn bindings_for_action(&self, action: &dyn Action) -> Vec<KeyBinding> {
+        // the context stack is the focused element's.
+        self.read_focus();
         self.rendered_frame
             .dispatch_tree
             .bindings_for_action(action, &self.rendered_frame.dispatch_tree.context_stack)
@@ -4472,6 +4511,7 @@ impl Window {
     /// Returns the highest precedence key binding that invokes an action on the currently focused
     /// element. This is more efficient than getting the last result of `bindings_for_action`.
     pub fn highest_precedence_binding_for_action(&self, action: &dyn Action) -> Option<KeyBinding> {
+        self.read_focus();
         self.rendered_frame
             .dispatch_tree
             .highest_precedence_binding_for_action(
