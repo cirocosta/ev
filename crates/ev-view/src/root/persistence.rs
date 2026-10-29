@@ -360,6 +360,7 @@ impl Root {
             self.connection_selection = None;
             self.hide_card(cx);
             self.refresh_recoveries(cx);
+            self.refresh_fork_intents(cx);
         }
         self.persistence.discard_recovery = None;
         cx.notify();
@@ -367,6 +368,7 @@ impl Root {
 
     pub(super) fn prepare_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.recovery_open() {
+            self.prepare_fork_recovery(cx);
             self.dismiss_file_path_menu(window, cx);
             self.composer_focus = None;
             if self
@@ -447,6 +449,18 @@ impl Root {
     ) {
         if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
             self.show_recovery_drafts(cx);
+        } else if event.keystroke.key == "tab"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.alt
+        {
+            self.tab_recovery_action(event.keystroke.modifiers.shift, window, cx);
+        } else if matches!(event.keystroke.key.as_str(), "enter" | "space")
+            && !event.keystroke.modifiers.modified()
+            && self.recovery_action_is_focused(window)
+        {
+            // only modal-owned actions may receive confirmation keys.
+            return;
         }
         window.prevent_default();
         cx.stop_propagation();
@@ -513,15 +527,25 @@ impl Root {
                                 .flex_col()
                                 .overflow_y_scroll()
                                 .children(rows)
-                                .children(local_rows),
+                                .children(local_rows)
+                                .children(self.fork_recovery_rows(cx)),
                         )
                         .child(
                             div()
                                 .id("close-recovery")
                                 .debug_selector(|| "close-recovery".into())
+                                .track_focus(&self.recovery_action_focus("close"))
+                                .tab_index(0)
+                                .focus(|button| button.bg(crate::theme::hover()))
                                 .flex_none()
                                 .cursor_pointer()
                                 .child("Close")
+                                .on_key_down(cx.listener(|root, event, window, cx| {
+                                    root.arm_recovery_action("close", event, window, cx);
+                                }))
+                                .on_key_up(cx.listener(|root, event, window, cx| {
+                                    root.activate_recovery_action("close", event, window, cx);
+                                }))
                                 .on_click(
                                     cx.listener(|root, _, _, cx| root.show_recovery_drafts(cx)),
                                 ),
@@ -741,31 +765,6 @@ impl Root {
         cx.notify();
     }
 
-    pub(super) fn persist_mutation(
-        &mut self,
-        send: std::sync::mpsc::Sender<Result<(), String>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.save_workbench(cx);
-        let Some(store) =
-            self.persistence.store.clone().filter(|store| {
-                store.primary() && matches!(self.persistence.status, Status::Ready)
-            })
-        else {
-            #[cfg(test)]
-            let result = Ok(());
-            #[cfg(not(test))] let result = Err("Workbench restoration is unavailable; preserve the draft and reopen a primary viewer before creating a fork.".to_string());
-            let _ = send.send(result);
-            return;
-        };
-        cx.background_executor()
-            .spawn(async move {
-                let result = store.flush().map_err(|error| error.to_string());
-                let _ = send.send(result);
-            })
-            .detach();
-    }
-
     pub(super) fn workbench_keep_open(
         &mut self,
         close_window: bool,
@@ -853,6 +852,54 @@ mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
     use gpui::{AppContext as _, TestAppContext};
+
+    #[test]
+    fn independent_fork_recovery_survives_a_corrupt_workbench_without_open_tabs() {
+        let mut cx = TestAppContext::single();
+        let base = std::env::temp_dir().join(format!(
+            "ev-fork-corrupt-workbench-{}",
+            ev_client::new_input_id()
+        ));
+        let workbench = base.join("workbench");
+        let intents = base.join("intents");
+        let store = Store::<Snapshot>::open(workbench.clone()).unwrap();
+        std::fs::write(workbench.join("workbench.json"), b"not json").unwrap();
+        let error = store
+            .load()
+            .err()
+            .expect("real workbench loading must fail");
+        let saved = crate::fork_intents::Intent::new(
+            "mac".into(),
+            format!("{:032x}", 5),
+            7,
+            ev_client::new_input_id(),
+            Some(ev_client::new_input_id()),
+            "frozen prompt".into(),
+        );
+        drop(crate::fork_intents::Attempt::begin(&intents, &saved).unwrap());
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.fork_recovery.directory = Some(intents.clone());
+            root.finish_workbench_load(Err(error), cx);
+            root.refresh_fork_intents(cx);
+            root
+        });
+        cx.run_until_parked();
+        root.update(&mut cx, |root, cx| {
+            assert!(matches!(root.persistence.status, Status::Unavailable));
+            assert_eq!(root.tabs, [] as [Key; 0]);
+            assert!(root.session.is_none());
+            root.prepare_fork_recovery(cx);
+            assert_eq!(root.fork_recovery_rows(cx).len(), 1);
+        });
+        assert_eq!(
+            crate::fork_intents::discover(&intents).unwrap().0,
+            vec![saved]
+        );
+        drop(store);
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[cfg(feature = "perf")]
     #[test]

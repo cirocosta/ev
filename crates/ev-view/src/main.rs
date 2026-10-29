@@ -61,6 +61,7 @@ use ev_view_document::svg;
 mod terminal;
 mod terminal_demo;
 use ev_view_ui::theme;
+mod fork_intents;
 mod timeline;
 mod tools;
 mod voice;

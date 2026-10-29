@@ -58,7 +58,6 @@ pub(crate) struct HideContextDock;
 
 /// Asks the window to review this session before archiving its workspace.
 pub struct RequestArchive;
-pub(crate) struct PersistMutation(pub std::sync::mpsc::Sender<Result<(), String>>);
 
 /// Reports a settled fork, including failures from a hidden source.
 pub(crate) struct ForkSettled(pub Option<String>);
@@ -312,7 +311,6 @@ impl EventEmitter<OpenContextDock> for SessionView {}
 impl EventEmitter<HideContextDock> for SessionView {}
 impl EventEmitter<context_dock::Updated> for SessionView {}
 impl EventEmitter<RequestArchive> for SessionView {}
-impl EventEmitter<PersistMutation> for SessionView {}
 impl EventEmitter<ForkSettled> for SessionView {}
 impl EventEmitter<RequestNew> for SessionView {}
 impl EventEmitter<Named> for SessionView {}

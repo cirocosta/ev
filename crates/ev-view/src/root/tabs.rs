@@ -1110,6 +1110,7 @@ mod tests {
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.persistence.status = super::super::persistence::Status::Unavailable;
             root
         });
         let source_key = ("mac".into(), format!("{:032x}", 5));

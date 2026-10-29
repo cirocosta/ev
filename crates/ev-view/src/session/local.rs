@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct LocalState {
     pub fork_attempts: Vec<(u64, String)>,
+    /// new snapshots refer to independent intents; old ones import on explicit retry.
+    #[serde(default)]
+    pub fork_intent_version: u32,
+    #[serde(default)]
+    pub fork_legacy_targets: Vec<String>,
     #[serde(default)]
     pub fork_composer: Option<super::fork_composer::Saved>,
     #[serde(default)]
@@ -25,6 +30,7 @@ impl SessionView {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        self.mark_restored_fork_intents(local);
         for saved in &local.fork_recoveries {
             if !self.fork_recoveries.contains(saved) {
                 self.fork_recoveries.push(saved.clone());
@@ -86,6 +92,9 @@ impl SessionView {
                 && search.original.intent_generation == self.scroll_intent_generation.get();
             local.folds = search.original.folds.clone();
         }
+        local.fork_intent_version = 1;
+        local.fork_legacy_targets = self.forking.legacy.iter().cloned().collect();
+        local.fork_legacy_targets.sort();
         local.fork_attempts = self.forking.attempts();
         local.fork_composer = self.capture_fork_composer(cx);
         local.fork_recoveries.clone_from(&self.fork_recoveries);
@@ -96,6 +105,7 @@ impl SessionView {
 
     pub(crate) fn restore_local(&mut self, local: LocalState, text: &str, cx: &mut Context<Self>) {
         // restore runs only when the entity is first constructed, never over an edit.
+        self.mark_restored_fork_intents(&local);
         self.editor
             .update(cx, |editor, cx| editor.set_text(text, cx));
         self.attaching.restore(&local.attachments);
