@@ -56,6 +56,186 @@ fn family() -> Vec<SessionInfo> {
 }
 
 #[test]
+fn cache_reuses_exclusive_places_after_readdressing_reordering_and_machine_change() {
+    let first = family();
+    let second = first.clone();
+    let all = on_mac(&first);
+    let seen = seen();
+    let mut cache = Cache::default();
+    let (places, scope, strings, shape, marks) = {
+        let forest = cache.forest(None, &all, &seen, 1).unwrap();
+        (
+            Rc::as_ptr(&forest.places),
+            forest.places.scope.as_ptr(),
+            forest
+                .places
+                .scope
+                .iter()
+                .map(|(m, _)| m.as_ptr())
+                .collect::<Vec<_>>(),
+            Rc::as_ptr(&forest.shape),
+            Rc::as_ptr(&forest.marks),
+        )
+    };
+    {
+        let hit = cache.forest(None, &all, &seen, 1).unwrap();
+        assert_eq!(Rc::as_ptr(&hit.places), places);
+        assert_eq!(Rc::as_ptr(&hit.shape), shape);
+        assert_eq!(Rc::as_ptr(&hit.marks), marks);
+    }
+    let mut reversed = on_mac(&second);
+    reversed.reverse();
+    let remote: Vec<_> = second.iter().map(|s| ("xps", s)).collect();
+    for (generation, entries) in [on_mac(&second), reversed, remote].into_iter().enumerate() {
+        let mut kept = cache
+            .forest(None, &entries, &seen, generation as u64 + 2)
+            .unwrap();
+        assert_eq!(Rc::as_ptr(&kept.places), places);
+        assert_eq!(kept.places.scope.as_ptr(), scope);
+        assert_eq!(
+            kept.places
+                .scope
+                .iter()
+                .map(|(m, _)| m.as_ptr())
+                .collect::<Vec<_>>(),
+            strings
+        );
+        if generation == 0 {
+            assert_eq!(Rc::as_ptr(&kept.shape), shape);
+        }
+        for &entry in &all {
+            assert_eq!(kept.find(entry), None);
+        }
+        for (index, &entry) in entries.iter().enumerate() {
+            assert_eq!(kept.find(entry), Some(index));
+        }
+        let mut fresh = Forest::new(&entries, &seen).unwrap();
+        assert_eq!(walk_open(&mut kept), walk_open(&mut fresh));
+        if generation == 2 {
+            assert!(!kept.places.at.contains_key("mac"));
+        }
+    }
+}
+
+#[test]
+fn exclusive_places_refill_complete_scopes_and_keep_machine_and_duplicate_identity() {
+    let sessions = family();
+    let root = &sessions[0];
+    let fork = &sessions[3];
+    let first = [
+        ("long-machine", root),
+        ("long-machine", fork),
+        ("xps", root),
+        ("xps", fork),
+        ("long-machine", root),
+    ];
+    let shorter = [
+        ("m", root),
+        ("m", fork),
+        ("xps", root),
+        ("xps", fork),
+        ("m", root),
+    ];
+    let shrunk = [("xps", root), ("xps", fork)];
+    let seen = seen();
+    let mut cache = Cache::default();
+    let places = {
+        let forest = cache.forest(None, &first, &seen, 1).unwrap();
+        assert_eq!(forest.find(("long-machine", root)), Some(4));
+        assert_eq!(forest.find(("xps", root)), Some(2));
+        Rc::as_ptr(&forest.places)
+    };
+    for (generation, entries) in [shorter.as_slice(), shrunk.as_slice(), shorter.as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        let forest = cache
+            .forest(None, entries, &seen, generation as u64 + 2)
+            .unwrap();
+        assert_eq!(Rc::as_ptr(&forest.places), places);
+        assert_eq!(forest.places.scope.len(), entries.len());
+        for ((name, at), &(machine, session)) in forest.places.scope.iter().zip(entries) {
+            assert_eq!(name, machine);
+            assert_eq!(*at, address(session));
+        }
+        let mut fresh = Forest::new(entries, &seen).unwrap();
+        let mut kept = forest;
+        for &entry in entries {
+            assert_eq!(kept.find(entry), fresh.find(entry));
+        }
+        assert_eq!(walk_open(&mut kept), walk_open(&mut fresh));
+        assert!(!kept.places.at.contains_key("long-machine"));
+        if generation == 1 {
+            assert!(!kept.places.at.contains_key("m"));
+            assert_eq!(kept.places.at["xps"].len(), 2);
+        }
+    }
+    assert!(cache.forest(None, &[("xps", root)], &seen, 6).is_none());
+    assert_eq!(cache.0.len(), 0);
+    assert!(cache.forest(None, &[], &seen, 7).is_none());
+    assert_eq!(cache.0.len(), 0);
+}
+
+#[test]
+fn cache_keeps_aliased_places_unchanged_for_old_forests() {
+    for reorder in [false, true] {
+        let first = family();
+        let second = first.clone();
+        let all = on_mac(&first);
+        let mut current = on_mac(&second);
+        if reorder {
+            current.reverse();
+        }
+        let seen = seen();
+        let mut cache = Cache::default();
+        let mut old = cache.forest(None, &all, &seen, 1).unwrap();
+        let mut new = cache.forest(None, &current, &seen, 2).unwrap();
+        assert!(!Rc::ptr_eq(&old.places, &new.places));
+        for (index, &entry) in all.iter().enumerate() {
+            assert_eq!(old.find(entry), Some(index));
+            assert_eq!(new.find(entry), None);
+        }
+        for (index, &entry) in current.iter().enumerate() {
+            assert_eq!(new.find(entry), Some(index));
+            assert_eq!(old.find(entry), None);
+        }
+        assert_eq!(
+            walk_open(&mut old),
+            walk_open(&mut Forest::new(&all, &seen).unwrap())
+        );
+        assert_eq!(
+            walk_open(&mut new),
+            walk_open(&mut Forest::new(&current, &seen).unwrap())
+        );
+    }
+}
+
+#[gpui::test]
+fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, seen(), cx);
+        root.machines = Ok(fixture::listing(family().into_iter()));
+        root
+    });
+    root.update(cx, |root, _| {
+        root.side_rows(None);
+        assert_eq!(root.forests.borrow().0.len(), 2);
+        let mut machines = root.machines.clone().unwrap();
+        machines[0].sessions_mut().unwrap().reverse();
+        root.replace_listing(Ok(machines));
+        assert_eq!(
+            root.forests.borrow().0.len(),
+            2,
+            "the filtered scope is global, not a removed machine"
+        );
+        let (rows, _) = root.side_rows(None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(root.forests.borrow().0.len(), 2);
+    });
+}
+
+#[test]
 fn branches_follow_listing_order_beneath_their_origin() {
     let sessions = family();
     let all = on_mac(&sessions);

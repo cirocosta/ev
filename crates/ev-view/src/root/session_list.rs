@@ -94,6 +94,7 @@ impl Root {
 
     pub(super) fn sync_session_filters(&mut self, cx: &mut Context<Self>) {
         let mut projects = BTreeMap::new();
+        let mut associations = HashSet::new();
         let mut machines = Vec::new();
         if let Ok(listing) = &self.machines {
             for machine in listing {
@@ -116,10 +117,12 @@ impl Root {
                     );
                 }
                 for session in machine.sessions.as_deref().into_iter().flatten() {
-                    let key = listing::project_key(session).into_owned();
-                    projects
-                        .entry(key.clone())
-                        .or_insert_with(|| self.project_label(&key));
+                    let association = session.project_id.as_deref().filter(|id| !id.is_empty());
+                    if associations.insert(association) {
+                        let key = listing::project_key(session).into_owned();
+                        let label = self.project_label(&key);
+                        projects.entry(key).or_insert(label);
+                    }
                 }
             }
         }
@@ -179,11 +182,13 @@ impl Root {
             },
         ));
         let mut labels = BTreeMap::new();
-        for (_, session) in &all {
-            let key = listing::project_key(session).into_owned();
-            labels
-                .entry(key.clone())
-                .or_insert_with(|| self.project_label(&key));
+        if !self.activity.borrow().query.trim().is_empty() {
+            for (_, session) in &all {
+                let association = session.project_id.as_deref().filter(|id| !id.is_empty());
+                labels
+                    .entry(association)
+                    .or_insert_with(|| self.project_label(&listing::project_key(session)));
+            }
         }
         let mut activity = self.activity.borrow_mut();
         let mut unique = HashSet::new();
@@ -205,9 +210,9 @@ impl Root {
                     .as_ref()
                     .and_then(|f| f.find(entry).map(|i| f.gone(i)))
                     .unwrap_or_else(|| archived(entry.1));
-                let key = listing::project_key(entry.1);
+                let association = entry.1.project_id.as_deref().filter(|id| !id.is_empty());
                 !gone
-                    && activity.matches(entry, labels.get(key.as_ref()).map_or("", String::as_str))
+                    && activity.matches(entry, labels.get(&association).map_or("", String::as_str))
             })
             .collect();
         drop(activity);
