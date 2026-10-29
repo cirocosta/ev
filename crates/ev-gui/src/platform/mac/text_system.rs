@@ -59,6 +59,12 @@ struct FontKey {
     font_fallbacks: Option<FontFallbacks>,
 }
 
+thread_local! {
+    /// The color spaces glyphs are drawn in, made once per thread.
+    static GRAY: CGColorSpace = CGColorSpace::create_device_gray();
+    static RGB: CGColorSpace = CGColorSpace::create_device_rgb();
+}
+
 struct MacTextSystemState {
     memory_source: MemSource,
     system_source: SystemSource,
@@ -373,7 +379,7 @@ impl MacTextSystemState {
                     bitmap_size.height.0 as usize,
                     8,
                     bitmap_size.width.0 as usize * 4,
-                    &CGColorSpace::create_device_rgb(),
+                    &RGB.with(Clone::clone),
                     kCGImageAlphaPremultipliedLast,
                 );
             } else {
@@ -384,7 +390,7 @@ impl MacTextSystemState {
                     bitmap_size.height.0 as usize,
                     8,
                     bitmap_size.width.0 as usize,
-                    &CGColorSpace::create_device_gray(),
+                    &GRAY.with(Clone::clone),
                     kCGImageAlphaOnly,
                 );
             }
@@ -411,17 +417,29 @@ impl MacTextSystemState {
             cx.set_should_subpixel_position_fonts(true);
             cx.set_allows_font_subpixel_quantization(false);
             cx.set_should_subpixel_quantize_fonts(false);
-            self.fonts[params.font_id.0]
-                .native_font()
-                .clone_with_font_size(f32::from(params.font_size) as CGFloat)
-                .draw_glyphs(
-                    &[params.glyph_id.0 as CGGlyph],
-                    &[CGPoint::new(
-                        (subpixel_shift.x / params.scale_factor) as CGFloat,
-                        (subpixel_shift.y / params.scale_factor) as CGFloat,
-                    )],
-                    cx,
-                );
+            // the font at this size that shaped the glyph's line, if any:
+            // making one per glyph costs more than drawing the glyph.
+            let made;
+            let font = match self
+                .sized_fonts
+                .get(&(params.font_id, params.font_size.0.to_bits()))
+            {
+                Some(font) => font,
+                None => {
+                    made = self.fonts[params.font_id.0]
+                        .native_font()
+                        .clone_with_font_size(f32::from(params.font_size) as CGFloat);
+                    &made
+                }
+            };
+            font.draw_glyphs(
+                &[params.glyph_id.0 as CGGlyph],
+                &[CGPoint::new(
+                    (subpixel_shift.x / params.scale_factor) as CGFloat,
+                    (subpixel_shift.y / params.scale_factor) as CGFloat,
+                )],
+                cx,
+            );
 
             if params.is_emoji {
                 // Convert from RGBA with premultiplied alpha to BGRA with straight alpha.
