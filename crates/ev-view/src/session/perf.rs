@@ -14,7 +14,7 @@ use ev_protocol::{Entry, Event, Item, TYPE_TURN_START, Transcript};
 use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
-use super::rows::{Folds, Row, ToolCache, rows_with, shape_with, wanted_children};
+use super::rows::{Folds, Row, ToolCache, shaped_rows_with_originals, wanted_children};
 use super::{Child, Key, SessionView};
 use crate::bench::{self, Case, Sample, Timer};
 use crate::feed::Followed;
@@ -2090,10 +2090,7 @@ fn layout(
     children: &HashMap<(usize, usize), Child>,
     views: &ToolCache,
 ) -> Vec<(Row, u64)> {
-    rows_with(t, folds, children, views, 0)
-        .into_iter()
-        .map(|row| (row, shape_with(t, folds, children, row, Some(views))))
-        .collect()
+    shaped_rows_with_originals(t, folds, children, views, 0, false)
 }
 
 /// Counts the rows that stay at the start and at the end, as `relayout`

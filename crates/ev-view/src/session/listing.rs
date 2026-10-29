@@ -8,8 +8,8 @@ use gpui::{Context, ListOffset, Pixels, px};
 #[cfg(test)]
 use super::rows::shape;
 use super::rows::{
-    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, rows_with_originals,
-    shape_with_originals, stream_rows, voice_rows,
+    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, shaped_rows_with_originals,
+    stream_rows, voice_rows,
 };
 use super::{Connection, Key, SessionView, flip};
 use crate::tools;
@@ -176,24 +176,19 @@ impl SessionView {
                 self.feed_search.is_some(),
             );
         }
-        let mut rows: Vec<(Row, u64)> = rows_with_originals(
+        let originals = self.feed_search.is_some();
+        let mut rows: Vec<(Row, u64)> = shaped_rows_with_originals(
             &self.transcript,
             &self.folds,
             &self.children,
             &self.tool_views,
             from,
-            self.feed_search.is_some(),
+            originals,
         )
         .into_iter()
-        .map(|row| {
-            let shape = shape_with_originals(
-                &self.transcript,
-                &self.folds,
-                &self.children,
-                row,
-                Some(&self.tool_views),
-                self.feed_search.is_some(),
-            ) ^ self.comment_shape(row)
+        .map(|(row, shape)| {
+            let shape = shape
+                ^ self.comment_shape(row)
                 ^ self.verdict_shape(row)
                 ^ self.voice_shape(row)
                 ^ self.search_row_shape(row)
