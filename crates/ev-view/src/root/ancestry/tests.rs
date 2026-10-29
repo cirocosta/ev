@@ -578,11 +578,11 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
     assert_eq!(drawn(cx), [("root".into(), Mark::Question)]);
     root.read_with(cx, |root, _| {
         assert_eq!(root.selected, Some(("mac".into(), "deep".into())));
-        assert_eq!(
-            root.spots.borrow().len(),
-            1,
-            "the folded root breathes for the question"
+        assert!(
+            root.spots.borrow().is_empty(),
+            "the folded question uses its label instead of a moving dot"
         );
+        assert!(root.breath.is_none());
     });
     cx.simulate_click(fold.center(), Modifiers::default());
     draw(cx);

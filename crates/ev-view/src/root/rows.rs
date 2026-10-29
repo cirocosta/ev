@@ -461,7 +461,7 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn sidebar_dot(shown: Mark) -> Mark {
+pub(super) fn sidebar_dot(shown: Mark) -> Mark {
     // the question label already signals that an answer is needed.
     if shown == Mark::Question {
         Mark::Quiet
