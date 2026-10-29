@@ -74,6 +74,7 @@ def summarize(root):
                     events[-1].get("turn_end", {}).get("status") if events else None
                 )
                 metrics = measure(events) if events else {}
+                row.update(metrics)
                 case.update(metrics)
                 case["journal_status"] = row["journal_status"]
                 case["correct"] = passed(row, row.get("answer"), row["expected"])
@@ -91,9 +92,7 @@ def summarize(root):
                 "first_program_ok": sum(
                     c.get("first_program_ok") is True for c in cases
                 ),
-                "program_tasks": sum(
-                    c.get("first_program_ok") is not None for c in cases
-                ),
+                "program_tasks": sum(c.get("program_calls", 0) > 0 for c in cases),
             }
         )
     return arms
