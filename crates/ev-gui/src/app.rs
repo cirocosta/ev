@@ -36,12 +36,13 @@ use crate::InspectorElementRegistry;
 use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
-    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
-    Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, Point, PromptBuilder,
-    PromptButton, PromptHandle, PromptLevel, Render, RenderImage, RenderablePromptHandle,
-    Reservation, SharedString, SubscriberSet, Subscription, SvgRenderer, Task, TextSystem, Window,
-    WindowAppearance, WindowHandle, WindowId, WindowInvalidator,
+    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, ImageId, KeyBinding,
+    KeyContext, Keymap, Keystroke, LayoutId, Menu, MenuItem, OwnedMenu, PathPromptOptions, Pixels,
+    Platform, PlatformAtlas, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    Point, PromptBuilder, PromptButton, PromptHandle, PromptLevel, Render, RenderImage,
+    RenderImageParams, RenderablePromptHandle, Reservation, SharedString, SubscriberSet,
+    Subscription, SvgRenderer, Task, TextSystem, Window, WindowAppearance, WindowHandle, WindowId,
+    WindowInvalidator,
     colors::{Colors, GlobalColors},
     current_platform, hash, init_app_menus,
 };
@@ -554,6 +555,10 @@ pub struct App {
     pub(crate) window_update_stack: Vec<WindowId>,
     pub(crate) new_entity_observers: SubscriberSet<TypeId, NewEntityListener>,
     pub(crate) windows: SlotMap<WindowId, Option<Box<Window>>>,
+    /// The sprite atlases of the windows, once each: windows may share one.
+    pub(crate) sprite_atlases: SmallVec<[Arc<dyn PlatformAtlas>; 1]>,
+    /// The views that painted each image, in any window.
+    pub(crate) image_views: FxHashMap<ImageId, SmallVec<[EntityId; 1]>>,
     pub(crate) window_handles: FxHashMap<WindowId, AnyWindowHandle>,
     pub(crate) focus_handles: Arc<FocusMap>,
     pub(crate) keymap: Rc<RefCell<Keymap>>,
@@ -629,6 +634,8 @@ impl App {
                 entities,
                 new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
+                sprite_atlases: SmallVec::new(),
+                image_views: FxHashMap::default(),
                 window_update_stack: Vec::new(),
                 window_handles: FxHashMap::default(),
                 focus_handles: Arc::new(RwLock::new(SlotMap::with_key())),
@@ -2051,19 +2058,25 @@ impl App {
         self.platform.can_select_mixed_files_and_dirs()
     }
 
-    /// Removes an image from the sprite atlas on all windows.
-    ///
-    /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
-    /// This is a no-op if the image is not in the sprite atlas.
-    pub fn drop_image(&mut self, image: Arc<RenderImage>, current_window: Option<&mut Window>) {
-        // remove the texture from all other windows
-        for window in self.windows.values_mut().flatten() {
-            _ = window.drop_image(image.clone());
+    /// Removes an image from the sprite atlas of every window, and draws
+    /// again the views that painted it. Removing it again does nothing.
+    pub fn drop_image(&mut self, image: Arc<RenderImage>, _current_window: Option<&mut Window>) {
+        // the app knows every window's atlas and painted views, including
+        // those of a window that is being updated and so out of `windows`.
+        for atlas in &self.sprite_atlases {
+            for frame_index in 0..image.frame_count() {
+                atlas.remove(
+                    &RenderImageParams {
+                        image_id: image.id,
+                        frame_index,
+                    }
+                    .into(),
+                );
+            }
         }
-
-        // remove the texture from the current window
-        if let Some(window) = current_window {
-            _ = window.drop_image(image);
+        // their cached scenes still point at the image's tile.
+        for view in self.image_views.remove(&image.id).unwrap_or_default() {
+            self.notify(view);
         }
     }
 

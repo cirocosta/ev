@@ -22,8 +22,12 @@ impl MetalAtlas {
         }))
     }
 
-    pub(crate) fn metal_texture(&self, id: AtlasTextureId) -> metal::Texture {
-        self.0.lock().texture(id).metal_texture.clone()
+    /// The texture of `id`, unless every tile in it was removed since a
+    /// scene that still refers to it was drawn.
+    pub(crate) fn metal_texture(&self, id: AtlasTextureId) -> Option<metal::Texture> {
+        let lock = self.0.lock();
+        let texture = lock.textures(id.kind).textures.get(id.index as usize)?;
+        Some(texture.as_ref()?.metal_texture.clone())
     }
 }
 
@@ -59,32 +63,22 @@ impl PlatformAtlas for MetalAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         let mut lock = self.0.lock();
-        let Some(id) = lock.tiles_by_key.get(key).map(|v| v.texture_id) else {
+        // a key is unmapped and its space returned at once, so removing it
+        // again does nothing: windows share this atlas.
+        let Some(tile) = lock.tiles_by_key.remove(key) else {
             return;
         };
-
-        let textures = match id.kind {
-            AtlasTextureKind::Monochrome => &mut lock.monochrome_textures,
-            AtlasTextureKind::Polychrome => &mut lock.polychrome_textures,
-        };
-
-        let Some(texture_slot) = textures
-            .textures
-            .iter_mut()
-            .find(|texture| texture.as_ref().is_some_and(|v| v.id == id))
-        else {
+        let id = tile.texture_id;
+        let textures = lock.textures_mut(id.kind);
+        let slot = &mut textures.textures[id.index as usize];
+        let Some(texture) = slot.as_mut() else {
             return;
         };
-
-        if let Some(mut texture) = texture_slot.take() {
-            texture.decrement_ref_count();
-
-            if texture.is_unreferenced() {
-                textures.free_list.push(id.index as usize);
-                lock.tiles_by_key.remove(key);
-            } else {
-                *texture_slot = Some(texture);
-            }
+        texture.allocator.deallocate(tile.tile_id.into());
+        texture.decrement_ref_count();
+        if texture.is_unreferenced() {
+            *slot = None;
+            textures.free_list.push(id.index as usize);
         }
     }
 }
@@ -178,11 +172,21 @@ impl MetalAtlasState {
     }
 
     fn texture(&self, id: AtlasTextureId) -> &MetalAtlasTexture {
-        let textures = match id.kind {
-            crate::AtlasTextureKind::Monochrome => &self.monochrome_textures,
-            crate::AtlasTextureKind::Polychrome => &self.polychrome_textures,
-        };
-        textures[id.index as usize].as_ref().unwrap()
+        self.textures(id.kind)[id.index as usize].as_ref().unwrap()
+    }
+
+    fn textures(&self, kind: AtlasTextureKind) -> &AtlasTextureList<MetalAtlasTexture> {
+        match kind {
+            AtlasTextureKind::Monochrome => &self.monochrome_textures,
+            AtlasTextureKind::Polychrome => &self.polychrome_textures,
+        }
+    }
+
+    fn textures_mut(&mut self, kind: AtlasTextureKind) -> &mut AtlasTextureList<MetalAtlasTexture> {
+        match kind {
+            AtlasTextureKind::Monochrome => &mut self.monochrome_textures,
+            AtlasTextureKind::Polychrome => &mut self.polychrome_textures,
+        }
     }
 }
 
@@ -279,3 +283,62 @@ impl From<etagere::Rectangle> for Bounds<DevicePixels> {
 struct AssertSend<T>(T);
 
 unsafe impl<T> Send for AssertSend<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ImageId, RenderImageParams, size};
+
+    fn key(id: usize) -> AtlasKey {
+        RenderImageParams {
+            image_id: ImageId(id),
+            frame_index: 0,
+        }
+        .into()
+    }
+
+    fn insert(atlas: &MetalAtlas, id: usize, side: i32) -> AtlasTile {
+        let bytes = vec![0; side as usize * side as usize * 4];
+        let side = DevicePixels(side);
+        atlas
+            .get_or_insert_with(&key(id), &mut || {
+                Ok(Some((size(side, side), Cow::Borrowed(&bytes[..]))))
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Windows share the atlas, so a key may be removed once a window:
+    /// that must leave the other keys' texture alone, and each removal
+    /// gives its space back.
+    #[test]
+    fn removal_is_per_key_and_returns_space() {
+        let Some(device) = Device::system_default() else {
+            return;
+        };
+        let atlas = MetalAtlas::new(device);
+        let tiles: Vec<_> = (0..3).map(|id| insert(&atlas, id, 64)).collect();
+        let texture = tiles[0].texture_id;
+        assert!(tiles.iter().all(|tile| tile.texture_id == texture));
+        for id in [0, 0, 1, 1] {
+            atlas.remove(&key(id));
+        }
+        assert!(
+            atlas.metal_texture(texture).is_some(),
+            "the third image's texture lives"
+        );
+        for id in 10..100 {
+            let tile = insert(&atlas, id, 512);
+            assert_eq!(
+                tile.texture_id, texture,
+                "a dropped image's space is reused"
+            );
+            atlas.remove(&key(id));
+        }
+        atlas.remove(&key(2));
+        assert!(
+            atlas.metal_texture(texture).is_none(),
+            "an empty texture is freed"
+        );
+    }
+}

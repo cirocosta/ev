@@ -57,6 +57,8 @@ use uuid::Uuid;
 mod cached_dependency_tests;
 #[cfg(test)]
 mod debug_selector_tests;
+#[cfg(test)]
+mod image_drop_tests;
 mod input_frames;
 #[cfg(test)]
 mod mouse_dispatch_tests;
@@ -878,7 +880,10 @@ pub struct Window {
     pub(crate) removed: bool,
     pub(crate) platform_window: Box<dyn PlatformWindow>,
     display_id: Option<DisplayId>,
-    sprite_atlas: Arc<dyn PlatformAtlas>,
+    pub(crate) sprite_atlas: Arc<dyn PlatformAtlas>,
+    /// Images painted this frame and the views that painted them, which
+    /// the app keeps so that dropping an image draws those views again.
+    painted_images: Vec<(crate::ImageId, EntityId)>,
     /// Glyphs this window has drawn: where each one's pixels lie and its
     /// atlas tile, so drawing a glyph again is one lookup, without the
     /// text system's lock or the atlas's. Glyph tiles stay in the atlas.
@@ -1047,6 +1052,14 @@ impl Window {
         }
 
         let display_id = platform_window.display().map(|display| display.id());
+        let atlas = platform_window.sprite_atlas();
+        if !cx
+            .sprite_atlases
+            .iter()
+            .any(|known| std::ptr::addr_eq(Arc::as_ptr(known), Arc::as_ptr(&atlas)))
+        {
+            cx.sprite_atlases.push(atlas);
+        }
         let sprite_atlas = platform_window.sprite_atlas();
         let mouse_position = platform_window.mouse_position();
         let modifiers = platform_window.modifiers();
@@ -1303,6 +1316,7 @@ impl Window {
             platform_window,
             display_id,
             sprite_atlas,
+            painted_images: Vec::new(),
             glyph_tiles: FxHashMap::default(),
             text_system,
             rem_size: px(16.),
@@ -2033,6 +2047,12 @@ impl Window {
         }
         self.draw_roots(cx);
         self.dirty_views.clear();
+        for (image, view) in self.painted_images.drain(..) {
+            let views = cx.image_views.entry(image).or_default();
+            if !views.contains(&view) {
+                views.push(view);
+            }
+        }
         self.next_frame.window_active = self.active.get();
 
         // Register requested input handler with the platform window.
@@ -3361,6 +3381,9 @@ impl Window {
                 )))
             })?
             .expect("Callback above only returns Some");
+        if let Some(&view) = self.rendered_entity_stack.last() {
+            self.painted_images.push((data.id, view));
+        }
         let content_mask = self.content_mask().scale(scale_factor);
         let corner_radii = corner_radii.scale(scale_factor);
         let opacity = self.element_opacity();
@@ -3398,20 +3421,6 @@ impl Window {
             content_mask,
             image_buffer,
         });
-    }
-
-    /// Removes an image from the sprite atlas.
-    pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
-        for frame_index in 0..data.frame_count() {
-            let params = RenderImageParams {
-                image_id: data.id,
-                frame_index,
-            };
-
-            self.sprite_atlas.remove(&params.clone().into());
-        }
-
-        Ok(())
     }
 
     /// Add a node to the layout tree for the current frame. Takes the `Style` of the element for which
