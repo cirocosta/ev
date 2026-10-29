@@ -468,6 +468,8 @@ impl Platform for MacPlatform {
     }
 
     fn run(&self, on_finish_launching: Box<dyn FnOnce()>) {
+        // compiled meanwhile, the shaders are ready for the first window.
+        super::metal_renderer::prepare_shaders();
         let mut state = self.0.lock();
         if state.headless {
             drop(state);

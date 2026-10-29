@@ -145,8 +145,27 @@ pub struct PathRasterizationVertex {
     pub bounds: Bounds<ScaledPixels>,
 }
 
-impl Gpu {
-    fn new() -> Self {
+/// The device and the shader library every window's [`Gpu`] is made
+/// with. Compiling the shaders from source takes a while, so the
+/// platform starts it on a thread of its own at launch, and the first
+/// window waits only for what is left of it.
+static SHADERS: std::sync::OnceLock<(metal::Device, metal::Library)> = std::sync::OnceLock::new();
+
+/// Starts compiling the shaders on a thread of its own. Should it fail,
+/// the first window compiles them again, and reports why.
+pub(crate) fn prepare_shaders() {
+    let started = std::thread::Builder::new()
+        .name("shaders".into())
+        .spawn(|| {
+            shaders();
+        });
+    if let Err(error) = started {
+        log::error!("could not start compiling shaders: {error}");
+    }
+}
+
+fn shaders() -> &'static (metal::Device, metal::Library) {
+    SHADERS.get_or_init(|| {
         // Prefer low‐power integrated GPUs on Intel Mac. On Apple
         // Silicon, there is only ever one GPU, so this is equivalent to
         // `metal::Device::system_default()`.
@@ -170,6 +189,14 @@ impl Gpu {
         let library = device
             .new_library_with_data(SHADERS_METALLIB)
             .expect("error building metal library");
+        (device, library)
+    })
+}
+
+impl Gpu {
+    fn new() -> Self {
+        let (device, library) = shaders();
+        let (device, library) = (device.clone(), library.clone());
 
         fn to_float2_bits(point: PointF) -> u64 {
             let mut output = point.y.to_bits() as u64;
