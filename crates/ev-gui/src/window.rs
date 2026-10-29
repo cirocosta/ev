@@ -63,6 +63,8 @@ mod input_frames;
 #[cfg(test)]
 mod mouse_dispatch_tests;
 mod mouse_listeners;
+#[cfg(test)]
+mod press_tests;
 mod prompts;
 #[cfg(test)]
 mod tooltip_tests;
