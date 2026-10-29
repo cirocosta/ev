@@ -810,10 +810,12 @@ fn tab_label(title: String, file: Option<crate::session::FileTab>) -> gpui::Div 
             .gap_1()
             .child(
                 div()
+                    .debug_selector(|| "file-session-prefix".into())
                     .relative()
                     .w(px(38.))
                     .flex_shrink_0()
                     .overflow_hidden()
+                    .whitespace_nowrap()
                     .text_color(theme::faint())
                     .child(title)
                     .child(
@@ -1037,6 +1039,68 @@ mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
+        let key: Key = ("mac".into(), format!("{:032x}", 5));
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut session = fixture::session(5);
+            session.title = "Distinguish secondary viewer ownership".into();
+            root.machines = Ok(fixture::listing(std::iter::once(session)));
+            root.select_tab(&key, cx);
+            root.session.as_ref().unwrap().update(cx, |view, cx| {
+                view.show_file("CONTRIBUTING.md", "contribution guide".into(), cx);
+            });
+            root
+        });
+        cx.run_until_parked();
+        for dirty in [false, true] {
+            if dirty {
+                root.read_with(cx, |root, _| root.session.clone().unwrap())
+                    .update(cx, |view, cx| {
+                        view.file_editor()
+                            .unwrap()
+                            .update(cx, |editor, cx| editor.saved("original guide".into(), cx));
+                    });
+                cx.run_until_parked();
+            }
+            // cached strips reuse scene commands; measure a fresh paint.
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+            let tab = cx.debug_bounds("conversation-tab-0").unwrap();
+            let prefix = cx.debug_bounds("file-session-prefix").unwrap();
+            let name = cx.debug_bounds("file-name").unwrap();
+            let close = cx.debug_bounds("close-conversation-tab-0").unwrap();
+            assert_eq!(tab.size, gpui::size(px(TAB), px(theme::TABS)));
+            assert_eq!(prefix.size.width, px(38.));
+            assert_eq!(prefix.size.height, name.size.height, "single text line");
+            assert!(
+                prefix.top() >= tab.top(),
+                "prefix must fit above: {prefix:?}"
+            );
+            assert!(
+                prefix.bottom() <= tab.bottom(),
+                "prefix must fit below: {prefix:?}"
+            );
+            assert_eq!(prefix.center().y, name.center().y);
+            assert!(name.left() > prefix.right(), "leave room for the file icon");
+            assert!(name.size.width > px(0.));
+            assert!(name.right() <= close.left());
+            assert!(close.right() <= tab.right());
+            assert_eq!(close.size, gpui::size(px(20.), px(20.)));
+            let modified = cx.debug_bounds("file-modified");
+            assert_eq!(modified.is_some(), dirty);
+            if let Some(modified) = modified {
+                assert!(modified.left() >= name.right());
+                assert!(modified.right() <= close.left());
+                assert_eq!(modified.center().y, prefix.center().y);
+            }
+        }
+    }
 
     fn delayed_fork_server() -> (
         ev_client::Client,
