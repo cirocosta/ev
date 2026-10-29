@@ -119,17 +119,17 @@ impl Attaching {
             Loaded::Loading | Loaded::Failed => None,
         });
         for thumb in thumbs {
-            cx.drop_image(thumb.image, None);
-            cx.drop_image(thumb.icon, None);
+            cx.drop_image(thumb.image);
+            cx.drop_image(thumb.icon);
         }
         for pending in self.pending.drain(..) {
             if matches!(pending.state, Upload::Local)
                 && let Some(prepared) = pending.prepared
             {
-                cx.drop_image(prepared.thumb.image.clone(), None);
+                cx.drop_image(prepared.thumb.image.clone());
             }
             if let Some(icon) = pending.icon {
-                cx.drop_image(icon, None);
+                cx.drop_image(icon);
             }
         }
     }
@@ -139,7 +139,7 @@ impl Attaching {
         if let Some(preview) = self.preview.take()
             && let Some(image) = preview.image
         {
-            cx.drop_image(image, None);
+            cx.drop_image(image);
         }
     }
 
@@ -280,10 +280,10 @@ impl SessionView {
         if attachment.is_none() {
             let pending = self.pending_mut(target.unwrap()).unwrap();
             if let Some(old) = pending.prepared.replace(prepared.clone()) {
-                cx.drop_image(old.thumb.image.clone(), None);
+                cx.drop_image(old.thumb.image.clone());
             }
             if let Some(icon) = pending.icon.replace(prepared.thumb.icon.clone()) {
-                cx.drop_image(icon, None);
+                cx.drop_image(icon);
             }
             pending.size = prepared.bytes.len() as u64;
             pending.source = Source::Bytes(bytes);
@@ -361,10 +361,10 @@ impl SessionView {
                 .any(|image| image.key == pending.key);
             if !cached {
                 if let Some(prepared) = pending.prepared {
-                    cx.drop_image(prepared.thumb.image.clone(), None);
+                    cx.drop_image(prepared.thumb.image.clone());
                 }
                 if let Some(icon) = pending.icon {
-                    cx.drop_image(icon, None);
+                    cx.drop_image(icon);
                 }
             }
         }
@@ -616,11 +616,11 @@ impl SessionView {
         if matches!(removed.state, Upload::Local)
             && let Some(prepared) = &removed.prepared
         {
-            cx.drop_image(prepared.thumb.image.clone(), None);
+            cx.drop_image(prepared.thumb.image.clone());
         }
         // an uploaded image's icon stays for the transcript; others go.
         if let (Some(icon), false) = (removed.icon, matches!(removed.state, Upload::Ready(_))) {
-            cx.drop_image(icon, None);
+            cx.drop_image(icon);
         }
         self.notice = None;
         cx.notify();
@@ -868,7 +868,7 @@ impl SessionView {
         if let Some(old) = self.attaching.preview.take()
             && let Some(image) = old.image
         {
-            cx.drop_image(image, Some(window));
+            cx.drop_image(image);
         }
         self.attaching.opened += 1;
         preview.id = self.attaching.opened;

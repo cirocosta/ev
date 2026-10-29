@@ -157,7 +157,7 @@ pub fn request(
                     let ratio = shown as f32 / per_unit as f32;
                     let view = view.map(|v| v * ratio);
                     let old = cache.collect(hash, dark, shown, &runs, view, false).tiles;
-                    cache.make_room(Some(window), cx);
+                    cache.make_room(cx);
                     #[allow(clippy::cast_precision_loss)]
                     return Tiles {
                         per_unit: shown as f32 / 256.,
@@ -167,7 +167,7 @@ pub fn request(
                 _ => tiles,
             }
         };
-        cache.make_room(Some(window), cx);
+        cache.make_room(cx);
         #[allow(clippy::cast_precision_loss)]
         Tiles {
             per_unit: per_unit as f32 / 256.,
@@ -280,7 +280,7 @@ impl Cache {
     /// Drops the least recently drawn tiles while the cache holds too
     /// many, and their textures with them; tiles of the last few requests
     /// (the diagrams of this frame) stay.
-    fn make_room(&mut self, mut window: Option<&mut Window>, cx: &mut App) {
+    fn make_room(&mut self, cx: &mut App) {
         while self.bytes > MAX_BYTES {
             let oldest = self
                 .tiles
@@ -293,7 +293,7 @@ impl Cache {
             self.bytes -= entry.bytes;
             if let State::Ready(Some(tile)) = entry.state {
                 // dropping the image alone leaves its texture in the atlas.
-                cx.drop_image(tile.image.clone(), window.as_deref_mut());
+                cx.drop_image(tile.image.clone());
             }
         }
     }
