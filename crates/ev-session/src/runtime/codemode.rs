@@ -3,6 +3,8 @@
 //! before the program continues. Nested results never enter model context.
 
 mod coordinator;
+#[cfg(test)]
+mod owner_tests;
 
 use crate::journal::AppendClass;
 use crate::{
@@ -227,28 +229,7 @@ impl codemode::Host for Host<'_> {
             });
         }
         requests.sort_by_key(|request| request.recipe);
-        let budget = self.session.config.read_budget.clone();
-        self.stage += 1;
-        let result = coordinator::run(self, &budget, requests, demand);
-        if self.fatal.is_some() {
-            // disk headroom may accept compact finalization even if a normal
-            // result was refused; a broken journal remains explicitly open.
-            let mut owner = lock(&self.session.inner);
-            for (call, parent) in owner.state.open_nested_calls() {
-                if parent == self.parent
-                    && let Err(error) = self.session.append(
-                        &mut owner,
-                        "codemode.result",
-                        "codemode_result",
-                        json!({"parent":parent,"call":call.id,"failed":true,"interrupted":true,"text":"read result could not be durably recorded; outcome unknown"}),
-                        AppendClass::Finalization,
-                    ) {
-                        self.fatal.get_or_insert(error);
-                        break;
-                }
-            }
-        }
-        result
+        self.resolve_prepared(requests, demand)
     }
 
     fn call(&mut self, name: &str, arguments: &str) -> std::result::Result<Reply, String> {
@@ -309,6 +290,37 @@ impl codemode::Host for Host<'_> {
         self.keep(attachments);
         self.stopped = None;
         Ok(Reply { text, data })
+    }
+}
+
+impl Host<'_> {
+    fn resolve_prepared(
+        &mut self,
+        requests: Vec<coordinator::Request>,
+        demand: coordinator::Demand,
+    ) -> std::result::Result<Vec<ResolvedReply>, String> {
+        let budget = self.session.config.read_budget.clone();
+        self.stage += 1;
+        let result = coordinator::run(self, &budget, requests, demand);
+        if self.fatal.is_some() {
+            // disk headroom may accept compact finalization even if a normal
+            // result was refused; a broken journal remains explicitly open.
+            let mut owner = lock(&self.session.inner);
+            for (call, parent) in owner.state.open_nested_calls() {
+                if parent == self.parent
+                    && let Err(error) = self.session.append(
+                        &mut owner,
+                        "codemode.result",
+                        "codemode_result",
+                        json!({"parent":parent,"call":call.id,"failed":true,"interrupted":true,"text":"read result could not be durably recorded; outcome unknown"}),
+                        AppendClass::Finalization,
+                    ) {
+                        self.fatal.get_or_insert(error);
+                        break;
+                }
+            }
+        }
+        result
     }
 }
 
