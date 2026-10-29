@@ -2064,11 +2064,10 @@ mod tests {
                     pending.lines, streamed_lines[0],
                     "the result replaces its pending preview"
                 );
-                assert_eq!(
+                assert!(
                     view.rows
                         .iter()
-                        .any(|(row, _)| matches!(row, Row::Activity(..))),
-                    true
+                        .any(|(row, _)| matches!(row, Row::Activity(..)))
                 );
                 view.apply(vec![Followed::Signal(Signal::Reset)], cx);
                 view.apply(events.into_iter().map(signal).collect(), cx);

@@ -1591,11 +1591,11 @@ fn run_group(
     .on_click(move |_, _, cx| {
         view.update(cx, |v, cx| {
             if thinking.is_some() {
-                v.toggle_activity(key, cx)
+                v.toggle_activity(key, cx);
             } else {
-                v.toggle_run(key, cx)
+                v.toggle_run(key, cx);
             }
-        })
+        });
     })
     .child(chevron(open))
     .child(mark(&status, Icon::ListChecks))

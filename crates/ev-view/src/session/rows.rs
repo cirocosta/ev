@@ -936,8 +936,7 @@ fn rows_with_ranges<const RECORD: bool>(
                 }
                 Step::Nested(e, i) => {
                     rows.push(Row::Nested(e, i));
-                    test_rows(turn, folds, (e, i), true, &mut rows);
-                    diff_rows(turn, folds, views, (e, i), cwd, true, &mut rows);
+                    tool_detail_rows(turn, folds, views, (e, i), cwd, true, &mut rows);
                 }
                 Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
@@ -945,8 +944,7 @@ fn rows_with_ranges<const RECORD: bool>(
                         continue;
                     }
                     rows.push(Row::Item(e, i));
-                    test_rows(turn, folds, (e, i), false, &mut rows);
-                    diff_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
+                    tool_detail_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let (steps, child_runs) = child_steps_with_ranges::<RECORD>(
@@ -1023,9 +1021,8 @@ fn test_rows(
     }
 }
 
-/// The lines of a call's diff while it shows, up to "Show all" unless
-/// the reader asked for all.
-fn diff_rows(
+/// a call's test details followed by its visible diff lines.
+fn tool_detail_rows(
     turn: &Turn,
     folds: &Folds,
     views: &ToolCache,
@@ -1034,6 +1031,7 @@ fn diff_rows(
     nested: bool,
     rows: &mut Vec<Row>,
 ) {
+    test_rows(turn, folds, (entry, item), nested, rows);
     let Some(Item::Tool(tool)) = turn.items.get(item) else {
         return;
     };
@@ -1809,7 +1807,7 @@ mod tests {
         }];
         let folds = Folds::default();
         let summary = activity_summary(turn, 0, None, None);
-        assert!(summary.calls.is_empty());
+        assert_eq!(summary.calls, [] as [&ev_protocol::ToolCallItem; 0]);
         assert_eq!(summary.thinking, 1);
         assert!(summary.live);
         let context = RunContext {
