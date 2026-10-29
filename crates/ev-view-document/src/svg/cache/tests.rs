@@ -276,7 +276,7 @@ fn entry_cap_evicts_lru_but_retains_recent_and_pending_entries(cx: &mut TestAppC
         cache.entries.get_mut(&2).unwrap().state = Status::Pending;
         // pending work cannot be evicted, even if it is the oldest candidate.
         cache.entries.get_mut(&2).unwrap().used = 0;
-        cache.make_room(1, true, None, cx);
+        cache.make_room(1, true, cx);
         assert_eq!(cache.entries.len(), MAX_ENTRIES - 1);
         assert!(!cache.entries.contains_key(&1));
         assert!(cache.entries.contains_key(&0));
@@ -294,7 +294,7 @@ fn byte_cap_releases_old_images_and_accounts_for_sources(cx: &mut TestAppContext
             unreachable!()
         };
         let old = Arc::downgrade(&old.image);
-        cache.make_room(512, false, None, cx);
+        cache.make_room(512, false, cx);
         assert!(!cache.entries.contains_key(&0));
         assert!(cache.entries.contains_key(&1));
         assert!(
@@ -315,12 +315,12 @@ fn mounted_images_block_byte_eviction_until_their_element_drops(cx: &mut TestApp
         cache.entries.get_mut(&0).unwrap().pin(&lease);
         let bytes = cache.bytes;
         for _ in 0..10 {
-            assert!(!cache.make_room(RESERVED_RASTER, true, None, cx));
+            assert!(!cache.make_room(RESERVED_RASTER, true, cx));
             assert_eq!(cache.bytes, bytes);
             assert_eq!(cache.entries.len(), 1);
         }
         drop(lease);
-        assert!(cache.make_room(RESERVED_RASTER, true, None, cx));
+        assert!(cache.make_room(RESERVED_RASTER, true, cx));
         assert!(cache.entries.is_empty());
         assert_eq!(cache.bytes, 0);
     });

@@ -2060,7 +2060,7 @@ impl App {
 
     /// Removes an image from the sprite atlas of every window, and draws
     /// again the views that painted it. Removing it again does nothing.
-    pub fn drop_image(&mut self, image: Arc<RenderImage>, _current_window: Option<&mut Window>) {
+    pub fn drop_image(&mut self, image: Arc<RenderImage>) {
         // the app knows every window's atlas and painted views, including
         // those of a window that is being updated and so out of `windows`.
         for atlas in &self.sprite_atlases {

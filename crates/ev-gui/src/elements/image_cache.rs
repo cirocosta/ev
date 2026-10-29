@@ -243,7 +243,7 @@ impl RetainAllImageCache {
         cx.observe_release(&e, |image_cache, cx| {
             for (_, mut item) in std::mem::replace(&mut image_cache.0, HashMap::new()) {
                 if let Some(Ok(image)) = item.get() {
-                    cx.drop_image(image, None);
+                    cx.drop_image(image);
                 }
             }
         })
@@ -286,21 +286,21 @@ impl RetainAllImageCache {
     }
 
     /// Clear the image cache.
-    pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
+    pub fn clear(&mut self, cx: &mut App) {
         for (_, mut item) in std::mem::replace(&mut self.0, HashMap::new()) {
             if let Some(Ok(image)) = item.get() {
-                cx.drop_image(image, Some(window));
+                cx.drop_image(image);
             }
         }
     }
 
     /// Remove the image from the cache by the given source.
-    pub fn remove(&mut self, source: &Resource, window: &mut Window, cx: &mut App) {
+    pub fn remove(&mut self, source: &Resource, cx: &mut App) {
         let hash = hash(source);
         if let Some(mut item) = self.0.remove(&hash)
             && let Some(Ok(image)) = item.get()
         {
-            cx.drop_image(image, Some(window));
+            cx.drop_image(image);
         }
     }
 

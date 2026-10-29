@@ -73,7 +73,7 @@ fn dropping_an_image_removes_it_once_and_redraws_its_views(cx: &mut TestAppConte
     let (pic, other) = (pic_renders.get(), other_renders.get());
     let removals = cx.test_platform.sprite_atlas.removals();
 
-    cx.update(|_, cx| cx.drop_image(image.clone(), None));
+    cx.update(|_, cx| cx.drop_image(image.clone()));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
 

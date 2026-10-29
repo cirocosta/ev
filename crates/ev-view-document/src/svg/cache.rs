@@ -27,7 +27,7 @@ pub(super) fn seed(source: Arc<str>, hash: u64, raster: Raster, cx: &mut App) {
         if cache.entries.contains_key(&hash) {
             return;
         }
-        assert!(cache.make_room(source.len() + raster.byte_cost, true, None, cx));
+        assert!(cache.make_room(source.len() + raster.byte_cost, true, cx));
         cache.clock += 1;
         cache.bytes += source.len() + raster.byte_cost;
         cache.entries.insert(
@@ -83,7 +83,7 @@ pub(super) fn request(
 ) -> Status {
     cx.default_global::<Cache>();
     cx.update_global::<Cache, _>(|cache, cx| {
-        let status = cache.request(source, hash, lease, window.current_view(), window, cx);
+        let status = cache.request(source, hash, lease, window.current_view(), cx);
         cache.start(cx);
         status
     })
@@ -113,7 +113,6 @@ impl Cache {
         hash: u64,
         lease: &Arc<()>,
         view: EntityId,
-        window: &mut Window,
         cx: &mut App,
     ) -> Status {
         self.clock += 1;
@@ -130,7 +129,7 @@ impl Cache {
             return self.wait(view);
         }
         let cost = source.len() + RESERVED_RASTER;
-        if !self.make_room(cost, true, Some(window), cx) {
+        if !self.make_room(cost, true, cx) {
             return self.capacity(view);
         }
         self.bytes += cost;
@@ -208,13 +207,7 @@ impl Cache {
         }
     }
 
-    fn make_room(
-        &mut self,
-        extra: usize,
-        adding: bool,
-        mut window: Option<&mut Window>,
-        cx: &mut App,
-    ) -> bool {
+    fn make_room(&mut self, extra: usize, adding: bool, cx: &mut App) -> bool {
         while self.bytes + extra > MAX_BYTES || (adding && self.entries.len() >= MAX_ENTRIES) {
             let oldest = self
                 .entries
@@ -227,7 +220,7 @@ impl Cache {
             self.bytes -= entry.source.len() + entry.state.cost();
             if let Status::Ready(raster) = entry.state {
                 // dropping an Arc alone does not request removal from GPUI's atlas.
-                cx.drop_image(raster.image.clone(), window.as_deref_mut());
+                cx.drop_image(raster.image.clone());
             }
         }
         true
