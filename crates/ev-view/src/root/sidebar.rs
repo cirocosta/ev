@@ -257,12 +257,6 @@ impl Root {
         }
         let old = std::mem::replace(&mut self.machines, update);
         self.listing_changes += 1;
-        if let Ok(machines) = &self.machines {
-            // a machine no longer listed keeps no forest.
-            self.forests
-                .get_mut()
-                .retain(|machine| machines.iter().any(|m| m.server.machine == machine));
-        }
         self.prune_unfolded();
         old.into_iter()
             .flatten()

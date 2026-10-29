@@ -45,7 +45,7 @@ pub(super) fn top_level<'a>(forest: Option<&Forest<'a>>, all: &[Entry<'a>]) -> V
 pub(super) struct Cache(Vec<Kept>);
 
 struct Kept {
-    /// Projects, or the machine whose list it is.
+    /// the filtered feed, or the full listing when absent.
     scope: Option<String>,
     /// The change of the listing `places` were taken at.
     listing: u64,
@@ -62,12 +62,6 @@ impl Cache {
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.0.clear();
-    }
-
-    /// Keeps only the forests of the projects and of the machines
-    /// `keep` names.
-    pub(super) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.0.retain(|k| k.scope.as_deref().is_none_or(&keep));
     }
 
     /// The forest of `entries`, the scope named `scope` at change
@@ -89,7 +83,7 @@ impl Cache {
                 if !placed {
                     // the same trees, of sessions that moved.
                     k.listing = listing;
-                    k.places = Rc::new(Places::new(entries));
+                    Places::refresh(&mut k.places, entries);
                 }
                 // marking a session seen moves the marks, not the trees,
                 // and so may a session that moved.
@@ -111,7 +105,12 @@ impl Cache {
             }
             return None;
         };
-        let places = Rc::new(Places::new(entries));
+        let places = if let Some(i) = kept {
+            Places::refresh(&mut self.0[i].places, entries);
+            self.0[i].places.clone()
+        } else {
+            Rc::new(Places::new(entries))
+        };
         let marks = Rc::new(Marks::new(entries, &shape, seen));
         let k = Kept {
             scope: scope.map(str::to_string),
@@ -143,6 +142,7 @@ pub(super) struct Forest<'a> {
 }
 
 /// Where a scope's conversations are listed, by machine and address.
+#[derive(Default)]
 struct Places {
     /// The scope's conversations, to tell a listing still applies.
     scope: Vec<(String, usize)>,
@@ -151,15 +151,38 @@ struct Places {
 
 impl Places {
     fn new(entries: &[Entry]) -> Self {
-        let scope: Vec<_> = entries
-            .iter()
-            .map(|(machine, s)| ((*machine).to_owned(), address(s)))
-            .collect();
-        let mut at: FxHashMap<String, FxHashMap<usize, usize>> = FxHashMap::default();
-        for (i, (machine, address)) in scope.iter().enumerate() {
-            at.entry(machine.clone()).or_default().insert(*address, i);
+        let mut places = Self::default();
+        places.refill(entries);
+        places
+    }
+
+    fn refresh(cached: &mut Rc<Self>, entries: &[Entry]) {
+        if let Some(places) = Rc::get_mut(cached) {
+            places.refill(entries);
+        } else {
+            // a retained forest must keep its original address-to-index map.
+            *cached = Rc::new(Self::new(entries));
         }
-        Self { scope, at }
+    }
+
+    fn refill(&mut self, entries: &[Entry]) {
+        self.scope.resize_with(entries.len(), Default::default);
+        for locations in self.at.values_mut() {
+            locations.clear();
+        }
+        for (i, ((name, at), &(machine, session))) in self.scope.iter_mut().zip(entries).enumerate()
+        {
+            machine.clone_into(name);
+            *at = address(session);
+            if let Some(locations) = self.at.get_mut(machine) {
+                locations.insert(*at, i);
+            } else {
+                let mut locations = FxHashMap::default();
+                locations.insert(*at, i);
+                self.at.insert(machine.to_owned(), locations);
+            }
+        }
+        self.at.retain(|_, locations| !locations.is_empty());
     }
 
     /// Whether these are where `entries` are listed now.

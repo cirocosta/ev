@@ -82,6 +82,97 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
     });
 }
 
+#[gpui::test]
+fn project_choices_and_search_keep_their_catalog_precedence(cx: &mut TestAppContext) {
+    let root = root(
+        cx,
+        vec![
+            session("first", "shared", 1),
+            session("second", "shared", 2),
+        ],
+    );
+    root.update(cx, |root, cx| {
+        let mut machines = root.machines.clone().unwrap();
+        let project = ev_client::WorkProject {
+            id: "shared".into(),
+            name: "Archived first".into(),
+            description: None,
+            archived: true,
+        };
+        machines[0].work_projects = Ok(vec![project.clone()]);
+        let mut remote = machines[0].clone();
+        remote.server.machine = "remote".into();
+        remote.sessions = Ok(Vec::new().into());
+        remote.work_projects = Ok(vec![ev_client::WorkProject {
+            name: "Active last".into(),
+            archived: false,
+            ..project
+        }]);
+        machines.push(remote);
+        root.replace_listing(Ok(machines.clone()));
+        root.sync_session_filters(cx);
+        let choices = root.session_filters.read(cx).project_choices();
+        assert!(choices.contains(&("\0project:shared".into(), "Active last".into())));
+        root.session_filter_event(&Event::Query("archived first".into()), cx);
+        assert_eq!(ids(root).len(), 2);
+        machines[0].work_projects.as_mut().unwrap()[0].name = "Renamed first".into();
+        root.replace_listing(Ok(machines));
+        assert_eq!(ids(root), [] as [String; 0]);
+        root.session_filter_event(&Event::Query("renamed first".into()), cx);
+        assert_eq!(ids(root).len(), 2);
+    });
+}
+
+#[gpui::test]
+fn project_choices_deduplicate_ids_not_names_and_normalize_empty_associations(
+    cx: &mut TestAppContext,
+) {
+    let mut none = session("none", "", 3);
+    none.project_id = None;
+    let root = root(
+        cx,
+        vec![
+            session("a", "a", 1),
+            session("b", "b", 2),
+            none,
+            session("empty", "", 4),
+        ],
+    );
+    root.update(cx, |root, cx| {
+        root.machines.as_mut().unwrap()[0].work_projects = Ok(["a", "b"]
+            .map(|id| ev_client::WorkProject {
+                id: id.into(),
+                name: "Same name".into(),
+                description: None,
+                archived: false,
+            })
+            .into());
+        root.sync_session_filters(cx);
+        let choices = root.session_filters.read(cx).project_choices();
+        assert_eq!(
+            choices
+                .iter()
+                .filter(|(_, label)| label == "Same name")
+                .count(),
+            2
+        );
+        assert_eq!(
+            choices
+                .iter()
+                .filter(|(key, _)| key == listing::GENERAL_KEY)
+                .count(),
+            1
+        );
+        root.session_filter_event(&Event::Query("same name".into()), cx);
+        assert_eq!(ids(root).len(), 2);
+        root.session_filter_event(&Event::Query("unassigned".into()), cx);
+        assert_eq!(ids(root), ["none", "empty"]);
+        root.session_filter_event(&Event::Query("  ".into()), cx);
+        root.session_filter_event(&Event::Project(Some(listing::GENERAL_KEY.into())), cx);
+        assert_eq!(ids(root), ["none", "empty"]);
+    });
+}
+
 fn feed_window(
     cx: &mut TestAppContext,
     sessions: Vec<ev_client::SessionInfo>,

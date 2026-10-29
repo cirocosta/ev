@@ -85,6 +85,11 @@ impl Focusable for Controls {
 }
 
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn project_choices(&self) -> &[(String, String)] {
+        &self.projects
+    }
+
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut editor = Editor::new("Search sessions", cx).single_line();
