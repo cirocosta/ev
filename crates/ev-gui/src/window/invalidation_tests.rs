@@ -173,3 +173,55 @@ fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(seen.get(), Some(Some(gpui::MouseButton::Left)));
 }
+
+struct Mover {
+    handle: FocusHandle,
+    move_now: Rc<Cell<bool>>,
+    reader: AnyView,
+}
+
+impl Render for Mover {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.move_now.take() {
+            // as a modal that takes or gives back focus while it renders.
+            window.focus(&self.handle);
+        }
+        let cached = StyleRefinement::default().w(px(100.)).h(px(50.));
+        div()
+            .size_full()
+            .track_focus(&self.handle)
+            .child(self.reader.clone().cached(cached))
+    }
+}
+
+/// Focus moved while a frame draws reaches the views that read it in the
+/// next frame, rather than whenever another change draws them.
+#[gpui::test]
+fn focus_moved_while_drawing_redraws_its_readers_next(cx: &mut TestAppContext) {
+    let move_now = Rc::new(Cell::new(false));
+    let seen = Rc::new(Cell::new(false));
+    let (mover, cx) = cx.add_window_view(|_, cx| {
+        let handle = cx.focus_handle();
+        let (read, seen) = (handle.clone(), seen.clone());
+        let renders = Rc::new(Cell::new(0));
+        let reader: Entity<Counted<_>> = cx.new(|_| Counted {
+            renders,
+            body: move |window: &mut Window| {
+                seen.set(read.is_focused(window));
+                div().size_full()
+            },
+        });
+        Mover {
+            handle,
+            move_now: move_now.clone(),
+            reader: reader.into(),
+        }
+    });
+    draw(cx);
+    assert!(!seen.get());
+    move_now.set(true);
+    mover.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    draw(cx);
+    assert!(seen.get(), "the reader draws with the focus that moved");
+}

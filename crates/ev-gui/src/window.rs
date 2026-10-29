@@ -949,6 +949,9 @@ pub struct Window {
     /// Views whose drawing read focus since focus last changed: a focus
     /// change draws them again rather than every view.
     focus_readers: RefCell<FxHashSet<EntityId>>,
+    /// The focus before it moved during a draw, as a view that takes it
+    /// as it renders moves it: its readers draw again once the draw ends.
+    focus_moved_while_drawing: Option<Option<FocusId>>,
     focus_enabled: bool,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
@@ -1375,6 +1378,7 @@ impl Window {
             activation_observers: SubscriberSet::new(),
             focus: None,
             focus_readers: RefCell::default(),
+            focus_moved_while_drawing: None,
             focus_enabled: true,
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -1554,6 +1558,8 @@ impl Window {
     /// that lost and gained it, reusing every other cached view.
     fn focus_changed(&mut self, previous: Option<FocusId>) {
         if !self.invalidator.not_drawing() {
+            // the frame being drawn is decided: the next one draws them.
+            self.focus_moved_while_drawing.get_or_insert(previous);
             return;
         }
         // drawing them again records who still reads focus.
@@ -2172,6 +2178,9 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        if let Some(previous) = self.focus_moved_while_drawing.take() {
+            self.focus_changed(previous);
+        }
 
         ArenaClearNeeded
     }
