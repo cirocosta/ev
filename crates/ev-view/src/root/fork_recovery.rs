@@ -117,14 +117,8 @@ impl Root {
             {
                 if key == "close" {
                     self.show_recovery_drafts(cx);
-                } else if let Some(intent) = self
-                    .fork_recovery
-                    .records
-                    .iter()
-                    .find(|intent| intent.target == key)
-                    .cloned()
-                {
-                    self.resume_fork_intent(&intent, cx);
+                } else {
+                    self.resume_fork_intent(key, cx);
                 }
             }
             window.prevent_default();
@@ -203,15 +197,7 @@ impl Root {
                                 root.activate_recovery_action(&up, event, window, cx);
                             }))
                             .on_click(cx.listener(move |root, _, _, cx| {
-                                if let Some(saved) = root
-                                    .fork_recovery
-                                    .records
-                                    .iter()
-                                    .find(|intent| intent.target == target)
-                                    .cloned()
-                                {
-                                    root.resume_fork_intent(&saved, cx);
-                                }
+                                root.resume_fork_intent(&target, cx);
                             })),
                     )
                     .into_any_element()
@@ -219,7 +205,16 @@ impl Root {
             .collect()
     }
 
-    fn resume_fork_intent(&mut self, intent: &Intent, cx: &mut Context<Self>) {
+    fn resume_fork_intent(&mut self, target: &str, cx: &mut Context<Self>) {
+        let Some(intent) = self
+            .fork_recovery
+            .records
+            .iter()
+            .find(|intent| intent.target == target)
+            .cloned()
+        else {
+            return;
+        };
         let Some(client) = self.client_for(&intent.machine) else {
             self.report("failed", "Fork machine unavailable", "Reconnect this machine before resuming the fork. Its saved prompt and retry identity remain available.", cx);
             return;
@@ -232,7 +227,7 @@ impl Root {
         let Some(view) = self.session.clone() else {
             return;
         };
-        view.update(cx, |view, cx| view.recover_fork_intent(intent, cx));
+        view.update(cx, |view, cx| view.recover_fork_intent(&intent, cx));
         self.show_recovery_drafts(cx);
         self.focus_composer(cx);
     }
