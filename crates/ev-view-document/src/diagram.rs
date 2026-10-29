@@ -1,21 +1,22 @@
 //! Mermaid diagrams in the transcript. A message's blocks learn whether a
-//! diagram draws when they are parsed; the diagram is laid out once, with
-//! the window's fonts, the first time it is drawn, and every frame after
-//! only paints the cached scene, scaled down to fit the column. Its boxes
-//! and text are GPUI's; its lines and shapes are images made on a worker
+//! diagram draws when they are parsed; the first frame that draws it has
+//! a worker lay it out, with the app's fonts, and every frame after only
+//! paints the cached scene, scaled down to fit the column. Its boxes and
+//! text are GPUI's; its lines and shapes are images made on a worker
 //! (`raster`), never GPUI paths.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight};
 use gpui::{
-    App, AvailableSpace, BorderStyle, Bounds, Corners, DispatchPhase, Element, ElementId,
+    App, AvailableSpace, BorderStyle, Bounds, Corners, DispatchPhase, Element, ElementId, EntityId,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point,
-    ScrollWheelEvent, SharedString, Style, TextRun, Window, WindowTextSystem, point, px, quad,
-    relative, size,
+    ScrollWheelEvent, SharedString, Style, TextRun, TextSystem, Window, point, px, quad, relative,
+    size,
 };
 
 use crate::theme;
@@ -27,9 +28,23 @@ mod raster;
 const KEPT: usize = 256;
 
 struct Cached {
-    parsed: Rc<Result<Diagram, String>>,
-    scene: Option<Rc<Scene>>,
+    parsed: Arc<Result<Diagram, String>>,
+    layout: Layout,
 }
+
+/// Where a diagram's layout is: a large one takes a frame or more, so a
+/// worker makes it, and the views that drew it meanwhile wait.
+enum Layout {
+    Unasked,
+    Making(Arc<Mutex<Option<Scene>>>, Waiting),
+    Ready(Rc<Scene>),
+}
+
+/// The views that drew a diagram whose layout is being made.
+type Waiting = Rc<RefCell<Vec<EntityId>>>;
+
+/// The height a diagram holds until its layout is ready.
+const PENDING_HEIGHT: f32 = 120.;
 
 thread_local! {
     static CACHE: RefCell<HashMap<u64, Cached>> = RefCell::new(HashMap::new());
@@ -50,8 +65,8 @@ pub fn check(source: &str, hash: u64) -> Result<(), String> {
             cache.clear();
         }
         let entry = cache.entry(hash).or_insert_with(|| Cached {
-            parsed: Rc::new(ev_mermaid::parse(source).map_err(|e| e.to_string())),
-            scene: None,
+            parsed: Arc::new(ev_mermaid::parse(source).map_err(|e| e.to_string())),
+            layout: Layout::Unasked,
         });
         match entry.parsed.as_ref() {
             Ok(_) => Ok(()),
@@ -60,18 +75,72 @@ pub fn check(source: &str, hash: u64) -> Result<(), String> {
     })
 }
 
-/// The scene of the diagram `hash`, laid out on first use.
-fn scene(hash: u64, measure: &dyn Measure) -> Option<Rc<Scene>> {
+/// The scene of the diagram `hash` once laid out. On first use a worker
+/// lays it out, which draws `view` again when done; until then, none.
+fn scene(hash: u64, view: EntityId, cx: &mut App) -> Option<Rc<Scene>> {
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let entry = cache.get_mut(&hash)?;
-        if entry.scene.is_none() {
-            let _trace = crate::perf::span(c"diagram layout");
-            let diagram = entry.parsed.as_ref().as_ref().ok()?;
-            entry.scene = Some(Rc::new(diagram.layout(measure)));
-            LAYOUTS.with(|n| n.set(n.get() + 1));
+        match &mut entry.layout {
+            Layout::Ready(scene) => return Some(scene.clone()),
+            Layout::Making(slot, waiting) => {
+                let made = slot.lock().unwrap().take();
+                let Some(scene) = made else {
+                    let mut waiting = waiting.borrow_mut();
+                    if !waiting.contains(&view) {
+                        waiting.push(view);
+                    }
+                    return None;
+                };
+                let scene = Rc::new(scene);
+                entry.layout = Layout::Ready(scene.clone());
+                return Some(scene);
+            }
+            Layout::Unasked => {}
         }
-        entry.scene.clone()
+        if entry.parsed.is_err() {
+            return None;
+        }
+        let parsed = entry.parsed.clone();
+        let slot = Arc::new(Mutex::new(None));
+        let waiting: Waiting = Rc::new(RefCell::new(vec![view]));
+        entry.layout = Layout::Making(slot.clone(), waiting.clone());
+        let text = cx.text_system().clone();
+        let work = cx.background_executor().spawn(async move {
+            let Ok(diagram) = parsed.as_ref() else { return };
+            let scene = diagram.layout(&Measured(&text));
+            *slot.lock().unwrap() = Some(scene);
+        });
+        cx.spawn(async move |cx| {
+            work.await;
+            LAYOUTS.with(|n| n.set(n.get() + 1));
+            let _ = cx.update(|cx| {
+                for view in waiting.take() {
+                    cx.notify(view);
+                }
+            });
+        })
+        .detach();
+        None
+    })
+}
+
+/// The scene of the diagram `hash`, laid out on this thread if no worker
+/// has: for perf cases, which time the layout.
+#[cfg(feature = "perf")]
+fn scene_now(hash: u64, measure: &dyn Measure) -> Option<Rc<Scene>> {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let entry = cache.get_mut(&hash)?;
+        if let Layout::Ready(scene) = &entry.layout {
+            return Some(scene.clone());
+        }
+        let _trace = crate::perf::span(c"diagram layout");
+        let diagram = entry.parsed.as_ref().as_ref().ok()?;
+        let scene = Rc::new(diagram.layout(measure));
+        LAYOUTS.with(|n| n.set(n.get() + 1));
+        entry.layout = Layout::Ready(scene.clone());
+        Some(scene)
     })
 }
 
@@ -100,16 +169,15 @@ fn run(text: &str, f: Font, color: Hsla) -> TextRun {
     }
 }
 
-/// Measures text as the window shapes it.
-struct Shaper<'a>(&'a WindowTextSystem);
+/// Measures text as the window would, from any thread.
+struct Measured<'a>(&'a TextSystem);
 
-impl Measure for Shaper<'_> {
+impl Measure for Measured<'_> {
     fn width(&self, text: &str, f: Font) -> f32 {
         if text.is_empty() {
             return 0.;
         }
-        let runs = [run(text, f, Hsla::default())];
-        f32::from(self.0.layout_line(text, px(f.size), &runs, None).width)
+        f32::from(self.0.line_width(text, &font(f), px(f.size)))
     }
 }
 
@@ -222,15 +290,18 @@ impl Element for Canvas {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let measure = Shaper(window.text_system());
+        // the shared scale takes the diagrams laid out so far; each one
+        // that lands draws this view again.
+        let view = window.current_view();
         let widths: Vec<f32> = self
             .group
             .iter()
-            .filter_map(|&h| scene(h, &measure).map(|s| s.width))
+            .filter_map(|&h| scene(h, view, cx).map(|s| s.width))
             .collect();
-        let scene = scene(self.hash, &measure);
+        let scene = scene(self.hash, view, cx);
+        let pending = if scene.is_none() { PENDING_HEIGHT } else { 0. };
         let (w, h) = scene.as_ref().map_or((0., 0.), |s| (s.width, s.height));
         let scale = Rc::new(Cell::new(1.));
         let shared = scale.clone();
@@ -254,7 +325,7 @@ impl Element for Canvas {
             } else {
                 0.
             };
-            size(px(room), px(h * scale + bar))
+            size(px(room), px(h * scale + bar + pending))
         });
         (id, Laid { scene, scale })
     }
@@ -519,7 +590,7 @@ pub fn layouts() -> usize {
 pub fn scene_of(source: &str, measure: &dyn Measure) -> Option<Rc<Scene>> {
     let hash = hash(source);
     check(source, hash).ok()?;
-    scene(hash, measure)
+    scene_now(hash, measure)
 }
 
 /// Draws the tiles of a scene at `scale` on a 2x display within a window
@@ -529,9 +600,25 @@ pub fn rasterize(scene: &Scene, scale: f32, size: (f32, f32)) -> usize {
     raster::draw_now(scene, scale, 2., size)
 }
 
-/// Waits for the tiles being made, for perf cases.
+/// Waits for the layouts and tiles being made, for perf cases, whose
+/// frames run without the main thread's loop.
 #[cfg(feature = "perf")]
 pub fn settle(cx: &mut App) {
+    let slots: Vec<_> = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .values()
+            .filter_map(|entry| match &entry.layout {
+                Layout::Making(slot, _) => Some(slot.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    for slot in slots {
+        while slot.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
     raster::settle(cx);
 }
 
@@ -572,6 +659,45 @@ mod tests {
                 .child(AnyView::from(self.0.clone()).cached(cached()))
                 .child(AnyView::from(self.1.clone()).cached(cached()))
         }
+    }
+
+    fn ready(hash: u64) -> bool {
+        CACHE.with(|cache| matches!(cache.borrow()[&hash].layout, Layout::Ready(_)))
+    }
+
+    /// A frame never lays a diagram out: a worker does, and the view that
+    /// drew it draws again once the layout lands.
+    #[gpui::test]
+    fn a_worker_lays_out_diagrams(cx: &mut TestAppContext) {
+        let source = "flowchart TD\n  A[one] --> B[two] --> C[three]";
+        let hash = hash(source);
+        check(source, hash).unwrap();
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.update(|cx| {
+            let bounds = gpui::Bounds::centered(None, gpui::size(px(400.), px(600.)), cx);
+            let options = gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            };
+            let window: gpui::AnyWindowHandle = cx
+                .open_window(options, |_, cx| cx.new(|_| Wide(hash, renders.clone())))
+                .unwrap()
+                .into();
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+            assert!(!ready(hash), "the frame left the layout to a worker");
+            window
+        });
+        let drawn = renders.get();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+        });
+        assert!(ready(hash), "the layout landed");
+        assert!(renders.get() > drawn, "the view that drew it draws again");
     }
 
     /// Scrolling a wide diagram sideways draws again the view that shows

@@ -55,6 +55,13 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
+/// Draws once diagrams laid out on workers have landed.
+fn draw_laid_out(cx: &mut VisualTestContext) {
+    draw(cx);
+    cx.run_until_parked();
+    draw(cx);
+}
+
 fn feed_event(
     view: &Entity<SessionView>,
     cx: &mut VisualTestContext,
@@ -661,7 +668,8 @@ fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut Test
         assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
         assert!(view.diagram_preview.is_some());
     });
-    draw(cx);
+    // the evicted diagram is laid out again, on a worker.
+    draw_laid_out(cx);
     assert_eq!(
         cx.debug_bounds("chat-diagram-panel").unwrap().size,
         bounds.size
@@ -716,7 +724,7 @@ fn chat_streamed_nested_diagram_can_expand_before_message_arrives(cx: &mut TestA
             cx,
         );
     });
-    draw(cx);
+    draw_laid_out(cx);
     click_mermaid(cx);
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
 }
