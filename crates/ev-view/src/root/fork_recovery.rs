@@ -161,7 +161,7 @@ impl Root {
             .records
             .iter()
             .map(|intent| {
-                let saved = intent.clone();
+                let target = intent.target.clone();
                 let down = intent.target.clone();
                 let up = intent.target.clone();
                 let selector = format!("recover-fork-{}", intent.target);
@@ -203,7 +203,15 @@ impl Root {
                                 root.activate_recovery_action(&up, event, window, cx);
                             }))
                             .on_click(cx.listener(move |root, _, _, cx| {
-                                root.resume_fork_intent(&saved, cx);
+                                if let Some(saved) = root
+                                    .fork_recovery
+                                    .records
+                                    .iter()
+                                    .find(|intent| intent.target == target)
+                                    .cloned()
+                                {
+                                    root.resume_fork_intent(&saved, cx);
+                                }
                             })),
                     )
                     .into_any_element()
@@ -234,6 +242,39 @@ impl Root {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[cfg(feature = "perf")]
+    #[gpui::test]
+    fn recovery_rows_do_not_copy_hidden_prompt_bytes(cx: &mut TestAppContext) {
+        let (root, cx) = crate::root::recovery_tests::setup(cx);
+        root.update(cx, |root, cx| {
+            root.fork_recovery.records.push(Intent::new(
+                "mac".into(),
+                format!("{:032x}", 5),
+                7,
+                ev_client::new_input_id(),
+                Some(ev_client::new_input_id()),
+                "x".repeat(160),
+            ));
+            root.prepare_fork_recovery(cx);
+            let measure = |root: &Root, cx: &mut Context<Root>| {
+                let before = ev_view_ui::bench::alloc::counted();
+                let rows = root.fork_recovery_rows(cx);
+                std::hint::black_box(&rows);
+                (ev_view_ui::bench::alloc::counted() - before).bytes
+            };
+            let _ = measure(root, cx);
+            let short = measure(root, cx);
+            root.fork_recovery.records[0].prompt = "x".repeat(1 << 20);
+            let _ = measure(root, cx);
+            let long = measure(root, cx);
+            eprintln!("recovery row allocations: short={short}, long={long} bytes");
+            assert!(
+                long <= short + 4096,
+                "hidden prompt bytes must not scale UI frame allocations: {short} -> {long}"
+            );
+        });
+    }
 
     #[gpui::test]
     fn pending_fork_recovery_is_keyboard_reachable_without_touching_the_composer(
