@@ -6,6 +6,7 @@ pub mod chat;
 pub mod claude;
 pub mod codex;
 pub mod config;
+pub mod dictation;
 mod images;
 pub mod metrics;
 mod sse;

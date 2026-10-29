@@ -1,42 +1,20 @@
 //! Machine-owned provider policy is checked before opening the microphone.
 use std::sync::{Arc, atomic::AtomicBool};
 
-use ev_provider::{auth::CodexAuth, config::Store};
 use ev_voice::realtime::{Credentials, TokenSource};
 
 use crate::{Error, Result, app::no_words, args::Args, paths::Paths};
 
-struct Auth {
-    providers: Store,
-    connection: ev_protocol::providers::Connection,
-    codex: CodexAuth,
-}
-
+struct Auth(ev_provider::dictation::Subscription);
 impl Auth {
     fn new(paths: &Paths) -> Result<Self> {
-        let providers = Store::new(
+        ev_provider::dictation::Subscription::new(
             paths.config.clone(),
             paths.codex.clone(),
             std::env::vars().collect(),
-        );
-        let (connection, _) = providers
-            .resolve("dictation")
-            .map_err(|error| Error::Message(error.to_string()))?;
-        if connection.adapter != "codex" {
-            return Err(Error::Message(
-                "dictation requires the configured Codex subscription".into(),
-            ));
-        }
-        providers
-            .session_enabled(&connection)
-            .map_err(|error| Error::Message(error.to_string()))?;
-        Ok(Self {
-            providers,
-            connection,
-            codex: CodexAuth {
-                codex_home: paths.codex.clone(),
-            },
-        })
+        )
+        .map(Self)
+        .map_err(|error| Error::Message(error.to_string()))
     }
 }
 
@@ -50,17 +28,7 @@ impl TokenSource for Auth {
         force: bool,
         cancel: &AtomicBool,
     ) -> std::result::Result<Credentials, ev_voice::Error> {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return Err("dictation cancelled".into());
-        }
-        let (current, _) = self.providers.resolve("dictation")?;
-        if current != self.connection {
-            return Err(
-                "dictation provider changed; restart dictation to use its new settings".into(),
-            );
-        }
-        self.providers.session_enabled(&self.connection)?;
-        let credentials = self.codex.credentials(force, cancel)?;
+        let credentials = self.0.credentials(force, cancel)?;
         Ok(Credentials {
             token: credentials.token,
             account_id: credentials.account,
@@ -83,6 +51,7 @@ pub fn run(input: &[String], paths: &Paths) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ev_provider::config::Store;
     #[test]
     fn disabled_dictation_role_is_rejected_before_opening_capture_or_credentials() {
         let root = tempfile::tempdir().unwrap();
@@ -110,17 +79,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let codex_home = root.path().join("absent-codex");
-        let providers = Store::new(
-            home.clone(),
-            codex_home.clone(),
-            std::collections::BTreeMap::default(),
+        let auth = Auth(
+            ev_provider::dictation::Subscription::new(
+                home,
+                codex_home,
+                std::collections::BTreeMap::default(),
+            )
+            .unwrap(),
         );
-        let (connection, _) = providers.resolve("dictation").unwrap();
-        let auth = Auth {
-            providers,
-            connection,
-            codex: CodexAuth { codex_home },
-        };
         let error = auth
             .credentials_cancellable(true, &AtomicBool::new(true))
             .err()
