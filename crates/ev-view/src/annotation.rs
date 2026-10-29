@@ -11,9 +11,10 @@ use crate::icons::{self, Icon};
 use crate::theme;
 use geometry::{Color, MAX_SHAPES, Position, Shape, Tool};
 use gpui::{
-    BorderStyle, Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, Pixels, Point,
-    RenderImage, Subscription, Window, canvas, div, img, point, prelude::*, px, quad, rgb, size,
+    Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, LineCap, LineJoin, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PathStyle, Pixels, Point,
+    RenderImage, StrokeOptions, Subscription, Window, canvas, div, img, point, prelude::*, px, rgb,
+    size,
 };
 use std::sync::Arc;
 
@@ -468,32 +469,25 @@ fn fitted(bounds: Bounds<Pixels>, width: u32, height: u32) -> Bounds<Pixels> {
     )
 }
 
+/// Paints `shape` as one path of round-capped segments. Round caps drawn
+/// as quads between the segments' paths would interleave paths with quads,
+/// and the GPU ends its main pass for each batch of paths.
 fn paint(shape: &Shape, bounds: Bounds<Pixels>, width: u32, window: &mut Window) {
     let scale = f32::from(bounds.size.width) / width as f32;
-    let radius = px(shape.width * scale / 2.);
     let color = rgb(shape.color.rgb());
+    let style = StrokeOptions::default()
+        .with_line_width(shape.width * scale)
+        .with_line_cap(LineCap::Round)
+        .with_line_join(LineJoin::Round);
+    let mut path =
+        PathBuilder::stroke(px(shape.width * scale)).with_style(PathStyle::Stroke(style));
+    let map = |p: Position| bounds.origin + point(px(p.x * scale), px(p.y * scale));
     for (start, end) in shape.segments() {
-        let map = |p: Position| bounds.origin + point(px(p.x * scale), px(p.y * scale));
-        let (start, end) = (map(start), map(end));
-        let mut path = PathBuilder::stroke(radius * 2.);
-        path.move_to(start);
-        path.line_to(end);
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
-        for center in [start, end] {
-            window.paint_quad(quad(
-                Bounds::new(
-                    center - point(radius, radius),
-                    size(radius * 2., radius * 2.),
-                ),
-                radius,
-                color,
-                px(0.),
-                color,
-                BorderStyle::Solid,
-            ));
-        }
+        path.move_to(map(start));
+        path.line_to(map(end));
+    }
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
     }
 }
 

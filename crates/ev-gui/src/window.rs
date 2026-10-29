@@ -4905,6 +4905,17 @@ impl Window {
     pub fn set_modifiers(&mut self, modifiers: Modifiers) {
         self.modifiers = modifiers;
     }
+
+    /// For testing: how many path batches the last frame draws. The GPU
+    /// ends its main pass for each, so paths should batch.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn path_batches(&self) -> usize {
+        self.rendered_frame
+            .scene
+            .batches()
+            .filter(|batch| matches!(batch, crate::PrimitiveBatch::Paths(_)))
+            .count()
+    }
 }
 
 // #[derive(Clone, Copy, Eq, PartialEq, Hash)]
