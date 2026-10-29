@@ -96,6 +96,33 @@ fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppContext) {
+    let mut id_width = None;
+    for width in [360., 900.] {
+        let view = session(cx);
+        let (_, cx) = cx.add_window_view(|_, _| ChildNavigation {
+            view,
+            machine: "remote".into(),
+            width,
+        });
+        draw(cx);
+        let id = cx.debug_bounds("activity-child-name").unwrap();
+        let task = cx
+            .debug_bounds("activity-child-task")
+            .expect("task is separate from the ID link");
+        let row = cx.debug_bounds("activity-tool-0-0").unwrap();
+        assert!(id.size.width < px(120.), "only the short ID is linked");
+        assert!(task.left() > id.right());
+        assert!(task.right() <= row.right());
+        assert!(task.size.width > px(30.));
+        if let Some(previous) = id_width {
+            assert_eq!(id.size.width, previous, "task width must not shrink the ID");
+        }
+        id_width = Some(id.size.width);
+    }
+}
+
+#[gpui::test]
 fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
     cx: &mut TestAppContext,
 ) {
@@ -129,6 +156,9 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
                 "child-id".into()
             )]
         );
+        let task = cx.debug_bounds("activity-child-task").unwrap();
+        cx.simulate_click(task.center(), gpui::Modifiers::default());
+        assert_eq!(opened.borrow().len(), 1, "the task must not navigate");
         cx.simulate_click(
             gpui::point(row.left() + px(6.), row.center().y),
             gpui::Modifiers::default(),

@@ -41,6 +41,17 @@ impl PathText {
         }
     }
 
+    /// width-aware ellipsis for a label with no protected path components.
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        Self {
+            line: text.len(),
+            text,
+            file: 0,
+            directory_color: None,
+        }
+    }
+
     /// Draws the directory in `color`, the file name in the text's own.
     pub fn directory_color(mut self, color: impl Into<Hsla>) -> Self {
         self.directory_color = Some(color.into());
@@ -232,6 +243,46 @@ impl PathText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Label;
+    impl gpui::Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            gpui::div()
+        }
+    }
+
+    #[gpui::test]
+    fn plain_labels_elide_at_the_final_width_without_protecting_a_path(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| Label);
+        let text = format!(
+            "to {} /src/file.rs:37",
+            "inspect the synthetic hierarchy ".repeat(6)
+        );
+        let label = PathText::plain(text.clone());
+        assert_eq!(
+            label.parts().map(|range| &label.text[range]),
+            ["", &text, ""]
+        );
+        cx.update(|window, cx| {
+            let style = window.text_style();
+            for width in [80., 200., 80.] {
+                let lines = label.cut(window, &style, px(width), cx);
+                let shown = lines
+                    .iter()
+                    .map(|line| line.text.as_ref())
+                    .collect::<String>();
+                assert!(shown.starts_with("to "));
+                assert!(shown.ends_with(ELLIPSIS), "{shown}");
+                assert!(
+                    !shown.contains(":37"),
+                    "the suffix is not a protected line number"
+                );
+                assert!(lines.iter().fold(px(0.), |width, line| width + line.width) <= px(width));
+            }
+        });
+    }
 
     #[test]
     fn hints_split_into_directory_file_and_line() {

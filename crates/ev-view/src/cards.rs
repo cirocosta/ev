@@ -615,36 +615,42 @@ fn activity_label(
         } else {
             child.machine.clone()
         };
-        let name = tools::display_hint_in(tool, cwd);
+        let task = tool
+            .call
+            .arguments
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
         return div()
             .flex()
             .items_center()
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(color)
-                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-            )
+            .child(div().flex_none().text_color(color).child("Agent"))
             .child(child_link(
                 key,
                 view,
                 machine,
                 child.session.clone(),
-                if name.is_empty() {
-                    crate::session::short(&child.session).to_string()
-                } else {
-                    name
-                },
-                tool.call
-                    .arguments
-                    .get("task")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
+                task.to_string(),
             ))
+            .when(!task.trim().is_empty(), |label| {
+                label.child(
+                    div()
+                        .ml_1()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .overflow_hidden()
+                        .text_color(color)
+                        .debug_selector(|| "activity-child-task".into())
+                        .child(path::PathText::plain(format!(
+                            "to {}",
+                            task.split_whitespace().collect::<Vec<_>>().join(" ")
+                        ))),
+                )
+            })
             .into_any_element();
     }
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
@@ -1734,11 +1740,10 @@ fn child_link(
     view: &Entity<SessionView>,
     machine: String,
     session: String,
-    name: String,
     task: String,
 ) -> impl IntoElement {
+    let name = crate::session::short(&session).to_string();
     let identity = format!("{machine} · {session}");
-    let task = if task.is_empty() { name.clone() } else { task };
     let keyboard = view.clone();
     let keyboard_machine = machine.clone();
     let keyboard_session = session.clone();
@@ -1746,9 +1751,7 @@ fn child_link(
     clickable(hashed("child-name", key))
         .debug_selector(|| "activity-child-name".into())
         .ml_1()
-        .min_w_0()
-        .max_w(px(360.))
-        .truncate()
+        .flex_none()
         .tooltip(move |_, cx| {
             cx.new(|_| ChildTip {
                 identity: identity.clone(),
