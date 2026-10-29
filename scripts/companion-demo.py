@@ -143,30 +143,87 @@ def wait_for(check, description):
 def verify(args, server):
     root = args.directory.resolve()
     state, home = root / "state", root / "home"
-    for directory in (state, home, root / "codex", root / "workspace"):
+    for directory in (
+        state,
+        home,
+        root / "codex",
+        root / "workspace",
+        root / "user-home",
+    ):
         directory.mkdir(mode=0o700)
-    (home / "settings.json").write_text(encoded({"provider": "ai-model-router", "model": "companion-demo", "tailscale": False,
-        "memory": False, "routines": {"provider": "ai-model-router", "model": "companion-demo", "budget": 200}}))
-    # Whitelist environment rather than inheriting provider credentials or remotes.
-    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR") if k in os.environ}
-    env.update(EV_STATE=str(state), EV_HOME=str(home), CODEX_HOME=str(root / "codex"),
-               EV_ROUTER_URL=f"http://127.0.0.1:{server.server_port}/v1", AI_MODEL_ROUTER_KEY="fixture-not-a-secret", EV_MEMORY="off")
-    (root / "view-env.sh").write_text("\n".join(f"export {k}={__import__('shlex').quote(v)}" for k, v in env.items() if k.startswith("EV_") or k == "CODEX_HOME") + "\n")
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    assignment = {
+        "connection": "fixture",
+        "model": "companion-demo",
+        "enabled": True,
+        "budget": 200,
+    }
+    files = {
+        "settings.json": {"tailscale": False, "memory": False},
+        "providers.json": {
+            "connections": [
+                {
+                    "id": "fixture",
+                    "name": "Fixture",
+                    "adapter": "chat",
+                    "base_url": url,
+                    "models": ["companion-demo"],
+                }
+            ],
+            "defaults": {"work": assignment, "background": assignment},
+        },
+        "provider-fixture-auth.json": {
+            "source": "key",
+            "adapter": "chat",
+            "destination": url,
+            "key": "fixture-not-a-secret",
+        },
+    }
+    for name, value in files.items():
+        path = home / name
+        path.write_text(encoded(value))
+        path.chmod(0o600)
+    # whitelist environment and isolate login stores as well as ev configuration.
+    env = {k: os.environ[k] for k in ("PATH", "TMPDIR") if k in os.environ}
+    env.update(
+        HOME=str(root / "user-home"),
+        EV_STATE=str(state),
+        EV_HOME=str(home),
+        CODEX_HOME=str(root / "codex"),
+        EV_MEMORY="off",
+    )
+    (root / "view-env.sh").write_text(
+        "\n".join(
+            f"export {k}={__import__('shlex').quote(v)}"
+            for k, v in env.items()
+            if k.startswith("EV_") or k in ("HOME", "CODEX_HOME")
+        )
+        + "\n"
+    )
     processes = []
     log = (root / "server.log").open("a")
+
     def start():
-        process = subprocess.Popen([str(args.ev.resolve()), "serve", "--tailscale=false"], cwd=root / "workspace", env=env, stdout=log, stderr=log)
+        process = subprocess.Popen(
+            [str(args.ev.resolve()), "serve", "--tailscale=false"],
+            cwd=root / "workspace",
+            env=env,
+            stdout=log,
+            stderr=log,
+        )
         processes.append(process)
         wait_for(lambda: api(state, "GET", "/v1/info"), "private server ready")
         return process
+
     def stop(process):
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=20)
+
     try:
         process = start()
         sid = uuid.uuid4().hex
         (root / "session-id").write_text(sid + "\n")
-        api(state, "POST", "/v1/sessions", {"id": sid, "cwd": str(root / "workspace"), "provider": "ai-model-router", "model": "companion-demo"})
+        api(state, "POST", "/v1/sessions", {"id": sid, "cwd": str(root / "workspace"), "provider": "fixture", "model": "companion-demo"})
         path = state / "sessions" / (sid + ".jsonl")
         labels = []
         for index, (title, detail) in enumerate(MILESTONES, 1):
