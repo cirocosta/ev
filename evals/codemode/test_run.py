@@ -1,12 +1,16 @@
+import io
 import json
+import os
 import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from run import fixture, measure, passed, redact, same, stop
+from run import fixture, main, measure, passed, redact, same, stop
 from summarize import summarize
 
 
@@ -173,21 +177,60 @@ class EvalTests(unittest.TestCase):
             patch("run.time.monotonic", return_value=16),
         ):
             stop(process, deadline=20)
-        kill.assert_called_once_with(123, signal.SIGTERM)
+        self.assertEqual(
+            kill.call_args_list, [call(123, signal.SIGTERM), call(123, signal.SIGKILL)]
+        )
+
+    def test_shutdown_kills_term_ignoring_child_after_leader_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "survived"
+            child = (
+                "import signal,time,pathlib; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                "print('ready', flush=True); time.sleep(0.5); "
+                f"pathlib.Path({str(marker)!r}).touch()"
+            )
+            leader = (
+                "import subprocess,sys; "
+                f"p=subprocess.Popen([sys.executable,'-c',{child!r}],stdout=subprocess.PIPE,text=True); "
+                "p.stdout.readline(); print('ready',flush=True)"
+            )
+            process = subprocess.Popen(
+                [sys.executable, "-c", leader],
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                self.assertEqual(process.stdout.readline().strip(), "ready")
+                process.wait(timeout=2)
+                stop(process, deadline=time.monotonic() + 2)
+                time.sleep(0.6)
+                self.assertFalse(
+                    marker.exists(), "same-group child survived leader cleanup"
+                )
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=2)
+                process.stdout.close()
 
     def test_summary_retains_invalid_journal_as_failed_case(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            case = root / "arm" / "case"
+            case = root / "arm" / "small-0"
             case.mkdir(parents=True)
-            (case.parent / "manifest.json").write_text("{}")
+            (case.parent / "manifest.json").write_text(
+                json.dumps({"tasks": ["small"], "seeds": [0]})
+            )
             (case / "result.json").write_text(
                 json.dumps(
                     {
                         "task": "small",
                         "seed": 0,
-                        "answer": 1,
-                        "expected": 1,
+                        "answer": {"ids": ["b"]},
+                        "expected": {"ids": ["b"]},
                         "wall_s": 1,
                         "exit": 0,
                     }
@@ -197,6 +240,85 @@ class EvalTests(unittest.TestCase):
             arm = summarize(root)[0]
             self.assertEqual(arm["correct"], 0)
             self.assertEqual(arm["cases"][0]["journal_status"], "invalid")
+
+    def test_summary_counts_missing_and_malformed_expected_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            arm = root / "arm"
+            case = arm / "small-0"
+            case.mkdir(parents=True)
+            (arm / "manifest.json").write_text(
+                json.dumps({"tasks": ["small", "logs"], "seeds": [0]})
+            )
+            (case / "result.json").write_text("{")
+            summary = summarize(root)[0]
+            self.assertEqual(len(summary["cases"]), 2)
+            self.assertEqual(summary["correct"], 0)
+            self.assertEqual(
+                {c["result_status"] for c in summary["cases"]}, {"invalid", "missing"}
+            )
+
+    def test_summary_rejects_duplicate_manifest_cases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            arm = Path(directory) / "arm"
+            arm.mkdir()
+            (arm / "manifest.json").write_text(
+                json.dumps({"tasks": ["small", "small"], "seeds": [0]})
+            )
+            with self.assertRaises(ValueError):
+                summarize(Path(directory))
+
+    def test_summary_rejects_null_oracle_and_missing_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = root / "arm" / "small-0"
+            case.mkdir(parents=True)
+            (case.parent / "manifest.json").write_text(
+                json.dumps({"tasks": ["small"], "seeds": [0]})
+            )
+            (case / "result.json").write_text(
+                json.dumps(
+                    {
+                        "task": "small",
+                        "seed": 0,
+                        "expected": None,
+                        "wall_s": 1,
+                        "exit": 0,
+                    }
+                )
+            )
+            (case / "journal.jsonl").write_text(
+                json.dumps({"type": "turn.end", "turn_end": {"status": "done"}})
+            )
+            summary = summarize(root)[0]
+            self.assertEqual(summary["correct"], 0)
+            self.assertEqual(summary["cases"][0]["result_status"], "invalid")
+
+    def test_live_run_requires_guest_acknowledgment_and_unique_cases(self):
+        for extra in ([], ["--disposable-vm", "--tasks", "small,small"]):
+            with tempfile.TemporaryDirectory() as directory:
+                out = Path(directory) / "new"
+                with (
+                    patch(
+                        "sys.argv",
+                        [
+                            "run.py",
+                            "--binary",
+                            "missing",
+                            "--out",
+                            str(out),
+                            "--run",
+                            *extra,
+                        ],
+                    ),
+                    patch("sys.stderr", new_callable=io.StringIO),
+                    patch("run.run") as send,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                send.assert_not_called()
+                self.assertFalse(out.exists())
 
     def test_redaction(self):
         self.assertNotIn("secret", redact(json.dumps({"key": "secret"}), "secret"))

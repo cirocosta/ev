@@ -5,6 +5,7 @@ import concurrent.futures
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import time
 import urllib.error
@@ -15,6 +16,7 @@ ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 MODEL = "jev-1.14.0"
 LABELS = {"passing", "failing", "unknown"}
 THRESHOLD = 0.8  # fixed screen, not a claim of calibrated confidence
+REQUEST_TIMEOUT = 20
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -95,6 +97,66 @@ def gate(answer):
     return answer["choice"]
 
 
+def fetch(endpoint, request, key, reply):
+    try:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(request).encode(),
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+        )
+        with urllib.request.build_opener(NoRedirect()).open(
+            req, timeout=20
+        ) as response:
+            body = response.read((64 << 10) + 1)
+            if len(body) > 64 << 10:
+                raise ValueError("response exceeds 64 KiB")
+            reply.send({"body": body})
+    except urllib.error.HTTPError as error:
+        reply.send({"error": f"HTTP {error.code}"})
+        error.close()
+    except (OSError, ValueError) as error:
+        reply.send({"error": str(error).replace(key, "[REDACTED]")})
+    finally:
+        reply.close()
+
+
+def request_once(request, key):
+    # a socket timeout alone does not bound a peer that keeps sending bytes.
+    context = multiprocessing.get_context("spawn")
+    receive, send = context.Pipe(duplex=False)
+    worker = context.Process(target=fetch, args=(ENDPOINT, request, key, send))
+    deadline = time.monotonic() + REQUEST_TIMEOUT
+    try:
+        worker.start()
+        send.close()
+        if not receive.poll(max(0, deadline - time.monotonic())):
+            raise TimeoutError("request exceeded overall deadline")
+        try:
+            result = receive.recv()
+        except EOFError as error:
+            raise ValueError("request worker exited without a reply") from error
+        if "error" in result:
+            raise ValueError(result["error"])
+        return json.loads(result["body"])
+    finally:
+        receive.close()
+        send.close()
+        if worker.pid is not None:
+            worker.join(timeout=max(0, min(0.1, deadline - time.monotonic())))
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(timeout=0.2)
+            if worker.is_alive():
+                worker.kill()
+                worker.join(timeout=0.2)
+            if worker.is_alive():
+                raise RuntimeError("request worker could not be reaped; stop the eval")
+            worker.close()
+
+
 def trial(config, case, profile, out, key):
     request = {
         "model": MODEL,
@@ -113,26 +175,9 @@ def trial(config, case, profile, out, key):
     started = time.monotonic()
     answer = None
     try:
-        req = urllib.request.Request(
-            ENDPOINT,
-            data=json.dumps(request).encode(),
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-            },
-        )
-        with urllib.request.build_opener(NoRedirect()).open(
-            req, timeout=20
-        ) as response:
-            body = response.read((64 << 10) + 1)
-            if len(body) > 64 << 10:
-                raise ValueError("response exceeds 64 KiB")
-            row["response"] = json.loads(body)
-            answer = validate(row["response"])
-            row["valid"] = True
-    except urllib.error.HTTPError as error:
-        row["error"] = f"HTTP {error.code}"
-        error.close()
+        row["response"] = request_once(request, key)
+        answer = validate(row["response"])
+        row["valid"] = True
     except (OSError, ValueError, TypeError, KeyError) as error:
         row["error"] = str(error).replace(key, "[REDACTED]")
     row.update(
@@ -171,6 +216,7 @@ def main():
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--disposable-vm", action="store_true")
     args = parser.parse_args()
     source = Path(__file__).with_name("cases.json")
     config = json.loads(source.read_text())
@@ -178,11 +224,14 @@ def main():
     cases = [c for c in config["cases"] if c["split"] == args.split]
     if (
         not args.run
+        or not args.disposable_vm
         or len(set(profiles)) != len(profiles)
         or any(p not in config["profiles"] for p in profiles)
         or len(cases) * len(profiles) > 24
     ):
-        parser.error("require --run, unique valid profiles and <=24 requests")
+        parser.error(
+            "require --run --disposable-vm, unique valid profiles and <=24 requests"
+        )
     key = os.environ.get("TYPESAFE_API_KEY", "")
     if not key:
         parser.error("set TYPESAFE_API_KEY locally, never as a command argument")
@@ -191,6 +240,8 @@ def main():
     (args.out / "manifest.json").write_text(
         json.dumps(
             {
+                "execution_boundary": "caller-confirmed disposable microVM",
+                "request_deadline_s": REQUEST_TIMEOUT,
                 "endpoint": ENDPOINT,
                 "model": MODEL,
                 "config": config,

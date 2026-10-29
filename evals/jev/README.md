@@ -8,15 +8,19 @@ read the checkout, create agents, or grant permission.
 ```sh
 python3 -m unittest discover -s evals/jev -v
 # set TYPESAFE_API_KEY locally; do not put it in command arguments
-python3 evals/jev/run.py --out .agi.local/jev-eval/dev --run
+python3 evals/jev/run.py --out .agi.local/jev-eval/dev --run --disposable-vm
 python3 evals/jev/run.py --profiles zero,three,crossover --split holdout \
-  --out .agi.local/jev-eval/holdout --run
+  --out .agi.local/jev-eval/holdout --run --disposable-vm
 ```
 
 Output directories must be new. The first command makes 12 requests; the second
 makes 12. Together these exhaust the authorized 24-request experiment. The runner
-caps each invocation at 24, does not retry, uses two concurrent requests, and
-sets a 20-second socket timeout. This is not an ev shared-hourly-budget or
+caps each invocation at 24, does not retry, and uses two concurrent requests.
+Each request runs in an owned subprocess with a 20-second overall deadline,
+including process startup and response reading, plus bounded terminate/kill/reap
+cleanup. A socket inactivity timeout also applies. Local slow-drip HTTP tests
+exercise the deadline without paid calls. The subprocess is for cancellation,
+not a host security sandbox; live execution still belongs in a disposable VM. This is not an ev shared-hourly-budget or
 concurrency test: direct API requests bypass that session layer intentionally.
 Current ev Decisions execution has a shared single permit in `AuditBudget`.
 

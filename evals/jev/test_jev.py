@@ -2,8 +2,9 @@ import io
 import json
 import tempfile
 import threading
+import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -73,7 +74,15 @@ class JevTests(unittest.TestCase):
             with (
                 patch(
                     "sys.argv",
-                    ["run.py", "--profiles", "zero,zero", "--out", str(out), "--run"],
+                    [
+                        "run.py",
+                        "--profiles",
+                        "zero,zero",
+                        "--out",
+                        str(out),
+                        "--run",
+                        "--disposable-vm",
+                    ],
                 ),
                 patch("sys.stderr", new_callable=io.StringIO),
                 patch("run.trial") as send,
@@ -120,6 +129,82 @@ class JevTests(unittest.TestCase):
             self.assertFalse(row["valid"])
             self.assertEqual(row["route"], "abstain")
             self.assertEqual(hits, [])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_overall_deadline_stops_a_slow_drip_response(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def log_message(self, *_args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}
+        )
+        thread.start()
+        try:
+            config = json.loads(Path(__file__).with_name("cases.json").read_text())
+            with (
+                tempfile.TemporaryDirectory() as directory,
+                patch("run.ENDPOINT", f"http://127.0.0.1:{server.server_port}/"),
+                patch("run.REQUEST_TIMEOUT", 0.5, create=True),
+            ):
+                started = time.monotonic()
+                row = trial(
+                    config, config["cases"][0], "zero", Path(directory), "fixture-key"
+                )
+                elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 1.2)
+            self.assertIn("overall deadline", row["error"])
+            self.assertFalse(row["valid"])
+            self.assertEqual(row["route"], "abstain")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_local_success_survives_worker_transport(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.dumps(response()).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}
+        )
+        thread.start()
+        try:
+            config = json.loads(Path(__file__).with_name("cases.json").read_text())
+            with (
+                tempfile.TemporaryDirectory() as directory,
+                patch("run.ENDPOINT", f"http://127.0.0.1:{server.server_port}/"),
+            ):
+                row = trial(
+                    config, config["cases"][0], "zero", Path(directory), "fixture-key"
+                )
+            self.assertTrue(row["valid"])
+            self.assertTrue(row["correct"])
+            self.assertEqual(row["route"], "passing")
         finally:
             server.shutdown()
             server.server_close()
