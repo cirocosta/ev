@@ -6,7 +6,10 @@ publish.workspace = true
 description = "Native Linux Firecracker process and private disk lifecycle"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "net"] }
+nix = { version = "0.31", features = ["socket"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
