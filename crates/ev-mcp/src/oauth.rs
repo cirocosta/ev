@@ -666,6 +666,8 @@ fn callback_request(
     cancel: &AtomicBool,
 ) -> Result<Option<String>> {
     let deadline = Instant::now() + Duration::from_secs(5);
+    // macOS inherits nonblocking mode, which would spin on partial headers.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(100)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut bytes = Vec::new();
@@ -838,6 +840,8 @@ mod integration_tests {
         },
     };
     fn read_request(stream: &mut TcpStream) -> (String, Vec<u8>) {
+        // macOS inherits the listener's nonblocking mode on accepted streams.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
