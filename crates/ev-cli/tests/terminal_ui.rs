@@ -296,7 +296,13 @@ try:
     wait_for(lambda: b'\x1b[?2004l' in raw[start:], detach+' restores terminal')
     process.wait(timeout=5)
     assert process.returncode == 0, process.returncode
-    assert termios.tcgetattr(slave) == before, 'raw terminal mode was not restored'
+    restored = termios.tcgetattr(slave)
+    expected = before.copy()
+    if sys.platform == 'darwin':
+        # Darwin sets PENDIN when canonical input resumes after exact tcsetattr.
+        restored[3] &= ~termios.PENDIN
+        expected[3] &= ~termios.PENDIN
+    assert restored == expected, ('raw terminal mode was not restored', mode, presentation, detach, before, restored)
     if detach != 'ctrl-d':
         after_exit = session_info()
         assert after_exit['controller'] == 'observer-qa', detach+' took control'
