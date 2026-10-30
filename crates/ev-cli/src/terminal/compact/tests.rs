@@ -608,3 +608,259 @@ fn shell_status_retains_one_process_id_in_narrow_rows() {
         }
     }
 }
+
+fn plan_facts(title: &str, steps: &[(&str, &str)]) -> Facts {
+    Facts {
+        plan: Some(ev_protocol::Plan {
+            title: title.into(),
+            steps: steps
+                .iter()
+                .map(|(text, status)| ev_protocol::Step {
+                    text: (*text).into(),
+                    status: (*status).into(),
+                })
+                .collect(),
+            ..ev_protocol::Plan::default()
+        }),
+        ..Facts::default()
+    }
+}
+
+#[test]
+fn plan_equal_title_updates_show_counts_and_current_step() {
+    let mut tools = Tools::new(true);
+    let updates = [
+        ("pending", "pending", "0/2 done", "inspect"),
+        ("done", "in_progress", "1/2 done", "verify"),
+        ("done", "done", "2/2 done", ""),
+    ];
+    let rows: Vec<_> = updates
+        .iter()
+        .map(|(first, second, _, _)| {
+            tools.start("", &call("c", "plan", json!({})), 120);
+            let facts = plan_facts("Ship CLI", &[("inspect", first), ("verify", second)]);
+            tools.finish(
+                "",
+                Outcome {
+                    facts: Some(&facts),
+                    ..outcome("private plan payload")
+                },
+                120,
+            )
+        })
+        .collect();
+    assert_ne!(rows[0], rows[1], "equal-title updates: {rows:?}");
+    assert_ne!(rows[1], rows[2], "equal-title updates: {rows:?}");
+    for (row, (_, _, progress, current)) in rows.iter().zip(updates) {
+        assert!(row.starts_with('·') && row.contains("Ship CLI"), "{row}");
+        assert!(row.ends_with(&format!("[{progress}]")), "{row}");
+        if current.is_empty() {
+            assert!(!row.contains("inspect") && !row.contains("verify"), "{row}");
+        } else {
+            assert!(row.contains(&format!("Ship CLI | {current}")), "{row}");
+        }
+        assert!(!row.contains("private plan payload"), "{row}");
+    }
+}
+
+#[test]
+fn plan_current_step_prefers_in_progress_over_earlier_pending() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("c", "plan", json!({})), 120);
+    let facts = plan_facts(
+        "Plan title",
+        &[
+            ("queued first", "pending"),
+            ("active later", "in_progress"),
+            ("finished", "done"),
+        ],
+    );
+    let row = tools.finish(
+        "",
+        Outcome {
+            facts: Some(&facts),
+            ..outcome("")
+        },
+        120,
+    );
+    assert!(
+        row.contains("Plan title | active later") && row.contains("[1/3 done]"),
+        "{row}"
+    );
+    assert!(
+        !row.contains("queued first") && !row.contains("finished"),
+        "{row}"
+    );
+    assert!(row.starts_with('·'), "{row}");
+}
+
+#[test]
+fn plan_legacy_steps_do_not_invent_completion_or_a_current_step() {
+    let fixtures: &[(&[(&str, &str)], &str)] = &[
+        (&[], ""),
+        (&[("unknown step", "")], "0/1 done"),
+        (&[("unknown step", "future")], "0/1 done"),
+        (
+            &[("finished step", "done"), ("unknown step", "future")],
+            "1/2 done",
+        ),
+    ];
+    for (steps, progress) in fixtures {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "plan", json!({})), 120);
+        let facts = plan_facts("Legacy title", steps);
+        let row = tools.finish(
+            "",
+            Outcome {
+                facts: Some(&facts),
+                ..outcome("")
+            },
+            120,
+        );
+        assert!(
+            row.starts_with('·') && row.contains("Legacy title"),
+            "{row}"
+        );
+        assert!(
+            !row.contains("unknown step") && !row.contains("finished step"),
+            "{row}"
+        );
+        if progress.is_empty() {
+            assert!(row.ends_with("Legacy title"), "{row}");
+            assert!(!row.contains("0/0 done"), "{row}");
+        } else {
+            assert!(row.ends_with(&format!("[{progress}]")), "{row}");
+        }
+    }
+}
+
+#[test]
+fn plan_progress_survives_unicode_and_control_text_clipping() {
+    for long in [false, true] {
+        let title = format!(
+            "界\x1b[2J\n{}",
+            if long {
+                "👩‍💻".repeat(400)
+            } else {
+                String::new()
+            }
+        );
+        let step = format!(
+            "👩‍💻\x07\twork{}",
+            if long {
+                "界".repeat(1000)
+            } else {
+                String::new()
+            }
+        );
+        let facts = plan_facts(&title, &[("finished", "done"), (&step, "in_progress")]);
+        for width in [0, 1, 2, 8, 20, 40, 80, 160] {
+            let mut tools = Tools::new(true);
+            tools.start("", &call("c", "plan", json!({})), width);
+            let row = tools.finish(
+                "",
+                Outcome {
+                    facts: Some(&facts),
+                    ..outcome("")
+                },
+                width,
+            );
+            let flattened = row.replace('\n', "");
+            assert!(flattened.contains("[1/2 done]"), "width {width}: {row}");
+            assert!(row.starts_with('·'), "{row}");
+            assert!(
+                row.chars().all(|ch| !ch.is_control() || ch == '\n'),
+                "{row:?}"
+            );
+            assert!(
+                row.lines()
+                    .all(|line| line.width() <= width.saturating_sub(1).max(2)),
+                "width {width}: {row}"
+            );
+            if !long && width == 160 {
+                assert!(row.contains("界\\u{1b}[2J | 👩‍💻\\u{7} work"), "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plan_exceptional_outcomes_keep_title_reason_and_status_without_progress() {
+    let facts = plan_facts(
+        "Plan title",
+        &[("finished", "done"), ("next step", "pending")],
+    );
+    for failed in [false, true] {
+        for skipped in [false, true] {
+            for interrupted in [false, true] {
+                if !failed && !skipped && !interrupted {
+                    continue;
+                }
+                let mut tools = Tools::new(true);
+                tools.start("", &call("c", "plan", json!({})), 120);
+                let row = tools.finish(
+                    "",
+                    Outcome {
+                        failed,
+                        skipped,
+                        interrupted,
+                        facts: Some(&facts),
+                        ..outcome("plan refused\nprivate details")
+                    },
+                    120,
+                );
+                let status = if skipped {
+                    "skipped"
+                } else if interrupted {
+                    "interrupted; outcome unknown"
+                } else {
+                    "failed"
+                };
+                assert!(
+                    row.starts_with('!')
+                        && row.contains("Plan title")
+                        && row.ends_with(&format!("[{status}]")),
+                    "{row}"
+                );
+                assert!(
+                    !row.contains("1/2 done") && !row.contains("next step"),
+                    "{row}"
+                );
+                assert_eq!(row.contains("plan refused"), failed, "{row}");
+                assert!(!row.contains("private details"), "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plan_without_structured_facts_keeps_the_existing_call_hint() {
+    let empty = Facts::default();
+    for facts in [None, Some(&empty)] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call(
+                "c",
+                "plan",
+                json!({"action":"update","title":"argument title"}),
+            ),
+            120,
+        );
+        let row = tools.finish(
+            "",
+            Outcome {
+                facts,
+                ..outcome(
+                    r#"{"title":"body title","steps":[{"text":"body step","status":"done"}]}"#,
+                )
+            },
+            120,
+        );
+        assert!(row.starts_with('·') && row.ends_with("update"), "{row}");
+        assert!(
+            !row.contains("title") && !row.contains("body step") && !row.contains("done"),
+            "{row}"
+        );
+    }
+}

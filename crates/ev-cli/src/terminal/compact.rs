@@ -291,6 +291,15 @@ impl Summary {
         }
         if let Some(plan) = &facts.plan {
             self.detail = one_line(&plan.title);
+            if !result.failed && !result.skipped && !result.interrupted && !plan.steps.is_empty() {
+                if let Some(step) = plan.current() {
+                    append(&mut self.detail, &one_line(&step.text));
+                }
+                append(
+                    &mut self.status,
+                    &format!("{}/{} done", plan.done(), plan.steps.len()),
+                );
+            }
         }
     }
 }
