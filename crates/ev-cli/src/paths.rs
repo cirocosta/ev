@@ -190,11 +190,18 @@ impl Paths {
 
 /// Whether a request failed as a server that is exiting or gone makes it.
 fn gone(error: &io::Error) -> bool {
+    // macos can reject timeout setup on a peer that closed during shutdown.
+    if cfg!(target_os = "macos")
+        && error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
+    {
+        return true;
+    }
     matches!(
         error.kind(),
         io::ErrorKind::NotFound
             | io::ErrorKind::ConnectionRefused
             | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::NotConnected
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::UnexpectedEof
     )
@@ -277,6 +284,63 @@ mod tests {
                 return request;
             }
         }
+    }
+
+    #[test]
+    fn shutdown_not_connected_is_not_initial_absence() {
+        for error in [
+            io::Error::from(io::ErrorKind::NotConnected),
+            io::Error::from_raw_os_error(rustix::io::Errno::NOTCONN.raw_os_error()),
+        ] {
+            let error = ev_client::Error::Io(error);
+            assert!(!absent(&error), "{error}");
+            let ev_client::Error::Io(error) = error else {
+                unreachable!();
+            };
+            assert!(gone(&error), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn raw_einval_is_shutdown_only_on_macos() {
+        let error = ev_client::Error::Io(io::Error::from_raw_os_error(
+            rustix::io::Errno::INVAL.raw_os_error(),
+        ));
+        assert!(!absent(&error));
+        let ev_client::Error::Io(error) = error else {
+            unreachable!();
+        };
+        assert_eq!(gone(&error), cfg!(target_os = "macos"), "{error:?}");
+    }
+
+    #[test]
+    fn shutdown_keeps_argument_protocol_permission_and_timeout_errors_visible() {
+        for kind in [
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::TimedOut,
+        ] {
+            let error = io::Error::new(kind, "synthetic failure");
+            assert_eq!(error.raw_os_error(), None);
+            assert!(!gone(&error), "{kind:?}");
+            assert!(!absent(&ev_client::Error::Io(error)), "{kind:?}");
+        }
+        let client = Client::new(
+            Endpoint::Socket(PathBuf::from(format!(
+                "/private/tmp/{}/ev.sock",
+                "x".repeat(200)
+            ))),
+            "overlong-path-test",
+        );
+        let error = client.info().unwrap_err();
+        assert!(!absent(&error));
+        let ev_client::Error::Io(error) = error else {
+            panic!("expected wrapped socket-path I/O error");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.raw_os_error(), None);
+        assert!(!gone(&error));
     }
 
     #[test]
