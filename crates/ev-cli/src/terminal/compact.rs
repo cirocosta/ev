@@ -108,7 +108,7 @@ impl Tools {
             summary.duration,
             &summary.detail,
             &summary.status,
-            result.failed || result.interrupted || result.skipped || !summary.status.is_empty(),
+            summary.attention,
             width,
         )
     }
@@ -119,6 +119,7 @@ struct Summary {
     status: String,
     reason: String,
     duration: Option<i64>,
+    attention: bool,
     suppressed: bool,
 }
 
@@ -138,6 +139,7 @@ impl Summary {
             .into(),
             reason: String::new(),
             duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
+            attention: result.failed || result.interrupted || result.skipped,
             suppressed: false,
         }
     }
@@ -174,29 +176,37 @@ impl Summary {
             if let Some(exit) = exit {
                 if exit != 0 || result.failed {
                     self.status = format!("exit {exit}");
+                    self.attention = true;
                 }
             } else if running && !result.failed {
                 self.status = "running".into();
             } else if !result.failed {
                 self.status = "outcome unknown".into();
+                self.attention = true;
             }
             if !error.is_empty() {
                 self.status = "failed".into();
+                self.attention = true;
                 self.reason = one_line(error);
-            }
-        }
-        if !id.is_empty() {
-            if self.status.is_empty() {
-                append(&mut self.detail, &one_line(id));
-            } else {
-                append(&mut self.status, &one_line(id));
             }
         }
         if truncated {
             append(&mut self.status, "output truncated");
+            self.attention = true;
         }
-        if self.detail.is_empty() {
-            self.detail = one_line(id);
+        let id = one_line(id);
+        if !id.is_empty() {
+            if self.status.is_empty() {
+                if self.detail != id {
+                    append(&mut self.detail, &id);
+                }
+            } else {
+                // keep correlation in the protected suffix when details clip.
+                if self.detail == id {
+                    self.detail.clear();
+                }
+                append(&mut self.status, &id);
+            }
         }
         if let Some(shell) =
             shell.filter(|shell| shell.exit_code.is_some() && shell.duration_ms >= 0)
@@ -234,6 +244,7 @@ impl Summary {
             );
             if tests.totals.failed > 0 && !result.skipped && !result.interrupted {
                 append(&mut self.status, "tests failed");
+                self.attention = true;
                 self.suppressed = false;
             }
         }
@@ -275,6 +286,7 @@ impl Summary {
             }
             if !result.skipped && !result.interrupted && !child.status.is_empty() {
                 append(&mut self.status, &one_line(&child.status));
+                self.attention |= !matches!(child.status.as_str(), "done" | "running");
             }
         }
         if let Some(plan) = &facts.plan {
