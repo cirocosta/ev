@@ -1031,7 +1031,12 @@ impl Client {
     }
 
     pub fn info(&self) -> Result<Info, Error> {
-        self.get_json("/v1/info")
+        self.info_with_timeout(HEAD_TIMEOUT)
+    }
+
+    /// A bounded readiness probe; connection setup retains its own transport limit.
+    pub fn info_with_timeout(&self, timeout: Duration) -> Result<Info, Error> {
+        self.get_json_with_timeout("/v1/info", timeout)
     }
 
     pub fn list(&self) -> Result<Vec<SessionInfo>, Error> {

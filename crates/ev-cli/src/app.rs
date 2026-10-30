@@ -30,6 +30,9 @@ pub fn run(input: &[String]) -> Result<()> {
     if input.first().map(String::as_str) == Some("worker") {
         return crate::worker::run(&input[1..]);
     }
+    if input.first().map(String::as_str) == Some("vm") {
+        return crate::vm::run(&input[1..]);
+    }
     let app = App {
         paths: Paths::find()?,
         id: ev_client::new_client_id().replacen("ev-view-", "ev-cli-", 1),
@@ -64,7 +67,6 @@ pub fn run(input: &[String]) -> Result<()> {
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "compute" => app.compute(rest),
-        "vm" => crate::vm::run(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
         "pod" => app.pod(rest),
@@ -105,6 +107,14 @@ impl App {
     }
 
     pub fn connect(&self, remote: &str) -> Result<Client> {
+        if let Some(directory) = remote.strip_prefix("vm:") {
+            if directory.is_empty() {
+                return Err(Error::Usage("vm: requires a state directory".into()));
+            }
+            let client = crate::vm::client(Path::new(directory), &self.id)?;
+            check(&client)?;
+            return Ok(client);
+        }
         if remote.is_empty() || remote == "local" {
             return self.paths.local(&self.id, true);
         }
