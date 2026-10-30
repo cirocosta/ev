@@ -184,6 +184,118 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
     }
 }
 
+struct NoteNavigation {
+    view: Entity<SessionView>,
+    arguments: serde_json::Value,
+    machine: String,
+}
+
+impl Render for NoteNavigation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut note = call("session_send", "");
+        note.call.arguments = self.arguments.clone();
+        note.result.as_mut().unwrap().text = r#"{"receipts":[{"status":"accepted"}]}"#.into();
+        div().w(px(600.)).child(super::tool(
+            0,
+            key(0),
+            &note,
+            (
+                &Status::Done,
+                &Body::Text("accepted".into()),
+                None,
+                Shown {
+                    expanded: false,
+                    full: false,
+                    inline: false,
+                    live: None,
+                },
+            ),
+            (&self.machine, "/work"),
+            &self.view,
+        ))
+    }
+}
+
+#[gpui::test]
+fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAppContext) {
+    let id = "a".repeat(32);
+    for recipient_machine in [None, Some(""), Some("remote")] {
+        let view = session(cx);
+        let mut recipient = json!({"session":id});
+        if let Some(machine) = recipient_machine {
+            recipient["machine"] = json!(machine);
+        }
+        let (navigation, cx) = cx.add_window_view(|_, _| NoteNavigation {
+            view: view.clone(),
+            arguments: json!({"recipients":[recipient],"text":"a note"}),
+            machine: "owning-machine".into(),
+        });
+        let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = opened.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &crate::session::OpenSession, _| {
+                events
+                    .borrow_mut()
+                    .push((event.machine.clone(), event.session.clone()));
+            })
+        });
+        draw(cx);
+        let link = cx
+            .debug_bounds("activity-child-name")
+            .expect("recipient ID must be a session link");
+        cx.simulate_click(link.center(), gpui::Modifiers::default());
+        assert_eq!(
+            opened.borrow().as_slice(),
+            &[(
+                recipient_machine
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or("owning-machine")
+                    .into(),
+                id.clone()
+            )]
+        );
+        let row = cx.debug_bounds("activity-tool-0-0").unwrap();
+        cx.simulate_click(
+            gpui::point(row.left() + px(6.), row.center().y),
+            gpui::Modifiers::default(),
+        );
+        assert_eq!(opened.borrow().len(), 1, "disclosure must not navigate");
+        cx.update(|window, _| {
+            window.blur();
+            window.focus_next();
+        });
+        navigation.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("space");
+        assert_eq!(
+            opened.borrow().len(),
+            3,
+            "recipient supports Enter and Space"
+        );
+    }
+}
+
+#[gpui::test]
+fn session_note_summary_does_not_guess_a_recipient(cx: &mut TestAppContext) {
+    for recipients in [
+        json!([]),
+        json!([{}]),
+        json!([{"session":""}]),
+        json!([{"session":42}]),
+        json!([{"session":"a".repeat(32)},{"session":"b".repeat(32)}]),
+    ] {
+        let view = session(cx);
+        let (_, cx) = cx.add_window_view(|_, _| NoteNavigation {
+            view,
+            arguments: json!({"recipients":recipients,"text":"a note"}),
+            machine: "owning-machine".into(),
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("activity-child-name").is_none());
+    }
+}
+
 fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
     cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
