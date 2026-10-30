@@ -69,6 +69,9 @@ the ground up; read them in order if you are new to gpui. The
 The [fleet file-workspace PRD](prds/001-fleet-file-workspaces.md) and its
 [request ledger](prds/001-fleet-file-workspaces/requests.md) describe proposed
 work, not current API or viewer behavior.
+The [native PR-babysitting PRD](prds/002-native-pr-babysitting.md) and its
+[detailed contract](prds/002-native-pr-babysitting/contract.md) specify planned
+monitoring, review, repair and guarded GitHub feedback.
 
 ## Conventions
 
