@@ -560,7 +560,7 @@ impl App {
     }
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
-        let mut args = Args::parse(input, &[], &[])?;
+        let mut args = Args::parse(input, &[], &["compact"])?;
         if command == "resume" {
             reject_creation(&args, "resume")?;
         }

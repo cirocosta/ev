@@ -1,4 +1,5 @@
 //! The terminal owns input and display. Blocking requests report back through a queue.
+mod compact;
 mod editor;
 mod feed;
 mod replay;
@@ -9,6 +10,7 @@ mod voice;
 use editor::Draft;
 pub(crate) use replay::{child_activity, unmark};
 use requests::{Completion, Failure, Requests};
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
     Arc,
@@ -223,7 +225,7 @@ struct Ui<'a> {
     // without a terminal crossterm asks tput, a process per question.
     fallback_columns: std::cell::OnceCell<u16>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
-    shell_output: feed::ShellOutput,
+    tools: compact::Tools,
 }
 
 #[derive(Clone)]
@@ -316,6 +318,7 @@ impl<'a> Ui<'a> {
         let stream = stream::Stream::new(sender.clone());
         let controller = client.id().to_owned();
         let tty = io::stdout().is_terminal();
+        let compact = !args.has("compact") || args.flag("compact");
         Self {
             app,
             client,
@@ -368,7 +371,7 @@ impl<'a> Ui<'a> {
             window: std::fs::File::open("/dev/tty").ok(),
             fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
-            shell_output: feed::ShellOutput::default(),
+            tools: compact::Tools::new(compact),
         }
     }
 
@@ -665,7 +668,7 @@ impl<'a> Ui<'a> {
             Update::Follow(Signal::Reset) => {
                 self.live = false;
                 self.last_message = 0;
-                self.shell_output = feed::ShellOutput::default();
+                self.tools.clear();
                 self.replay = replay::Replay::default();
                 self.state = ev_protocol::State::default();
                 self.approval = None;
@@ -705,7 +708,7 @@ impl<'a> Ui<'a> {
         self.question = None;
         self.replies.clear();
         self.last_message = 0;
-        self.shell_output = feed::ShellOutput::default();
+        self.tools.clear();
         self.settings = ev_protocol::Settings::default();
         self.streamed = ev_protocol::Streamed::default();
         self.live = false;
@@ -942,11 +945,28 @@ impl<'a> Ui<'a> {
     fn nested(&mut self, event: Event) -> Result<()> {
         let width = usize::from(self.columns()).saturating_sub(2);
         let text = if let Some(nested) = event.codemode_call {
-            self.shell_output.record(&nested.call);
-            feed::action_at(&nested.call, width)
+            self.tools.start(&nested.parent, &nested.call, width)
         } else if let Some(result) = event.codemode_result {
-            self.shell_output
-                .render(&result.call, &result.text, result.failed, width)
+            let mut text = self.tools.finish(
+                &result.parent,
+                compact::Outcome {
+                    id: &result.call,
+                    text: &result.text,
+                    failed: result.failed,
+                    interrupted: result.interrupted,
+                    skipped: false,
+                    facts: result.facts.as_deref(),
+                    run: result.run.as_ref(),
+                },
+                width,
+            );
+            if !result.attachments.is_empty() {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                let _ = write!(text, "[{} recorded attachments]", result.attachments.len());
+            }
+            text
         } else {
             return Ok(());
         };
@@ -958,10 +978,17 @@ impl<'a> Ui<'a> {
         if let Some(message) = message {
             let width = usize::from(self.columns());
             if message.role == "tool" {
-                let rendered = self.shell_output.render(
-                    &message.tool_call_id,
-                    &message.text,
-                    message.failed,
+                let rendered = self.tools.finish(
+                    "",
+                    compact::Outcome {
+                        id: &message.tool_call_id,
+                        text: &message.text,
+                        failed: message.failed,
+                        interrupted: message.interrupted,
+                        skipped: message.skipped,
+                        facts: message.facts.as_deref(),
+                        run: message.run.as_ref(),
+                    },
                     width,
                 );
                 self.emit(rendered)?;
@@ -976,8 +1003,8 @@ impl<'a> Ui<'a> {
                 }
             }
             for call in message.tool_calls {
-                self.shell_output.record(&call);
-                self.emit(feed::action_at(&call, width))?;
+                let rendered = self.tools.start("", &call, width);
+                self.emit(rendered)?;
             }
             if !message.attachments.is_empty() {
                 self.emit(format!(
@@ -1857,9 +1884,10 @@ mod tests {
     }
 
     #[test]
-    fn replay_uses_the_same_compact_feed_as_live_messages() {
+    fn expanded_replay_preserves_tool_payloads() {
         let app = test_app();
         let mut ui = test_ui(&app);
+        ui.tools = compact::Tools::new(false);
         ui.message(
             1,
             Some(ev_protocol::Message {
@@ -1891,6 +1919,55 @@ mod tests {
                 "  │ test passed"
             ]
         );
+    }
+
+    #[test]
+    fn compact_replay_keeps_nested_results_attachments_and_attention() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "assistant".into(),
+                text: "Checking the file.".into(),
+                tool_calls: vec![ev_protocol::ToolCall {
+                    id: "direct".into(),
+                    name: "read_file".into(),
+                    arguments: serde_json::json!({"path":"sample.txt"}),
+                }],
+                ..ev_protocol::Message::default()
+            }),
+        )
+        .unwrap();
+        ui.message(
+            2,
+            Some(ev_protocol::Message {
+                role: "tool".into(),
+                tool_call_id: "direct".into(),
+                text: "private payload".into(),
+                attachments: vec![ev_protocol::Attachment::default()],
+                ..ev_protocol::Message::default()
+            }),
+        )
+        .unwrap();
+        for value in [
+            serde_json::json!({"type":"codemode.call","codemode_call":{"parent":"program","call":{"id":"nested","name":"read_file","arguments":{"path":"nested.txt"}}}}),
+            serde_json::json!({"type":"codemode.result","codemode_result":{"parent":"program","call":"nested","text":"private nested payload","interrupted":true,"attachments":[{}]}}),
+        ] {
+            let mut value = value;
+            value["time"] = serde_json::json!("2026-10-30T00:00:00Z");
+            ui.nested(serde_json::from_value(value).unwrap()).unwrap();
+        }
+        let replay = ui.replay.take("s");
+        assert_eq!(replay.len(), 4, "{replay:?}");
+        assert_eq!(replay[0], "  Checking the file.");
+        assert!(replay[1].contains("read") && replay[1].contains("sample.txt"));
+        assert_eq!(replay[2], "[1 recorded attachments]");
+        assert!(replay[3].starts_with("  ! read"), "{replay:?}");
+        assert!(replay[3].contains("interrupted; outcome unknown"));
+        assert!(replay[3].ends_with("  [1 recorded attachments]"));
+        assert!(!replay.join("\n").contains("private"));
+        assert!(ui.approval.is_none() && ui.question.is_none());
     }
 
     #[test]

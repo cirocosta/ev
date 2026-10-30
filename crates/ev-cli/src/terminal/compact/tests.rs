@@ -1,0 +1,450 @@
+use super::*;
+use serde_json::json;
+
+fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+    }
+}
+fn outcome(text: &str) -> Outcome<'_> {
+    Outcome {
+        id: "c",
+        text,
+        failed: false,
+        interrupted: false,
+        skipped: false,
+        facts: None,
+        run: None,
+    }
+}
+
+#[test]
+fn successful_reads_hide_payloads_and_use_recorded_timing() {
+    let mut tools = Tools::new(true);
+    assert_eq!(
+        tools.start(
+            "",
+            &call("c", "read_file", json!({"path":"src/main.rs"})),
+            80
+        ),
+        ""
+    );
+    let run = Run {
+        start: "2026-10-30T00:00:00Z".parse().unwrap(),
+        duration_ms: 12,
+    };
+    let facts = Facts {
+        read: Some(ev_protocol::ReadFacts {
+            path: "src/main.rs".into(),
+            start: 1,
+            end: 40,
+            total: 70,
+        }),
+        ..Facts::default()
+    };
+    let row = tools.finish(
+        "",
+        Outcome {
+            run: Some(&run),
+            facts: Some(&facts),
+            ..outcome("private file contents")
+        },
+        80,
+    );
+    assert_eq!(row, "· read       12ms  src/main.rs:1-40");
+    assert!(tools.pending.is_empty());
+}
+
+#[test]
+fn old_logs_do_not_invent_timing_or_expose_successful_payloads() {
+    let mut tools = Tools::new(true);
+    tools.start(
+        "",
+        &call("c", "mcp_long_tool", json!({"query":"private argument"})),
+        80,
+    );
+    let row = tools.finish("", outcome("private payload"), 80);
+    assert!(row.contains("mcp_long_tool"), "{row}");
+    assert!(!row.contains("ms") && !row.contains("private"), "{row}");
+}
+
+#[test]
+fn direct_and_nested_calls_with_identical_ids_do_not_collide() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("c", "read_file", json!({"path":"direct"})), 80);
+    tools.start("parent-a", &call("c", "edit_file", json!({"path":"a"})), 80);
+    tools.start(
+        "parent-b",
+        &call("c", "write_file", json!({"path":"b"})),
+        80,
+    );
+    assert!(tools.finish("parent-b", outcome(""), 80).contains("write"));
+    assert!(tools.finish("", outcome(""), 80).contains("direct"));
+    assert!(tools.finish("parent-a", outcome(""), 80).contains("edit"));
+    assert!(tools.pending.is_empty());
+}
+
+#[test]
+fn exceptional_outcomes_and_errors_survive_payload_suppression() {
+    for (failed, interrupted, skipped, expected) in [
+        (true, false, false, "failed"),
+        (false, true, false, "interrupted; outcome unknown"),
+        (false, false, true, "skipped"),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "read_file", json!({"path":"x"})), 80);
+        let row = tools.finish(
+            "",
+            Outcome {
+                failed,
+                interrupted,
+                skipped,
+                ..outcome("permission denied\nprivate detail")
+            },
+            80,
+        );
+        assert!(row.starts_with('!') && row.contains(expected), "{row}");
+        if failed {
+            assert!(row.contains("permission denied"), "{row}");
+        }
+        assert!(!row.contains("private detail"), "{row}");
+    }
+}
+
+#[test]
+fn only_proven_empty_running_polls_are_silent() {
+    for (text, failed, interrupted, silent) in [
+        (
+            r#"{"id":"sh1","running":true,"output":""}"#,
+            false,
+            false,
+            true,
+        ),
+        (
+            r#"{"id":"sh1","running":true,"output":"","truncated":true}"#,
+            false,
+            false,
+            false,
+        ),
+        (
+            r#"{"id":"sh1","running":true,"output":"","error":"pipe failed"}"#,
+            false,
+            false,
+            false,
+        ),
+        (
+            r#"{"id":"sh1","running":false,"output":"","exit_code":7}"#,
+            false,
+            false,
+            false,
+        ),
+        (
+            r#"{"id":"sh1","running":true,"output":""}"#,
+            false,
+            true,
+            false,
+        ),
+        (
+            r#"{"id":"sh1","running":true,"output":""}"#,
+            true,
+            false,
+            false,
+        ),
+        ("malformed", false, false, false),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":"poll","id":"sh1"})),
+            80,
+        );
+        let row = tools.finish(
+            "",
+            Outcome {
+                failed,
+                interrupted,
+                ..outcome(text)
+            },
+            80,
+        );
+        assert_eq!(row.is_empty(), silent, "{row:?} from {text}");
+    }
+    let mut tools = Tools::new(true);
+    let row = tools.finish("", outcome(r#"{"running":true,"output":""}"#), 80);
+    assert_ne!(row, "");
+}
+
+#[test]
+fn shell_exit_and_error_are_visible_even_without_failed_flag() {
+    for (text, expected) in [
+        (
+            r#"{"id":"sh1","running":false,"exit_code":7,"output":"test failed\nprivate details"}"#,
+            "exit 7",
+        ),
+        (
+            r#"{"id":"sh1","running":false,"error":"pipe failed","output":""}"#,
+            "pipe failed",
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"command":"cargo test"})),
+            100,
+        );
+        let row = tools.finish("", outcome(text), 100);
+        assert!(row.contains(expected) && row.contains("sh1"), "{row}");
+        assert!(!row.contains("private details"), "{row}");
+    }
+}
+
+#[test]
+fn partial_shell_facts_do_not_establish_success() {
+    let mut tools = Tools::new(true);
+    tools.start(
+        "",
+        &call("c", "shell", json!({"command":"cargo test"})),
+        100,
+    );
+    let facts = Facts {
+        shell: Some(ev_protocol::ShellFacts {
+            id: "sh1".into(),
+            ..ev_protocol::ShellFacts::default()
+        }),
+        ..Facts::default()
+    };
+    let row = tools.finish(
+        "",
+        Outcome {
+            facts: Some(&facts),
+            ..outcome("unknown")
+        },
+        100,
+    );
+    assert!(
+        row.contains("outcome unknown") && !row.contains("ms"),
+        "{row}"
+    );
+}
+
+#[test]
+fn facts_show_changes_tests_search_limits_and_child_status() {
+    let fixtures = [
+        (
+            "edit_file",
+            json!({"edit":{"path":"x.rs","added":2,"removed":1}}),
+            "+2 -1",
+        ),
+        (
+            "grep_files",
+            json!({"search":{"matches":3,"files":2,"limited":true}}),
+            "3 matches in 2 files, limited",
+        ),
+        (
+            "shell",
+            json!({"shell":{"id":"sh1","exit_code":0},"tests":{"totals":{"tests":8,"failed":1,"skipped":2}}}),
+            "8 tests, 1 failed, 2 skipped",
+        ),
+        (
+            "subagent",
+            json!({"subagent":{"child":"child123","machine":"local","status":"interrupted"}}),
+            "interrupted",
+        ),
+    ];
+    for (name, facts, expected) in fixtures {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", name, json!({})), 120);
+        let facts: Facts = serde_json::from_value(facts).unwrap();
+        let row = tools.finish(
+            "",
+            Outcome {
+                facts: Some(&facts),
+                ..outcome("hidden")
+            },
+            120,
+        );
+        assert!(row.contains(expected), "{row}");
+    }
+}
+
+#[test]
+fn cache_bounds_and_reset_cannot_hide_unknown_failures() {
+    let mut tools = Tools::new(true);
+    for i in 0..PENDING + 2 {
+        tools.start("", &call(&i.to_string(), &"界".repeat(3000), json!({})), 80);
+    }
+    assert_eq!(tools.pending.len(), PENDING);
+    assert!(tools.pending.iter().all(|call| call.name.len() < FIELD * 2));
+    let row = tools.finish(
+        "",
+        Outcome {
+            id: "0",
+            failed: true,
+            ..outcome("lost result failed")
+        },
+        80,
+    );
+    assert!(
+        row.contains("lost result failed") && row.contains("failed"),
+        "{row}"
+    );
+    tools.clear();
+    assert!(tools.pending.is_empty());
+    assert!(
+        tools
+            .finish(
+                "",
+                Outcome {
+                    failed: true,
+                    ..outcome("failed after reset")
+                },
+                80
+            )
+            .contains("failed after reset")
+    );
+}
+
+#[test]
+fn row_fitting_escapes_controls_and_reserves_status() {
+    for width in [0, 1, 2, 8, 20, 40, 80] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "mcp_界\x1b[2J", json!({})), width);
+        let row = tools.finish(
+            "",
+            Outcome {
+                failed: true,
+                ..outcome("denied\x1b]52;x\x07\nprivate")
+            },
+            width,
+        );
+        assert!(!row.contains('\x1b') && !row.contains('\x07'), "{row:?}");
+        let flattened = row.replace('\n', "");
+        assert!(
+            flattened.contains("mcp_界") && flattened.contains("[failed]"),
+            "{row}"
+        );
+        assert!(
+            row.lines()
+                .all(|line| line.width() <= width.saturating_sub(1).max(2)),
+            "width {width}: {row}"
+        );
+    }
+}
+
+#[test]
+fn expanded_mode_keeps_headings_and_tool_output() {
+    let mut tools = Tools::new(false);
+    assert_eq!(
+        tools.start("", &call("c", "shell", json!({"command":"echo hello"})), 80),
+        "$ echo hello"
+    );
+    assert!(
+        tools
+            .finish(
+                "",
+                outcome(r#"{"id":"sh1","running":false,"exit_code":0,"output":"hello"}"#),
+                80
+            )
+            .contains("  │ hello")
+    );
+}
+
+#[test]
+fn long_path_hints_keep_the_filename() {
+    let mut tools = Tools::new(true);
+    let path = format!("/{}target.rs", "long-directory/".repeat(10));
+    tools.start("", &call("c", "read_file", json!({"path":path})), 60);
+    let row = tools.finish("", outcome("private"), 60);
+    assert!(row.contains("target.rs"), "{row}");
+    assert!(row.width() < 60);
+}
+
+#[test]
+fn structured_shell_failure_survives_evicted_provenance() {
+    let mut tools = Tools::new(true);
+    let facts = Facts {
+        shell: Some(ev_protocol::ShellFacts {
+            id: "sh1".into(),
+            exit_code: Some(7),
+            ..ev_protocol::ShellFacts::default()
+        }),
+        ..Facts::default()
+    };
+    let row = tools.finish(
+        "",
+        Outcome {
+            facts: Some(&facts),
+            ..outcome("unknown call failed")
+        },
+        100,
+    );
+    assert!(
+        row.contains("exit 7") && row.contains("unknown call failed"),
+        "{row}"
+    );
+}
+
+#[test]
+fn shell_actions_retain_their_meaning() {
+    for (action, text, expected) in [
+        ("list", "[]", "0 processes"),
+        (
+            "stop",
+            r#"{"id":"sh1","running":false,"exit_code":0,"output":""}"#,
+            "stop",
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":action,"id":"sh1"})),
+            80,
+        );
+        let row = tools.finish("", outcome(text), 80);
+        assert!(
+            row.starts_with(&format!("· {action}")) && row.contains(expected),
+            "{row}"
+        );
+        assert!(!row.contains("unknown"), "{row}");
+    }
+}
+
+#[test]
+fn long_dynamic_names_cannot_hide_failure_reasons() {
+    let mut tools = Tools::new(true);
+    tools.start("", &call("c", &"mcp_long_name_".repeat(8), json!({})), 80);
+    let row = tools.finish(
+        "",
+        Outcome {
+            failed: true,
+            ..outcome("permission denied\nprivate")
+        },
+        80,
+    );
+    assert!(
+        row.contains("permission denied") && row.contains("[failed]"),
+        "{row}"
+    );
+    assert!(row.lines().all(|line| line.width() < 80));
+}
+
+#[test]
+fn failed_running_observations_do_not_erase_failure_status() {
+    let mut tools = Tools::new(true);
+    tools.start(
+        "",
+        &call("c", "shell", json!({"action":"poll","id":"sh1"})),
+        80,
+    );
+    let row = tools.finish(
+        "",
+        Outcome {
+            failed: true,
+            ..outcome(r#"{"id":"sh1","running":true,"output":"pipe failed"}"#)
+        },
+        80,
+    );
+    assert!(row.contains("failed") && !row.contains("[running"), "{row}");
+}
