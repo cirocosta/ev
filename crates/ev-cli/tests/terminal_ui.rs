@@ -12,7 +12,7 @@ impl Drop for ServerGuard {
     }
 }
 
-fn terminal_case(no_color: bool, compact: bool) {
+fn terminal_case(no_color: bool, compact: bool, detach: &str) {
     let root = tempfile::Builder::new()
         .prefix("ev-pty-")
         .tempdir()
@@ -26,6 +26,7 @@ fn terminal_case(no_color: bool, compact: bool) {
         .arg(root.path())
         .arg(if no_color { "plain" } else { "color" })
         .arg(if compact { "compact" } else { "expanded" })
+        .arg(detach)
         .output()
         .expect("terminal integration tests require python3");
     assert!(
@@ -38,24 +39,38 @@ fn terminal_case(no_color: bool, compact: bool) {
 
 #[test]
 fn compact_terminal_no_color_keeps_input_separate_and_cleans_up() {
-    terminal_case(true, true);
+    terminal_case(true, true, "ctrl-d");
 }
 
 #[test]
 fn compact_terminal_defaults_to_color_and_sanitizes_provider_output() {
-    terminal_case(false, true);
+    terminal_case(false, true, "ctrl-d");
 }
 
 #[test]
 fn expanded_terminal_retains_tool_payloads() {
-    terminal_case(true, false);
+    terminal_case(true, false, "ctrl-d");
+}
+
+#[test]
+fn observing_quit_restores_terminal_without_taking_control() {
+    for (no_color, compact) in [(true, true), (false, true), (true, false)] {
+        terminal_case(no_color, compact, "/quit");
+    }
+}
+
+#[test]
+fn observing_exit_alias_restores_terminal_without_taking_control() {
+    for (no_color, compact) in [(true, true), (false, true), (true, false)] {
+        terminal_case(no_color, compact, "/exit");
+    }
 }
 
 const PTY_TEST: &str = r#"
 import codecs, errno, fcntl, http.client, http.server, json, os, pty, re, select, struct
 import signal, socket, subprocess, sys, termios, threading, time
 
-binary, root, mode, presentation = sys.argv[1:]
+binary, root, mode, presentation, detach = sys.argv[1:]
 with open(os.path.join(root, "sample.txt"), "w") as file:
     file.write("TOOL-PAYLOAD-MARKER\n")
 for name in ('home', 'codex', 'config', 'data'):
@@ -224,8 +239,10 @@ try:
             return json.loads(body) if method == 'GET' else None
         finally:
             connection.close()
+    def session_info():
+        return next(session for session in request('GET', '/v1/sessions') if session['id'] == session_id)
     def controller():
-        return next(session['controller'] for session in request('GET', '/v1/sessions') if session['id'] == session_id)
+        return session_info()['controller']
     request('POST', '/v1/sessions/'+session_id+'/claim')
     wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe another controller')
     assert controller() == 'observer-qa'
@@ -243,11 +260,23 @@ try:
     wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
-    os.write(master, b'\x04')
-    wait_for(lambda: b'\x1b[?2004l' in raw, 'Ctrl-D restores terminal')
+    if detach != 'ctrl-d':
+        request('POST', '/v1/sessions/'+session_id+'/claim')
+        wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe before '+detach)
+        before_exit = session_info()
+        assert before_exit['controller'] == 'observer-qa'
+    start = len(raw)
+    os.write(master, b'\x04' if detach == 'ctrl-d' else (detach+'\r').encode())
+    wait_for(lambda: b'\x1b[?2004l' in raw[start:], detach+' restores terminal')
     process.wait(timeout=5)
     assert process.returncode == 0, process.returncode
     assert termios.tcgetattr(slave) == before, 'raw terminal mode was not restored'
+    if detach != 'ctrl-d':
+        after_exit = session_info()
+        assert after_exit['controller'] == 'observer-qa', detach+' took control'
+        for field in ('status', 'turn', 'archive'):
+            assert after_exit.get(field) == before_exit.get(field), (detach, field, before_exit.get(field), after_exit.get(field))
+        assert b'taking control' not in raw[start:], bytes(raw[start:])
     assert b'\x1b[?2004l' in raw, 'bracketed paste not disabled'
     assert not re.search(rb'\x1b\[\?(?:1049|1047|47)[hl]', raw), 'alternate screen used'
     assert b'\x1b]0;PTY-INJECTED' not in raw, 'provider OSC escaped sanitization'
