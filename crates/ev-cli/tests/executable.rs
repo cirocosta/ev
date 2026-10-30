@@ -311,6 +311,25 @@ fn fixture_provider(root: &Path, answer: &str) -> std::thread::JoinHandle<()> {
 
 fn fixture_provider_turns(root: &Path, answer: &str, turns: usize) -> std::thread::JoinHandle<()> {
     let answer = answer.to_owned();
+    fixture_chat(root, turns, move |body| {
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["role"] == "user" && message["content"] == "test prompt")
+        );
+        json!({"role":"assistant","content":answer})
+    })
+}
+
+/// A chat provider for `turns` requests; `reply` checks each request's
+/// body and returns the delta that answers it, which ends the call.
+fn fixture_chat(
+    root: &Path,
+    turns: usize,
+    mut reply: impl FnMut(&Value) -> Value + Send + 'static,
+) -> std::thread::JoinHandle<()> {
     let fixture = TcpListener::bind("127.0.0.1:0").unwrap();
     fixture.set_nonblocking(true).unwrap();
     let url = format!("http://{}/v1", fixture.local_addr().unwrap());
@@ -372,17 +391,15 @@ fn fixture_provider_turns(root: &Path, answer: &str, turns: usize) -> std::threa
             reader.read_exact(&mut body).unwrap();
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["model"], "fixture-model");
-            assert!(
-            body["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|message| message["role"] == "user" && message["content"] == "test prompt")
-        );
-            let first = json!({"choices":[{"index":0,"delta":{"role":"assistant","content":answer},"finish_reason":null}]});
-            let sse = format!(
-                "data: {first}\n\ndata: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
-            );
+            let delta = reply(&body);
+            let finish = if delta.get("tool_calls").is_some() {
+                "tool_calls"
+            } else {
+                "stop"
+            };
+            let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+            let last = json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
+            let sse = format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n");
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{sse}", sse.len()).unwrap();
         }
     })
@@ -455,6 +472,101 @@ fn scratch_cli_starts_server_runs_streamed_turn_and_stops_without_losing_session
         assert!(!root.join("state/ev.sock").exists());
     }
 }
+#[test]
+fn decide_questions_are_checked_before_any_server() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("state"), "").unwrap();
+    let long = "x".repeat(2000);
+    for (args, expected) in [
+        (&["decide"][..], "decide requires a question"),
+        (&["decide", &long], "decide takes a question of at most"),
+        (&["decide", "--bogus", "q"], "unknown option --bogus"),
+        // help is no yes.
+        (
+            &["decide", "--help"],
+            "decide answers a question; help follows",
+        ),
+    ] {
+        let output = command(dir.path()).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(output.stdout.is_empty(), "{stderr}");
+    }
+}
+
+#[test]
+fn decide_without_an_answer_from_jev_fails_rather_than_saying_no() {
+    // the fixture has no Decisions credentials, so Jev cannot answer.
+    for (calls, expected) in [
+        // a call to the tool it was not offered fails.
+        (
+            true,
+            "Jev could not decide: error: this tool was not offered",
+        ),
+        (false, "the session never asked Jev"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("home")).unwrap();
+        fs::create_dir(root.join("codex")).unwrap();
+        private_json(
+            &root.join("home/settings.json"),
+            &json!({"tailscale":false}),
+        );
+        let mut turn = 0;
+        let provider = fixture_chat(root, if calls { 2 } else { 1 }, move |body| {
+            turn += 1;
+            let prompt = body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["role"] == "user")
+                .and_then(|message| message["content"].as_str())
+                .unwrap()
+                .to_owned();
+            assert!(prompt.contains("\n\nIs it ready?\n\n"), "{prompt}");
+            if !calls || turn > 1 {
+                return json!({"role":"assistant","content":"fixture summary"});
+            }
+            // the agent copies the question the prompt gives it.
+            let questions: Value = prompt
+                .lines()
+                .find(|line| line.starts_with("[{"))
+                .map(|line| serde_json::from_str(line).unwrap())
+                .unwrap();
+            let arguments = json!({"state":"fixture evidence","questions":questions});
+            json!({"role":"assistant","tool_calls":[{"index":0,"id":"call","type":"function",
+                "function":{"name":"decide","arguments":arguments.to_string()}}]})
+        });
+        let client = Client::new(
+            Endpoint::Socket(root.join("state/ev.sock")),
+            "decide-inspector",
+        );
+        let _guard = ServerGuard(client.clone());
+        let mut decide = command(root);
+        decide
+            .stdin(Stdio::null())
+            .args([
+                "decide",
+                "--provider",
+                "fixture",
+                "--model",
+                "fixture-model",
+            ])
+            .arg("Is it ready?");
+        let output = bounded(decide);
+        provider.join().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "{stderr}");
+        assert!(output.stdout.is_empty(), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(stderr.contains("fixture summary"), "{stderr}");
+        assert!(stderr.contains("needs the Decisions role"), "{stderr}");
+        checked(command(root).arg("stop").output().unwrap());
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)] // keep the isolated server lifecycle and its assertions together.
 fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {

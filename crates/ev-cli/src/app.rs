@@ -63,6 +63,13 @@ pub fn run(input: &[String]) -> Result<()> {
         "validate" => app.helper("ev-validate", rest, true),
         "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
+        // its exit status 1 means no, so failures take another, and only
+        // a yes exits 0, help included.
+        "decide" => app.judge(rest).map_err(|error| match error {
+            Error::Help => Error::Usage("decide answers a question; help follows".into()),
+            Error::Usage(_) | Error::Child(_) | Error::Failed(_) => error,
+            error => Error::Failed(error.to_string()),
+        }),
         "sessions" => app.sessions(rest),
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
@@ -242,10 +249,7 @@ impl App {
 
     fn ask(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
-        let mut prompt = args.words.join(" ");
-        if prompt.is_empty() && !std::io::stdin().is_terminal() {
-            stdin_prompt()?.trim().clone_into(&mut prompt);
-        }
+        let prompt = words_or_stdin(&args)?;
         if prompt.is_empty() {
             return Err(Error::Usage("ask requires a prompt".into()));
         }
@@ -253,6 +257,34 @@ impl App {
         let session = self.create(&client, &args)?;
         eprintln!("ev: session {}", session.id);
         run_ask(&client, &session.id, &prompt)
+    }
+
+    /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
+    fn judge(&self, input: &[String]) -> Result<()> {
+        let args = Args::parse(input, &[], &[])?;
+        let question = words_or_stdin(&args)?.trim().to_owned();
+        if question.is_empty() {
+            return Err(Error::Usage("decide requires a question".into()));
+        }
+        let questions = crate::judge::questions(&question)?;
+        let prompt = crate::judge::prompt(&question, &questions)?;
+        let client = self.connect(args.get("remote"))?;
+        let session = self.create(&client, &args)?;
+        eprintln!("ev: session {}", session.id);
+        let mut transcript = crate::judge::Transcript::default();
+        run_turn(&client, &session.id, &prompt, |message| {
+            if let Some(text) = transcript.observe(message) {
+                writeln!(std::io::stderr(), "{text}")?;
+            }
+            Ok(())
+        })?;
+        let judgment = transcript.judgment(&session.id, &questions)?;
+        writeln!(std::io::stdout(), "{}", serde_json::to_string(&judgment)?)?;
+        if judgment.decision == crate::judge::YES {
+            Ok(())
+        } else {
+            Err(Error::Child(1))
+        }
     }
 
     fn sessions(&self, input: &[String]) -> Result<()> {
@@ -767,7 +799,7 @@ fn unattended_response(
                 session,
                 &Decision {
                     approval: approval.id.clone(),
-                    reason: "ev ask cannot ask for approval".into(),
+                    reason: "an unattended session cannot ask for approval".into(),
                     ..Decision::default()
                 },
             ),
@@ -789,6 +821,27 @@ fn unattended_response(
 }
 
 fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
+    run_turn(client, session, prompt, |message| {
+        if message.role == "assistant" && message.tool_calls.is_empty() && !message.text.is_empty()
+        {
+            writeln!(
+                std::io::stdout(),
+                "{}",
+                terminal::unmark(&message.text, &message.marks).trim()
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// Runs `prompt` as one input, showing `observe` each message after it,
+/// and returns once the turn and the delegations it started are done.
+fn run_turn(
+    client: &Client,
+    session: &str,
+    prompt: &str,
+    mut observe: impl FnMut(&ev_protocol::Message) -> Result<()>,
+) -> Result<()> {
     client.claim(session)?;
     let input = Input {
         id: ev_client::new_input_id(),
@@ -822,16 +875,10 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
                     Ok(())
                 }
                 TYPE_MESSAGE if submitted => {
-                    if let Some(message) = event.message.as_ref().filter(|message| {
-                        message.role == "assistant"
-                            && message.tool_calls.is_empty()
-                            && !message.text.is_empty()
-                    }) && let Err(error) = writeln!(
-                        std::io::stdout(),
-                        "{}",
-                        terminal::unmark(&message.text, &message.marks).trim()
-                    ) {
-                        failed = Some(error.into());
+                    if let Some(message) = event.message.as_ref()
+                        && let Err(error) = observe(message)
+                    {
+                        failed = Some(error);
                         return ControlFlow::Break(());
                     }
                     Ok(())
@@ -880,6 +927,15 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// The prompt in the arguments, or else on stdin when it is no terminal.
+fn words_or_stdin(args: &Args) -> Result<String> {
+    let prompt = args.words.join(" ");
+    if prompt.is_empty() && !std::io::stdin().is_terminal() {
+        return Ok(stdin_prompt()?.trim().to_owned());
+    }
+    Ok(prompt)
 }
 
 fn stdin_prompt() -> Result<String> {

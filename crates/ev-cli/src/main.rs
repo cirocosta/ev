@@ -3,6 +3,7 @@ mod args;
 mod compute;
 mod devcontainer;
 mod dictate;
+mod judge;
 mod paths;
 mod pod;
 mod selection;
@@ -21,7 +22,7 @@ use std::fmt;
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 const BUILD: &str = env!("EV_BUILD");
-const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage:\n  ev [flags] [PROMPT]\n  ev ask [flags] PROMPT\n  ev resume [flags] [ID|last]\n  ev sessions [--remote NAME] [--status STATUSES] [--top-level]\n  ev mcp list|show|add|remove|enable|disable|trust|auth|logout\n  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]\n  ev machines\n  ev compute [--remote NAME] [--refresh] [--json]\n  ev vm doctor\n  ev vm up --state DIR [--cache DIR]\n  ev vm run --state DIR --config FILE\n  ev vm status|shutdown|stop|recover --state DIR\n  ev view [open ID | DIR [--resume ID]]\n  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID\n  ev pod [--remote NAME] ID\n  ev serve [--listen ADDR] [--tailscale=false]\n  ev stop | restart [--force]\n  ev remote add NAME --url URL --token-stdin [--default]\n  ev remote list | remove NAME\n  ev dictate [--stdio]\n  ev version | --version | -v\n\nSession flags:\n  --remote NAME  --cwd DIR  --provider NAME  --model ID\n  --effort LEVEL  --permissions full-access|ask\n  --compact=false  Expanded tool output in interactive sessions (default: compact)\n  --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH\n  Inputs occupy named subdirectories; NAME cannot be . for a new session.\n  --pod POOL  --on POOL|KEY=VALUE[,KEY=VALUE]  --image IMAGE  --id ID\n";
+const USAGE: &str = "ev: a coding agent whose sessions live on a server\n\nUsage:\n  ev [flags] [PROMPT]\n  ev ask [flags] PROMPT\n  ev decide [flags] QUESTION  Jev's answer as JSON; exits 0 yes, 1 no or uncertain, 3 failed\n  ev resume [flags] [ID|last]\n  ev sessions [--remote NAME] [--status STATUSES] [--top-level]\n  ev mcp list|show|add|remove|enable|disable|trust|auth|logout\n  ev volumes [show H | remove H | export H | pull MACHINE H] [--remote NAME]\n  ev machines\n  ev compute [--remote NAME] [--refresh] [--json]\n  ev vm doctor\n  ev vm up --state DIR [--cache DIR]\n  ev vm run --state DIR --config FILE\n  ev vm status|shutdown|stop|recover --state DIR\n  ev view [open ID | DIR [--resume ID]]\n  ev close [--remote NAME] [--keep-workspace|--discard-workspace] ID\n  ev pod [--remote NAME] ID\n  ev serve [--listen ADDR] [--tailscale=false]\n  ev stop | restart [--force]\n  ev remote add NAME --url URL --token-stdin [--default]\n  ev remote list | remove NAME\n  ev dictate [--stdio]\n  ev version | --version | -v\n\nSession flags:\n  --remote NAME  --cwd DIR  --provider NAME  --model ID\n  --effort LEVEL  --permissions full-access|ask\n  --compact=false  Expanded tool output in interactive sessions (default: compact)\n  --input NAME=git:ENDPOINT#BRANCH[#COMMIT]  --input NAME=volume:HANDLE[/PATH]  --input NAME=dir:PATH\n  Inputs occupy named subdirectories; NAME cannot be . for a new session.\n  --pod POOL  --on POOL|KEY=VALUE[,KEY=VALUE]  --image IMAGE  --id ID\n";
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -31,6 +32,9 @@ enum Error {
     Usage(String),
     Message(String),
     Child(i32),
+    /// A failure of a command whose exit status 1 is an answer, as no
+    /// is for ev decide.
+    Failed(String),
     Io(std::io::Error),
     Client(ev_client::Error),
 }
@@ -39,7 +43,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Help => f.write_str(USAGE),
-            Self::Usage(message) | Self::Message(message) => f.write_str(message),
+            Self::Usage(message) | Self::Message(message) | Self::Failed(message) => {
+                f.write_str(message)
+            }
             Self::Child(code) => write!(f, "exit status {code}"),
             Self::Io(error) => error.fmt(f),
             Self::Client(error) => error.fmt(f),
@@ -90,6 +96,10 @@ fn main() {
             2
         }
         Err(Error::Child(code)) => code,
+        Err(Error::Failed(message)) => {
+            eprintln!("ev: {message}");
+            3
+        }
         Err(error) => {
             eprintln!("ev: {error}");
             1
