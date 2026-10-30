@@ -1184,10 +1184,12 @@ impl<'a> Ui<'a> {
         }
         let mut words = text.split_whitespace();
         let command = words.next();
-        let local_query = matches!(command, Some("/model" | "/provider" | "/effort" | "/help"))
-            && words.next().is_none();
+        let local_command = matches!(
+            command,
+            Some("/model" | "/provider" | "/effort" | "/help" | "/quit" | "/exit")
+        ) && words.next().is_none();
         if command == Some("/fork")
-            || local_query && self.approval.is_none() && self.question.is_none()
+            || local_command && self.approval.is_none() && self.question.is_none()
         {
             self.command(&text)?;
             self.draft.clear();
@@ -1767,9 +1769,26 @@ mod tests {
     }
 
     #[test]
-    fn information_commands_preserve_replay_transition_and_attention_precedence() {
+    fn observer_exit_commands_detach_locally() {
         let app = test_app();
-        for text in ["/model", "/provider", "/effort", "/help"] {
+        for text in ["/quit", "/exit", " /quit \t", " /exit \t"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.controller = "other".into();
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert!(ui.done, "{text} must detach locally");
+            assert_eq!(&*ui.draft, "");
+            assert_eq!(ui.history, vec![text]);
+            assert_eq!(ui.controller, "other");
+            assert!(!ui.transition);
+        }
+    }
+
+    #[test]
+    fn local_commands_preserve_replay_transition_and_attention_precedence() {
+        let app = test_app();
+        for text in ["/model", "/provider", "/effort", "/help", "/quit", "/exit"] {
             for observing in [false, true] {
                 for guard in ["replay", "transition", "approval", "question"] {
                     let mut ui = test_ui(&app);
@@ -1789,31 +1808,35 @@ mod tests {
                     assert_eq!(&*ui.draft, text, "{guard}, observing={observing}");
                     assert!(ui.history.is_empty(), "{guard}, observing={observing}");
                     assert_eq!(ui.replies, Vec::<Reply>::new());
+                    assert!(!ui.done, "{text}: {guard}, observing={observing}");
                 }
             }
         }
     }
 
     #[test]
-    fn information_command_text_can_still_answer_a_question() {
+    fn local_command_text_can_still_answer_a_question() {
         let app = test_app();
-        let mut ui = test_ui(&app);
-        ui.live = true;
-        ui.question = Some(Question {
-            id: "question".into(),
-            questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
-            ..Question::default()
-        });
-        ui.draft.set("/model");
-        ui.send_line("/model".into(), "queue").unwrap();
-        assert_eq!(&*ui.draft, "");
-        assert_eq!(ui.history, Vec::<String>::new());
-        assert_eq!(ui.replies.len(), 1);
-        assert_eq!(ui.replies[0].text, "/model");
+        for text in ["/model", "/quit", "/exit"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.question = Some(Question {
+                id: "question".into(),
+                questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
+                ..Question::default()
+            });
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert_eq!(&*ui.draft, "");
+            assert_eq!(ui.history, Vec::<String>::new());
+            assert_eq!(ui.replies.len(), 1);
+            assert_eq!(ui.replies[0].text, text);
+            assert!(!ui.done);
+        }
     }
 
     #[test]
-    fn observing_keeps_prompts_and_setters_for_claim_then_send() {
+    fn observing_keeps_prompts_and_mutating_commands_on_the_control_path() {
         let app = test_app();
         for text in [
             "ordinary prompt",
@@ -1821,6 +1844,9 @@ mod tests {
             "/provider fixture",
             "/effort high",
             "/help extra",
+            "/close",
+            "/quit extra",
+            "/exit extra",
         ] {
             let mut ui = test_ui(&app);
             ui.live = true;
@@ -1830,6 +1856,21 @@ mod tests {
             assert_eq!(&*ui.draft, text);
             assert_eq!(ui.history, Vec::<String>::new());
             assert_eq!(ui.controller, "other");
+            assert!(!ui.done);
+        }
+    }
+
+    #[test]
+    fn exit_commands_with_extra_arguments_keep_controller_validation() {
+        let app = test_app();
+        for text in ["/quit extra", "/exit extra"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert!(!ui.done);
+            assert_eq!(&*ui.draft, "");
+            assert_eq!(ui.history, vec![text]);
         }
     }
 
