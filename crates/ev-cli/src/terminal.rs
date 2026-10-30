@@ -1184,7 +1184,13 @@ impl<'a> Ui<'a> {
         if !self.live {
             return self.print("ev: waiting for session replay; draft kept");
         }
-        if text.split_whitespace().next() == Some("/fork") {
+        let mut words = text.split_whitespace();
+        let command = words.next();
+        let local_query = matches!(command, Some("/model" | "/provider" | "/effort" | "/help"))
+            && words.next().is_none();
+        if command == Some("/fork")
+            || local_query && self.approval.is_none() && self.question.is_none()
+        {
             self.command(&text)?;
             self.draft.clear();
             self.remember(&text);
@@ -1635,6 +1641,88 @@ mod tests {
         let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
         ui.apply_history(&input).unwrap();
     }
+    #[test]
+    fn bare_information_commands_stay_local_while_observing() {
+        let app = test_app();
+        for text in ["/model", "/provider", "/effort", "/help", " /model \t"] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.controller = "other".into();
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert_eq!(&*ui.draft, "", "{text}");
+            assert_eq!(ui.history, vec![text], "{text}");
+            assert_eq!(ui.controller, "other");
+        }
+    }
+
+    #[test]
+    fn information_commands_preserve_replay_transition_and_attention_precedence() {
+        let app = test_app();
+        for text in ["/model", "/provider", "/effort", "/help"] {
+            for observing in [false, true] {
+                for guard in ["replay", "transition", "approval", "question"] {
+                    let mut ui = test_ui(&app);
+                    ui.live = guard != "replay";
+                    ui.transition = guard == "transition";
+                    if observing {
+                        ui.controller = "other".into();
+                    }
+                    if guard == "approval" {
+                        ui.approval = Some(Approval::default());
+                    }
+                    if guard == "question" {
+                        ui.question = Some(Question::default());
+                    }
+                    ui.draft.set(text);
+                    ui.send_line(text.into(), "queue").unwrap();
+                    assert_eq!(&*ui.draft, text, "{guard}, observing={observing}");
+                    assert!(ui.history.is_empty(), "{guard}, observing={observing}");
+                    assert_eq!(ui.replies, Vec::<Reply>::new());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn information_command_text_can_still_answer_a_question() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        ui.question = Some(Question {
+            id: "question".into(),
+            questions: vec![ev_protocol::Query::default(), ev_protocol::Query::default()],
+            ..Question::default()
+        });
+        ui.draft.set("/model");
+        ui.send_line("/model".into(), "queue").unwrap();
+        assert_eq!(&*ui.draft, "");
+        assert_eq!(ui.history, Vec::<String>::new());
+        assert_eq!(ui.replies.len(), 1);
+        assert_eq!(ui.replies[0].text, "/model");
+    }
+
+    #[test]
+    fn observing_keeps_prompts_and_setters_for_claim_then_send() {
+        let app = test_app();
+        for text in [
+            "ordinary prompt",
+            "/model new-model",
+            "/provider fixture",
+            "/effort high",
+            "/help extra",
+        ] {
+            let mut ui = test_ui(&app);
+            ui.live = true;
+            ui.controller = "other".into();
+            ui.draft.set(text);
+            ui.send_line(text.into(), "queue").unwrap();
+            assert_eq!(&*ui.draft, text);
+            assert_eq!(ui.history, Vec::<String>::new());
+            assert_eq!(ui.controller, "other");
+        }
+    }
+
     #[test]
     fn a_refused_fork_frees_the_next_fork_and_an_uncertain_one_keeps_it() {
         let app = test_app();

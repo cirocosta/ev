@@ -52,8 +52,8 @@ fn expanded_terminal_retains_tool_payloads() {
 }
 
 const PTY_TEST: &str = r#"
-import codecs, errno, fcntl, http.server, json, os, pty, re, select, struct
-import signal, subprocess, sys, termios, threading, time
+import codecs, errno, fcntl, http.client, http.server, json, os, pty, re, select, struct
+import signal, socket, subprocess, sys, termios, threading, time
 
 binary, root, mode, presentation = sys.argv[1:]
 with open(os.path.join(root, "sample.txt"), "w") as file:
@@ -208,12 +208,41 @@ try:
     wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and 'fixture-visible' not in ''.join(rows[y-1]), 'completed output preserves draft')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
-    for command, value in [('model', 'fixture-model'), ('provider', 'fixture'), ('effort', 'provider default')]:
-        marker = ('ev: ' + command + ': ' + value).encode()
+    session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
+    class UnixHTTP(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(5)
+            self.sock.connect(root+'/state/ev.sock')
+    def request(method, path):
+        connection = UnixHTTP('localhost')
+        try:
+            connection.request(method, path, b'', {'X-Ev-Client':'observer-qa'})
+            response = connection.getresponse()
+            body = response.read()
+            assert response.status == 200, (response.status, body)
+            return json.loads(body) if method == 'GET' else None
+        finally:
+            connection.close()
+    def controller():
+        return next(session['controller'] for session in request('GET', '/v1/sessions') if session['id'] == session_id)
+    request('POST', '/v1/sessions/'+session_id+'/claim')
+    wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe another controller')
+    assert controller() == 'observer-qa'
+    for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
+                            ('effort', b'ev: effort: provider default'), ('help', b'Commands:')]:
         start = len(raw)
         os.write(master, ('/' + command + '\r').encode())
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
-        assert b'usage:' not in raw[start:], bytes(raw[start:])
+        assert b'usage:' not in raw[start:] and b'taking control' not in raw[start:], bytes(raw[start:])
+        assert controller() == 'observer-qa', 'local query took control: /' + command
+        assert y > 0 and 'observing' in ''.join(rows[y-1]), 'local query left observing mode'
+    start = len(raw)
+    os.write(master, b'ordinary observer prompt\r')
+    wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '> ordinary observer prompt', 'ordinary prompt claims and keeps draft')
+    wait_for(lambda: controller() != 'observer-qa', 'ordinary prompt takes controller ownership')
+    os.write(master, b'\x03')
+    wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
     os.write(master, b'\x04')
     wait_for(lambda: b'\x1b[?2004l' in raw, 'Ctrl-D restores terminal')
     process.wait(timeout=5)
