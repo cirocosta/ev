@@ -65,11 +65,16 @@ not a security boundary.
 
 Interactive sessions show compact tool rows by default: a short verb, recorded
 execution time when available, and a bounded hint. File changes, search counts,
-test totals, shell process IDs, and exceptional outcomes come from recorded tool
-facts. Nested code-mode results use the same rows with indentation.
+test totals, plan progress, shell process IDs, and exceptional outcomes come from
+recorded tool facts. Nested code-mode results use the same rows with indentation.
 Successful tool payloads stay in session history. Pass `ev --compact=false` or
 `ev resume --compact=false` for expanded tool previews; `ev view dump --live ID`
 shows the full history. Approval and question prompts remain interactive.
+
+At the prompt, `/model`, `/provider`, and `/effort` show current values. Add
+arguments to change them. `/help` lists commands and editing keys. When no
+approval or question is pending, you can also read settings and help while
+observing another client.
 
 Run `ev --help` for a summary of commands and flags.
 
