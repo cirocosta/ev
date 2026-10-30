@@ -235,6 +235,40 @@ fn interrupted(config: Config, phase: Phase) -> Record {
 }
 
 #[test]
+fn shutdown_accepts_complete_204_without_waiting_for_eof() {
+    use std::os::unix::net::UnixListener;
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 0\n");
+    let root = temp.path().join("vm");
+    let owner = Manager::open(&root).unwrap();
+    let mut record = interrupted(config, Phase::Running);
+    record.generation = 7;
+    record.pid = Some(std::process::id());
+    record.start_ticks = Some(ticks(std::process::id()).unwrap());
+    owner.save(&record).unwrap();
+    let listener = UnixListener::bind(api_socket(&root, 7)).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let peer = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        let n = stream.read(&mut request).unwrap();
+        assert!(request[..n].starts_with(b"PUT /actions HTTP/1.1"));
+        stream
+            .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        let _ = wait.recv_timeout(Duration::from_secs(5));
+    });
+    let result = shutdown(&root);
+    release.send(()).unwrap();
+    peer.join().unwrap();
+    assert!(
+        result.is_ok(),
+        "204 acknowledgement must not require EOF: {result:?}"
+    );
+    assert_eq!(Manager::read(&root).unwrap().phase, Phase::Running);
+}
+
+#[test]
 fn unresolved_spawn_without_identity_is_never_reused() {
     let temp = TempDir::new().unwrap();
     let config = fixture(temp.path(), "#!/bin/sh\nexit 0\n");

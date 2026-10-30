@@ -481,12 +481,32 @@ pub fn shutdown(root: &Path) -> Result<()> {
         body.len()
     )?;
     stream.write_all(body)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let mut reply = Vec::new();
-    stream.take(8193).read_to_end(&mut reply)?;
-    if reply.len() > 8192 || !reply.starts_with(b"HTTP/1.1 204 ") {
-        return Err("Firecracker did not acknowledge guest shutdown".into());
+    let mut chunk = [0; 512];
+    while reply.len() <= 8192 {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "shutdown acknowledgement timed out",
+            )
+            .into());
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Err("incomplete Firecracker shutdown acknowledgement".into());
+        }
+        reply.extend_from_slice(&chunk[..n]);
+        if reply.windows(4).any(|part| part == b"\r\n\r\n") {
+            if reply.len() <= 8192 && reply.starts_with(b"HTTP/1.1 204 ") {
+                return Ok(());
+            }
+            return Err("Firecracker did not acknowledge guest shutdown".into());
+        }
     }
-    Ok(())
+    Err("oversized Firecracker shutdown acknowledgement".into())
 }
 
 /// Request forced termination only. The supervisor records the reaped outcome.
