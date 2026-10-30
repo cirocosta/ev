@@ -82,6 +82,10 @@ arguments to change them. `/help` lists commands and editing keys. When no
 approval or question is pending, you can also read settings and help while
 observing another client.
 
+For scripts, `ev ask "PROMPT"` prints a session's answer, and `ev decide
+"QUESTION"` prints a yes or no verdict from Jev as JSON and exits 0 only for
+yes, for gates such as CI checks; see [decisions in scripts](docs/decide.md).
+
 Run `ev --help` for a summary of commands and flags.
 
 ## Documentation
