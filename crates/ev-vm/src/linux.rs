@@ -51,7 +51,18 @@ pub struct Record {
     pub pid: Option<u32>,
     pub start_ticks: Option<u64>,
     pub exit_code: Option<i32>,
+    /// None is legacy history; never assume it proves an unprepared disk.
+    #[serde(default)]
+    pub disk_prepared: Option<bool>,
     pub config: Config,
+}
+
+impl Record {
+    fn requires_disk(&self) -> bool {
+        self.disk_prepared.unwrap_or(true)
+            || self.pid.is_some()
+            || matches!(self.phase, Phase::Starting | Phase::Running)
+    }
 }
 
 /// A cooperative single-writer owner. Never unlink or explicitly unlock its lock.
@@ -201,6 +212,7 @@ impl Manager {
         {
             return Err("recorded VMM is still alive; stop it before recovery".into());
         }
+        record.disk_prepared = Some(record.requires_disk());
         record.phase = Phase::Recovered;
         record.exit_code = None;
         self.save(&record)?;
@@ -236,7 +248,6 @@ impl Manager {
                 "VM configuration differs from its retained disk; use a new state directory".into(),
             );
         }
-        validate(config, cancelled)?;
         if kvm {
             OpenOptions::new()
                 .read(true)
@@ -244,6 +255,15 @@ impl Manager {
                 .open("/dev/kvm")
                 .map_err(|error| format!("KVM unavailable: {error}"))?;
         }
+        let disk_exists = self.root.join("rootfs.ext4").try_exists()?;
+        if !disk_exists && previous.as_ref().is_some_and(Record::requires_disk) {
+            return Err("private VM disk is missing; refusing to replace persistent state with a fresh base image".into());
+        }
+        let source_required = previous.is_none() || !disk_exists;
+        if !source_required {
+            check_private(&self.root.join("rootfs.ext4"), false)?;
+        }
+        validate(config, cancelled, source_required)?;
         let mut record = Record {
             generation: previous.map_or(Ok(1), |r| {
                 r.generation.checked_add(1).ok_or("VM generation exhausted")
@@ -253,10 +273,12 @@ impl Manager {
             pid: None,
             start_ticks: None,
             exit_code: None,
+            disk_prepared: Some(disk_exists),
             config: config.clone(),
         };
         self.save(&record)?;
         self.disk(&config.rootfs.path, cancelled)?;
+        record.disk_prepared = Some(true);
         if cancelled() {
             record.phase = Phase::Exited;
             self.save(&record)?;
@@ -406,12 +428,15 @@ fn copy_chunks(
     }
 }
 
-fn validate(config: &Config, cancelled: &dyn Fn() -> bool) -> Result<()> {
+fn validate(config: &Config, cancelled: &dyn Fn() -> bool, source_required: bool) -> Result<()> {
     check_cancelled(cancelled)?;
     if config.cpus == 0 || config.cpus > 32 || !(128..=65_536).contains(&config.memory_mib) {
         return Err("VM limits require 1..32 CPUs and 128..65536 MiB".into());
     }
-    for asset in [&config.firecracker, &config.kernel, &config.rootfs] {
+    for asset in [&config.firecracker, &config.kernel]
+        .into_iter()
+        .chain(source_required.then_some(&config.rootfs))
+    {
         check_cancelled(cancelled)?;
         if !asset.path.is_absolute() || !fs::metadata(&asset.path)?.is_file() {
             return Err("VM assets must be absolute paths to regular files".into());
