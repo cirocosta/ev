@@ -89,8 +89,13 @@ impl Drop for Fixture {
     }
 }
 fn request(stream: &mut TcpStream) -> Value {
+    // macOS inherits the listener's nonblocking mode on accepted streams.
+    stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     let mut head = Vec::new();
     let mut byte = [0; 1];
