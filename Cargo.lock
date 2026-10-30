@@ -2049,6 +2049,7 @@ dependencies = [
  "ev-server",
  "ev-store",
  "ev-tools",
+ "ev-vm",
  "ev-voice",
  "mimalloc",
  "nix 0.31.3",

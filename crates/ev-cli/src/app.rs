@@ -64,6 +64,7 @@ pub fn run(input: &[String]) -> Result<()> {
         "volumes" => app.volumes(rest),
         "machines" => app.machines(rest),
         "compute" => app.compute(rest),
+        "vm" => crate::vm::run(rest),
         "mcp" => app.mcp(rest),
         "close" => app.close(rest),
         "pod" => app.pod(rest),
