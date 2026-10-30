@@ -208,6 +208,12 @@ try:
     wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and 'fixture-visible' not in ''.join(rows[y-1]), 'completed output preserves draft')
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
+    for command, value in [('model', 'fixture-model'), ('provider', 'fixture'), ('effort', 'provider default')]:
+        marker = ('ev: ' + command + ': ' + value).encode()
+        start = len(raw)
+        os.write(master, ('/' + command + '\r').encode())
+        wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
+        assert b'usage:' not in raw[start:], bytes(raw[start:])
     os.write(master, b'\x04')
     wait_for(lambda: b'\x1b[?2004l' in raw, 'Ctrl-D restores terminal')
     process.wait(timeout=5)
