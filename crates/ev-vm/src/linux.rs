@@ -107,6 +107,23 @@ fn terminal(phase: Phase) -> bool {
 }
 
 impl Manager {
+    pub fn next_generation(&self) -> Result<u64> {
+        let _operation = self
+            .operation
+            .try_lock()
+            .map_err(|_| "VM lifecycle operation already active")?;
+        match self.previous()? {
+            Some(record) if !terminal(record.phase) => {
+                Err("unresolved VM launch; inspect status and recover before reuse".into())
+            }
+            Some(record) => Ok(record
+                .generation
+                .checked_add(1)
+                .ok_or("VM generation exhausted")?),
+            None => Ok(1),
+        }
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         match fs::DirBuilder::new().mode(0o700).create(root) {
             Ok(()) => {}
@@ -245,7 +262,7 @@ impl Manager {
             self.save(&record)?;
             return Ok(record);
         }
-        let manifest = self.prepare_manifest(config)?;
+        let manifest = self.prepare_manifest(config, record.generation)?;
         let log_path = self.root.join(format!("vmm-{}.log", record.generation));
         let log = OpenOptions::new()
             .write(true)
@@ -261,7 +278,7 @@ impl Manager {
         }
         let spawned = Command::new(&config.firecracker.path)
             .args(["--api-sock"])
-            .arg(self.root.join("api.sock"))
+            .arg(api_socket(&self.root, record.generation))
             .arg("--config-file")
             .arg(&manifest)
             .stdin(Stdio::null())
@@ -296,29 +313,22 @@ impl Manager {
         Ok(record)
     }
 
-    fn prepare_manifest(&self, config: &Config) -> Result<PathBuf> {
+    fn prepare_manifest(&self, config: &Config, generation: u64) -> Result<PathBuf> {
         let manifest = self.root.join("firecracker.json");
         let mut file = private_file(&manifest, true)?;
         check_private(&manifest, false)?;
         file.set_len(0)?;
-        serde_json::to_writer(&mut file, &self.manifest(config))?;
+        serde_json::to_writer(&mut file, &self.manifest(config, generation))?;
         file.sync_all()?;
-        for name in ["api.sock", "vsock.sock"] {
-            match fs::remove_file(self.root.join(name)) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
         Ok(manifest)
     }
 
-    fn manifest(&self, config: &Config) -> serde_json::Value {
+    fn manifest(&self, config: &Config, generation: u64) -> serde_json::Value {
         serde_json::json!({
             "boot-source": {"kernel_image_path": config.kernel.path, "boot_args": config.boot_args},
             "drives": [{"drive_id": "root", "path_on_host": self.root.join("rootfs.ext4"), "is_root_device": true, "is_read_only": false}],
             "machine-config": {"vcpu_count": config.cpus, "mem_size_mib": config.memory_mib},
-            "vsock": {"guest_cid": 3, "uds_path": self.root.join("vsock.sock")}
+            "vsock": {"guest_cid": 3, "uds_path": vsock_socket(&self.root, generation)}
         })
     }
 
@@ -444,6 +454,39 @@ fn process(record: &Record) -> Result<Option<std::os::fd::OwnedFd>> {
         }
         Err(error) => Err(error),
     }
+}
+
+pub fn api_socket(root: &Path, generation: u64) -> PathBuf {
+    root.join(format!("api-{generation}.sock"))
+}
+
+pub fn vsock_socket(root: &Path, generation: u64) -> PathBuf {
+    root.join(format!("vsock-{generation}.sock"))
+}
+
+/// Request guest shutdown, not proof of completion. Generation-specific sockets
+/// prevent a delayed request from reaching a replacement VM.
+pub fn shutdown(root: &Path) -> Result<()> {
+    let record = Manager::read(root)?;
+    if terminal(record.phase) || process(&record)?.is_none() {
+        return Err("no recorded live VM to shut down".into());
+    }
+    let mut stream = std::os::unix::net::UnixStream::connect(api_socket(root, record.generation))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let body = br#"{"action_type":"SendCtrlAltDel"}"#;
+    write!(
+        stream,
+        "PUT /actions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)?;
+    let mut reply = Vec::new();
+    stream.take(8193).read_to_end(&mut reply)?;
+    if reply.len() > 8192 || !reply.starts_with(b"HTTP/1.1 204 ") {
+        return Err("Firecracker did not acknowledge guest shutdown".into());
+    }
+    Ok(())
 }
 
 /// Request forced termination only. The supervisor records the reaped outcome.

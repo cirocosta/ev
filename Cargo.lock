@@ -2618,11 +2618,14 @@ dependencies = [
 name = "ev-vm"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.3",
  "rustix 1.1.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

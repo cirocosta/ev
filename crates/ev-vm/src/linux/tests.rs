@@ -195,7 +195,7 @@ fn disk_copy_is_independent_and_preserved_on_restart() {
         fs::read(&config.rootfs.path).unwrap(),
         b"private disk payload"
     );
-    let manifest = owner.manifest(&config);
+    let manifest = owner.manifest(&config, 1);
     assert_eq!(manifest["vsock"]["guest_cid"], 3);
     assert!(manifest.get("network-interfaces").is_none());
 }
