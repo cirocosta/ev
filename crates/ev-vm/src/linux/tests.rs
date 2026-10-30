@@ -145,10 +145,10 @@ fn cancellation_at_starting_does_not_spawn() {
 fn pins_limits_and_unknown_fields_are_rejected() {
     let temp = TempDir::new().unwrap();
     let mut config = fixture(temp.path(), "#!/bin/sh\nexit 0\n");
-    validate(&config, &|| false).unwrap();
+    validate(&config, &|| false, true).unwrap();
     config.cpus = 0;
     assert!(
-        validate(&config, &|| false)
+        validate(&config, &|| false, true)
             .unwrap_err()
             .to_string()
             .contains("limits")
@@ -156,7 +156,7 @@ fn pins_limits_and_unknown_fields_are_rejected() {
     config.cpus = 1;
     config.kernel.sha256 = "bad".into();
     assert!(
-        validate(&config, &|| false)
+        validate(&config, &|| false, true)
             .unwrap_err()
             .to_string()
             .contains("SHA-256")
@@ -201,6 +201,81 @@ fn disk_copy_is_independent_and_preserved_on_restart() {
 }
 
 #[test]
+fn missing_launched_disk_is_never_recreated_from_the_base() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    owner.run_checked(&config, &|| false, false).unwrap();
+    fs::remove_file(owner.root.join("rootfs.ext4")).unwrap();
+    let result = owner.run_checked(&config, &|| false, false);
+    assert!(
+        result.is_err(),
+        "restart silently replaced the missing private disk: {result:?}"
+    );
+    assert!(!owner.root.join("rootfs.ext4").exists());
+}
+
+#[test]
+fn interrupted_first_preparation_can_still_create_its_disk() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    owner
+        .save(&interrupted(config.clone(), Phase::Preparing))
+        .unwrap();
+    let recovered = owner.recover().unwrap();
+    assert_eq!(recovered.disk_prepared, Some(false));
+    assert_eq!(
+        owner
+            .run_checked(&config, &|| false, false)
+            .unwrap()
+            .exit_code,
+        Some(7)
+    );
+}
+
+#[test]
+fn unknown_legacy_disk_history_does_not_authorize_recreation() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    let mut record = interrupted(config.clone(), Phase::Recovered);
+    record.disk_prepared = None;
+    owner.save(&record).unwrap();
+    assert!(owner.run_checked(&config, &|| false, false).is_err());
+    assert!(!owner.root.join("rootfs.ext4").exists());
+}
+
+#[test]
+fn legacy_preparing_restart_is_not_proof_of_an_empty_disk() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    let mut record = interrupted(config.clone(), Phase::Preparing);
+    record.disk_prepared = None;
+    owner.save(&record).unwrap();
+    let recovered = owner.recover().unwrap();
+    assert_eq!(recovered.disk_prepared, Some(true));
+    assert!(owner.run_checked(&config, &|| false, false).is_err());
+    assert!(!owner.root.join("rootfs.ext4").exists());
+}
+
+#[test]
+fn retained_disk_restart_does_not_require_source_image() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    owner.run_checked(&config, &|| false, false).unwrap();
+    fs::remove_file(&config.rootfs.path).unwrap();
+    let result = owner.run_checked(&config, &|| false, false);
+    assert!(
+        result.is_ok(),
+        "a private disk must not depend on its copied source: {result:?}"
+    );
+    assert_eq!(result.unwrap().exit_code, Some(7));
+}
+
+#[test]
 fn supervisor_reaps_and_records_exit_and_fences_config_changes() {
     let temp = TempDir::new().unwrap();
     let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
@@ -230,6 +305,7 @@ fn interrupted(config: Config, phase: Phase) -> Record {
         pid: None,
         start_ticks: None,
         exit_code: None,
+        disk_prepared: Some(false),
         config,
     }
 }
