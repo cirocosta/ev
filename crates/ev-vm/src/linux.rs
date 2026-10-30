@@ -276,7 +276,7 @@ impl Manager {
             config: config.clone(),
         };
         self.save(&record)?;
-        self.disk(&config.rootfs.path, cancelled)?;
+        self.disk(&config.rootfs.path, cancelled, source_required)?;
         record.disk_prepared = Some(true);
         if cancelled() {
             record.phase = Phase::Exited;
@@ -353,12 +353,19 @@ impl Manager {
         })
     }
 
-    fn disk(&self, source: &Path, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    fn disk(&self, source: &Path, cancelled: &dyn Fn() -> bool, allow_create: bool) -> Result<()> {
         check_cancelled(cancelled)?;
         let destination = self.root.join("rootfs.ext4");
-        if destination.try_exists()? {
-            check_private(&destination, false)?;
-            return Ok(());
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => {
+                check_private(&destination, false)?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        if !allow_create {
+            return Err("private VM disk is missing; refusing to recreate it during launch".into());
         }
         let pending = self.root.join("rootfs.partial");
         let mut output = private_file(&pending, true)?;
