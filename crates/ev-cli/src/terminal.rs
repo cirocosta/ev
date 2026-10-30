@@ -913,10 +913,8 @@ impl<'a> Ui<'a> {
         self.turn.clear();
         self.approval = None;
         self.question = None;
-        if self.live
-            && let Some(end) = ended.filter(|end| end.status != "done")
-        {
-            self.print(&format!(
+        if let Some(end) = ended.filter(|end| end.status != "done") {
+            self.emit(format!(
                 "ev: turn {}{}",
                 end.status,
                 if end.error.is_empty() {
@@ -1641,6 +1639,118 @@ mod tests {
         let input:Event=serde_json::from_value(serde_json::json!({"seq":2,"time":"2026-10-23T00:00:00Z","type":"input","input":{"id":"stable","mode":"queue","text":text}})).unwrap();
         ui.apply_history(&input).unwrap();
     }
+    fn recorded_turn_endings(ui: &mut Ui<'_>, endings: &[(&str, &str)]) {
+        ui.event(
+            serde_json::from_value(serde_json::json!({
+                "seq":1,"time":"2026-10-23T00:00:00Z","type":TYPE_SESSION,
+                "session":{"id":"abc","cwd":"/tmp","settings":{}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        for (index, (status, error)) in endings.iter().enumerate() {
+            let id = format!("turn{index}");
+            ui.event(
+                serde_json::from_value(serde_json::json!({
+                    "seq":2+index*2,"time":"2026-10-23T00:00:00Z","type":TYPE_TURN_START,
+                    "turn_start":{"id":id}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(ui.turn, id);
+            assert_eq!(ui.state.turn.as_deref(), Some(id.as_str()));
+            ui.event(
+                serde_json::from_value(serde_json::json!({
+                    "seq":3+index*2,"time":"2026-10-23T00:00:00Z","type":TYPE_TURN_END,
+                    "turn_end":{"id":id,"status":status,"error":error}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(ui.turn, "");
+            assert_eq!(ui.state.turn, None);
+        }
+    }
+
+    #[test]
+    fn replayed_turn_failure_keeps_error_once_and_raw_until_print() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(&mut ui, &[("error", "distinctive overload \x1b[31m")]);
+        let lines = ui.replay.take("abc");
+        assert_eq!(lines, vec!["ev: turn error: distinctive overload \x1b[31m"]);
+        assert_eq!(
+            display_text(&lines[0]),
+            "ev: turn error: distinctive overload \\u{1b}[31m"
+        );
+        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn replayed_turn_interruption_without_error_has_no_colon() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(&mut ui, &[("interrupted", "")]);
+        assert_eq!(ui.replay.take("abc"), vec!["ev: turn interrupted"]);
+    }
+
+    #[test]
+    fn replayed_turn_done_is_silent_even_with_error_text() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(&mut ui, &[("done", "not shown")]);
+        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn replayed_turn_failure_survives_a_later_success() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(&mut ui, &[("error", "earlier overload"), ("done", "")]);
+        assert_eq!(
+            ui.replay.take("abc"),
+            vec!["ev: turn error: earlier overload"]
+        );
+    }
+
+    #[test]
+    fn replayed_turn_outcome_eviction_keeps_the_normal_omission_hint() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(
+            &mut ui,
+            &[
+                ("error", "earlier overload"),
+                ("done", ""),
+                ("interrupted", ""),
+            ],
+        );
+        assert_eq!(
+            ui.replay.take("abc"),
+            vec![
+                "[1 earlier transcript items not shown; ev view dump --live abc shows the full history]",
+                "ev: turn interrupted",
+            ]
+        );
+    }
+
+    #[test]
+    fn live_turn_endings_do_not_enter_replay() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.live = true;
+        recorded_turn_endings(
+            &mut ui,
+            &[
+                ("error", "live overload"),
+                ("interrupted", ""),
+                ("done", ""),
+            ],
+        );
+        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+    }
+
     #[test]
     fn bare_information_commands_stay_local_while_observing() {
         let app = test_app();
