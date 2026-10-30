@@ -286,7 +286,7 @@ impl Summary {
             }
             if !result.skipped && !result.interrupted && !child.status.is_empty() {
                 append(&mut self.status, &one_line(&child.status));
-                self.attention |= !matches!(child.status.as_str(), "done" | "running");
+                self.attention |= !matches!(child.status.as_str(), "starting" | "done" | "running");
             }
         }
         if let Some(plan) = &facts.plan {
