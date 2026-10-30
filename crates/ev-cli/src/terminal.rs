@@ -37,7 +37,7 @@ use ev_protocol::{
 
 use crate::{Error, Result, app::App, args::Args};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider NAME [MODEL], /model ID, /effort LEVEL, /fork [PROMPT], /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
 
 struct Raw;
 impl Raw {
@@ -1272,6 +1272,16 @@ impl<'a> Ui<'a> {
 
     fn configure(&self, words: &[&str]) -> Result<()> {
         let change = match words {
+            [command @ ("/model" | "/effort" | "/provider")] => {
+                let (value, unset) = match *command {
+                    "/model" => (&self.settings.model, "unknown (not yet known)"),
+                    "/effort" => (&self.settings.effort, "provider default"),
+                    // an empty recorded provider is the legacy Codex provider.
+                    _ => (&self.settings.provider, "codex"),
+                };
+                let value = if value.is_empty() { unset } else { value };
+                return self.print(&format!("ev: {}: {value}", &command[1..]));
+            }
             ["/model", model] => Change {
                 model: (*model).to_owned(),
                 ..Change::default()
@@ -1287,7 +1297,7 @@ impl<'a> Ui<'a> {
             },
             _ => {
                 return self
-                    .print("ev: usage: /model ID, /effort LEVEL, or /provider NAME [MODEL]");
+                    .print("ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]");
             }
         };
         self.action(move |client, id| {
