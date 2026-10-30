@@ -145,17 +145,18 @@ mod tests {
     fn flags_before_directory_and_literal_reserved_directory_are_supported() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().to_str().unwrap();
+        let expected = temp.path().canonicalize().unwrap();
         let launch = directory(&strings(&["--resume", "abc", path]))
             .unwrap()
             .unwrap();
         assert_eq!(launch.resume, "abc");
-        assert_eq!(launch.path, temp.path());
+        assert_eq!(launch.path, expected);
         assert!(directory(&strings(&[path, "extra"])).is_err());
         assert!(directory(&strings(&[path, "--resume", "last"])).is_err());
         assert!(directory(&strings(&[path, "--resume="])).is_err());
         assert_eq!(
             directory(&strings(&["--", path])).unwrap().unwrap().path,
-            temp.path()
+            expected
         );
     }
     #[test]
