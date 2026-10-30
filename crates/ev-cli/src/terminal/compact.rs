@@ -1,0 +1,464 @@
+//! Compact tool rows are a bounded projection of recorded calls and results.
+use super::feed;
+use ev_protocol::{Facts, Run, ToolCall};
+use std::collections::VecDeque;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const PENDING: usize = 1024;
+const FIELD: usize = 1024;
+
+struct Call {
+    parent: String,
+    id: String,
+    name: String,
+    hint: String,
+    action: String,
+}
+
+pub(super) struct Tools {
+    compact: bool,
+    pending: VecDeque<Call>,
+    expanded: feed::ShellOutput,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Outcome<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+    pub failed: bool,
+    pub interrupted: bool,
+    pub skipped: bool,
+    pub facts: Option<&'a Facts>,
+    pub run: Option<&'a Run>,
+}
+
+impl Tools {
+    pub fn new(compact: bool) -> Self {
+        Self {
+            compact,
+            pending: VecDeque::new(),
+            expanded: feed::ShellOutput::default(),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.expanded = feed::ShellOutput::default();
+    }
+
+    pub fn start(&mut self, parent: &str, call: &ToolCall, width: usize) -> String {
+        if !self.compact {
+            self.expanded.record(call);
+            return feed::action_at(call, width);
+        }
+        if call.id.is_empty() || call.id.len() > FIELD || parent.len() > FIELD {
+            return String::new();
+        }
+        self.pending
+            .retain(|pending| pending.parent != parent || pending.id != call.id);
+        if self.pending.len() == PENDING {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(Call {
+            parent: parent.into(),
+            id: call.id.clone(),
+            name: one_line(&call.name),
+            hint: hint(call),
+            action: one_line(call.arguments["action"].as_str().unwrap_or("run")),
+        });
+        String::new()
+    }
+
+    pub fn finish(&mut self, parent: &str, result: Outcome<'_>, width: usize) -> String {
+        if !self.compact {
+            return self
+                .expanded
+                .render(result.id, result.text, result.failed, width);
+        }
+        let call = self
+            .pending
+            .iter()
+            .position(|call| call.parent == parent && call.id == result.id)
+            .and_then(|index| self.pending.remove(index));
+        let name = call.as_ref().map_or("tool", |call| call.name.as_str());
+        let detail = call
+            .as_ref()
+            .map_or_else(|| one_line(result.id), |call| call.hint.clone());
+        let action = call.as_ref().map_or("", |call| call.action.as_str());
+        let mut summary = Summary::new(&result, detail);
+        if name == "shell" || result.facts.is_some_and(|facts| facts.shell.is_some()) {
+            summary.shell(&result, action);
+        }
+        if let Some(facts) = result.facts {
+            summary.facts(facts, &result);
+        }
+        if summary.suppressed {
+            return String::new();
+        }
+        if result.failed && summary.reason.is_empty() {
+            summary.reason = first_line(result.text);
+        }
+        if !summary.reason.is_empty() {
+            append(&mut summary.reason, &summary.detail);
+            summary.detail = summary.reason;
+        }
+        row(
+            verb(name, action),
+            summary.duration,
+            &summary.detail,
+            &summary.status,
+            result.failed || result.interrupted || result.skipped || !summary.status.is_empty(),
+            width,
+        )
+    }
+}
+
+struct Summary {
+    detail: String,
+    status: String,
+    reason: String,
+    duration: Option<i64>,
+    suppressed: bool,
+}
+
+impl Summary {
+    fn new(result: &Outcome<'_>, detail: String) -> Self {
+        Self {
+            detail,
+            status: if result.skipped {
+                "skipped"
+            } else if result.interrupted {
+                "interrupted; outcome unknown"
+            } else if result.failed {
+                "failed"
+            } else {
+                ""
+            }
+            .into(),
+            reason: String::new(),
+            duration: result.run.map(|run| run.duration_ms).filter(|ms| *ms >= 0),
+            suppressed: false,
+        }
+    }
+
+    fn shell(&mut self, result: &Outcome<'_>, action: &str) {
+        // interpret envelopes only after call metadata or facts prove shell provenance.
+        let value = serde_json::from_str::<serde_json::Value>(result.text).ok();
+        if action == "list" {
+            if let Some(processes) = value.as_ref().and_then(serde_json::Value::as_array) {
+                self.detail = format!("{} processes", processes.len());
+            }
+            return;
+        }
+        let shell = result.facts.and_then(|facts| facts.shell.as_ref());
+        let exit = shell
+            .and_then(|shell| shell.exit_code)
+            .or_else(|| value.as_ref().and_then(|value| value["exit_code"].as_i64()));
+        let id = shell
+            .map(|shell| shell.id.as_str())
+            .filter(|id| !id.is_empty())
+            .or_else(|| value.as_ref().and_then(|value| value["id"].as_str()))
+            .unwrap_or_default();
+        let running = value.as_ref().and_then(|value| value["running"].as_bool()) == Some(true)
+            || shell.is_some_and(|shell| shell.background && shell.exit_code.is_none());
+        let error = value
+            .as_ref()
+            .and_then(|value| value["error"].as_str())
+            .unwrap_or_default();
+        let truncated = shell.is_some_and(|shell| shell.truncated)
+            || value
+                .as_ref()
+                .is_some_and(|value| value["truncated"] == true);
+        if !result.skipped && !result.interrupted {
+            if let Some(exit) = exit {
+                if exit != 0 || result.failed {
+                    self.status = format!("exit {exit}");
+                }
+            } else if running && !result.failed {
+                self.status = "running".into();
+            } else if !result.failed {
+                self.status = "outcome unknown".into();
+            }
+            if !error.is_empty() {
+                self.status = "failed".into();
+                self.reason = one_line(error);
+            }
+        }
+        if !id.is_empty() {
+            if self.status.is_empty() {
+                append(&mut self.detail, &one_line(id));
+            } else {
+                append(&mut self.status, &one_line(id));
+            }
+        }
+        if truncated {
+            append(&mut self.status, "output truncated");
+        }
+        if self.detail.is_empty() {
+            self.detail = one_line(id);
+        }
+        if let Some(shell) =
+            shell.filter(|shell| shell.exit_code.is_some() && shell.duration_ms >= 0)
+        {
+            self.duration = Some(shell.duration_ms);
+        }
+        if self.reason.is_empty() && (result.failed || exit.is_some_and(|exit| exit != 0)) {
+            self.reason = first_line(
+                value
+                    .as_ref()
+                    .and_then(|value| value["output"].as_str())
+                    .unwrap_or(result.text),
+            );
+        }
+        self.suppressed = action == "poll"
+            && running
+            && exit.is_none()
+            && !result.failed
+            && !result.interrupted
+            && !result.skipped
+            && error.is_empty()
+            && !truncated
+            && value.as_ref().and_then(|value| value["output"].as_str()) == Some("");
+    }
+
+    fn facts(&mut self, facts: &Facts, result: &Outcome<'_>) {
+        if let Some(tests) = &facts.tests {
+            self.suppressed = false;
+            append(
+                &mut self.detail,
+                &format!(
+                    "{} tests, {} failed, {} skipped",
+                    tests.totals.tests, tests.totals.failed, tests.totals.skipped
+                ),
+            );
+            if tests.totals.failed > 0 && !result.skipped && !result.interrupted {
+                append(&mut self.status, "tests failed");
+                self.suppressed = false;
+            }
+        }
+        if let Some(edit) = &facts.edit {
+            let path = if self.detail.is_empty() {
+                one_line(&edit.path)
+            } else {
+                std::mem::take(&mut self.detail)
+            };
+            self.detail = format!("{path} +{} -{}", edit.added, edit.removed);
+        }
+        if let Some(read) = &facts.read {
+            let path = if self.detail.is_empty() {
+                one_line(&read.path)
+            } else {
+                std::mem::take(&mut self.detail)
+            };
+            self.detail = if read.end == 0 {
+                format!("{path} (no lines)")
+            } else {
+                format!("{path}:{}-{}", read.start, read.end)
+            };
+        }
+        if let Some(search) = &facts.search {
+            append(
+                &mut self.detail,
+                &format!(
+                    "{} matches in {} files{}",
+                    search.matches,
+                    search.files,
+                    if search.limited { ", limited" } else { "" }
+                ),
+            );
+        }
+        if let Some(child) = &facts.subagent {
+            append(&mut self.detail, &one_line(&child.child));
+            if !child.machine.is_empty() {
+                append(&mut self.detail, &one_line(&child.machine));
+            }
+            if !result.skipped && !result.interrupted && !child.status.is_empty() {
+                append(&mut self.status, &one_line(&child.status));
+            }
+        }
+        if let Some(plan) = &facts.plan {
+            self.detail = one_line(&plan.title);
+        }
+    }
+}
+
+fn append(text: &mut String, extra: &str) {
+    if !text.is_empty() && !extra.is_empty() {
+        text.push_str(" | ");
+    }
+    text.push_str(extra);
+}
+
+fn verb<'a>(name: &'a str, action: &str) -> &'a str {
+    match name {
+        "read_file" | "read_tool_result" => "read",
+        "write_file" => "write",
+        "edit_file" => "edit",
+        "grep_files" => "grep",
+        "glob_files" => "find",
+        "web_search" => "search",
+        "web_fetch" => "fetch",
+        "capability_search" => "discover",
+        "shell" => match action {
+            "poll" => "observe",
+            "stop" => "stop",
+            "list" => "list",
+            "" | "run" => "run",
+            _ => "shell",
+        },
+        ev_protocol::CODEMODE_TOOL => "program",
+        _ => name,
+    }
+}
+
+fn hint(call: &ToolCall) -> String {
+    let keys: &[&str] = match call.name.as_str() {
+        "read_file" | "write_file" | "edit_file" | "read_tool_result" => &["path", "id"],
+        "grep_files" => &["query", "path"],
+        "glob_files" => &["pattern", "path"],
+        "web_search" => &["query"],
+        "web_fetch" => &["url"],
+        "shell" => &["command", "id"],
+        "skill" => &["location", "resource"],
+        "subagent" => &["action", "name", "id"],
+        "memory" | "plan" => &["action"],
+        _ => &[],
+    };
+    keys.iter()
+        .filter_map(|key| call.arguments[*key].as_str())
+        .map(one_line)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn first_line(text: &str) -> String {
+    one_line(
+        text.lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default(),
+    )
+}
+
+fn one_line(text: &str) -> String {
+    // bound work before sanitizing; never retain a source/result-sized hint.
+    let end = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .take_while(|i| *i <= FIELD)
+        .last()
+        .unwrap_or(0);
+    let text = if text.len() > FIELD {
+        &text[..end]
+    } else {
+        text
+    };
+    super::display_text(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn duration(ms: i64) -> String {
+    match ms {
+        0 => "<1ms".into(),
+        1..1000 => format!("{ms}ms"),
+        1000..10000 => format!("{}.{:01}s", ms / 1000, ms % 1000 / 100),
+        10000..60000 => format!("{}s", ms / 1000),
+        _ => format!("{}m{:02}s", ms / 60000, ms / 1000 % 60),
+    }
+}
+
+fn fit(text: &str, cells: usize) -> String {
+    if text.width() <= cells {
+        return text.to_owned();
+    }
+    if cells == 0 {
+        return String::new();
+    }
+    // long path hints retain their filename rather than only their directory.
+    let first = text.split_whitespace().next().unwrap_or_default();
+    if let Some((_, filename)) = first.rsplit_once('/') {
+        let tail = &text[first.len() - filename.len()..];
+        if tail.width() + 2 <= cells {
+            return format!("…/{tail}");
+        }
+    }
+    let mut shown = String::new();
+    let mut used = 0;
+    for ch in text.graphemes(true) {
+        let width = ch.width();
+        if used + width > cells - 1 {
+            break;
+        }
+        shown.push_str(ch);
+        used += width;
+    }
+    shown.push('…');
+    shown
+}
+
+fn row(
+    name: &str,
+    ms: Option<i64>,
+    detail: &str,
+    status: &str,
+    exceptional: bool,
+    width: usize,
+) -> String {
+    let identity = one_line(name);
+    let label = if identity.width() > 8 {
+        "tool"
+    } else {
+        &identity
+    };
+    let heading = if identity.width() > 8 {
+        format!("{} {identity}\n", if exceptional { "!" } else { "·" })
+    } else {
+        String::new()
+    };
+    let timing = ms.map_or(String::new(), duration);
+    let prefix = format!(
+        "{} {label}{} {timing:>6}",
+        if exceptional { "!" } else { "·" },
+        " ".repeat(8_usize.saturating_sub(label.width()))
+    );
+    let suffix = if status.is_empty() {
+        String::new()
+    } else {
+        format!(" [{status}]")
+    };
+    let limit = width.saturating_sub(1);
+    let available = limit.saturating_sub(prefix.width() + suffix.width() + 2);
+    let continuation = if available == 0 && exceptional && !detail.is_empty() {
+        format!("\n{}", fit(detail, limit.max(2)))
+    } else {
+        String::new()
+    };
+    let detail = fit(detail, available);
+    let line = format!(
+        "{heading}{prefix}{}{detail}{suffix}{continuation}",
+        if detail.is_empty() { "" } else { "  " }
+    );
+    // narrow terminals wrap identity and exceptional status instead of discarding them.
+    let mut wrapped = String::new();
+    let mut used = 0;
+    for ch in line.graphemes(true) {
+        if ch == "\n" {
+            wrapped.push('\n');
+            used = 0;
+            continue;
+        }
+        let cells = ch.width();
+        if used > 0 && used + cells > limit.max(2) {
+            wrapped.push('\n');
+            used = 0;
+        }
+        wrapped.push_str(ch);
+        used += cells;
+    }
+    wrapped
+}
+
+#[cfg(test)]
+mod tests;

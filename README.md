@@ -63,6 +63,14 @@ approve commands and file changes before they run. Approval is not a sandbox:
 tools always run with the server account's access, and a project workspace is
 not a security boundary.
 
+Interactive sessions show compact tool rows by default: a short verb, recorded
+execution time when available, and a bounded hint. File changes, search counts,
+test totals, shell process IDs, and exceptional outcomes come from recorded tool
+facts. Nested code-mode results use the same rows with indentation.
+Successful tool payloads stay in session history. Pass `ev --compact=false` or
+`ev resume --compact=false` for expanded tool previews; `ev view dump --live ID`
+shows the full history. Approval and question prompts remain interactive.
+
 Run `ev --help` for a summary of commands and flags.
 
 ## Documentation

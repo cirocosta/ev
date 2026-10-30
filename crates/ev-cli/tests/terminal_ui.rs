@@ -12,7 +12,7 @@ impl Drop for ServerGuard {
     }
 }
 
-fn terminal_case(no_color: bool) {
+fn terminal_case(no_color: bool, compact: bool) {
     let root = tempfile::Builder::new()
         .prefix("ev-pty-")
         .tempdir()
@@ -25,6 +25,7 @@ fn terminal_case(no_color: bool) {
         .args(["-c", PTY_TEST, env!("CARGO_BIN_EXE_ev")])
         .arg(root.path())
         .arg(if no_color { "plain" } else { "color" })
+        .arg(if compact { "compact" } else { "expanded" })
         .output()
         .expect("terminal integration tests require python3");
     assert!(
@@ -37,19 +38,26 @@ fn terminal_case(no_color: bool) {
 
 #[test]
 fn compact_terminal_no_color_keeps_input_separate_and_cleans_up() {
-    terminal_case(true);
+    terminal_case(true, true);
 }
 
 #[test]
 fn compact_terminal_defaults_to_color_and_sanitizes_provider_output() {
-    terminal_case(false);
+    terminal_case(false, true);
+}
+
+#[test]
+fn expanded_terminal_retains_tool_payloads() {
+    terminal_case(true, false);
 }
 
 const PTY_TEST: &str = r#"
 import codecs, errno, fcntl, http.server, json, os, pty, re, select, struct
-import subprocess, sys, termios, threading, time
+import signal, subprocess, sys, termios, threading, time
 
-binary, root, mode = sys.argv[1:]
+binary, root, mode, presentation = sys.argv[1:]
+with open(os.path.join(root, "sample.txt"), "w") as file:
+    file.write("TOOL-PAYLOAD-MARKER\n")
 for name in ('home', 'codex', 'config', 'data'):
     os.mkdir(os.path.join(root, name), 0o700)
 def private_json(name, value):
@@ -75,6 +83,17 @@ class Provider(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
+            if not any(m.get('role') == 'tool' for m in body['messages']):
+                calls = [
+                    {'index':0,'id':'read-direct','type':'function','function':{'name':'read_file','arguments':json.dumps({'path':'sample.txt'})}},
+                    {'index':1,'id':'missing-direct','type':'function','function':{'name':'read_file','arguments':json.dumps({'path':'missing.txt'})}},
+                    {'index':2,'id':'program','type':'function','function':{'name':'codemode','arguments':json.dumps({'source':'(call "read_file" {"path":"sample.txt"})'})}},
+                ]
+                chunk = {'choices':[{'index':0,'delta':{'role':'assistant','tool_calls':calls},'finish_reason':None}]}
+                self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
+                self.wfile.write(b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n')
+                self.wfile.flush()
+                return
             chunk = {'choices':[{'index':0,'delta':{'role':'assistant','content':answer},'finish_reason':None}]}
             self.wfile.write(('data: ' + json.dumps(chunk) + '\n\n').encode())
             self.wfile.flush()
@@ -105,7 +124,7 @@ if mode == 'plain':
 master, slave = pty.openpty()
 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 100, 0, 0))
 before = termios.tcgetattr(slave)
-process = subprocess.Popen([binary, '--provider', 'fixture', '--model', 'fixture-model', 'test prompt'],
+process = subprocess.Popen([binary, '--compact='+str(presentation == 'compact').lower(), '--provider', 'fixture', '--model', 'fixture-model', 'test prompt'],
     cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 raw = bytearray()
 decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
@@ -169,6 +188,16 @@ def wait_for(predicate, label):
 try:
     # The initial prompt is submitted only after replay is ready.
     wait_for(lambda: requested.is_set() and 'fixture-visible' in raw.decode(errors='replace'), 'streamed status')
+    plain = re.sub(rb'\x1b\[[0-9;?]*[A-Za-z]', b'', bytes(raw)).decode(errors='replace')
+    assert 'sample.txt' in plain and 'missing.txt' in plain, plain
+    assert ('TOOL-PAYLOAD-MARKER' not in plain) == (presentation == 'compact'), plain
+    if presentation == 'compact':
+        assert re.search(r'! read.*\[failed\]', plain), plain
+        assert re.search(r'  · read', plain), 'missing nested code-mode row: ' + plain
+        assert 'program' in plain, plain
+        assert '(call "read_file"' not in plain, plain
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
+    os.kill(process.pid, signal.SIGWINCH)
     os.write(master, b'draft-marker')
     wait_for(lambda: 'draft-marker' in line(), 'visible draft')
     assert line().strip() == '> draft-marker', repr(line())
