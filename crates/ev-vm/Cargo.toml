@@ -10,6 +10,9 @@ rustix = { version = "1", features = ["fs", "process", "net"] }
 nix = { version = "0.31", features = ["socket"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

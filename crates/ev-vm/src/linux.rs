@@ -1,3 +1,6 @@
+mod image;
+pub use image::{check_kvm, doctor};
+
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -249,11 +252,7 @@ impl Manager {
             );
         }
         if kvm {
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open("/dev/kvm")
-                .map_err(|error| format!("KVM unavailable: {error}"))?;
+            check_kvm()?;
         }
         let disk_exists = self.root.join("rootfs.ext4").try_exists()?;
         if !disk_exists && previous.as_ref().is_some_and(Record::requires_disk) {
