@@ -448,3 +448,163 @@ fn failed_running_observations_do_not_erase_failure_status() {
     );
     assert!(row.contains("failed") && !row.contains("[running"), "{row}");
 }
+
+#[test]
+fn healthy_shell_status_is_informational() {
+    for arguments in [
+        json!({"command":"cargo test"}),
+        json!({"action":"poll","id":"sh3"}),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "shell", arguments), 100);
+        let row = tools.finish(
+            "",
+            outcome(r#"{"id":"sh3","running":true,"output":"progress payload"}"#),
+            100,
+        );
+        assert!(
+            row.starts_with('·') && row.contains("running") && row.contains("sh3"),
+            "{row}"
+        );
+        assert!(!row.contains("progress payload"), "{row}");
+    }
+}
+
+#[test]
+fn child_status_separates_normal_progress_from_attention() {
+    for (status, attention) in [
+        ("done", false),
+        ("running", false),
+        ("failed", true),
+        ("skipped", true),
+        ("interrupted", true),
+        ("unknown", true),
+        ("unrecognized-status", true),
+    ] {
+        for failed in [false, true] {
+            let mut tools = Tools::new(true);
+            tools.start("", &call("c", "subagent", json!({"action":"poll"})), 120);
+            let facts: Facts = serde_json::from_value(json!({"subagent":{
+                "child":"child123", "machine":"local", "status":status
+            }}))
+            .unwrap();
+            let row = tools.finish(
+                "",
+                Outcome {
+                    failed,
+                    facts: Some(&facts),
+                    ..outcome("hidden payload")
+                },
+                120,
+            );
+            assert_eq!(row.starts_with('!'), attention || failed, "{row}");
+            assert!(
+                row.contains(status) && row.contains("child123") && row.contains("local"),
+                "{row}"
+            );
+            assert!(!row.contains("hidden payload") || failed, "{row}");
+        }
+    }
+}
+
+#[test]
+fn shell_ids_are_deduplicated_only_for_exact_id_hints() {
+    for (arguments, count) in [
+        (json!({"action":"poll","id":"sh3"}), 1),
+        (json!({"action":"stop","id":"sh3"}), 1),
+        (json!({"command":"echo sh3"}), 2),
+        (json!({"action":"poll","id":"sh30"}), 2),
+    ] {
+        for (running, exit, output) in [
+            (false, Some(0), ""),
+            (true, None, "progress"),
+            (false, Some(7), "failed"),
+        ] {
+            let mut tools = Tools::new(true);
+            tools.start("", &call("c", "shell", arguments.clone()), 160);
+            let text =
+                json!({"id":"sh3","running":running,"exit_code":exit,"output":output}).to_string();
+            let row = tools.finish("", outcome(&text), 160);
+            assert_eq!(row.matches("sh3").count(), count, "{row}");
+            if running {
+                assert!(row.contains("running"), "{row}");
+            }
+            if exit == Some(7) {
+                assert!(row.contains("exit 7") && row.starts_with('!'), "{row}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shell_attention_remains_visible_with_informational_status() {
+    for (text, explanation) in [
+        (
+            r#"{"id":"sh3","running":true,"output":"","truncated":true}"#,
+            "output truncated",
+        ),
+        (
+            r#"{"id":"sh3","running":true,"output":"","error":"pipe failed"}"#,
+            "pipe failed",
+        ),
+        (
+            r#"{"id":"sh3","running":false,"exit_code":7,"output":"test failed"}"#,
+            "exit 7",
+        ),
+        (
+            r#"{"id":"sh3","running":false,"output":""}"#,
+            "outcome unknown",
+        ),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start(
+            "",
+            &call("c", "shell", json!({"action":"poll","id":"sh3"})),
+            100,
+        );
+        let row = tools.finish("", outcome(text), 100);
+        assert!(row.starts_with('!') && row.contains(explanation), "{row}");
+    }
+    let mut tools = Tools::new(true);
+    tools.start(
+        "",
+        &call("c", "shell", json!({"action":"poll","id":"sh3"})),
+        100,
+    );
+    let facts: Facts =
+        serde_json::from_value(json!({"tests":{"totals":{"tests":3,"failed":1}}})).unwrap();
+    let row = tools.finish(
+        "",
+        Outcome {
+            facts: Some(&facts),
+            ..outcome(r#"{"id":"sh3","running":true,"output":""}"#)
+        },
+        100,
+    );
+    assert!(
+        row.starts_with('!') && row.contains("tests failed"),
+        "{row}"
+    );
+}
+
+#[test]
+fn shell_status_retains_one_process_id_in_narrow_rows() {
+    for width in [20, 30, 40, 80] {
+        for (running, exit, output) in [(false, Some(7), "failed"), (true, None, "progress")] {
+            let mut tools = Tools::new(true);
+            tools.start(
+                "",
+                &call("c", "shell", json!({"action":"poll","id":"sh3"})),
+                width,
+            );
+            let text =
+                json!({"id":"sh3","running":running,"exit_code":exit,"output":output}).to_string();
+            let row = tools.finish("", outcome(&text), width);
+            assert_eq!(
+                row.replace('\n', "").matches("sh3").count(),
+                1,
+                "width {width}: {row}"
+            );
+        }
+    }
+}
