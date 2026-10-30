@@ -19,6 +19,7 @@ if ! test -e "$EV_HOME/settings.json"; then
   chmod 600 "$EV_HOME/settings.json"
 fi
 cd /work
+/bin/bash -c 'echo EV_GUEST_BASH_READY'
 /bin/ev serve --tailscale=false &
 server=$!
 /bin/ev vm guest-bridge &

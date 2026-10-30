@@ -34,8 +34,9 @@ ev sessions --remote vm:./my-vm
 ev vm shutdown --state ./my-vm
 ```
 
-`up` stays in the foreground as the VM supervisor. It announces readiness only
-after an actual ev API response and prints the guest connection argument. Use
+`up` stays in the foreground as the VM supervisor. Guest init executes a Bash
+runtime self-check before starting ev. The host announces readiness only after
+an actual ev API response and prints the guest connection argument. Use
 `--cwd /work` for guest sessions. `vm:DIR` connects only to that VM's private
 proxy; failures never start a host server or execute guest work on the host.
 Both ordinary requests and raw event following use the same proxy.
@@ -189,6 +190,24 @@ cargo test -p ev-vm --test kvm -- --ignored --nocapture
 
 Smoke disks and logs remain at that path, including on failure. The test refuses
 an existing path and does not delete evidence. It is ignored in the default suite.
+
+The CLI also has an opt-in full guest-server journey. It creates two guests,
+uses both client transports, checks independent writes, moves only its own cache
+out of the way, and checks restart, forced stop, and supervisor-crash recovery.
+It uses no model provider and retains its evidence directory. The caller's cache
+is read only as a source of pinned downloads; missing assets are fetched into the
+test's own cache.
+
+```sh
+cargo build --release -p ev-cli
+EV_VM_TEST_BINARY="$PWD/target/release/ev" \
+EV_VM_LIVE_DIR="$PWD/.agi.local/vm-live-new" \
+EV_VM_LIVE_CACHE="$HOME/.cache/ev/microvm/v1" \
+cargo test -p ev-cli --test vm_live -- --ignored --nocapture
+```
+
+Use a new, short evidence directory on every run. These tests require actual KVM
+access; a compile or a default-suite ignore is not a live pass.
 
 The guest server owns its journals and native subagents independently of the
 existing worker-only pod lifecycle. The private host proxy intentionally grants
