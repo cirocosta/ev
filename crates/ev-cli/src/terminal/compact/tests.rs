@@ -475,6 +475,7 @@ fn child_status_separates_normal_progress_from_attention() {
     for (status, attention) in [
         ("done", false),
         ("running", false),
+        ("starting", false),
         ("failed", true),
         ("skipped", true),
         ("interrupted", true),
@@ -504,6 +505,34 @@ fn child_status_separates_normal_progress_from_attention() {
             );
             assert!(!row.contains("hidden payload") || failed, "{row}");
         }
+    }
+}
+
+#[test]
+fn starting_child_does_not_clear_exceptional_outcomes() {
+    for (failed, skipped, interrupted, label) in [
+        (true, false, false, "failed"),
+        (false, true, false, "skipped"),
+        (false, false, true, "interrupted; outcome unknown"),
+    ] {
+        let mut tools = Tools::new(true);
+        tools.start("", &call("c", "subagent", json!({})), 120);
+        let facts: Facts = serde_json::from_value(json!({"subagent":{
+            "child":"child123", "status":"starting"
+        }}))
+        .unwrap();
+        let row = tools.finish(
+            "",
+            Outcome {
+                failed,
+                skipped,
+                interrupted,
+                facts: Some(&facts),
+                ..outcome("hidden payload")
+            },
+            120,
+        );
+        assert!(row.starts_with("! ") && row.contains(label), "{row}");
     }
 }
 
