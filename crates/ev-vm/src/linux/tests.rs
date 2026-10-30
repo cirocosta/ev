@@ -67,10 +67,14 @@ fn cancelled_disk_preparation_never_publishes_and_can_recover() {
         .unwrap();
     let calls = std::cell::Cell::new(0);
     let error = owner
-        .disk(&config.rootfs.path, &|| {
-            calls.set(calls.get() + 1);
-            calls.get() > 1
-        })
+        .disk(
+            &config.rootfs.path,
+            &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            },
+            true,
+        )
         .unwrap_err();
     assert_eq!(
         error.downcast_ref::<io::Error>().unwrap().kind(),
@@ -78,7 +82,7 @@ fn cancelled_disk_preparation_never_publishes_and_can_recover() {
     );
     assert!(!owner.root.join("rootfs.ext4").exists());
     assert_eq!(owner.recover().unwrap().phase, Phase::Recovered);
-    owner.disk(&config.rootfs.path, &|| false).unwrap();
+    owner.disk(&config.rootfs.path, &|| false, true).unwrap();
     assert_eq!(
         fs::read(owner.root.join("rootfs.ext4")).unwrap(),
         b"private disk payload"
@@ -186,10 +190,10 @@ fn disk_copy_is_independent_and_preserved_on_restart() {
     let temp = TempDir::new().unwrap();
     let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
     let owner = Manager::open(&temp.path().join("vm")).unwrap();
-    owner.disk(&config.rootfs.path, &|| false).unwrap();
+    owner.disk(&config.rootfs.path, &|| false, true).unwrap();
     let path = owner.root.join("rootfs.ext4");
     fs::write(&path, b"guest changes").unwrap();
-    owner.disk(&config.rootfs.path, &|| false).unwrap();
+    owner.disk(&config.rootfs.path, &|| false, true).unwrap();
     assert_eq!(fs::read(path).unwrap(), b"guest changes");
     assert_eq!(
         fs::read(&config.rootfs.path).unwrap(),
@@ -258,6 +262,44 @@ fn legacy_preparing_restart_is_not_proof_of_an_empty_disk() {
     assert_eq!(recovered.disk_prepared, Some(true));
     assert!(owner.run_checked(&config, &|| false, false).is_err());
     assert!(!owner.root.join("rootfs.ext4").exists());
+}
+
+#[test]
+fn disk_replacement_is_refused_when_it_disappears_during_launch() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    owner.run_checked(&config, &|| false, false).unwrap();
+    let removed = AtomicBool::new(false);
+    let result = owner.run_checked(
+        &config,
+        &|| {
+            if Manager::read(&owner.root)
+                .is_ok_and(|r| r.generation == 2 && r.phase == Phase::Preparing)
+                && !removed.swap(true, Ordering::Relaxed)
+            {
+                fs::remove_file(owner.root.join("rootfs.ext4")).unwrap();
+            }
+            false
+        },
+        false,
+    );
+    assert!(
+        result.is_err(),
+        "disk removed during restart was silently replaced"
+    );
+    assert!(!owner.root.join("rootfs.ext4").exists());
+}
+
+#[test]
+fn disk_replacement_rejects_a_dangling_destination_symlink() {
+    let temp = TempDir::new().unwrap();
+    let config = fixture(temp.path(), "#!/bin/sh\nexit 7\n");
+    let owner = Manager::open(&temp.path().join("vm")).unwrap();
+    let disk = owner.root.join("rootfs.ext4");
+    std::os::unix::fs::symlink(temp.path().join("absent"), &disk).unwrap();
+    assert!(owner.run_checked(&config, &|| false, false).is_err());
+    assert!(fs::symlink_metadata(disk).unwrap().is_symlink());
 }
 
 #[test]
