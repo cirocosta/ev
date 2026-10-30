@@ -68,8 +68,14 @@ execution time when available, and a bounded hint. File changes, search counts,
 test totals, plan progress, shell process IDs, and exceptional outcomes come from
 recorded tool facts. Nested code-mode results use the same rows with indentation.
 Successful tool payloads stay in session history. Pass `ev --compact=false` or
-`ev resume --compact=false` for expanded tool previews; `ev view dump --live ID`
-shows the full history. Approval and question prompts remain interactive.
+`ev resume --compact=false` for expanded tool previews and memory notes;
+`ev view dump --live ID` shows the full history. Approval and question prompts
+remain interactive.
+
+Conversation blocks share a content margin and one blank line between them;
+tool and context rows stay grouped. Submissions have a neutral background when
+color is enabled. Compact memory notices show recall counts instead of note
+bodies. Committed output stays in scrollback; only the active bottom rows update.
 
 At the prompt, `/model`, `/provider`, and `/effort` show current values. Add
 arguments to change them. `/help` lists commands and editing keys. When no
