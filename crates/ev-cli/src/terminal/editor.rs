@@ -151,43 +151,40 @@ const WINDOW_SIDE_BYTES: usize = 512;
 const WINDOW_SIDE_SEQUENCES: usize = 128;
 
 fn render_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+    use unicode_segmentation::GraphemeCursor;
     let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
-    let mut before = std::collections::VecDeque::new();
-    let mut start = cursor;
-    let mut end = cursor;
-    let mut anchor = cursor;
-    let mut after_count = 0;
-    for (at, grapheme) in text.grapheme_indices(true) {
-        let next = at + grapheme.len();
-        if next <= cursor {
-            before.push_back((at, next));
-            while before.len() > WINDOW_SIDE_SEQUENCES
-                || before
-                    .front()
-                    .is_some_and(|&(first, _)| next - first > limit)
-            {
-                before.pop_front();
-            }
-            start = before.front().map_or(next, |&(first, _)| first);
-            end = next;
-        } else {
-            // An interior scalar cursor is displayed at the grapheme's start.
-            if at <= cursor {
-                anchor = at;
-                end = at;
-                if before.is_empty() {
-                    start = at;
-                }
-            }
-            if next - anchor > limit || after_count == WINDOW_SIDE_SEQUENCES {
-                break;
-            }
-            after_count += 1;
-            end = next;
+    let mut boundary = GraphemeCursor::new(cursor, text.len(), true);
+    // full context preserves regional-indicator parity and joined sequences.
+    let anchor = if boundary.is_boundary(text, 0).expect("complete draft") {
+        cursor
+    } else {
+        boundary
+            .prev_boundary(text, 0)
+            .expect("complete draft")
+            .unwrap_or(0)
+    };
+    let mut before = boundary.clone();
+    let mut after = boundary;
+    let (mut start, mut end) = (anchor, anchor);
+    for _ in 0..WINDOW_SIDE_SEQUENCES {
+        let Some(previous) = before.prev_boundary(text, 0).expect("complete draft") else {
+            break;
+        };
+        if anchor - previous > limit {
+            break;
         }
+        start = previous;
     }
-    // A single oversized grapheme is omitted rather than split or escaped.
-    // Hidden context intentionally does not participate in viewport shaping.
+    for _ in 0..WINDOW_SIDE_SEQUENCES {
+        let Some(next) = after.next_boundary(text, 0).expect("complete draft") else {
+            break;
+        };
+        if next - anchor > limit {
+            break;
+        }
+        end = next;
+    }
+    // omit oversized clusters, including the one containing an interior cursor.
     (&text[start..end], anchor - start)
 }
 
@@ -536,22 +533,163 @@ mod tests {
     }
 
     #[test]
+    fn cursor_local_windows_match_forward_segmentation() {
+        fn bounds(text: &str, value: (&str, usize)) -> (usize, usize, usize) {
+            let start = value.0.as_ptr() as usize - text.as_ptr() as usize;
+            (start, start + value.0.len(), value.1)
+        }
+        let pieces = [
+            "a",
+            "界",
+            "e\u{301}",
+            "👩‍💻",
+            "🇦🇧🇨",
+            "क्‍क",
+            "\r\n",
+            "\t",
+            "ل\u{061c}ا",
+        ];
+        let mut random = 31_u64;
+        for _ in 0..300 {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let mut text = String::new();
+            for _ in 0..random % 120 {
+                random = random
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                let index = usize::try_from(random % pieces.len() as u64).unwrap();
+                text.push_str(pieces[index]);
+            }
+            for cursor in text
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(text.len()))
+            {
+                for cells in [0, 2, 4, 32, 80] {
+                    assert_eq!(
+                        bounds(&text, render_window(&text, cursor, cells)),
+                        bounds(&text, forward_window(&text, cursor, cells)),
+                        "cursor={cursor} cells={cells} text={text:?}"
+                    );
+                }
+            }
+        }
+        for text in [
+            String::new(),
+            "x".repeat(127),
+            "x".repeat(128),
+            "x".repeat(129),
+            "界".repeat(170),
+            "界".repeat(171),
+            format!("prefix a{}distinct suffix", "\u{301}".repeat(600)),
+            format!("🇦{}tail", "🇧".repeat(1001)),
+            format!("🇦{}tail", "🇧".repeat(1002)),
+        ] {
+            let offsets: Vec<_> = text
+                .char_indices()
+                .map(|(at, _)| at)
+                .chain(std::iter::once(text.len()))
+                .collect();
+            for index in [
+                0,
+                1,
+                2,
+                3,
+                offsets.len() / 2,
+                offsets.len().saturating_sub(2),
+                offsets.len() - 1,
+            ] {
+                if let Some(&cursor) = offsets.get(index) {
+                    for cells in [0, 2, 32, 80] {
+                        assert_eq!(
+                            bounds(&text, render_window(&text, cursor, cells)),
+                            bounds(&text, forward_window(&text, cursor, cells)),
+                            "cursor={cursor} cells={cells}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // the original forward traversal is an independent differential oracle.
+    fn forward_window(text: &str, cursor: usize, cells: usize) -> (&str, usize) {
+        let limit = cells.saturating_mul(16).clamp(32, WINDOW_SIDE_BYTES);
+        let mut before = std::collections::VecDeque::new();
+        let mut start = cursor;
+        let mut end = cursor;
+        let mut anchor = cursor;
+        let mut after_count = 0;
+        for (at, grapheme) in text.grapheme_indices(true) {
+            let next = at + grapheme.len();
+            if next <= cursor {
+                before.push_back((at, next));
+                while before.len() > WINDOW_SIDE_SEQUENCES
+                    || before
+                        .front()
+                        .is_some_and(|&(first, _)| next - first > limit)
+                {
+                    before.pop_front();
+                }
+                start = before.front().map_or(next, |&(first, _)| first);
+                end = next;
+            } else {
+                // An interior scalar cursor is displayed at the grapheme's start.
+                if at <= cursor {
+                    anchor = at;
+                    end = at;
+                    if before.is_empty() {
+                        start = at;
+                    }
+                }
+                if next - anchor > limit || after_count == WINDOW_SIDE_SEQUENCES {
+                    break;
+                }
+                after_count += 1;
+                end = next;
+            }
+        }
+        // A single oversized grapheme is omitted rather than split or escaped.
+        // Hidden context intentionally does not participate in viewport shaping.
+        (&text[start..end], anchor - start)
+    }
+
+    #[test]
     #[ignore = "manual viewport timing comparison"]
     fn viewport_benchmark() {
-        for size in [10_000, 100_000] {
+        for size in [10_000, 100_000, 1_000_000] {
             for seed in ["a", "a界👩‍💻لا"] {
                 let text = seed.repeat(size / seed.len());
+                let middle = text
+                    .char_indices()
+                    .find(|(at, _)| *at >= text.len() / 2)
+                    .unwrap()
+                    .0;
                 let mut draft = Draft::default();
                 draft.set(&text);
-                let start = std::time::Instant::now();
-                for _ in 0..3 {
-                    std::hint::black_box(draft.display(80));
+                for (position, cursor) in [("home", 0), ("middle", middle), ("end", text.len())] {
+                    draft.cursor = cursor;
+                    for _ in 0..3 {
+                        std::hint::black_box(draft.display(80));
+                    }
+                    let mut samples = Vec::new();
+                    for _ in 0..10 {
+                        let start = std::time::Instant::now();
+                        for _ in 0..10 {
+                            std::hint::black_box(draft.display(80));
+                        }
+                        samples.push(start.elapsed().as_nanos() / 10);
+                    }
+                    samples.sort_unstable();
+                    eprintln!(
+                        "viewport bytes={} seed={seed:?} position={position} median_ns={} max_batch_mean_ns={}",
+                        text.len(),
+                        samples[5],
+                        samples[9]
+                    );
                 }
-                eprintln!(
-                    "viewport bytes={} seed={seed:?}: {:?}/3",
-                    text.len(),
-                    start.elapsed()
-                );
             }
         }
     }
