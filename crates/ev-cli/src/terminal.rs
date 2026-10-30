@@ -226,6 +226,8 @@ struct Ui<'a> {
     fallback_columns: std::cell::OnceCell<u16>,
     composer: std::cell::RefCell<Option<editor::Footprint>>,
     tools: compact::Tools,
+    grouping: std::cell::RefCell<feed::Grouping>,
+    compact: bool,
 }
 
 #[derive(Clone)]
@@ -372,6 +374,8 @@ impl<'a> Ui<'a> {
             fallback_columns: std::cell::OnceCell::new(),
             composer: std::cell::RefCell::new(None),
             tools: compact::Tools::new(compact),
+            grouping: std::cell::RefCell::new(feed::Grouping::default()),
+            compact,
         }
     }
 
@@ -395,16 +399,20 @@ impl<'a> Ui<'a> {
     }
 
     fn print(&self, text: &str) -> Result<()> {
+        self.print_block(&feed::Block::new(
+            feed::Kind::Detail,
+            feed::block(" ", text.trim_matches('\n')),
+        ))
+    }
+
+    fn print_block(&self, block: &feed::Block) -> Result<()> {
+        let text = self.grouping.borrow_mut().append(block, self.color());
         let mut out = self.output.lock();
         if self.tty {
             self.erase_composer(&mut out)?;
-            write!(
-                out,
-                "{}\r\n",
-                feed::styled(text, self.color()).replace('\n', "\r\n")
-            )?;
+            write!(out, "{}\r\n", text.replace('\n', "\r\n"))?;
         } else {
-            writeln!(out, "{}", display_text(text))?;
+            writeln!(out, "{text}")?;
         }
         out.flush()?;
         Ok(())
@@ -670,6 +678,7 @@ impl<'a> Ui<'a> {
                 self.last_message = 0;
                 self.tools.clear();
                 self.replay = replay::Replay::default();
+                self.grouping.replace(feed::Grouping::default());
                 self.state = ev_protocol::State::default();
                 self.approval = None;
                 self.question = None;
@@ -696,6 +705,7 @@ impl<'a> Ui<'a> {
             .store(self.generation, Ordering::Release);
         self.state = ev_protocol::State::default();
         self.replay = replay::Replay::default();
+        self.grouping.replace(feed::Grouping::default());
         self.retry_input = None;
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
@@ -778,7 +788,7 @@ impl<'a> Ui<'a> {
         // shows what waits for an answer, and later events show the rest.
         let first = !std::mem::replace(&mut self.live, true);
         for line in self.replay.take(&self.session.id) {
-            self.print(&line)?;
+            self.print_block(&line)?;
         }
         if first {
             if let Some(approval) = &self.approval {
@@ -860,7 +870,10 @@ impl<'a> Ui<'a> {
                     && let Some(activity) = event.child_activity
                 {
                     if activity.failed {
-                        self.print(&feed::block("!", &replay::child_activity(&activity)))?;
+                        self.print_block(&feed::Block::new(
+                            feed::Kind::Detail,
+                            feed::block("!", &replay::child_activity(&activity)),
+                        ))?;
                     } else {
                         self.activity = replay::child_activity(&activity);
                     }
@@ -885,7 +898,7 @@ impl<'a> Ui<'a> {
             }
             "close" => {
                 for line in self.replay.take(&self.session.id) {
-                    self.print(&line)?;
+                    self.print_block(&line)?;
                 }
                 self.print("ev: session closed")?;
                 self.done = true;
@@ -914,27 +927,34 @@ impl<'a> Ui<'a> {
         self.approval = None;
         self.question = None;
         if let Some(end) = ended.filter(|end| end.status != "done") {
-            self.emit(format!(
-                "ev: turn {}{}",
-                end.status,
-                if end.error.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", end.error)
-                }
+            self.emit(feed::block(
+                " ",
+                &format!(
+                    "ev: turn {}{}",
+                    end.status,
+                    if end.error.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", end.error)
+                    }
+                ),
             ))?;
         }
         Ok(())
     }
 
     fn emit(&mut self, text: String) -> Result<()> {
-        if text.is_empty() {
+        self.emit_block(feed::Block::new(feed::Kind::Detail, text))
+    }
+
+    fn emit_block(&mut self, block: feed::Block) -> Result<()> {
+        if block.text.is_empty() {
             return Ok(());
         }
         if self.live {
-            self.print(&text)
+            self.print_block(&block)
         } else {
-            self.replay.push(text);
+            self.replay.push_block(block);
             Ok(())
         }
     }
@@ -975,40 +995,91 @@ impl<'a> Ui<'a> {
         self.last_message = seq;
         if let Some(message) = message {
             let width = usize::from(self.columns());
-            if message.role == "tool" {
-                let rendered = self.tools.finish(
-                    "",
-                    compact::Outcome {
-                        id: &message.tool_call_id,
-                        text: &message.text,
-                        failed: message.failed,
-                        interrupted: message.interrupted,
-                        skipped: message.skipped,
-                        facts: message.facts.as_deref(),
-                        run: message.run.as_ref(),
+            let (kind, mut rendered) = if message.role == "tool" {
+                (
+                    feed::Kind::Detail,
+                    self.tools.finish(
+                        "",
+                        compact::Outcome {
+                            id: &message.tool_call_id,
+                            text: &message.text,
+                            failed: message.failed,
+                            interrupted: message.interrupted,
+                            skipped: message.skipped,
+                            facts: message.facts.as_deref(),
+                            run: message.run.as_ref(),
+                        },
+                        width,
+                    ),
+                )
+            } else {
+                // compact memory is typed context, even when its body is empty.
+                // do not inspect or unmark the hidden notes.
+                let receipt = message
+                    .memory
+                    .as_ref()
+                    .filter(|_| self.compact)
+                    .map(|recall| {
+                        let mut receipt = format!("memory: {} recalled", recall.facts.len());
+                        if !recall.forgotten.is_empty() {
+                            let _ = write!(receipt, " | {} forgotten", recall.forgotten.len());
+                        }
+                        if recall.more > 0 {
+                            let _ = write!(receipt, " | {} more available", recall.more);
+                        }
+                        receipt
+                    });
+                let text = receipt.unwrap_or_else(|| {
+                    if !matches!(message.role.as_str(), "user" | "assistant")
+                        || message.text.trim().is_empty()
+                    {
+                        String::new()
+                    } else {
+                        replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10)
+                    }
+                });
+                let text = text.trim_matches('\n');
+                let generated = message.memory.is_some()
+                    || !message.mail.is_empty()
+                    || !message.skill.is_empty()
+                    || message.planning
+                    || message.voice
+                    || !message.delegation.is_empty();
+                let (kind, symbol) = match message.role.as_str() {
+                    "user" if generated => (
+                        feed::Kind::Context,
+                        if message.mail.is_empty() { "·" } else { "~" },
+                    ),
+                    "user" if !message.input.is_empty() => (feed::Kind::Submission, ">"),
+                    "user" => (feed::Kind::User, ">"),
+                    "assistant" => (feed::Kind::Assistant, " "),
+                    _ => (feed::Kind::Detail, " "),
+                };
+                (
+                    kind,
+                    if text.trim().is_empty()
+                        || !matches!(message.role.as_str(), "user" | "assistant")
+                    {
+                        String::new()
+                    } else {
+                        feed::block(symbol, text)
                     },
-                    width,
-                );
-                self.emit(rendered)?;
-            } else if !message.text.trim().is_empty() {
-                let text = replay::clip(&replay::unmark(&message.text, &message.marks), 16 << 10);
-                match message.role.as_str() {
-                    // peer mail is attributed data, not the person's input.
-                    "user" if !message.mail.is_empty() => self.emit(feed::block("~", &text))?,
-                    "user" => self.emit(feed::block(">", &text))?,
-                    "assistant" => self.emit(feed::block(" ", &text))?,
-                    _ => {}
+                )
+            };
+            if !message.attachments.is_empty() {
+                if !rendered.is_empty() {
+                    rendered.push('\n');
                 }
+                let _ = write!(
+                    rendered,
+                    "  [{} recorded attachments]",
+                    message.attachments.len()
+                );
             }
+            self.emit_block(feed::Block::new(kind, rendered))?;
             for call in message.tool_calls {
                 let rendered = self.tools.start("", &call, width);
                 self.emit(rendered)?;
-            }
-            if !message.attachments.is_empty() {
-                self.emit(format!(
-                    "[{} recorded attachments]",
-                    message.attachments.len()
-                ))?;
             }
         }
         Ok(())
@@ -1676,17 +1747,73 @@ mod tests {
     }
 
     #[test]
+    fn exceptional_turn_notice_has_one_gutter_in_replay_and_live_rendering() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        recorded_turn_endings(&mut ui, &[("error", "first\n  indented \x1b[31m")]);
+        let blocks = ui.replay.take("abc");
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].kind, feed::Kind::Detail);
+        assert_eq!(
+            blocks[0].text,
+            "  ev: turn error: first\n    indented \x1b[31m"
+        );
+        let mut grouping = feed::Grouping::default();
+        assert_eq!(
+            grouping.append(&blocks[0], true),
+            "  ev: turn error: first\n    indented \\u{1b}[31m"
+        );
+        assert_eq!(
+            grouping.append(
+                &feed::Block::new(feed::Kind::Detail, "  next notice".into()),
+                true
+            ),
+            "  next notice"
+        );
+    }
+
+    #[test]
+    fn failed_child_activity_warning_keeps_yellow_marker_at_column_zero() {
+        let activity = ev_protocol::ChildActivity {
+            child: "child123".into(),
+            machine: "local".into(),
+            tool: "shell".into(),
+            hint: "exit 1".into(),
+            failed: true,
+        };
+        let block = feed::Block::new(
+            feed::Kind::Detail,
+            feed::block("!", &replay::child_activity(&activity)),
+        );
+        assert_eq!(
+            block.text,
+            "! subagent child123 on local: shell (failed) exit 1"
+        );
+        assert_eq!(
+            feed::Grouping::default().append(&block, true),
+            "\x1b[33m!\x1b[0m subagent child123 on local: shell (failed) exit 1"
+        );
+        assert_eq!(
+            feed::Grouping::default().append(&block, false),
+            "! subagent child123 on local: shell (failed) exit 1"
+        );
+    }
+
+    #[test]
     fn replayed_turn_failure_keeps_error_once_and_raw_until_print() {
         let app = test_app();
         let mut ui = test_ui(&app);
         recorded_turn_endings(&mut ui, &[("error", "distinctive overload \x1b[31m")]);
-        let lines = ui.replay.take("abc");
-        assert_eq!(lines, vec!["ev: turn error: distinctive overload \x1b[31m"]);
+        let lines = ui.replay.take_text("abc");
+        assert_eq!(
+            lines,
+            vec!["  ev: turn error: distinctive overload \x1b[31m"]
+        );
         assert_eq!(
             display_text(&lines[0]),
-            "ev: turn error: distinctive overload \\u{1b}[31m"
+            "  ev: turn error: distinctive overload \\u{1b}[31m"
         );
-        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+        assert_eq!(ui.replay.take_text("abc"), Vec::<String>::new());
     }
 
     #[test]
@@ -1694,7 +1821,7 @@ mod tests {
         let app = test_app();
         let mut ui = test_ui(&app);
         recorded_turn_endings(&mut ui, &[("interrupted", "")]);
-        assert_eq!(ui.replay.take("abc"), vec!["ev: turn interrupted"]);
+        assert_eq!(ui.replay.take_text("abc"), vec!["  ev: turn interrupted"]);
     }
 
     #[test]
@@ -1702,7 +1829,7 @@ mod tests {
         let app = test_app();
         let mut ui = test_ui(&app);
         recorded_turn_endings(&mut ui, &[("done", "not shown")]);
-        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+        assert_eq!(ui.replay.take_text("abc"), Vec::<String>::new());
     }
 
     #[test]
@@ -1711,8 +1838,8 @@ mod tests {
         let mut ui = test_ui(&app);
         recorded_turn_endings(&mut ui, &[("error", "earlier overload"), ("done", "")]);
         assert_eq!(
-            ui.replay.take("abc"),
-            vec!["ev: turn error: earlier overload"]
+            ui.replay.take_text("abc"),
+            vec!["  ev: turn error: earlier overload"]
         );
     }
 
@@ -1729,10 +1856,10 @@ mod tests {
             ],
         );
         assert_eq!(
-            ui.replay.take("abc"),
+            ui.replay.take_text("abc"),
             vec![
-                "[1 earlier transcript items not shown; ev view dump --live abc shows the full history]",
-                "ev: turn interrupted",
+                "  [1 earlier transcript items not shown; ev view dump --live abc shows the full history]",
+                "  ev: turn interrupted",
             ]
         );
     }
@@ -1750,7 +1877,7 @@ mod tests {
                 ("done", ""),
             ],
         );
-        assert_eq!(ui.replay.take("abc"), Vec::<String>::new());
+        assert_eq!(ui.replay.take_text("abc"), Vec::<String>::new());
     }
 
     #[test]
@@ -2114,6 +2241,211 @@ mod tests {
         assert_eq!(&*ui.draft, "unrelated notes");
     }
     #[test]
+    fn typed_memory_is_a_receipt_before_body_processing_including_empty_text() {
+        let app = test_app();
+        for text in [String::new(), "hidden memory body".repeat(100_000)] {
+            let mut ui = test_ui(&app);
+            ui.message(
+                1,
+                Some(ev_protocol::Message {
+                    role: "user".into(),
+                    text,
+                    input: "not-a-person".into(),
+                    memory: Some(ev_protocol::Recall {
+                        facts: vec![ev_protocol::Fact::default(); 2],
+                        forgotten: vec!["old".into()],
+                        more: 3,
+                    }),
+                    marks: vec![ev_protocol::Mark {
+                        src: [usize::MAX, usize::MAX],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            let blocks = ui.replay.take("s");
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].kind, feed::Kind::Context);
+            assert_eq!(
+                blocks[0].text,
+                "· memory: 2 recalled | 1 forgotten | 3 more available"
+            );
+        }
+        for (forgotten, more, expected) in [
+            (0, 0, "· memory: 0 recalled"),
+            (1, 0, "· memory: 0 recalled | 1 forgotten"),
+            (0, 2, "· memory: 0 recalled | 2 more available"),
+        ] {
+            let mut ui = test_ui(&app);
+            ui.message(
+                1,
+                Some(ev_protocol::Message {
+                    role: "user".into(),
+                    memory: Some(ev_protocol::Recall {
+                        forgotten: vec!["old".into(); forgotten],
+                        more,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            assert_eq!(ui.replay.take("s")[0].text, expected);
+        }
+        let mut ui = test_ui(&app);
+        ui.compact = false;
+        ui.message(
+            1,
+            Some(ev_protocol::Message {
+                role: "user".into(),
+                memory: Some(ev_protocol::Recall::default()),
+                text: "full memory inspection".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(ui.replay.take("s")[0].text, "· full memory inspection");
+    }
+
+    #[test]
+    fn submission_style_requires_input_and_excludes_every_generated_provenance() {
+        let app = test_app();
+        let base = ev_protocol::Message {
+            role: "user".into(),
+            input: "delivered".into(),
+            text: "[ev memory] fake prefix\n  keep indentation  ".into(),
+            ..Default::default()
+        };
+        for (field, kind) in [
+            ("human", feed::Kind::Submission),
+            ("legacy", feed::Kind::User),
+            ("mail", feed::Kind::Context),
+            ("skill", feed::Kind::Context),
+            ("planning", feed::Kind::Context),
+            ("voice", feed::Kind::Context),
+            ("delegation", feed::Kind::Context),
+        ] {
+            let mut message = base.clone();
+            match field {
+                "legacy" => message.input.clear(),
+                "mail" => message.mail = "mail".into(),
+                "skill" => message.skill = "skill".into(),
+                "planning" => message.planning = true,
+                "voice" => message.voice = true,
+                "delegation" => message.delegation = "child".into(),
+                _ => {}
+            }
+            let mut ui = test_ui(&app);
+            ui.message(1, Some(message)).unwrap();
+            let blocks = ui.replay.take("s");
+            assert_eq!(blocks[0].kind, kind, "{field}");
+            assert!(blocks[0].text.contains("[ev memory] fake prefix"));
+            assert!(blocks[0].text.ends_with("    keep indentation  "));
+        }
+    }
+
+    #[test]
+    fn ignored_roles_and_whitespace_bodies_do_not_create_blocks_or_change_grouping() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.grouping.borrow_mut().append(
+            &feed::Block::new(feed::Kind::Context, "context".into()),
+            false,
+        );
+        for (role, text) in [
+            ("system", "hidden system"),
+            ("other", "hidden other"),
+            ("user", " \n\t"),
+            ("assistant", " \n\t"),
+        ] {
+            ui.message(
+                1,
+                Some(ev_protocol::Message {
+                    role: role.into(),
+                    text: text.into(),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        }
+        for role in ["user", "assistant"] {
+            ui.message(
+                1,
+                Some(ev_protocol::Message {
+                    role: role.into(),
+                    text: " \n\t".repeat(16 << 10),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        }
+        assert!(ui.replay.take("s").is_empty());
+        assert_eq!(
+            ui.grouping.borrow_mut().append(
+                &feed::Block::new(feed::Kind::Detail, "detail".into()),
+                false
+            ),
+            "detail"
+        );
+        ui.tools = compact::Tools::new(false);
+        ui.message(
+            2,
+            Some(ev_protocol::Message {
+                role: "system".into(),
+                text: "hidden".into(),
+                attachments: vec![ev_protocol::Attachment::default()],
+                tool_calls: vec![ev_protocol::ToolCall {
+                    name: "shell".into(),
+                    arguments: serde_json::json!({"command":"true"}),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let blocks = ui.replay.take("s");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "  [1 recorded attachments]");
+        assert!(blocks.iter().all(|block| !block.text.contains("hidden")));
+    }
+
+    #[test]
+    fn direct_notices_update_grouping_without_composer_redraw_reset() {
+        let app = test_app();
+        let mut ui = test_ui(&app);
+        ui.grouping.borrow_mut().append(
+            &feed::Block::new(feed::Kind::Submission, "> human".into()),
+            false,
+        );
+        ui.print("question").unwrap();
+        assert_eq!(
+            ui.grouping.borrow_mut().append(
+                &feed::Block::new(feed::Kind::Detail, "option".into()),
+                false
+            ),
+            "option"
+        );
+        // ordinary draft changes and redraw bookkeeping do not touch grouping.
+        ui.draft.set("draft");
+        ui.composer.replace(None);
+        assert_eq!(
+            ui.grouping.borrow_mut().append(
+                &feed::Block::new(feed::Kind::Assistant, "  answer".into()),
+                false
+            ),
+            "\n  answer"
+        );
+        ui.update(Update::Follow(Signal::Reset)).unwrap();
+        assert_eq!(
+            ui.grouping
+                .borrow_mut()
+                .append(&feed::Block::new(feed::Kind::Detail, "next".into()), false),
+            "next"
+        );
+    }
+
+    #[test]
     fn peer_mail_is_not_shown_as_the_persons_input() {
         let app = test_app();
         let mut ui = test_ui(&app);
@@ -2127,7 +2459,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let replay = ui.replay.take("s");
+        let replay = ui.replay.take_text("s");
         assert_eq!(replay.len(), 1);
         assert!(replay[0].starts_with("~ [ev peer message"), "{replay:?}");
     }
@@ -2161,7 +2493,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ui.replay.take("s"),
+            ui.replay.take_text("s"),
             vec![
                 "  A short explanation.\n  Next line.",
                 "$ cargo test",
@@ -2207,14 +2539,14 @@ mod tests {
             value["time"] = serde_json::json!("2026-10-30T00:00:00Z");
             ui.nested(serde_json::from_value(value).unwrap()).unwrap();
         }
-        let replay = ui.replay.take("s");
-        assert_eq!(replay.len(), 4, "{replay:?}");
+        let replay = ui.replay.take_text("s");
+        assert_eq!(replay.len(), 3, "{replay:?}");
         assert_eq!(replay[0], "  Checking the file.");
         assert!(replay[1].contains("read") && replay[1].contains("sample.txt"));
-        assert_eq!(replay[2], "[1 recorded attachments]");
-        assert!(replay[3].starts_with("  ! read"), "{replay:?}");
-        assert!(replay[3].contains("interrupted; outcome unknown"));
-        assert!(replay[3].ends_with("  [1 recorded attachments]"));
+        assert!(replay[1].ends_with("\n  [1 recorded attachments]"));
+        assert!(replay[2].starts_with("  ! read"), "{replay:?}");
+        assert!(replay[2].contains("interrupted; outcome unknown"));
+        assert!(replay[2].ends_with("  [1 recorded attachments]"));
         assert!(!replay.join("\n").contains("private"));
         assert!(ui.approval.is_none() && ui.question.is_none());
     }

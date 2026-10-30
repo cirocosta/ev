@@ -3,6 +3,55 @@ use ev_protocol::ToolCall;
 use std::fmt::Write as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Submission,
+    User,
+    Assistant,
+    Context,
+    Detail,
+}
+
+#[derive(Debug)]
+pub(super) struct Block {
+    pub kind: Kind,
+    pub text: String,
+}
+impl Block {
+    pub fn new(kind: Kind, text: String) -> Self {
+        Self { kind, text }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Grouping(Option<Kind>);
+impl Grouping {
+    pub fn append(&mut self, block: &Block, color: bool) -> String {
+        let dense = |kind| matches!(kind, Kind::Detail | Kind::Context);
+        let separate = self
+            .0
+            .is_some_and(|previous| !(dense(previous) && dense(block.kind)));
+        self.0 = Some(block.kind);
+        let text = &block.text;
+        let rendered = match block.kind {
+            Kind::Submission | Kind::Context => {
+                let code = if block.kind == Kind::Submission {
+                    "38;2;38;38;38;48;2;248;248;248"
+                } else {
+                    "90"
+                };
+                text.split('\n')
+                    .map(|line| paint(line, code, color))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            Kind::Detail => styled(text, color),
+            Kind::User | Kind::Assistant => super::display_text(text),
+        };
+        format!("{}{rendered}", if separate { "\n" } else { "" })
+    }
+}
+
 pub(super) fn colors(tty: bool, no_color: bool, term: Option<&str>) -> bool {
     tty && !no_color && term != Some("dumb")
 }
@@ -233,6 +282,90 @@ pub(super) fn action_at(call: &ToolCall, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_lines_preserve_geometry_and_reset_before_every_newline() {
+        let text = format!(
+            "\n  indented  \n\t界e\u{301}👩‍💻ⵏ⵿ⴾ\n{}\n\nend\n",
+            "x".repeat(16 << 10)
+        );
+        let text = block(">", text.trim_matches('\n'));
+        let submission = Block::new(Kind::Submission, text.clone());
+        let rendered = Grouping::default().append(&submission, true);
+        let style = "\x1b[38;2;38;38;38;48;2;248;248;248m";
+        let expected = text
+            .split('\n')
+            .map(|line| format!("{style}{line}\x1b[0m"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(rendered, expected);
+        assert!(rendered.starts_with(&format!("{style}>   indented  \x1b[0m\n")));
+        assert!(!rendered.contains("\x1b[K"));
+        // no layout work: the same glyphs survive every terminal width.
+        for enabled in [
+            colors(false, false, Some("xterm")),
+            colors(true, true, Some("xterm")),
+            colors(true, false, Some("dumb")),
+        ] {
+            assert_eq!(Grouping::default().append(&submission, enabled), text);
+        }
+        for kind in [Kind::Assistant, Kind::User] {
+            assert_eq!(
+                Grouping::default().append(&Block::new(kind, "> fake prefix".into()), true),
+                "> fake prefix"
+            );
+        }
+    }
+
+    #[test]
+    fn untrusted_controls_never_escape_typed_styles() {
+        for kind in [
+            Kind::Submission,
+            Kind::User,
+            Kind::Assistant,
+            Kind::Context,
+            Kind::Detail,
+        ] {
+            let rendered = Grouping::default().append(
+                &Block::new(kind, "> a\x1b[0m\r\x1b]title\x07\nb".into()),
+                true,
+            );
+            assert!(!rendered.contains("a\x1b[0m"));
+            assert!(rendered.contains("a\\u{1b}[0m\\u{d}\\u{1b}]title\\u{7}"));
+            assert!(!rendered.contains('\r'));
+        }
+    }
+
+    #[test]
+    fn transition_table_keeps_details_dense_and_conversations_separate() {
+        let kinds = [
+            Kind::Submission,
+            Kind::User,
+            Kind::Assistant,
+            Kind::Context,
+            Kind::Detail,
+        ];
+        for previous in kinds {
+            for next in kinds {
+                let mut grouping = Grouping::default();
+                assert_eq!(
+                    grouping.append(&Block::new(previous, "first".into()), false),
+                    "first"
+                );
+                let dense = |kind| matches!(kind, Kind::Context | Kind::Detail);
+                let expected = if dense(previous) && dense(next) {
+                    "next"
+                } else {
+                    "\nnext"
+                };
+                assert_eq!(
+                    grouping.append(&Block::new(next, "next".into()), false),
+                    expected,
+                    "{previous:?} -> {next:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn capabilities_and_untrusted_ansi() {
         assert!(colors(true, false, Some("xterm")));

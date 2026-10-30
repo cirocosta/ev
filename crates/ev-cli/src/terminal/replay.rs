@@ -1,11 +1,12 @@
 //! Keep a bounded recent transcript while replay reconstructs the shared fold.
+use super::feed::{Block, Kind};
 use std::collections::VecDeque;
 
 const MAX_BYTES: usize = 256 << 10;
 #[derive(Default)]
 pub(super) struct Replay {
     // items leave from the front once over budget, so both ends move.
-    turns: VecDeque<VecDeque<String>>,
+    turns: VecDeque<VecDeque<Block>>,
     bytes: usize,
     omitted: usize,
 }
@@ -16,17 +17,24 @@ impl Replay {
             if let Some(turn) = self.turns.pop_front() {
                 self.bytes = self
                     .bytes
-                    .saturating_sub(turn.iter().map(String::len).sum());
+                    .saturating_sub(turn.iter().map(|block| block.text.len()).sum());
                 self.omitted += turn.len();
             }
         }
     }
+    #[cfg(test)]
     pub fn push(&mut self, text: String) {
+        self.push_block(Block::new(Kind::Detail, text));
+    }
+    pub fn push_block(&mut self, block: Block) {
         if self.turns.is_empty() {
             self.turn();
         }
-        self.bytes += text.len();
-        self.turns.back_mut().expect("current turn").push_back(text);
+        self.bytes += block.text.len();
+        self.turns
+            .back_mut()
+            .expect("current turn")
+            .push_back(block);
         while self.bytes > MAX_BYTES {
             let Some(first) = self.turns.front_mut() else {
                 break;
@@ -35,18 +43,18 @@ impl Replay {
                 self.turns.pop_front();
                 continue;
             };
-            self.bytes = self.bytes.saturating_sub(removed.len());
+            self.bytes = self.bytes.saturating_sub(removed.text.len());
             self.omitted += 1;
         }
     }
     /// The kept lines, after a hint naming `session` when some were dropped.
-    pub fn take(&mut self, session: &str) -> Vec<String> {
+    pub fn take(&mut self, session: &str) -> Vec<Block> {
         let mut lines = Vec::new();
         if self.omitted > 0 {
-            lines.push(format!(
-                "[{} earlier transcript items not shown; ev view dump --live {session} shows the full history]",
+            lines.push(Block::new(Kind::Context, format!(
+                "  [{} earlier transcript items not shown; ev view dump --live {session} shows the full history]",
                 self.omitted
-            ));
+            )));
         }
         for turn in self.turns.drain(..) {
             lines.extend(turn);
@@ -54,6 +62,13 @@ impl Replay {
         self.bytes = 0;
         self.omitted = 0;
         lines
+    }
+    #[cfg(test)]
+    pub fn take_text(&mut self, session: &str) -> Vec<String> {
+        self.take(session)
+            .into_iter()
+            .map(|block| block.text)
+            .collect()
     }
 }
 
@@ -75,6 +90,66 @@ pub(super) fn clip(text: &str, bytes: usize) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn replay_preserves_kinds_and_reconstructs_grouping_after_eviction() {
+        let mut replay = Replay::default();
+        for _ in 0..3 {
+            replay.turn();
+            for (kind, text) in [
+                (Kind::Submission, "> human"),
+                (Kind::Context, "· memory receipt"),
+                (Kind::Detail, "· tool"),
+                (Kind::Assistant, "  answer"),
+            ] {
+                let block = Block::new(kind, text.into());
+                replay.push_block(block);
+            }
+        }
+        let blocks = replay.take("session");
+        assert_eq!(blocks.len(), 9);
+        assert_eq!(blocks[0].kind, Kind::Context);
+        assert_eq!(blocks[1].kind, Kind::Submission);
+        assert_eq!(blocks[2].kind, Kind::Context);
+        assert!(blocks.iter().all(|block| !block.text.contains('\x1b')));
+        let mut resumed = super::super::feed::Grouping::default();
+        let replay_rows: Vec<_> = blocks
+            .iter()
+            .map(|block| resumed.append(block, true))
+            .collect();
+        assert_eq!(
+            replay_rows,
+            [
+                "\x1b[90m  [4 earlier transcript items not shown; ev view dump --live session shows the full history]\x1b[0m",
+                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\n\x1b[90m· memory receipt\x1b[0m",
+                "\x1b[90m·\x1b[0m tool",
+                "\n  answer",
+                "\n\x1b[38;2;38;38;38;48;2;248;248;248m> human\x1b[0m",
+                "\n\x1b[90m· memory receipt\x1b[0m",
+                "\x1b[90m·\x1b[0m tool",
+                "\n  answer",
+            ]
+        );
+        // draining replay does not erase the live grouping state.
+        assert!(replay.take("session").is_empty());
+        assert_eq!(
+            resumed.append(&Block::new(Kind::Detail, "  notice".into()), false),
+            "\n  notice"
+        );
+        assert_eq!(
+            resumed.append(
+                &Block::new(Kind::Submission, "> next live input".into()),
+                true
+            ),
+            "\n\x1b[38;2;38;38;38;48;2;248;248;248m> next live input\x1b[0m"
+        );
+        let mut reset = super::super::feed::Grouping::default();
+        assert_eq!(
+            reset.append(&Block::new(Kind::Detail, "notice".into()), false),
+            "notice"
+        );
+    }
+
+    #[test]
     fn replay_retains_recent_turns_without_growing_with_history() {
         let mut replay = Replay::default();
         for turn in 0..100 {
@@ -82,7 +157,7 @@ mod tests {
             replay.push(format!("turn {turn}"));
         }
         replay.push("see ev view dump --live SESSION".into());
-        let lines = replay.take("abc");
+        let lines = replay.take_text("abc");
         assert_eq!(lines.len(), 4);
         assert!(lines[0].contains("dump --live abc shows"), "{lines:?}");
         // transcript text keeps what it says.
@@ -90,7 +165,7 @@ mod tests {
             &lines[1..],
             ["turn 98", "turn 99", "see ev view dump --live SESSION"]
         );
-        assert_eq!(replay.take("abc"), Vec::<String>::new());
+        assert_eq!(replay.take_text("abc"), Vec::<String>::new());
     }
     #[test]
     fn replay_bounds_one_long_turn_to_its_latest_items() {
@@ -102,11 +177,11 @@ mod tests {
             replay.push(format!("item {item:06}"));
         }
         assert!(replay.bytes <= MAX_BYTES);
-        let lines = replay.take("abc");
+        let lines = replay.take_text("abc");
         let kept = MAX_BYTES / "item 000000".len();
         assert_eq!(lines.len(), kept + 1);
         assert!(
-            lines[0].starts_with(&format!("[{} earlier", 100_001 - kept)),
+            lines[0].starts_with(&format!("  [{} earlier", 100_001 - kept)),
             "{}",
             lines[0]
         );

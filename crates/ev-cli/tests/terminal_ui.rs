@@ -211,6 +211,10 @@ try:
         assert re.search(r'  · read', plain), 'missing nested code-mode row: ' + plain
         assert 'program' in plain, plain
         assert '(call "read_file"' not in plain, plain
+    # Snapshot only committed rows, excluding the live status and composer.
+    committed = [''.join(row) for row in rows[:max(0, y-1)]]
+    def assert_committed():
+        assert [''.join(row) for row in rows[:len(committed)]] == committed, 'committed rows changed'
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
     os.kill(process.pid, signal.SIGWINCH)
     os.write(master, b'draft-marker')
@@ -219,8 +223,10 @@ try:
     assert x == len(line()), ('cursor must follow input', x, line())
     assert 'fixture-visible' not in line(), 'streaming preview overlaps input'
     assert y > 0 and 'fixture-visible' in ''.join(rows[y-1]), 'preview must occupy its own row'
+    assert_committed()
     release.set()
     wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and 'fixture-visible' not in ''.join(rows[y-1]), 'completed output preserves draft')
+    assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
     session_id = re.search(rb'ev session ([a-f0-9]+)', raw).group(1).decode()
@@ -229,10 +235,10 @@ try:
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.settimeout(5)
             self.sock.connect(root+'/state/ev.sock')
-    def request(method, path):
+    def request(method, path, payload=None):
         connection = UnixHTTP('localhost')
         try:
-            connection.request(method, path, b'', {'X-Ev-Client':'observer-qa'})
+            connection.request(method, path, b'' if payload is None else json.dumps(payload).encode(), {'X-Ev-Client':'observer-qa', 'Content-Type':'application/json'})
             response = connection.getresponse()
             body = response.read()
             assert response.status == 200, (response.status, body)
@@ -243,6 +249,26 @@ try:
         return next(session for session in request('GET', '/v1/sessions') if session['id'] == session_id)
     def controller():
         return session_info()['controller']
+    # Deliver real typed memory on the next turn; never simulate it with a prefix.
+    request('POST', '/v1/memory/facts', {'level':'machine', 'text':'MEMORY-PTY-HIDDEN use private fixtures', 'pinned':True})
+    committed = [''.join(row) for row in rows[:max(0, y-1)]]
+    start = len(raw)
+    os.write(master, b'second test prompt\r')
+    wait_for(lambda: b'> second test prompt' in raw[start:] and session_info()['status'] == 'idle' and line().strip() == '>', 'second committed submission')
+    if presentation == 'compact':
+        wait_for(lambda: b'memory: 1 recalled' in raw[start:], 'typed compact memory receipt')
+        assert b'MEMORY-PTY-HIDDEN' not in raw, 'compact memory body leaked'
+    else:
+        wait_for(lambda: b'MEMORY-PTY-HIDDEN' in raw[start:], 'expanded memory body')
+    assert_committed()
+    # The VT model ignores SGR: these byte assertions prove the style contract,
+    # not the background's appearance in a real terminal.
+    style = b'\x1b[38;2;38;38;38;48;2;248;248;248m'
+    for prompt in (b'test prompt', b'second test prompt'):
+        if mode == 'color':
+            assert raw.count(style + b'> ' + prompt + b'\x1b[0m\r\n') == 1, 'submission not styled exactly once'
+        else:
+            assert style not in raw
     request('POST', '/v1/sessions/'+session_id+'/claim')
     wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe another controller')
     assert controller() == 'observer-qa'
