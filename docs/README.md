@@ -1,7 +1,8 @@
 # Documentation
 
 These guides describe the code in this checkout. They cover the server HTTP API,
-the `ev-view` application, and `ev-gui`, the UI framework it draws with. CLI and
+the `ev-view` application, and `ev-gui`, the UI framework it draws with.
+[Decisions in scripts](decide.md) covers `ev decide`. Other CLI guides and the
 provider guides are not written yet; run `ev --help` and read the source under
 `crates/` for those.
 
