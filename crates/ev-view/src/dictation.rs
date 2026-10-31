@@ -321,6 +321,8 @@ mod tests {
         }
     }
 
+    // its one caller is a macOS test
+    #[cfg(target_os = "macos")]
     pub(super) fn output() -> (Output, async_channel::Receiver<()>) {
         let (wake, woken) = async_channel::bounded(1);
         let updates = Arc::new(Mutex::new(Updates::default()));

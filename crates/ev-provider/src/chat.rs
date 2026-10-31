@@ -167,7 +167,7 @@ impl Chat {
             let result=async{
                 let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
                 if response.status().as_u16()!=200{
-                    let status=response.status().as_u16();let delay=response.headers().get("Retry-After").and_then(|v|v.to_str().ok()).and_then(|v|v.parse::<u64>().ok()).map(|v|Duration::from_secs(v.min(10)));
+                    let status=response.status().as_u16();let delay=crate::retry_after(response.headers());
                     let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(rejected(status,&value,delay));
                 }
                 if response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|!v.starts_with("text/event-stream")){return Err(Error::Protocol("chat provider did not return an event stream".into()));}
