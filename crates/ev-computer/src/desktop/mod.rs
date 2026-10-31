@@ -379,7 +379,20 @@ impl Computer {
                         .iter()
                         .any(|a| !matches!(a.as_str(), "focus_element" | "scroll_into_view")));
             if selected {
-                let row = json!({"ref":format!("@{generation}:{index}"),"depth":level,"role":node.role,"name":node.name,"name_truncated":node.name_truncated,"value":node.value,"states":node.states,"actions":node.actions,"children":node.children});
+                let compact = request.string("projection") == "compact";
+                let mut row = json!({"ref":format!("@{generation}:{index}"),"depth":level,"role":node.role,"name":node.name,"children":node.children});
+                if !compact || node.name_truncated {
+                    row["name_truncated"] = node.name_truncated.into();
+                }
+                if !compact || node.value.is_some() {
+                    row["value"] = json!(node.value);
+                }
+                if !compact || !node.states.is_empty() {
+                    row["states"] = json!(node.states);
+                }
+                if !compact || !node.actions.is_empty() {
+                    row["actions"] = json!(node.actions);
+                }
                 let size = row.to_string().len();
                 if bytes + size > 60 * 1024 {
                     reason = Some("output_limit");

@@ -222,6 +222,265 @@ fn screenshot_normalization_preserves_image_and_geometry_validation() {
     assert_eq!(result["error"]["code"], "ACTION_FAILED");
 }
 #[test]
+#[allow(clippy::too_many_lines)] // keep full, compact and retained-node assertions together.
+fn compact_projection_omits_only_defaults_and_keeps_full_retained_nodes() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        for (id, name, role, value) in [
+            ("label", "同じ😀", "label", Some("同じ😀")),
+            ("edit", "Editor", "text", Some("editable value")),
+            (
+                "truncated",
+                "prefix...",
+                "label",
+                Some("prefix and full value"),
+            ),
+            ("protected", "Password", "text", None),
+            ("empty", "Empty editor", "text", Some("")),
+        ] {
+            add(&mut world, "window", id, name);
+            let node = world.nodes.get_mut(id).unwrap();
+            node.role = role.into();
+            node.value = value.map(str::to_owned);
+            node.actions = if role == "text" {
+                vec!["set_value".into()]
+            } else {
+                Vec::new()
+            };
+        }
+        world.nodes.get_mut("truncated").unwrap().name_truncated = true;
+        world
+            .nodes
+            .get_mut("edit")
+            .unwrap()
+            .states
+            .insert("focused".into(), false);
+    }
+    let window = handle(&mut computer);
+    let default = run(&mut computer, json!({"action":"snapshot","window":window}));
+    let full = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"projection":"full"}),
+    );
+    let compact = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"projection":"compact"}),
+    );
+    let rows = compact["data"]["nodes"].as_array().unwrap();
+    assert_eq!(
+        rows[0],
+        json!({"ref":rows[0]["ref"],"depth":0,"role":"window","name":"","children":5})
+    );
+    assert_eq!(rows[1]["value"], "同じ😀");
+    assert!(rows[1].get("actions").is_none());
+    assert_eq!(rows[2]["states"], json!({"focused":false}));
+    assert_eq!(rows[3]["name_truncated"], true);
+    assert_eq!(rows[3]["value"], "prefix and full value");
+    assert!(rows[4].get("value").is_none());
+    assert_eq!(rows[5]["value"], "");
+    for (index, row) in rows.iter().enumerate() {
+        let mut restored = row.clone();
+        let fields = restored.as_object_mut().unwrap();
+        fields.entry("name_truncated").or_insert(json!(false));
+        fields.entry("value").or_insert(Value::Null);
+        fields.entry("states").or_insert(json!({}));
+        fields.entry("actions").or_insert(json!([]));
+        for original in [&default, &full] {
+            let mut expected = original["data"]["nodes"][index].clone();
+            assert_eq!(
+                expected["ref"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit_once(':')
+                    .unwrap()
+                    .1,
+                row["ref"].as_str().unwrap().rsplit_once(':').unwrap().1,
+            );
+            expected["ref"] = row["ref"].clone();
+            assert_eq!(restored, expected);
+        }
+        let retained = run(&mut computer, json!({"action":"get","ref":row["ref"]}));
+        assert_eq!(retained["ok"], true);
+        for field in [
+            "role",
+            "name",
+            "value",
+            "states",
+            "actions",
+            "name_truncated",
+            "children",
+        ] {
+            assert_eq!(retained["data"][field], restored[field], "{field}");
+        }
+    }
+    assert_eq!(world.lock().unwrap().child_reads, 15);
+    for field in ["visited", "returned", "complete", "truncated", "reason"] {
+        assert_eq!(compact["data"][field], full["data"][field]);
+    }
+    println!(
+        "fixed-work response bytes: full={} compact={}",
+        full.to_string().len(),
+        compact.to_string().len()
+    );
+    assert!(compact.to_string().len() < full.to_string().len());
+    let reference = rows[2]["ref"].clone();
+    world.lock().unwrap().nodes.remove("edit");
+    let removed = run(
+        &mut computer,
+        json!({"action":"set_value","ref":reference,"text":"do not edit"}),
+    );
+    assert_eq!(removed["error"]["code"], "STALE_REF");
+    assert_eq!(world.lock().unwrap().actions, 0);
+}
+
+#[test]
+fn compact_projection_validation_is_closed_and_action_specific() {
+    for action in ["snapshot", "find", "wait"] {
+        for projection in ["full", "compact"] {
+            let mut args = json!({"action":action,"window":"w","projection":projection});
+            if action != "snapshot" {
+                args["name"] = "Target".into();
+            }
+            assert!(Request::parse(&args).is_ok());
+        }
+    }
+    for projection in [
+        json!("unknown"),
+        json!("Compact"),
+        json!(false),
+        json!(0),
+        Value::Null,
+    ] {
+        assert!(
+            Request::parse(&json!({"action":"snapshot","window":"w","projection":projection}))
+                .is_err()
+        );
+    }
+    for action in ["get", "click", "windows", "screenshot"] {
+        let mut args = json!({"action":action,"projection":"compact"});
+        if matches!(action, "get" | "click") {
+            args["ref"] = "@g:0".into();
+        }
+        assert!(Request::parse(&args).is_err());
+    }
+    assert_eq!(
+        Request::schema()["projection"]["enum"],
+        json!(["full", "compact"])
+    );
+}
+
+#[test]
+fn compact_projection_respects_output_budget_and_pages_without_skips() {
+    let (mut computer, world) = setup();
+    let names: Vec<_> = (0..600)
+        .map(|i| {
+            format!(
+                "{i:03} {}",
+                if i % 2 == 0 {
+                    "\"😀".repeat(16)
+                } else {
+                    "x".repeat(64)
+                }
+            )
+        })
+        .collect();
+    for (index, name) in names.iter().enumerate() {
+        add(
+            &mut world.lock().unwrap(),
+            "window",
+            &format!("c{index}"),
+            name,
+        );
+    }
+    let window = handle(&mut computer);
+    let full = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1}),
+    );
+    let compact = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1,"projection":"compact"}),
+    );
+    assert_eq!(full["data"]["reason"], "output_limit");
+    assert_eq!(compact["data"]["reason"], "output_limit");
+    assert!(
+        compact["data"]["returned"].as_u64().unwrap() > full["data"]["returned"].as_u64().unwrap()
+    );
+    println!(
+        "bounded rows: full={} compact={}; response bytes: full={} compact={}",
+        full["data"]["returned"],
+        compact["data"]["returned"],
+        full.to_string().len(),
+        compact.to_string().len()
+    );
+    let first_ref = compact["data"]["nodes"][0]["ref"].clone();
+    let mut root = first_ref.clone();
+    let mut offset = json!(0);
+    let mut observed = Vec::new();
+    for _ in 0..10 {
+        let page = run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"root":root,"mode":"subtree","child_offset":offset,"projection":"compact"}),
+        );
+        assert!(page.to_string().len() <= 60 * 1024);
+        let nodes = page["data"]["nodes"].as_array().unwrap();
+        observed.extend(
+            nodes
+                .iter()
+                .skip(1)
+                .map(|node| node["name"].as_str().unwrap().to_owned()),
+        );
+        root = nodes[0]["ref"].clone();
+        offset = page["data"]["next_child_offset"].clone();
+        if offset.is_null() {
+            break;
+        }
+        assert_eq!(page["data"]["complete"], false);
+        assert_eq!(page["data"]["reason"], "output_limit");
+    }
+    assert!(offset.is_null(), "did not exhaust bounded sibling pages");
+    assert_eq!(observed, names);
+    for _ in 0..8 {
+        run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"max_nodes":1,"projection":"compact"}),
+        );
+    }
+    let expired = run(&mut computer, json!({"action":"get","ref":first_ref}));
+    assert_eq!(expired["error"]["code"], "STALE_REF");
+}
+
+#[test]
+fn compact_searches_preserve_incompleteness_and_matching_state() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "denied", "Target");
+        add(&mut world, "window", "allowed", "Target");
+        world.deny_first_child = true;
+        world
+            .nodes
+            .get_mut("allowed")
+            .unwrap()
+            .states
+            .insert("checked".into(), false);
+    }
+    let window = handle(&mut computer);
+    for action in ["find", "wait"] {
+        let result = run(
+            &mut computer,
+            json!({"action":action,"window":window,"name":"Target","state":"!checked","projection":"compact"}),
+        );
+        assert_eq!(result["data"]["visited"], 3);
+        assert_eq!(result["data"]["returned"], 1);
+        assert_eq!(result["data"]["complete"], false);
+        assert_eq!(result["data"]["reason"], "PERMISSION_DENIED");
+        assert_eq!(result["data"]["nodes"][0]["states"]["checked"], false);
+    }
+}
+
+#[test]
 fn lower_node_budgets_bound_native_child_reads_and_preserve_exact_completion() {
     let (mut computer, world) = setup();
     for index in 0..30 {

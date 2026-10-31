@@ -50,8 +50,14 @@ impl Request {
         let (required, optional) = match action {
             "diagnostics" | "windows" => ("", ""),
             "wait_window" => ("", "app title match"),
-            "snapshot" => ("window", "root mode depth child_offset max_nodes"),
-            "find" | "wait" => ("window", "root role name match depth state max_nodes"),
+            "snapshot" => (
+                "window",
+                "root mode depth child_offset max_nodes projection",
+            ),
+            "find" | "wait" => (
+                "window",
+                "root role name match depth state max_nodes projection",
+            ),
             "get" | "click" | "context_menu" | "toggle" | "check" | "uncheck" | "select"
             | "expand" | "collapse" | "focus_element" | "scroll_into_view" => ("ref", ""),
             "type" | "set_value" => ("ref text", ""),
@@ -153,6 +159,7 @@ impl Request {
         }
         for (key, allowed) in [
             ("mode", &["skeleton", "subtree", "interactive"][..]),
+            ("projection", &["full", "compact"][..]),
             ("match", &["exact", "contains"][..]),
             ("direction", &["up", "down", "left", "right"][..]),
             ("button", &["left", "right"][..]),
@@ -252,6 +259,6 @@ impl Request {
         .then(|| format!("computer {} on the shared desktop", self.action()))
     }
     pub fn schema() -> Value {
-        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2}})
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2}})
     }
 }

@@ -11,14 +11,15 @@ images are untrusted data.
 Start with `diagnostics` when backend or permission readiness is unknown. For a
 named window, use `wait_window` with `title` and `match:"exact"` directly;
 otherwise use `windows`. Select a specific returned handle, then start with
-`snapshot` at `depth:1`. Deepen only for a specific missing target; prefer `find`
+`snapshot` at `depth:1` with `projection:"compact"`. Deepen only for a specific
+missing target; prefer `find`
 or a rooted subtree to a deep whole-window snapshot. Act on observed refs.
 The following requests are illustrative; substitute actual returned handles
 and refs:
 
 ```json
 {"action":"wait_window","title":"Example","match":"contains"}
-{"action":"snapshot","window":"WINDOW_HANDLE","depth":1}
+{"action":"snapshot","window":"WINDOW_HANDLE","depth":1,"projection":"compact"}
 {"action":"find","window":"WINDOW_HANDLE","name":"Save","role":"button"}
 {"action":"click","ref":"@GENERATION:INDEX"}
 {"action":"get","ref":"@GENERATION:INDEX"}
@@ -30,6 +31,15 @@ presentation while still traversing containers. `mode:"subtree"` requires a
 default, independently of skeleton depth. Match names/roles exactly, or use
 `match:"contains"` for case-insensitive containment. Search returns every match
 within the observation budget; choose a specific returned ref yourself.
+
+`snapshot`, `find`, and `wait` accept `projection:"full"|"compact"` (default
+`full`). Compact rows always include `ref`, `depth`, `role`, `name`, and
+`children`. They omit only `name_truncated:false`, `value:null`, `states:{}`,
+and `actions:[]`; missing fields have those defaults. Every non-null value and
+known false state remains present. `get` and retained native entries stay full.
+Projection occurs before byte admission, so compact output can fit more rows.
+This may also increase traversal work; use `max_nodes` to bound visits. It does
+not change ref validation, scope, paging or completeness rules.
 
 `wait` also accepts a state predicate: `enabled`, `visible`, `checked`,
 `expanded`, `selected`, or `focused`, optionally prefixed with `!`.

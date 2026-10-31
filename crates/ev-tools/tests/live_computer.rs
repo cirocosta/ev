@@ -304,7 +304,8 @@ impl Driver {
         value
     }
     fn find(&mut self, w: &Value, name: &str, role: Option<&str>) -> Value {
-        let mut args = json!({"action":"find","window":w,"name":name,"match":"exact"});
+        let mut args =
+            json!({"action":"find","window":w,"name":name,"match":"exact","projection":"compact"});
         if let Some(role) = role {
             args["role"] = role.into();
         }
@@ -405,6 +406,35 @@ fn accessible_workflow_through_ev_tool_calls() {
     let windows = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
     let window = windows["windows"][0]["window"].clone();
     let initial = driver.call(json!({"action":"snapshot","window":window}));
+    let full = driver.call(
+        json!({"action":"snapshot","window":window,"depth":1,"max_nodes":20,"projection":"full"}),
+    );
+    let compact = driver.call(json!({"action":"snapshot","window":window,"depth":1,"max_nodes":20,"projection":"compact"}));
+    for field in ["visited", "returned", "complete", "truncated", "reason"] {
+        assert_eq!(compact[field], full[field]);
+    }
+    for (row, expected) in compact["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(full["nodes"].as_array().unwrap())
+    {
+        let mut restored = row.clone();
+        let fields = restored.as_object_mut().unwrap();
+        fields.entry("name_truncated").or_insert(json!(false));
+        fields.entry("value").or_insert(Value::Null);
+        fields.entry("states").or_insert(json!({}));
+        fields.entry("actions").or_insert(json!([]));
+        restored["ref"] = expected["ref"].clone();
+        assert_eq!(restored, *expected);
+    }
+    assert!(compact.to_string().len() < full.to_string().len());
+    eprintln!(
+        "owned fixed-work snapshot bytes: full={} compact={} visits={}",
+        full.to_string().len(),
+        compact.to_string().len(),
+        compact["visited"]
+    );
     if kind == "macos" {
         let area = initial["nodes"]
             .as_array()
