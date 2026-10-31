@@ -2,6 +2,8 @@
 //! journaled before its approval or execution, and its result is journaled
 //! before the program continues. Nested results never enter model context.
 
+#[cfg(test)]
+mod attachment_tests;
 mod coordinator;
 #[cfg(test)]
 mod owner_tests;
@@ -60,14 +62,15 @@ impl Session {
             completed: 0,
             stopped: None,
             fatal: None,
-            attachments: Vec::new(),
-            attachment_bytes: 0,
-            dropped: 0,
+            attachments: Attachments::default(),
             stage: 0,
         };
-        let outcome = codemode::source(&outer.arguments)
+        let outcome = codemode::arguments(&outer.arguments)
             .map_err(codemode::Error::from)
-            .and_then(|source| Program::compile(source, &Limits::default()))
+            .and_then(|arguments| {
+                host.attachments.policy = arguments.attachments;
+                Program::compile(arguments.source, &Limits::default())
+            })
             .and_then(|program| program.run(&mut host, cancel));
         if let Some(fatal) = host.fatal.take() {
             return Err(fatal);
@@ -80,15 +83,73 @@ impl Session {
                 host.status()
             )),
         };
-        if host.dropped > 0 {
+        host.attachments.notices(&mut result.text);
+        result.attachments = host.attachments.items;
+        Ok(result)
+    }
+}
+
+#[derive(Default)]
+struct Attachments {
+    policy: codemode::AttachmentPolicy,
+    items: Vec<Attachment>,
+    bytes: i64,
+    dropped: usize,
+    suppressed: usize,
+}
+impl Attachments {
+    fn keep(&mut self, attachments: Vec<Attachment>) {
+        use codemode::AttachmentPolicy;
+        for attachment in attachments {
+            match self.policy {
+                AttachmentPolicy::None => {
+                    self.suppressed += 1;
+                    continue;
+                }
+                AttachmentPolicy::Last => {
+                    // clear before validation: an older image must not masquerade as the latest.
+                    self.suppressed += self.items.len();
+                    self.items.clear();
+                    self.bytes = 0;
+                }
+                AttachmentPolicy::All => {}
+            }
+            if attachment.size < 0
+                || self.items.len() >= MAX_ATTACHMENTS
+                || attachment.size > MAX_ATTACHMENT_BYTES - self.bytes
+            {
+                self.dropped += 1;
+                continue;
+            }
+            self.bytes += attachment.size;
+            self.items.push(attachment);
+        }
+    }
+    fn notices(&self, text: &mut String) {
+        if self.dropped > 0 {
             let _ = write!(
-                result.text,
+                text,
                 "\n\n[ev: omitted {} attachments; a program returns at most {MAX_ATTACHMENTS} attachments and {MAX_ATTACHMENT_BYTES} bytes]",
-                host.dropped
+                self.dropped
             );
         }
-        result.attachments = host.attachments;
-        Ok(result)
+        if self.suppressed > 0 {
+            let policy = if self.policy == codemode::AttachmentPolicy::None {
+                "none"
+            } else {
+                "last"
+            };
+            let _ = write!(
+                text,
+                "\n\n[ev: attachments={policy}; intentionally suppressed {} attachments from successful nested results; nested evidence remains stored]",
+                self.suppressed
+            );
+        }
+        if self.policy == codemode::AttachmentPolicy::Last
+            && (self.suppressed > 0 || self.dropped > 0)
+        {
+            text.push_str("\n[ev: last selects the last attachment from successful nested results if within bounds; no older attachment is substituted]");
+        }
     }
 }
 
@@ -105,9 +166,7 @@ struct Host<'a> {
     stopped: Option<String>,
     /// A journal failure; the turn cannot continue.
     fatal: Option<SessionError>,
-    attachments: Vec<Attachment>,
-    attachment_bytes: i64,
-    dropped: usize,
+    attachments: Attachments,
     stage: u32,
 }
 
@@ -175,20 +234,6 @@ impl Host<'_> {
             ));
         }
         Ok(())
-    }
-
-    fn keep(&mut self, attachments: Vec<Attachment>) {
-        for attachment in attachments {
-            if attachment.size < 0
-                || self.attachments.len() >= MAX_ATTACHMENTS
-                || attachment.size > MAX_ATTACHMENT_BYTES - self.attachment_bytes
-            {
-                self.dropped += 1;
-                continue;
-            }
-            self.attachment_bytes += attachment.size;
-            self.attachments.push(attachment);
-        }
     }
 }
 
@@ -287,7 +332,7 @@ impl codemode::Host for Host<'_> {
             return Err(format!("{name} failed: {}", ev_tools::cap_at(&text, 2048)));
         }
         self.completed += 1;
-        self.keep(attachments);
+        self.attachments.keep(attachments);
         self.stopped = None;
         Ok(Reply { text, data })
     }
@@ -362,7 +407,8 @@ impl coordinator::Owner for Host<'_> {
         )?;
         if !observation.result.failed {
             self.completed += 1;
-            self.keep(std::mem::take(&mut observation.result.attachments));
+            self.attachments
+                .keep(std::mem::take(&mut observation.result.attachments));
         }
         self.stopped = None;
         Ok(())

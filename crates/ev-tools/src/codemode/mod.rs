@@ -292,18 +292,50 @@ impl Program {
     }
 }
 
-/// Strictly decodes the outer call's arguments.
-pub fn source(arguments: &serde_json::Value) -> Result<&str, String> {
+/// Controls attachment forwarding, not nested evidence or tool execution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttachmentPolicy {
+    #[default]
+    All,
+    Last,
+    None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Arguments<'a> {
+    pub source: &'a str,
+    pub attachments: AttachmentPolicy,
+}
+
+/// Strictly decodes the complete outer call before any nested work.
+pub fn arguments(arguments: &serde_json::Value) -> Result<Arguments<'_>, String> {
     let fields = arguments
         .as_object()
         .ok_or("invalid arguments: expected an object")?;
-    if let Some(key) = fields.keys().find(|key| *key != "source") {
+    if let Some(key) = fields
+        .keys()
+        .find(|key| !["source", "attachments"].contains(&key.as_str()))
+    {
         return Err(format!("invalid arguments: unknown field {key:?}"));
     }
-    fields
+    let source = fields
         .get("source")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "invalid arguments: source must be a string".into())
+        .ok_or("invalid arguments: source must be a string")?;
+    let attachments = match fields.get("attachments") {
+        None => AttachmentPolicy::All,
+        Some(serde_json::Value::String(policy)) => match policy.as_str() {
+            "all" => AttachmentPolicy::All,
+            "last" => AttachmentPolicy::Last,
+            "none" => AttachmentPolicy::None,
+            _ => return Err("invalid arguments: attachments must be all, last or none".into()),
+        },
+        Some(_) => return Err("invalid arguments: attachments must be all, last or none".into()),
+    };
+    Ok(Arguments {
+        source,
+        attachments,
+    })
 }
 
 pub fn spec() -> ToolSpec {
@@ -321,7 +353,10 @@ pub fn spec() -> ToolSpec {
             "type":"object",
             "required":["source"],
             "additionalProperties":false,
-            "properties":{"source":{"type":"string","description":"One Lisp expression."}},
+            "properties":{
+                "source":{"type":"string","description":"One Lisp expression."},
+                "attachments":{"type":"string","enum":["all","last","none"],"description":"Forward attachments from successful nested results: all (default, max32/8MiB), last (latest only, no older substitute if over bounds), or none. Nested evidence remains stored; failed calls do not replace earlier successful attachments."}
+            },
         }),
     }
 }

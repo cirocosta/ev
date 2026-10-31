@@ -402,10 +402,51 @@ fn cancellation_stops_long_runs_and_calls() {
 
 #[test]
 fn outer_arguments_are_strict() {
-    assert_eq!(source(&serde_json::json!({"source":"1"})), Ok("1"));
-    assert!(source(&serde_json::json!({"source":1})).is_err());
-    assert!(source(&serde_json::json!({"source":"1","x":1})).is_err());
-    assert!(source(&serde_json::json!([])).is_err());
+    let default = serde_json::json!({"source":"1"});
+    assert_eq!(
+        arguments(&default),
+        Ok(Arguments {
+            source: "1",
+            attachments: AttachmentPolicy::All
+        })
+    );
+    for (name, policy) in [
+        ("all", AttachmentPolicy::All),
+        ("last", AttachmentPolicy::Last),
+        ("none", AttachmentPolicy::None),
+    ] {
+        let value = serde_json::json!({"source":"1","attachments":name});
+        assert_eq!(
+            arguments(&value),
+            Ok(Arguments {
+                source: "1",
+                attachments: policy
+            })
+        );
+    }
+    for invalid in [
+        serde_json::json!({"source":1}),
+        serde_json::json!({"source":"1","x":1}),
+        serde_json::json!([]),
+        serde_json::json!({"attachments":"none"}),
+    ] {
+        assert!(arguments(&invalid).is_err());
+    }
+    for policy in [
+        serde_json::json!(null),
+        serde_json::json!(false),
+        serde_json::json!(1),
+        serde_json::json!([]),
+        serde_json::json!({}),
+        serde_json::json!("Last"),
+        serde_json::json!("invalid"),
+    ] {
+        assert!(arguments(&serde_json::json!({"source":"1","attachments":policy})).is_err());
+    }
+    assert_eq!(
+        spec().parameters["properties"]["attachments"]["enum"],
+        serde_json::json!(["all", "last", "none"])
+    );
 }
 
 #[test]

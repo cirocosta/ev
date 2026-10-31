@@ -1,3 +1,5 @@
+mod attachments;
+
 use super::*;
 
 fn program(id: &str, source: &str) -> Message {

@@ -124,9 +124,18 @@ edit completed before a submit. Return relevant values/states, delivery and
 completeness rather than whole trees or call wrappers that duplicate text and
 parsed data. Nested computer replies contain a parsed
 envelope in `(get reply "data")` and its success payload in
-`(get reply "data" "data")`. Screenshot attachments remain available within
-codemode's attachment limits even when the final expression returns only metadata;
-assess the image before visual input.
+`(get reply "data" "data")`. Screenshot attachments are forwarded from successful nested results by default,
+even when the final expression returns only metadata. Set the outer codemode
+option `attachments:"last"` to forward only the last such attachment, or
+`attachments:"none"` for no forwarded attachments. The default `all` keeps the
+32-attachment/8 MiB aggregate bounds; `last` admits at most one attachment within
+8 MiB and never substitutes an older image if the latest is over bounds. Failed
+calls do not replace prior successful attachments. `last` follows recorded
+nested-result order, not capture timestamps or deferred recipe order. Selection also applies when
+the program later fails or is cancelled; it does not undo effects. Intentional
+suppression is reported separately from bound omissions. All nested evidence
+remains stored. Inspect the image before visual input; selecting it is not image
+analysis.
 Failed calls stop without rollback. Inspect current state and delivery evidence
 after failure or a lost response; never blindly replay the program.
 

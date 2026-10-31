@@ -105,6 +105,7 @@ enum Event {
 type Outcome = (
     std::result::Result<Vec<ResolvedReply>, String>,
     Option<SessionError>,
+    Vec<Attachment>,
 );
 
 struct Running {
@@ -145,7 +146,13 @@ fn run_reads(fixture: &Fixture) -> Running {
                     }),
                     "execution must follow durable admission"
                 );
-                let observation = prepared.execute(local_cancel);
+                let mut observation = prepared.execute(local_cancel);
+                // synthetic descriptors exercise forwarding after durable owner callbacks.
+                observation.0.attachments.push(Attachment {
+                    r#ref: id.clone(),
+                    size: 1,
+                    ..Attachment::default()
+                });
                 assert!(!observation.0.failed);
                 send.send(Event::Observed(recipe)).unwrap();
                 // hold owned cleanup after a genuine successful filesystem
@@ -185,13 +192,14 @@ fn run_reads(fixture: &Fixture) -> Running {
             completed: 0,
             stopped: None,
             fatal: None,
-            attachments: Vec::new(),
-            attachment_bytes: 0,
-            dropped: 0,
+            attachments: Attachments {
+                policy: codemode::AttachmentPolicy::Last,
+                ..Attachments::default()
+            },
             stage: 0,
         };
         let result = host.resolve_prepared(requests, coordinator::Demand::new(0, 8 << 20));
-        (result, host.fatal)
+        (result, host.fatal, host.attachments.items)
     });
     Running {
         events,
@@ -278,18 +286,27 @@ fn real_host_steering_and_cancellation_drain_successful_observations_before_retu
         );
         running.release[0].send(()).unwrap();
         running.release[1].send(()).unwrap();
-        let (result, fatal) = running.handle.join().unwrap();
+        let (result, fatal, attachments) = running.handle.join().unwrap();
         assert!(result.is_err());
         assert!(fatal.is_none());
+        assert_eq!(attachments.len(), 1);
         let events = fixture.session.events();
         let results: Vec<_> = events
             .iter()
             .filter(|event| event["type"] == "codemode.result")
             .collect();
         assert_eq!(results.len(), 2);
+        assert_eq!(
+            attachments[0].r#ref,
+            results.last().unwrap()["codemode_result"]["attachments"][0]["ref"]
+        );
         for result in results {
             assert_eq!(result["codemode_result"]["failed"], false);
             assert_eq!(result["codemode_result"]["execution"]["state"], "finished");
+            assert_eq!(
+                result["codemode_result"]["attachments"][0]["ref"],
+                result["codemode_result"]["call"]
+            );
             assert!(
                 result["codemode_result"]["text"]
                     .as_str()
@@ -331,8 +348,13 @@ fn real_host_result_append_failure_drains_then_retains_explicit_recovery_work() 
         assert_eq!(owner.state.open_nested_calls().len(), 2);
     }
     running.release[1].send(()).unwrap();
-    let (result, fatal) = running.handle.join().unwrap();
+    let (result, fatal, attachments) = running.handle.join().unwrap();
     assert!(result.is_err());
+    assert_eq!(
+        attachments,
+        Vec::<Attachment>::new(),
+        "undurable results must not select attachments"
+    );
     assert!(
         fatal
             .unwrap()
