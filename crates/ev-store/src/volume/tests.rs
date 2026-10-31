@@ -593,6 +593,12 @@ fn a_failed_export_never_writes_a_trailer() {
         stdfs::Permissions::from_mode(0o000),
     )
     .unwrap();
+    // root (a container's, say) reads a mode-000 directory anyway: the
+    // export cannot be made to fail this way there
+    if stdfs::read_dir(source.path.join("locked")).is_ok() {
+        eprintln!("skipped: this user can read a mode-000 directory");
+        return;
+    }
     let mut out = Vec::new();
     assert!(volumes.export(&reader, &mut out).is_err());
     stdfs::set_permissions(
