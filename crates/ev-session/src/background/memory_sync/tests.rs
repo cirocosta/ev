@@ -38,6 +38,8 @@ impl Peer {
                     }
                     Err(error) => panic!("accept fixture: {error}"),
                 };
+                // accepted sockets inherit nonblocking mode on macOS.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_millis(200)))
                     .unwrap();
