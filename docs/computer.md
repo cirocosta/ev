@@ -37,7 +37,12 @@ Unsupported/unknown state does not satisfy either polarity. A timeout describes
 that observation interval and does not prove permanent absence.
 
 Each observation reports visited/returned counts, `complete`, `truncated`, and
-a reason. Depth, node, byte, access and time limits make searches incomplete.
+a reason. `snapshot`, `find`, and `wait` accept `max_nodes:1..500` (default 500)
+to bound traversal visits, including the root and failed child attempts. Waits
+apply this limit per poll. Window/root validation and housekeeping are separate;
+this is not a bound on all native calls or a latency guarantee. Depth, node, byte,
+access and time limits make searches incomplete. A returned match in an incomplete
+search proves neither absence elsewhere nor uniqueness.
 An empty search returns these fields in `error.details`, with no `data` or new
 snapshot map. A wait that expires between polls retains the last poll's details;
 its counts and completeness describe that observation, not the whole wait or
@@ -45,9 +50,11 @@ permanent absence. If no observation completed, details may be absent.
 Narrow with `root` when a whole-window search exhausts its budget. A failed or
 evicted ref returns `STALE_REF`; ev never silently rematches it by name.
 
-For a container with more than 500 direct children, use `snapshot` with
-`mode:"subtree"`, its `root` ref, and `child_offset:0`. This requests a flat page:
-depth defaults to 1 and must be 1. Continue with `next_child_offset`, updating
+For a wide container, use `snapshot` with `mode:"subtree"`, its `root` ref, and
+`child_offset:0`. This requests a flat page: depth defaults to 1 and must be 1.
+Use `max_nodes:20` for a small first look, or a larger budget for enumeration;
+explicit paging requires at least 2 visits so the root cannot prevent progress.
+Continue with `next_child_offset`, updating
 `root` to the page's first node ref so generation eviction cannot strand it.
 A null cursor means the requested direct-child range is exhausted, independently
 of descendant depth limits. `complete` describes the requested range, not an
@@ -169,7 +176,7 @@ invalidate native identities. A lost observation response may have evicted maps.
 | Text/value; name/app/title | 4096; 512 UTF-8 bytes |
 | Snapshot depth | 3 / 20 |
 | Search depth | 20 / 50 |
-| Observation | 500 visited nodes; 64 KiB formatted output |
+| Observation | `max_nodes` default/maximum 500 visits; 64 KiB formatted output |
 | Deadline including lock acquisition | 10000 / 30000 ms; minimum 1 ms |
 | Image | 16 megapixels; 8192 pixels per dimension; 16 MiB encoded PNG |
 

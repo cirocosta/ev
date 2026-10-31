@@ -309,6 +309,7 @@ impl Computer {
             },
         ))
         .unwrap_or(3);
+        let max_nodes = usize::try_from(request.number("max_nodes", 500)).unwrap_or(500);
         self.prune(cx)?;
         let mut stack = vec![Work::Visit(root, 0)];
         let mut entries = Vec::new();
@@ -322,7 +323,7 @@ impl Computer {
                 reason = Some(error.code);
                 break;
             }
-            if visited == 500 && matches!(work, Work::Child(_, _, _)) {
+            if visited == max_nodes && matches!(work, Work::Child(_, _, _)) {
                 reason = Some("node_limit");
                 break;
             }

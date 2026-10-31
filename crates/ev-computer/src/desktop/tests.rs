@@ -118,6 +118,186 @@ fn add(world: &mut World, parent: &str, id: &str, name: &str) {
     world.nodes.get_mut(parent).unwrap().children = children.len();
 }
 #[test]
+fn lower_node_budgets_bound_native_child_reads_and_preserve_exact_completion() {
+    let (mut computer, world) = setup();
+    for index in 0..30 {
+        add(
+            &mut world.lock().unwrap(),
+            "window",
+            &format!("c{index}"),
+            &format!("Child {index}"),
+        );
+    }
+    let window = handle(&mut computer);
+    let snapshot = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1,"max_nodes":20}),
+    );
+    assert_eq!(snapshot["data"]["visited"], 20);
+    assert_eq!(snapshot["data"]["returned"], 20);
+    assert_eq!(snapshot["data"]["reason"], "node_limit");
+    assert_eq!(world.lock().unwrap().child_reads, 19);
+    let complete = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1,"max_nodes":31}),
+    );
+    assert_eq!(complete["data"]["complete"], true);
+    assert_eq!(complete["data"]["visited"], 31);
+    let default = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1}),
+    );
+    let explicit = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1,"max_nodes":500}),
+    );
+    assert_eq!(default["data"]["visited"], explicit["data"]["visited"]);
+    assert_eq!(default["data"]["complete"], explicit["data"]["complete"]);
+}
+
+#[test]
+fn lower_node_budgets_page_without_skips_and_charge_denied_children() {
+    let (mut computer, world) = setup();
+    for index in 0..5 {
+        add(
+            &mut world.lock().unwrap(),
+            "window",
+            &format!("c{index}"),
+            &format!("Child {index}"),
+        );
+    }
+    let window = handle(&mut computer);
+    let snapshot = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"max_nodes":1}),
+    );
+    let mut root = snapshot["data"]["nodes"][0]["ref"].clone();
+    let mut offset = json!(0);
+    let mut names = Vec::new();
+    for _ in 0..3 {
+        let page = run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"root":root,"mode":"subtree","child_offset":offset,"max_nodes":3}),
+        );
+        let nodes = page["data"]["nodes"].as_array().unwrap();
+        names.extend(nodes.iter().skip(1).map(|node| node["name"].clone()));
+        root = nodes[0]["ref"].clone();
+        offset = page["data"]["next_child_offset"].clone();
+        assert!(page["data"]["visited"].as_u64().unwrap() <= 3);
+        if offset.is_null() {
+            break;
+        }
+    }
+    assert!(
+        offset.is_null(),
+        "bounded pages did not exhaust the siblings"
+    );
+    assert_eq!(
+        names,
+        vec![
+            json!("Child 0"),
+            json!("Child 1"),
+            json!("Child 2"),
+            json!("Child 3"),
+            json!("Child 4")
+        ]
+    );
+    assert_eq!(world.lock().unwrap().child_reads, 5);
+    let minimum = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"root":root,"mode":"subtree","child_offset":0,"max_nodes":2}),
+    );
+    assert_eq!(minimum["data"]["visited"], 2);
+    assert_eq!(minimum["data"]["returned"], 2);
+    assert_eq!(minimum["data"]["next_child_offset"], 1);
+    world.lock().unwrap().deny_all_children = true;
+    let page = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"root":root,"mode":"subtree","child_offset":0,"max_nodes":3}),
+    );
+    assert_eq!(page["data"]["visited"], 3);
+    assert_eq!(page["data"]["returned"], 1);
+    assert_eq!(page["data"]["next_child_offset"], 2);
+    assert_eq!(world.lock().unwrap().child_reads, 8);
+}
+
+#[test]
+fn lower_node_budgets_keep_partial_matches_and_bounded_wait_details() {
+    let (mut computer, world) = setup();
+    for index in 0..5 {
+        add(
+            &mut world.lock().unwrap(),
+            "window",
+            &format!("c{index}"),
+            &format!("Child {index}"),
+        );
+    }
+    let window = handle(&mut computer);
+    let found = run(
+        &mut computer,
+        json!({"action":"find","window":window,"name":"Child 0","max_nodes":2}),
+    );
+    assert_eq!(found["ok"], true);
+    assert_eq!(found["data"]["complete"], false);
+    let reference = found["data"]["nodes"][0]["ref"].clone();
+    assert_eq!(
+        run(&mut computer, json!({"action":"get","ref":reference}))["data"]["name"],
+        "Child 0"
+    );
+    let maps = computer.snapshots.len();
+    let missing = run(
+        &mut computer,
+        json!({"action":"find","window":window,"name":"Child 4","max_nodes":2}),
+    );
+    assert_eq!(missing["error"]["code"], "LIMIT_EXCEEDED");
+    assert_eq!(missing["error"]["details"]["visited"], 2);
+    assert_eq!(computer.snapshots.len(), maps);
+    let timeout = run(
+        &mut computer,
+        json!({"action":"wait","window":window,"name":"Missing","max_nodes":2,"timeout_ms":30}),
+    );
+    assert_eq!(timeout["error"]["code"], "TIMEOUT");
+    assert_eq!(timeout["error"]["details"]["visited"], 2);
+    assert_eq!(timeout["error"]["details"]["reason"], "node_limit");
+    assert_eq!(computer.snapshots.len(), maps);
+}
+
+#[test]
+fn node_budget_validation_is_action_specific_and_paging_makes_progress() {
+    for action in ["snapshot", "find", "wait"] {
+        for maximum in [1, 500] {
+            let mut args = json!({"action":action,"window":"w","max_nodes":maximum});
+            if action != "snapshot" {
+                args["name"] = "Target".into();
+            }
+            assert!(Request::parse(&args).is_ok());
+        }
+    }
+    for value in [
+        json!(0),
+        json!(-1),
+        json!(501),
+        json!(1.5),
+        json!("20"),
+        Value::Null,
+    ] {
+        assert!(
+            Request::parse(&json!({"action":"snapshot","window":"w","max_nodes":value})).is_err()
+        );
+    }
+    for action in ["windows", "get", "click"] {
+        let mut args = json!({"action":action,"max_nodes":20});
+        if action != "windows" {
+            args["ref"] = "@g:0".into();
+        }
+        assert!(Request::parse(&args).is_err());
+    }
+    assert!(Request::parse(&json!({"action":"snapshot","window":"w","root":"@g:0","mode":"subtree","child_offset":0,"max_nodes":1})).is_err());
+    assert!(Request::parse(&json!({"action":"snapshot","window":"w","root":"@g:0","mode":"subtree","child_offset":0,"max_nodes":2})).is_ok());
+    assert_eq!(Request::schema()["max_nodes"]["maximum"], 500);
+}
+
+#[test]
 fn empty_search_errors_retain_bounded_observation_details() {
     for (scenario, code, reason, visited) in [
         ("complete", "ELEMENT_NOT_FOUND", None, 1),
