@@ -21,10 +21,10 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
                     json!({"launcher_pid":pid,"launcher_reaped":true,"delivery":"delivered_unverified","retry_safe":false}),
                 );
             }
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 return Err(Failure {
                     code: "ACTION_FAILED",
-                    message: "application launcher failed after dispatch".into(),
+                    message: format!("application launcher failed after dispatch ({status})"),
                     delivery: "uncertain",
                     reset: false,
                 });

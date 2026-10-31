@@ -470,6 +470,24 @@ fn waits_obey_overall_deadline_without_publishing_empty_maps() {
 }
 #[cfg(unix)]
 #[test]
+fn failed_launcher_preserves_status_and_uncertain_delivery() {
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "exit 7"]);
+    let cancel = AtomicBool::new(false);
+    let error = super::launcher::run(
+        command,
+        &Context {
+            cancelled: &cancel,
+            deadline: Instant::now() + Duration::from_secs(1),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.message.contains("exit status: 7"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn native_worker_timeout_is_bounded_and_uncertain_after_send() {
     let _processes = crate::PROCESS_TESTS.lock().unwrap();
     let mut pipe = super::transport::Pipe::default();
