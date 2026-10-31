@@ -66,6 +66,10 @@ pub(crate) struct Node {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub name_truncated: bool,
+    #[serde(default)]
+    pub title_truncated: bool,
+    #[serde(default)]
     pub value: Option<String>,
     #[serde(default)]
     pub states: HashMap<String, bool>,
@@ -226,12 +230,15 @@ impl Computer {
         let nodes = self.backend()?.windows(cx)?;
         let mut listed = Vec::new();
         let mut evicted = Vec::new();
+        let mut bytes = 1024;
+        let mut truncated = false;
         for node in nodes.into_iter().take(256) {
             if !matches_text(&node.app, request.string("app"), request.string("match"))
-                || !matches_text(
+                || !matches_label(
                     &node.title,
                     request.string("title"),
                     request.string("match"),
+                    node.title_truncated,
                 )
             {
                 continue;
@@ -245,18 +252,23 @@ impl Computer {
                     if self.windows.len() == 256
                         && let Some((old, _)) = self.windows.pop_front()
                     {
+                        bytes += old.len() + 3;
                         evicted.push(old);
                     }
                     self.windows.push_back((id.clone(), node.clone()));
                     id
                 };
-            listed.push(
-                json!({"window":handle,"app":node.app,"title":node.title,"bounds":node.bounds}),
-            );
+            let row = json!({"window":handle,"app":node.app,"title":node.title,"title_truncated":node.title_truncated,"bounds":node.bounds});
+            bytes += row.to_string().len();
+            if bytes > 60 * 1024 {
+                truncated = true;
+                break;
+            }
+            listed.push(row);
         }
         self.prune(cx)?;
         Ok(
-            json!({"windows":listed,"evicted_windows":evicted,"delivery":"not_delivered","retry_safe":true}),
+            json!({"windows":listed,"evicted_windows":evicted,"complete":!truncated,"truncated":truncated,"reason":if truncated {Some("output_limit")} else {None},"delivery":"not_delivered","retry_safe":true}),
         )
     }
     #[allow(clippy::too_many_lines)] // one bounded traversal and publication transaction.
@@ -342,7 +354,12 @@ impl Computer {
             let index = entries.len();
             let selected = (!search
                 || matches_text(&node.role, request.string("role"), request.string("match"))
-                    && matches_text(&node.name, request.string("name"), request.string("match"))
+                    && matches_label(
+                        &node.name,
+                        request.string("name"),
+                        request.string("match"),
+                        node.name_truncated,
+                    )
                     && state_matches(&node, request.string("state")))
                 && (request.string("mode") != "interactive"
                     || node.children > 0
@@ -351,7 +368,7 @@ impl Computer {
                         .iter()
                         .any(|a| !matches!(a.as_str(), "focus_element" | "scroll_into_view")));
             if selected {
-                let row = json!({"ref":format!("@{generation}:{index}"),"depth":level,"role":node.role,"name":node.name,"value":node.value,"states":node.states,"actions":node.actions,"children":node.children});
+                let row = json!({"ref":format!("@{generation}:{index}"),"depth":level,"role":node.role,"name":node.name,"name_truncated":node.name_truncated,"value":node.value,"states":node.states,"actions":node.actions,"children":node.children});
                 let size = row.to_string().len();
                 if bytes + size > 60 * 1024 {
                     reason = Some("output_limit");
@@ -369,7 +386,9 @@ impl Computer {
             }
             if node.children > 0 {
                 if level >= depth {
-                    reason.get_or_insert("depth_limit");
+                    if !paged {
+                        reason.get_or_insert("depth_limit");
+                    }
                     continue;
                 }
                 // fetch the next indexed child only after processing the preceding subtree.
@@ -584,6 +603,17 @@ pub fn failure(action: Option<&str>, error: &Failure) -> crate::Observation {
 fn read_delivery(data: &mut Value) {
     data["delivery"] = "not_delivered".into();
     data["retry_safe"] = true.into();
+}
+fn matches_label(actual: &str, pattern: &str, mode: &str, truncated: bool) -> bool {
+    if truncated && !pattern.is_empty() {
+        return mode == "contains"
+            && actual
+                .strip_suffix("...")
+                .unwrap_or(actual)
+                .to_lowercase()
+                .contains(&pattern.to_lowercase());
+    }
+    matches_text(actual, pattern, mode)
 }
 fn matches_text(actual: &str, pattern: &str, mode: &str) -> bool {
     pattern.is_empty()

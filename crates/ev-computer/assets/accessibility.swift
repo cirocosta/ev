@@ -13,6 +13,21 @@ struct AXEntry {
 
 var axEntries = [String: AXEntry]()
 var axDispatched = false
+func axBoundedText(_ text: String, cap: Int = 512) -> String {
+    guard text.utf8.count > cap else { return text }
+    var result = ""
+    var bytes = 0
+    for scalar in text.unicodeScalars {
+        let size = scalar.utf8.count
+        if bytes + size > cap - 3 {
+            break
+        }
+        result.unicodeScalars.append(scalar)
+        bytes += size
+    }
+    return result + "..."
+}
+
 func axString(_ element: AXUIElement, _ attribute: String, cap: Int = 512) throws -> String {
     var value: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
@@ -140,14 +155,14 @@ func axNode(_ id: String) throws -> [String: Any] {
     if let minimized = axOptional(entry.window, "AXMinimized") as? Bool {
         states["visible"] = !minimized
     }
-    var name = try axString(element, "AXTitle")
+    var name = try axString(element, "AXTitle", cap: Int.max)
     if name.isEmpty {
-        name = try axString(element, "AXDescription")
+        name = try axString(element, "AXDescription", cap: Int.max)
     }
     if name.isEmpty {
-        name = try axString(element, "AXHelp")
+        name = try axString(element, "AXHelp", cap: Int.max)
     }
-    var node: [String: Any] = ["id": id, "role": axRole(entry.role), "name": name, "states": states, "actions": actions, "children": max(0, count)]
+    var node: [String: Any] = ["id": id, "role": axRole(entry.role), "name": axBoundedText(name), "name_truncated": name.utf8.count > 512, "states": states, "actions": actions, "children": max(0, count)]
     if !protected, let value = axOptional(element, "AXValue") as? String, value.utf8.count <= 4096 {
         node["value"] = value
     }
@@ -156,7 +171,9 @@ func axNode(_ id: String) throws -> [String: Any] {
     }
     if CFEqual(element, entry.window) {
         node["app"] = NSRunningApplication(processIdentifier: entry.pid)?.localizedName ?? ""
-        node["title"] = try axString(element, "AXTitle")
+        let title = try axString(element, "AXTitle", cap: Int.max)
+        node["title"] = axBoundedText(title)
+        node["title_truncated"] = title.utf8.count > 512
         if let bounds = try? geometry(element) {
             node["bounds"] = ["x": bounds.x, "y": bounds.y, "width": bounds.width, "height": bounds.height]
         }
@@ -178,7 +195,14 @@ func axWindows() throws -> [[String: Any]] {
             guard AXUIElementCopyAttributeValues(element, "AXWindows" as CFString, index, 1, &values) == .success, let list = values as? [AXUIElement], let window = list.first else { continue }
             do {
                 let id = try axRemember(window, window: window, pid: app.processIdentifier)
-                try result.append(axNode(id))
+                let title = try axString(window, "AXTitle", cap: Int.max)
+                let appName = app.localizedName ?? ""
+                guard appName.utf8.count <= 512 else { throw AXFailure("LIMIT_EXCEEDED", "application name exceeds byte limit") }
+                var node: [String: Any] = ["id": id, "role": "window", "title": axBoundedText(title), "title_truncated": title.utf8.count > 512, "app": appName]
+                if let bounds = try? geometry(window) {
+                    node["bounds"] = ["x": bounds.x, "y": bounds.y, "width": bounds.width, "height": bounds.height]
+                }
+                result.append(node)
             } catch let error as AXFailure where error.code == "STALE_REF" { continue }
         }
     }
@@ -198,7 +222,7 @@ func axSet(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) throws {
 }
 
 func axCGWindow(_ entry: AXEntry) throws -> Window {
-    let bounds = try geometry(entry.window); let title = try axString(entry.window, "AXTitle")
+    let bounds = try geometry(entry.window); let title = try axString(entry.window, "AXTitle", cap: 65536)
     let candidates = try windows().filter { $0.pid == entry.pid && $0.birth == entry.birth && $0.bounds == bounds && $0.title == title && $0.layer == 0 }
     guard candidates.count == 1, let window = candidates.first else { throw AXFailure("AMBIGUOUS", "cannot correlate AX window with an on-screen CG window; capture permission may be missing") }
     return window
@@ -324,6 +348,10 @@ func axHandle(_ request: [String: Any]) throws -> Any {
     }
 }
 
+func axReplyLimit(_ operation: String) -> Int {
+    operation == "windows" ? 2 * 1024 * 1024 : 64 * 1024
+}
+
 // newline-delimited bounded messages; EOF closes this session's retained AX objects.
 while true {
     do {
@@ -339,13 +367,15 @@ while true {
         RunLoop.current.run(until: Date().addingTimeInterval(0.002))
         axDispatched = false
         var reply: [String: Any]
+        var replyLimit = 64 * 1024
         do {
             guard let request = try JSONSerialization.jsonObject(with: input) as? [String: Any] else { throw AXFailure("INVALID_ARGS", "expected object") }
+            replyLimit = axReplyLimit(request["op"] as? String ?? "")
             reply = try ["data": axHandle(request)]
         } catch let error as AXFailure { reply = ["error": ["code": error.code, "message": error.message, "dispatched": axDispatched]] }
         catch { reply = ["error": ["code": "ACTION_FAILED", "message": "native accessibility operation failed", "dispatched": axDispatched]] }
         var bytes = try JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys])
-        if bytes.count > 64 * 1024 {
+        if bytes.count > replyLimit {
             bytes = try JSONSerialization.data(withJSONObject: ["error": ["code": "LIMIT_EXCEEDED", "message": "native reply exceeds limit", "dispatched": axDispatched]])
         }
         bytes.append(10); try FileHandle.standardOutput.write(contentsOf: bytes)

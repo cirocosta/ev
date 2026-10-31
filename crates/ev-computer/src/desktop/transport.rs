@@ -118,7 +118,9 @@ impl Pipe {
                     Ok(0) => return Err(Failure::new("INTERNAL", "AX helper exited")),
                     Ok(n) => {
                         if output.len() + n
-                            > if op == "prepare_input" {
+                            > if op == "windows" {
+                                2 * 1024 * 1024
+                            } else if op == "prepare_input" {
                                 256 * 1024
                             } else {
                                 64 * 1024

@@ -381,6 +381,8 @@ impl Atspi {
             children: self.count(&object)?,
             app,
             bounds,
+            name_truncated: false,
+            title_truncated: false,
         })
     }
     fn windows(&mut self) -> Result<Value> {

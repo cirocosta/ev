@@ -17,7 +17,17 @@ impl Backend for Fake {
         Ok(json!({"fake":true}))
     }
     fn windows(&mut self, _: &Context<'_>) -> Result<Vec<Node>> {
-        Ok(vec![self.0.lock().unwrap().nodes["window"].clone()])
+        let mut windows: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .nodes
+            .values()
+            .filter(|node| node.role == "window")
+            .cloned()
+            .collect();
+        windows.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(windows)
     }
     fn read(&mut self, node: &Node, _: &Node, _: &Context<'_>) -> Result<Node> {
         self.0
@@ -194,6 +204,83 @@ fn flat_subtree_pages_reach_siblings_beyond_the_observation_budget() {
     assert_eq!(exhausted["data"]["next_child_offset"], Value::Null);
     assert_eq!(exhausted["data"]["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(world.lock().unwrap().child_reads, before);
+}
+#[test]
+fn large_window_lists_are_bounded_after_filtering() {
+    let (mut computer, world) = setup();
+    {
+        let mut state = world.lock().unwrap();
+        for index in 0..255 {
+            let id = format!("{index:03}");
+            state.nodes.insert(
+                id.clone(),
+                Node {
+                    id,
+                    role: "window".into(),
+                    title: "\n".repeat(512),
+                    app: "other".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        state.nodes.get_mut("window").unwrap().app = "target".into();
+    }
+    let listed = run(&mut computer, json!({"action":"windows"}));
+    assert!(listed.to_string().len() < 64 * 1024);
+    assert_eq!(listed["data"]["truncated"], true);
+    let filtered = run(
+        &mut computer,
+        json!({"action":"wait_window","app":"target"}),
+    );
+    assert_eq!(filtered["ok"], true);
+    assert_eq!(filtered["data"]["windows"][0]["app"], "target");
+    assert_eq!(filtered["data"]["complete"], true);
+}
+#[test]
+fn truncated_labels_cannot_satisfy_exact_matches() {
+    let label = format!("{}...", "a".repeat(509));
+    assert!(!matches_label(&label, &label, "exact", true));
+    assert!(matches_label(&label, &label, "exact", false));
+    assert!(matches_label(&label, "aaa", "contains", true));
+    assert!(!matches_label(&label, "...", "contains", true));
+    let (mut computer, world) = setup();
+    {
+        let mut state = world.lock().unwrap();
+        state.nodes.get_mut("window").unwrap().title = label.clone();
+        state.nodes.get_mut("window").unwrap().title_truncated = true;
+        add(&mut state, "window", "child", &label);
+        state.nodes.get_mut("child").unwrap().name_truncated = true;
+    }
+    let filtered = run(
+        &mut computer,
+        json!({"action":"wait_window","title":label,"timeout_ms":1}),
+    );
+    assert_eq!(filtered["ok"], false);
+    let window = handle(&mut computer);
+    let search = run(
+        &mut computer,
+        json!({"action":"find","window":window,"name":label}),
+    );
+    assert_eq!(search["ok"], false);
+}
+#[test]
+fn flat_page_completeness_ignores_unrequested_descendants() {
+    let (mut computer, world) = setup();
+    {
+        let mut state = world.lock().unwrap();
+        add(&mut state, "window", "container", "Container");
+        add(&mut state, "container", "child", "Child");
+    }
+    let window = handle(&mut computer);
+    let snapshot = run(&mut computer, json!({"action":"snapshot","window":window}));
+    let root = snapshot["data"]["nodes"][0]["ref"].clone();
+    let page = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"child_offset":0}),
+    );
+    assert_eq!(page["data"]["next_child_offset"], Value::Null);
+    assert_eq!(page["data"]["complete"], true);
+    assert_eq!(page["data"]["truncated"], false);
 }
 #[test]
 fn inaccessible_sibling_pages_advance_within_the_native_read_budget() {

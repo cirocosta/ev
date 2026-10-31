@@ -559,6 +559,99 @@ fn claude_history_excludes_native_replay_and_quotes_original_roles() {
     assert!(history.contains("request"));
 }
 #[test]
+fn claude_history_omits_large_images_without_reading_them() {
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "tool".into(),
+            text: "captured screenshot".into(),
+            attachments: vec![Attachment {
+                r#ref: "a".repeat(64),
+                mime: "image/png".into(),
+                size: 9 << 20,
+                ..Attachment::default()
+            }],
+            ..Message::default()
+        })],
+        blobs: Some(Arc::new(|_: &str| {
+            panic!("oversized image must not be read")
+        })),
+        ..Request::default()
+    };
+    let history = claude::history(&request).unwrap().to_string();
+    assert!(history.contains("omitted"));
+    assert!(history.contains("retained in session"));
+}
+
+#[test]
+fn claude_history_accepts_exact_encoded_boundary_with_small_image() {
+    let message = Message {
+        role: "user".into(),
+        text: "x".into(),
+        attachments: vec![Attachment {
+            r#ref: "a".repeat(64),
+            mime: "image/png".into(),
+            size: 1,
+            ..Attachment::default()
+        }],
+        ..Message::default()
+    };
+    let mut request = Request {
+        messages: vec![Arc::new(message)],
+        blobs: Some(Arc::new(|_: &str| Ok(vec![0]))),
+        ..Request::default()
+    };
+    let base = serde_json::to_vec(&claude::history(&request).unwrap())
+        .unwrap()
+        .len();
+    Arc::make_mut(&mut request.messages[0]).text = "a".repeat((8 << 20) - base + 1);
+    let history = claude::history(&request).unwrap();
+    assert_eq!(serde_json::to_vec(&history).unwrap().len(), 8 << 20);
+    assert_eq!(history.as_array().unwrap().last().unwrap()["type"], "image");
+}
+
+#[test]
+fn claude_history_prefers_recent_images_within_encoded_budget() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let observed = reads.clone();
+    let request = Request {
+        messages: (0..3)
+            .map(|index| {
+                Arc::new(Message {
+                    role: "tool".into(),
+                    attachments: vec![Attachment {
+                        r#ref: format!("{index:064x}"),
+                        mime: "image/png".into(),
+                        size: 3 << 20,
+                        ..Attachment::default()
+                    }],
+                    ..Message::default()
+                })
+            })
+            .collect(),
+        blobs: Some(Arc::new(move |reference: &str| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![if reference.ends_with('2') { 2 } else { 1 }; 3 << 20])
+        })),
+        ..Request::default()
+    };
+    let history = claude::history(&request).unwrap();
+    let blocks = history.as_array().unwrap();
+    let images: Vec<_> = blocks
+        .iter()
+        .filter(|block| block["type"] == "image")
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert!(
+        images[0]["source"]["data"]
+            .as_str()
+            .unwrap()
+            .starts_with("AgIC")
+    );
+    assert!(serde_json::to_vec(&history).unwrap().len() <= 8 << 20);
+}
+
+#[test]
 fn claude_history_of_a_later_turn_repeats_the_earlier_blocks() {
     let gif: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
     let message = |role: &str, text: &str, images: usize| Message {

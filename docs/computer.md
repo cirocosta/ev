@@ -114,6 +114,9 @@ reports `scope:"display"` for the main display, with its origin and logical
 size. Other displays are not included. X11 captures are labeled
 `visible_screen_region` or `desktop`; window crops reject detected occlusion,
 minimization and changed geometry. Visible crops can include unrelated content.
+Claude history has a separate 8 MiB encoded budget. It prioritizes recent images
+that fit and substitutes explicit notes for omitted images; the originals remain
+in session storage. A stored screenshot is not proof that every provider sees it.
 
 ## Results, refs and bounds
 
@@ -145,7 +148,17 @@ invalidate native identities. A lost observation response may have evicted maps.
 | Deadline including lock acquisition | 10000 / 30000 ms; minimum 1 ms |
 | Image | 16 megapixels; 8192 pixels per dimension; 16 MiB encoded PNG |
 
-Native worker protocols and object stores are also bounded. Linux rejects
+Native worker protocols and object stores are also bounded. On macOS, display
+names and titles longer than 512 UTF-8 bytes end with `...`; native identity
+attributes are not truncated. Returned labels include truncation flags; truncated
+labels cannot satisfy exact matches. `contains` searches only the retained prefix,
+not the omitted suffix. Window listing does not inspect child controls,
+so an unrelated window's child-count error cannot block discovery. Inspecting
+that affected window can still fail explicitly. Large public window lists report
+`truncated:true` at the output budget; use `wait_window` with an app/title filter
+to narrow before this budget is applied. The private macOS window-list reply has
+a separate 2 MiB cap for up to 256 entries, including JSON escaping.
+Linux rejects
 D-Bus replies over 64 KiB before body deserialization; zbus's raw transport
 buffer has a separate 128 MiB cap. Native framework/property calls can still
 allocate their own replies before ev can inspect their size.
