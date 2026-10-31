@@ -404,7 +404,37 @@ fn accessible_workflow_through_ev_tool_calls() {
     fs::write(root.join("launch-readback.json"), relaunched.to_string()).unwrap();
     let windows = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
     let window = windows["windows"][0]["window"].clone();
-    driver.call(json!({"action":"snapshot","window":window}));
+    let initial = driver.call(json!({"action":"snapshot","window":window}));
+    if kind == "macos" {
+        let area = initial["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["role"] == "scroll_area")
+            .unwrap();
+        assert!(
+            area["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| action == "scroll")
+        );
+        let before = state(&root, |_| true)["scroll"].clone();
+        let boundary =
+            driver.call(json!({"action":"scroll","ref":area["ref"],"direction":"down","steps":3}));
+        assert_eq!(boundary["already_satisfied"], true);
+        assert_eq!(boundary["at_boundary"], true);
+        assert_eq!(boundary["delivery"], "not_delivered");
+        assert_eq!(boundary["retry_safe"], true);
+        assert_eq!(boundary["steps_delivered"], 0);
+        let replied = state(&root, |_| true)["sample"].as_u64().unwrap();
+        let after = state(&root, |value| {
+            value["sample"]
+                .as_u64()
+                .is_some_and(|sample| sample > replied)
+        });
+        assert_eq!(after["scroll"], before);
+    }
     let button = driver.find(&window, "Activate", Some("button"));
     driver.error(json!({"action":"toggle","ref":button}), "UNSUPPORTED");
     if kind != "macos" {

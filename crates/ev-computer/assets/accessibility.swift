@@ -133,6 +133,14 @@ func axNode(_ id: String) throws -> [String: Any] {
     if entry.role == "AXScrollBar", axSettable(element, "AXValue") {
         actions.append("scroll")
     }
+    if entry.role == "AXScrollArea" {
+        for attribute in ["AXVerticalScrollBar", "AXHorizontalScrollBar"] {
+            if let bar = axElement(axOptional(element, attribute)), axSettable(bar, "AXValue") {
+                actions.append("scroll")
+                break
+            }
+        }
+    }
     if axSettable(element, "AXFocused") {
         actions.append("focus_element")
     }
@@ -231,6 +239,19 @@ func axSet(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) throws {
     axDispatched = true; try set(element, name as CFString, value)
 }
 
+func axScroll(_ current: Double, direction: String, steps: Int, setValue: (Double) throws -> Void) throws -> [String: Any] {
+    guard current.isFinite, (0.0 ... 1.0).contains(current) else { throw AXFailure("UNSUPPORTED", "scrollbar value is not a finite normalized position") }
+    guard ["up", "down", "left", "right"].contains(direction), (1 ... 10).contains(steps) else { throw AXFailure("INVALID_ARGS", "invalid scroll direction or steps") }
+    let backward = ["up", "left"].contains(direction)
+    if current == (backward ? 0 : 1) {
+        return ["delivery": "not_delivered", "retry_safe": true, "mechanism": "AXValue", "steps_delivered": 0, "already_satisfied": true, "at_boundary": true, "position": current]
+    }
+    let delta = (backward ? -0.1 : 0.1) * Double(steps)
+    let target = min(1, max(0, current + delta))
+    try setValue(target)
+    return ["delivery": "delivered_unverified", "retry_safe": false, "mechanism": "AXValue", "steps_delivered": steps, "position_before": current, "position_requested": target]
+}
+
 func axCGWindow(_ entry: AXEntry) throws -> Window {
     let bounds = try geometry(entry.window); let title = try axString(entry.window, "AXTitle", cap: 65536)
     let candidates = try windows().filter { $0.pid == entry.pid && $0.birth == entry.birth && $0.bounds == bounds && $0.title == title && $0.layer == 0 }
@@ -301,9 +322,7 @@ func axAct(_ data: [String: Any]) throws -> [String: Any] {
             guard let bar = axElement(axOptional(element, ["left", "right"].contains(direction) ? "AXHorizontalScrollBar" : "AXVerticalScrollBar")) else { throw AXFailure("UNSUPPORTED", "no accessible scrollbar; request physical_scroll explicitly") }; scrollbar = bar
         }
         guard let current = axOptional(scrollbar, "AXValue") as? Double else { throw AXFailure("UNSUPPORTED", "scrollbar value unavailable") }
-        let delta = (["up", "left"].contains(direction) ? -0.1 : 0.1) * Double(steps)
-        try axSet(scrollbar, "AXValue", NSNumber(value: min(1, max(0, current + delta))))
-        return ["delivery": "delivered_unverified", "retry_safe": false, "mechanism": "AXValue", "steps_delivered": steps]
+        return try axScroll(current, direction: direction, steps: steps) { try axSet(scrollbar, "AXValue", NSNumber(value: $0)) }
     default: throw AXFailure("UNSUPPORTED", "unsupported AX action")
     }
     return ["delivery": "delivered_unverified", "retry_safe": false, "mechanism": "AX"]

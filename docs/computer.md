@@ -90,7 +90,14 @@ rejected before editing. Protected text values are omitted. Existing values over
 available, including clearing with empty `set_value`.
 
 On Linux, target an accessible `scroll_bar` for value-based scrolling. On
-macOS, an accessible scroll area can also expose its native scrollbar.
+macOS, a `scroll_area` advertises `scroll` when it exposes a settable native
+scrollbar. At the requested normalized endpoint, macOS returns
+`already_satisfied:true`, `at_boundary:true`, and `steps_delivered:0`, with
+`not_delivered` and `retry_safe:true`. This describes the observed scrollbar, not
+completion of the user's navigation goal. A boundary is not evidence of an
+accessibility failure or a reason by itself to switch to physical scrolling.
+For dispatched changes, `position_before` is observed and `position_requested`
+is the clamped target, not verified movement or a final position.
 `close_app` requests graceful application termination on macOS; Linux EWMH
 requests close of the selected window and reports `scope:"window"`.
 `launch` accepts a bundle identifier on macOS or an installed `.desktop`

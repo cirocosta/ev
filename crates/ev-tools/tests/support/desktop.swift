@@ -8,6 +8,7 @@ commands.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.select
 edit.submenu = commands; menu.addItem(edit); app.mainMenu = menu
 var clicks = 0
 var rowCount = 100
+var sample = 0
 let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 560, height: 420), styleMask: [.titled, .closable], backing: .buffered, defer: false)
 window.title = "ev accessible macOS fixture"
 window.setAccessibilityIdentifier("window-a")
@@ -60,7 +61,8 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
             }
         }
         let selection = (window.firstResponder as? NSTextView)?.selectedRange() ?? NSRange(location: 0, length: 0)
-        let state: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount]
+        sample += 1
+        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount]
         if let bytes = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
             try? bytes.write(to: root.appendingPathComponent("state.json"), options: .atomic)
         }

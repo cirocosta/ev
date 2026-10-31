@@ -72,6 +72,96 @@ fn accessibility_display_text_is_bounded_without_splitting_unicode() {
 }
 
 #[test]
+fn accessibility_scroll_boundaries_are_verified_no_ops() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("main.swift");
+    let binary = directory.path().join("scroll-tests");
+    let accessibility = include_str!("../assets/accessibility.swift")
+        .split("// newline-delimited bounded messages;")
+        .next()
+        .unwrap();
+    let cases = r#"
+        for (current, direction, target, boundary) in [
+            (1.0, "down", 1.0, true), (1.0, "right", 1.0, true),
+            (0.0, "up", 0.0, true), (0.0, "left", 0.0, true),
+            (1.0, "up", 0.7, false), (0.0, "down", 0.3, false),
+            (1.0, "left", 0.7, false), (0.0, "right", 0.3, false),
+            (0.5, "up", 0.2, false), (0.5, "down", 0.8, false),
+            (0.95, "down", 1.0, false), (0.05, "up", 0.0, false)
+        ] {
+            var writes = [Double]()
+            let reply = try axScroll(current, direction: direction, steps: 3) { writes.append($0) }
+            if boundary {
+                assert(writes.isEmpty, "boundary dispatched an unchanged value")
+                assert(reply["delivery"] as? String == "not_delivered")
+                assert(reply["retry_safe"] as? Bool == true)
+                assert(reply["already_satisfied"] as? Bool == true)
+                assert(reply["at_boundary"] as? Bool == true)
+                assert(reply["steps_delivered"] as? Int == 0)
+            } else {
+                assert(writes.count == 1 && abs(writes[0] - target) < 0.00001)
+                assert(reply["delivery"] as? String == "delivered_unverified")
+                assert(reply["retry_safe"] as? Bool == false)
+                assert(reply["position_before"] as? Double == current)
+                assert(abs((reply["position_requested"] as! Double) - target) < 0.00001)
+                assert(reply["at_boundary"] == nil)
+            }
+        }
+        for current in [Double.nan, Double.infinity, -Double.infinity, -0.1, 1.1] {
+            var writes = 0
+            do {
+                _ = try axScroll(current, direction: "down", steps: 1) { _ in writes += 1 }
+                assertionFailure("invalid native position was accepted")
+            } catch let error as AXFailure { assert(error.code == "UNSUPPORTED" && writes == 0) }
+        }
+        for steps in [0, 11] {
+            do {
+                _ = try axScroll(0.5, direction: "down", steps: steps) { _ in assertionFailure("invalid steps dispatched") }
+                assertionFailure("invalid steps accepted")
+            } catch {}
+        }
+        axDispatched = false
+        do {
+            _ = try axScroll(0.5, direction: "down", steps: 1) { _ in
+                axDispatched = true
+                throw Failure("setter failed after dispatch")
+            }
+            assertionFailure("setter failure was swallowed")
+        } catch let error as Failure { assert(error.message == "setter failed after dispatch" && axDispatched) }
+        do {
+            _ = try axScroll(0.5, direction: "invalid", steps: 1) { _ in assertionFailure("invalid direction dispatched") }
+            assertionFailure("invalid direction accepted")
+        } catch let error as AXFailure { assert(error.code == "INVALID_ARGS") }
+    "#;
+    std::fs::write(
+        &script,
+        format!(
+            "{}\n{}\n{}",
+            include_str!("../assets/computer.swift"),
+            accessibility,
+            cases
+        ),
+    )
+    .unwrap();
+    assert!(
+        std::process::Command::new("/usr/bin/xcrun")
+            .args(["swiftc", "-D", "COMPUTER_FOCUS_TESTS"])
+            .arg(script)
+            .arg("-o")
+            .arg(&binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        std::process::Command::new(binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn native_focus_verification() {
     let directory = tempfile::tempdir().unwrap();
     let script = directory.path().join("main.swift");
