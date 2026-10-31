@@ -83,7 +83,7 @@ impl Request {
                         .any(|k| k == key)
             {
                 return Err(Failure::invalid(format!(
-                    "{action} does not accept {key} or null"
+                    "{action} has an unsupported field or null value"
                 )));
             }
             if ["x", "y"].contains(&key.as_str()) {

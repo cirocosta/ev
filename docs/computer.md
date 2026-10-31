@@ -35,6 +35,10 @@ that observation interval and does not prove permanent absence.
 
 Each observation reports visited/returned counts, `complete`, `truncated`, and
 a reason. Depth, node, byte, access and time limits make searches incomplete.
+An empty search returns these fields in `error.details`, with no `data` or new
+snapshot map. A wait that expires between polls retains the last poll's details;
+its counts and completeness describe that observation, not the whole wait or
+permanent absence. If no observation completed, details may be absent.
 Narrow with `root` when a whole-window search exhausts its budget. A failed or
 evicted ref returns `STALE_REF`; ev never silently rematches it by name.
 

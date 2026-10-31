@@ -63,6 +63,7 @@ pub(super) fn deliver(
             ),
             delivery: "uncertain",
             reset: true,
+            details: None,
         });
     }
     result.map_err(|mut e| {

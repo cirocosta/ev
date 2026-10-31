@@ -12,7 +12,7 @@ mod transport;
 pub use linux::worker as linux_worker;
 #[cfg(test)]
 mod tests;
-pub use request::Request;
+pub use request::{ACTIONS, Request};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -28,6 +28,15 @@ pub struct Failure {
     pub message: String,
     pub delivery: &'static str,
     pub reset: bool,
+    pub details: Option<SearchDetails>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchDetails {
+    visited: usize,
+    returned: usize,
+    complete: bool,
+    truncated: bool,
+    reason: Option<&'static str>,
 }
 impl Failure {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
@@ -36,6 +45,7 @@ impl Failure {
             message: message.into(),
             delivery: "not_delivered",
             reset: false,
+            details: None,
         }
     }
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
@@ -399,7 +409,7 @@ impl Computer {
             }
         }
         if search && rows.is_empty() {
-            return Err(Failure::new(
+            let mut error = Failure::new(
                 match reason {
                     Some("TIMEOUT") => "TIMEOUT",
                     Some("CANCELLED") => "CANCELLED",
@@ -411,7 +421,15 @@ impl Computer {
                     "no matching element observed; incomplete reason: {}",
                     reason.unwrap_or("none")
                 ),
-            ));
+            );
+            error.details = Some(SearchDetails {
+                visited,
+                returned: 0,
+                complete: reason.is_none(),
+                truncated: reason.is_some(),
+                reason,
+            });
+            return Err(error);
         }
         let retained = entries.len();
         let mut evicted = Vec::new();
@@ -535,7 +553,13 @@ impl Computer {
                 match self.observe(request, cx) {
                     Ok(data) => break data,
                     Err(error) if matches!(error.code, "ELEMENT_NOT_FOUND" | "LIMIT_EXCEEDED") => {
-                        cx.pause()?;
+                        if let Err(mut stopped) = cx.pause() {
+                            if stopped.code == "TIMEOUT" {
+                                // these counts describe the last poll, not the full wait interval.
+                                stopped.details = error.details;
+                            }
+                            return Err(stopped);
+                        }
                     }
                     Err(error) => return Err(error),
                 }
@@ -598,7 +622,15 @@ impl Computer {
     }
 }
 pub fn failure(action: Option<&str>, error: &Failure) -> crate::Observation {
-    crate::Observation { text: json!({"ok":false,"action":action,"error":{"code":error.code,"message":error.message,"delivery":error.delivery,"retry_safe":error.delivery == "not_delivered"}}).to_string(),failed:true,..Default::default() }
+    let mut body = json!({"code":error.code,"message":error.message,"delivery":error.delivery,"retry_safe":error.delivery == "not_delivered"});
+    if let Some(details) = &error.details {
+        body["details"] = json!(details);
+    }
+    crate::Observation {
+        text: json!({"ok":false,"action":action,"error":body}).to_string(),
+        failed: true,
+        ..Default::default()
+    }
 }
 fn read_delivery(data: &mut Value) {
     data["delivery"] = "not_delivered".into();

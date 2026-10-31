@@ -59,6 +59,7 @@ fn bus_error(error: zbus::Error) -> Failure {
                 .into(),
         delivery: "not_delivered",
         reset,
+        details: None,
     }
 }
 impl Atspi {

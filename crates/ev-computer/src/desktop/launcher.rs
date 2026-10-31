@@ -27,6 +27,7 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
                     message: format!("application launcher failed after dispatch ({status})"),
                     delivery: "uncertain",
                     reset: false,
+                    details: None,
                 });
             }
             Ok(None) => {}
@@ -60,6 +61,7 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
                 message: "launcher status failed; owned launcher reaped".into(),
                 delivery: "uncertain",
                 reset: false,
+                details: None,
             });
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -69,5 +71,6 @@ pub(super) fn run(mut command: Command, cx: &Context<'_>) -> Result<Value> {
         message: "launcher termination/reaping unconfirmed".into(),
         delivery: "uncertain",
         reset: false,
+        details: None,
     })
 }

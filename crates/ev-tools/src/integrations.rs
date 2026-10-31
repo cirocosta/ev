@@ -109,7 +109,7 @@ impl ToolExtension for ComputerTools {
             .arguments
             .get("action")
             .and_then(serde_json::Value::as_str)
-            .filter(|a| a.len() <= 128);
+            .filter(|a| ev_computer::desktop::ACTIONS.contains(a));
         let observation = match ev_computer::desktop::Request::parse(&call.arguments) {
             Err(error) => ev_computer::desktop::failure(action, &error),
             Ok(request) => {
@@ -133,6 +133,7 @@ impl ToolExtension for ComputerTools {
                                 message: "computer session lock wait interrupted".into(),
                                 delivery: "not_delivered",
                                 reset: false,
+                                details: None,
                             },
                         );
                     }
@@ -149,6 +150,7 @@ impl ToolExtension for ComputerTools {
                                     message: "computer session owner failed".into(),
                                     delivery: "not_delivered",
                                     reset: false,
+                                    details: None,
                                 },
                             );
                         }
@@ -346,7 +348,34 @@ impl ToolExtension for McpTools {
 #[cfg(test)]
 mod computer_tests {
     use super::*;
+    use serde_json::Value;
 
+    #[test]
+    fn computer_error_envelopes_normalize_invalid_actions() {
+        let tools = ComputerTools::new(
+            "invalid-action",
+            Arc::new(|_| Err(ToolError("unused".into()))),
+        );
+        for (arguments, action) in [
+            (json!({}), Value::Null),
+            (json!({"action":7}), Value::Null),
+            (json!({"action":"unknown"}), Value::Null),
+            (json!({"action":"click"}), json!("click")),
+        ] {
+            let call = ToolCall {
+                id: "invalid".into(),
+                name: "computer".into(),
+                arguments,
+            };
+            let result = tools.execute(&call, &AtomicBool::new(false)).unwrap();
+            let envelope: Value = serde_json::from_str(&result.text).unwrap();
+            assert!(result.failed);
+            assert_eq!(envelope["action"], action, "{envelope}");
+            assert_eq!(envelope["error"]["code"], "INVALID_ARGS");
+            assert!(envelope.get("data").is_none());
+            assert!(!tools.computer.lock().unwrap().is_open());
+        }
+    }
     #[test]
     fn computer_schema_and_invalid_admission_use_common_contract() {
         let tools = ComputerTools::new("schema", Arc::new(|_| Err(ToolError("unused".into()))));

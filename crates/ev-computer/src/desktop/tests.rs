@@ -118,6 +118,64 @@ fn add(world: &mut World, parent: &str, id: &str, name: &str) {
     world.nodes.get_mut(parent).unwrap().children = children.len();
 }
 #[test]
+fn empty_search_errors_retain_bounded_observation_details() {
+    for (scenario, code, reason, visited) in [
+        ("complete", "ELEMENT_NOT_FOUND", None, 1),
+        ("depth", "LIMIT_EXCEEDED", Some("depth_limit"), 2),
+        ("nodes", "LIMIT_EXCEEDED", Some("node_limit"), 500),
+        ("denied", "PERMISSION_DENIED", Some("PERMISSION_DENIED"), 2),
+        ("timeout", "TIMEOUT", Some("TIMEOUT"), 2),
+        ("cancelled", "CANCELLED", Some("CANCELLED"), 2),
+    ] {
+        let (mut computer, world) = setup();
+        {
+            let mut world = world.lock().unwrap();
+            match scenario {
+                "depth" => {
+                    add(&mut world, "window", "group", "Group");
+                    add(&mut world, "group", "child", "Child");
+                }
+                "nodes" => {
+                    world.nodes.get_mut("window").unwrap().children = 1000;
+                    world.deny_all_children = true;
+                }
+                "denied" | "timeout" | "cancelled" => {
+                    world.nodes.get_mut("window").unwrap().children = 1;
+                    world.child_error = Some(code);
+                }
+                _ => {}
+            }
+        }
+        let w = handle(&mut computer);
+        let result = run(
+            &mut computer,
+            json!({"action":"find","window":w,"name":"absent","depth":1}),
+        );
+        assert_eq!(result["error"]["code"], code, "{scenario}: {result}");
+        assert_eq!(
+            result["error"]["details"],
+            json!({"visited":visited,"returned":0,"complete":reason.is_none(),"truncated":reason.is_some(),"reason":reason}),
+            "{scenario}: {result}"
+        );
+        assert!(result.get("data").is_none());
+        assert_eq!(result["error"]["delivery"], "not_delivered");
+        assert_eq!(result["error"]["retry_safe"], true);
+        assert!(result.to_string().len() < 1024);
+        assert!(computer.snapshots.is_empty());
+    }
+}
+
+#[test]
+fn request_errors_do_not_echo_untrusted_field_names() {
+    let key = "untrusted-field-".repeat(200);
+    let mut args = json!({"action":"windows"});
+    args[&key] = true.into();
+    let error = Request::parse(&args).unwrap_err();
+    assert!(!error.message.contains(&key));
+    assert!(error.message.len() < 256);
+}
+
+#[test]
 fn request_shape_rejects_irrelevant_fields_before_effects() {
     for value in [
         json!({}),
@@ -465,9 +523,54 @@ fn waits_obey_overall_deadline_without_publishing_empty_maps() {
         json!({"action":"wait","window":w,"name":"absent","timeout_ms":20}),
     );
     assert_eq!(result["error"]["code"], "TIMEOUT");
+    assert_eq!(
+        result["error"]["details"],
+        json!({"visited":1,"returned":0,"complete":true,"truncated":false,"reason":null})
+    );
     assert!(began.elapsed() < Duration::from_millis(300));
     assert!(computer.snapshots.is_empty());
 }
+#[test]
+fn wait_timeout_retains_the_last_incomplete_poll_without_publishing_refs() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "group", "Group");
+        add(&mut world, "group", "child", "Child");
+    }
+    let w = handle(&mut computer);
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","window":w,"name":"absent","depth":1,"timeout_ms":20}),
+    );
+    assert_eq!(result["error"]["code"], "TIMEOUT");
+    assert_eq!(
+        result["error"]["details"],
+        json!({"visited":2,"returned":0,"complete":false,"truncated":true,"reason":"depth_limit"})
+    );
+    assert!(result.get("data").is_none());
+    assert!(computer.snapshots.is_empty());
+}
+
+#[test]
+fn cancelled_search_before_traversal_does_not_invent_details() {
+    let (mut computer, _) = setup();
+    let w = handle(&mut computer);
+    let request = Request::parse(&json!({"action":"find","window":w,"name":"absent"})).unwrap();
+    let cancel = AtomicBool::new(true);
+    let result = computer.execute(
+        &request,
+        &Context {
+            cancelled: &cancel,
+            deadline: request.deadline(),
+        },
+    );
+    let envelope: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(envelope["error"]["code"], "CANCELLED");
+    assert!(envelope["error"].get("details").is_none());
+    assert!(computer.snapshots.is_empty());
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_launcher_preserves_status_and_uncertain_delivery() {
