@@ -1,5 +1,6 @@
 //! Verified macOS window actions with per-session opaque references.
 
+pub mod desktop;
 mod input;
 mod native;
 mod request;
@@ -19,6 +20,9 @@ use std::{
 };
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 static DESKTOP: Mutex<()> = Mutex::new(());
+// process fixtures measure protocol behavior, not concurrent cold executable startup.
+#[cfg(test)]
+static PROCESS_TESTS: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Point {
@@ -83,6 +87,8 @@ pub struct Observation {
 #[derive(Debug)]
 enum PostFailure {
     Rejected(Error),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    // only the legacy macOS adapter posts input.
     Unknown(Error),
 }
 
@@ -472,8 +478,8 @@ fn text(value: &impl Serialize) -> Result<Observation, Error> {
 
 pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
     use image::{ImageDecoder, ImageEncoder};
-    if data.len() > 8 << 20 {
-        return Err("window image exceeds 8 MiB; resize the window".into());
+    if data.len() > 16 << 20 {
+        return Err("window image exceeds 16 MiB; resize the window".into());
     }
     let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(data))?;
     let (width, height) = decoder.dimensions();
@@ -481,7 +487,7 @@ pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
         || height == 0
         || width > 8192
         || height > 8192
-        || u64::from(width) * u64::from(height) > 16 << 20
+        || u64::from(width) * u64::from(height) > 16_000_000
     {
         return Err(
             "window image exceeds 8192 pixels per dimension or 16 megapixels; resize the window"
@@ -499,8 +505,8 @@ pub fn clean_png(data: &[u8]) -> Result<(Vec<u8>, u32, u32), Error> {
         height,
         image::ExtendedColorType::Rgba8,
     )?;
-    if clean.len() > 8 << 20 {
-        return Err("clean window image exceeds 8 MiB; resize the window".into());
+    if clean.len() > 16 << 20 {
+        return Err("clean window image exceeds 16 MiB; resize the window".into());
     }
     Ok((clean, width, height))
 }
@@ -1161,7 +1167,7 @@ mod tests {
         let (clean, width, height) = clean_png(&bytes).unwrap();
         assert_eq!((width, height), (4, 4));
         assert_ne!(clean, Vec::<u8>::new());
-        assert!(clean_png(&vec![0; 8 * 1024 * 1024 + 1]).is_err());
+        assert!(clean_png(&vec![0; 16 * 1024 * 1024 + 1]).is_err());
         assert!(clean_png(b"not png").is_err());
     }
     #[test]
@@ -1283,7 +1289,6 @@ mod tests {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn private_tempdir() -> std::io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]

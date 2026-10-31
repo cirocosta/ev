@@ -1,0 +1,680 @@
+use super::*;
+use std::sync::{Arc, Mutex};
+#[derive(Default)]
+struct World {
+    nodes: HashMap<String, Node>,
+    children: HashMap<String, Vec<String>>,
+    actions: usize,
+    fail_after_dispatch: bool,
+    deny_first_child: bool,
+    deny_all_children: bool,
+    child_reads: usize,
+    child_error: Option<&'static str>,
+}
+struct Fake(Arc<Mutex<World>>);
+impl Backend for Fake {
+    fn diagnostics(&mut self, _: &Context<'_>) -> Result<Value> {
+        Ok(json!({"fake":true}))
+    }
+    fn windows(&mut self, _: &Context<'_>) -> Result<Vec<Node>> {
+        Ok(vec![self.0.lock().unwrap().nodes["window"].clone()])
+    }
+    fn read(&mut self, node: &Node, _: &Node, _: &Context<'_>) -> Result<Node> {
+        self.0
+            .lock()
+            .unwrap()
+            .nodes
+            .get(&node.id)
+            .cloned()
+            .ok_or_else(|| Failure::new("STALE_REF", "removed native object"))
+    }
+    fn child(&mut self, node: &Node, index: usize, _: &Context<'_>) -> Result<Node> {
+        let mut world = self.0.lock().unwrap();
+        world.child_reads += 1;
+        if let Some(code) = world.child_error {
+            return Err(Failure::new(code, "interrupted before child read"));
+        }
+        if world.deny_all_children {
+            return Err(Failure::new("PERMISSION_DENIED", "denied child"));
+        }
+        if world.deny_first_child && index == 0 && node.id == "window" {
+            return Err(Failure::new("PERMISSION_DENIED", "denied child"));
+        }
+        Ok(world.nodes[&world.children[&node.id][index]].clone())
+    }
+    fn act(&mut self, _: &Request, _: Option<&Node>, _: &Context<'_>) -> Result<Value> {
+        let mut world = self.0.lock().unwrap();
+        world.actions += 1;
+        if world.fail_after_dispatch {
+            Err(Failure::new("TIMEOUT", "late reply").uncertain().reset())
+        } else {
+            Ok(json!({"delivery":"delivered_unverified","retry_safe":false}))
+        }
+    }
+    fn screenshot(&mut self, _: Option<&Node>, _: &Context<'_>) -> Result<(Value, Vec<u8>)> {
+        Err(Failure::new("UNSUPPORTED", "fake capture"))
+    }
+}
+fn setup() -> (Computer, Arc<Mutex<World>>) {
+    let world = Arc::new(Mutex::new(World::default()));
+    world.lock().unwrap().nodes.insert(
+        "window".into(),
+        Node {
+            id: "window".into(),
+            role: "window".into(),
+            ..Default::default()
+        },
+    );
+    (
+        Computer {
+            backend: Some(Box::new(Fake(world.clone()))),
+            ..Default::default()
+        },
+        world,
+    )
+}
+#[allow(clippy::needless_pass_by_value)] // test calls read naturally as JSON literals.
+fn run(computer: &mut Computer, args: Value) -> Value {
+    let request = Request::parse(&args).unwrap();
+    let cancelled = AtomicBool::new(false);
+    let result = computer.execute(
+        &request,
+        &Context {
+            cancelled: &cancelled,
+            deadline: request.deadline(),
+        },
+    );
+    serde_json::from_str(&result.text).unwrap()
+}
+fn handle(computer: &mut Computer) -> String {
+    run(computer, json!({"action":"windows"}))["data"]["windows"][0]["window"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+fn add(world: &mut World, parent: &str, id: &str, name: &str) {
+    world.nodes.insert(
+        id.into(),
+        Node {
+            id: id.into(),
+            name: name.into(),
+            role: "button".into(),
+            actions: vec!["click".into()],
+            ..Default::default()
+        },
+    );
+    let children = world.children.entry(parent.into()).or_default();
+    children.push(id.into());
+    world.nodes.get_mut(parent).unwrap().children = children.len();
+}
+#[test]
+fn request_shape_rejects_irrelevant_fields_before_effects() {
+    for value in [
+        json!({}),
+        json!({"action":"click","ref":"@a:0","x":1}),
+        json!({"action":"snapshot","window":"w","depth":21}),
+        json!({"action":"type","ref":"r","text":""}),
+        json!({"action":"physical_click","space":"window","x":0,"y":0}),
+        json!({"action":"wait","window":"w"}),
+        json!({"action":"press","key":"Ctrl+Unknown"}),
+        json!({"action":"snapshot","window":"w","child_offset":0}),
+        json!({"action":"snapshot","window":"w","mode":"subtree","root":"r","child_offset":-1}),
+        json!({"action":"snapshot","window":"w","mode":"subtree","root":"r","child_offset":2_147_483_648_u64}),
+        json!({"action":"snapshot","window":"w","mode":"subtree","root":"r","depth":2,"child_offset":0}),
+    ] {
+        assert!(Request::parse(&value).is_err(), "{value}");
+    }
+    assert!(Request::parse(&json!({"action":"set_value","ref":"r","text":""})).is_ok());
+}
+#[test]
+fn flat_subtree_pages_reach_siblings_beyond_the_observation_budget() {
+    let (mut computer, world) = setup();
+    for index in 0..600 {
+        add(
+            &mut world.lock().unwrap(),
+            "window",
+            &format!("child-{index}"),
+            &format!("Child {index}"),
+        );
+    }
+    let window = handle(&mut computer);
+    let snapshot = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1}),
+    );
+    let mut root = snapshot["data"]["nodes"][0]["ref"].clone();
+    let mut offset = 0;
+    let mut names = Vec::new();
+    let mut target = None;
+    loop {
+        let page = run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"depth":1,"child_offset":offset}),
+        );
+        assert_eq!(page["ok"], true);
+        let data = &page["data"];
+        root = data["nodes"][0]["ref"].clone();
+        assert!(data["visited"].as_u64().unwrap() <= 500);
+        assert!(page.to_string().len() <= 64 * 1024);
+        for node in data["nodes"].as_array().unwrap().iter().skip(1) {
+            names.push(node["name"].as_str().unwrap().to_owned());
+            if node["name"] == "Child 550" {
+                target = Some(node["ref"].clone());
+            }
+        }
+        if let Some(next) = data["next_child_offset"].as_u64() {
+            assert!(next > offset);
+            assert_eq!(
+                usize::try_from(next).unwrap(),
+                names.len(),
+                "a page skipped an unreturned child"
+            );
+            offset = next;
+        } else {
+            break;
+        }
+    }
+    assert_eq!(
+        names,
+        (0..600).map(|n| format!("Child {n}")).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        run(
+            &mut computer,
+            json!({"action":"click","ref":target.unwrap()})
+        )["ok"],
+        true
+    );
+    assert_eq!(world.lock().unwrap().actions, 1);
+    let before = world.lock().unwrap().child_reads;
+    let exhausted = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"child_offset":1000}),
+    );
+    assert_eq!(exhausted["data"]["next_child_offset"], Value::Null);
+    assert_eq!(exhausted["data"]["nodes"].as_array().unwrap().len(), 1);
+    assert_eq!(world.lock().unwrap().child_reads, before);
+}
+#[test]
+fn inaccessible_sibling_pages_advance_within_the_native_read_budget() {
+    let (mut computer, world) = setup();
+    {
+        let mut state = world.lock().unwrap();
+        for index in 0..600 {
+            add(&mut state, "window", &format!("child-{index}"), "Hidden");
+        }
+    }
+    let window = handle(&mut computer);
+    let snapshot = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"depth":1}),
+    );
+    let root = snapshot["data"]["nodes"][0]["ref"].clone();
+    world.lock().unwrap().deny_all_children = true;
+    let first = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"child_offset":0}),
+    );
+    assert_eq!(first["data"]["visited"], 500);
+    assert_eq!(first["data"]["next_child_offset"], 499);
+    assert_eq!(first["data"]["complete"], false);
+    let root = first["data"]["nodes"][0]["ref"].clone();
+    let second = run(
+        &mut computer,
+        json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"child_offset":499}),
+    );
+    assert_eq!(second["data"]["visited"], 102);
+    assert_eq!(second["data"]["next_child_offset"], Value::Null);
+    assert_eq!(second["data"]["reason"], "PERMISSION_DENIED");
+    assert_eq!(second["data"]["complete"], false);
+}
+#[test]
+fn interrupted_child_pages_preserve_the_unreturned_offset() {
+    for code in ["TIMEOUT", "CANCELLED"] {
+        let (mut computer, world) = setup();
+        for index in 0..10 {
+            add(
+                &mut world.lock().unwrap(),
+                "window",
+                &format!("child-{index}"),
+                "Child",
+            );
+        }
+        let window = handle(&mut computer);
+        let snapshot = run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"depth":1}),
+        );
+        let root = snapshot["data"]["nodes"][0]["ref"].clone();
+        world.lock().unwrap().child_error = Some(code);
+        let before = world.lock().unwrap().child_reads;
+        let page = run(
+            &mut computer,
+            json!({"action":"snapshot","window":window,"mode":"subtree","root":root,"child_offset":3}),
+        );
+        assert_eq!(page["data"]["next_child_offset"], 3);
+        assert_eq!(page["data"]["reason"], code);
+        assert_eq!(world.lock().unwrap().child_reads, before + 1);
+    }
+}
+#[test]
+fn generations_survive_windows_but_expire_after_eight_maps() {
+    let (mut computer, _) = setup();
+    let w = handle(&mut computer);
+    let snapshot = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snapshot["data"]["nodes"][0]["ref"].clone();
+    assert_eq!(handle(&mut computer), w);
+    assert_eq!(
+        run(&mut computer, json!({"action":"get","ref":reference}))["ok"],
+        true
+    );
+    for _ in 0..8 {
+        assert_eq!(
+            run(&mut computer, json!({"action":"snapshot","window":w}))["ok"],
+            true
+        );
+    }
+    assert_eq!(
+        run(&mut computer, json!({"action":"get","ref":reference}))["error"]["code"],
+        "STALE_REF"
+    );
+}
+#[test]
+fn refs_are_session_scoped_and_detect_removed_native_objects() {
+    let (mut first, world) = setup();
+    let (mut second, _) = setup();
+    let w = handle(&mut first);
+    add(&mut world.lock().unwrap(), "window", "target", "Target");
+    let snap = run(&mut first, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    assert_eq!(
+        run(&mut second, json!({"action":"get","ref":reference}))["error"]["code"],
+        "STALE_REF"
+    );
+    world.lock().unwrap().nodes.remove("target");
+    assert_eq!(
+        run(&mut first, json!({"action":"click","ref":reference}))["error"]["code"],
+        "STALE_REF"
+    );
+    assert_eq!(world.lock().unwrap().actions, 0);
+}
+#[test]
+fn deep_search_and_root_narrowing_reach_beyond_display_and_whole_window_budget() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        let mut parent = "window".to_owned();
+        for i in 0..6 {
+            let id = format!("deep{i}");
+            add(
+                &mut world,
+                &parent,
+                &id,
+                if i == 5 { "Deep target" } else { "Group" },
+            );
+            parent = id;
+        }
+        for i in 0..550 {
+            add(&mut world, "deep2", &format!("wide{i}"), "Wide");
+        }
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    assert_eq!(snap["data"]["complete"], false);
+    let deep = run(
+        &mut computer,
+        json!({"action":"find","window":w,"name":"Deep target"}),
+    );
+    assert_eq!(deep["ok"], true);
+    let group = run(
+        &mut computer,
+        json!({"action":"find","window":w,"name":"Group"}),
+    );
+    let root = group["data"]["nodes"][2]["ref"].clone();
+    let narrowed = run(
+        &mut computer,
+        json!({"action":"snapshot","window":w,"root":root,"mode":"subtree"}),
+    );
+    assert_eq!(narrowed["ok"], true);
+    assert!(narrowed["data"]["visited"].as_u64().unwrap() <= 500);
+    let empty = run(
+        &mut computer,
+        json!({"action":"find","window":w,"name":"absent"}),
+    );
+    assert_eq!(empty["error"]["code"], "LIMIT_EXCEEDED");
+}
+#[test]
+fn no_op_check_and_uncertain_mutation_never_replay() {
+    let (mut computer, world) = setup();
+    add(&mut world.lock().unwrap(), "window", "box", "Box");
+    world
+        .lock()
+        .unwrap()
+        .nodes
+        .get_mut("box")
+        .unwrap()
+        .states
+        .insert("checked".into(), true);
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let result = run(&mut computer, json!({"action":"check","ref":reference}));
+    assert_eq!(result["data"]["already_satisfied"], true);
+    assert_eq!(world.lock().unwrap().actions, 0);
+    world.lock().unwrap().fail_after_dispatch = true;
+    let result = run(&mut computer, json!({"action":"click","ref":reference}));
+    assert_eq!(result["error"]["delivery"], "uncertain");
+    assert_eq!(result["error"]["retry_safe"], false);
+    assert_eq!(world.lock().unwrap().actions, 1);
+    assert!(!computer.is_open());
+}
+#[test]
+fn waits_obey_overall_deadline_without_publishing_empty_maps() {
+    let (mut computer, _) = setup();
+    let w = handle(&mut computer);
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","window":w,"name":"absent","timeout_ms":20}),
+    );
+    assert_eq!(result["error"]["code"], "TIMEOUT");
+    assert!(began.elapsed() < Duration::from_millis(300));
+    assert!(computer.snapshots.is_empty());
+}
+#[cfg(unix)]
+#[test]
+fn native_worker_timeout_is_bounded_and_uncertain_after_send() {
+    let _processes = crate::PROCESS_TESTS.lock().unwrap();
+    let mut pipe = super::transport::Pipe::default();
+    let cancel = AtomicBool::new(false);
+    let began = Instant::now();
+    let result = pipe.call(
+        std::path::Path::new("/bin/sh"),
+        &["-c", "exec sleep 5"],
+        "act",
+        &json!({}),
+        &Context {
+            cancelled: &cancel,
+            deadline: began + Duration::from_millis(30),
+        },
+        true,
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "TIMEOUT");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert!(began.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn parent_input_cleanup_survives_native_timeout_without_replay() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let events = crate::input::key_inputs("Cmd+A").unwrap();
+    let mut posts = Vec::new();
+    let mut releases = Vec::new();
+    let result = super::sequence::deliver(events, &cx, |input, cleanup, _| {
+        if cleanup {
+            releases.push(input.clone());
+            Ok(())
+        } else {
+            posts.push(input.clone());
+            if posts.len() == 2 {
+                Err(
+                    Failure::new("TIMEOUT", "helper died after possible key down")
+                        .uncertain()
+                        .reset(),
+                )
+            } else {
+                Ok(())
+            }
+        }
+    });
+    let error = result.unwrap_err();
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(posts.len(), 2);
+    assert_eq!(releases.len(), 2);
+    assert_eq!(releases[0].kind, "key_up");
+    assert_eq!(releases[1].kind, "key_up");
+    assert_eq!(releases[1].flags, 0);
+}
+#[test]
+fn physical_text_cleanup_never_reposts_the_payload() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let events = crate::input::inputs(
+        &crate::Request {
+            action: "type".into(),
+            text: "private😀".into(),
+            ..Default::default()
+        },
+        &crate::Window::default(),
+    )
+    .unwrap();
+    let mut released = Vec::new();
+    let result = super::sequence::deliver(events, &cx, |input, cleanup, _| {
+        if cleanup {
+            released.push(input.clone());
+            Ok(())
+        } else {
+            Err(Failure::new("TIMEOUT", "lost post reply").uncertain())
+        }
+    });
+    assert_eq!(result.unwrap_err().delivery, "uncertain");
+    assert_eq!(released.len(), 1);
+    assert_eq!(released[0].kind, "text_up");
+    assert_eq!(released[0].text, "");
+}
+
+#[test]
+fn cleanup_continues_after_one_release_failure() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = 0;
+    let mut releases = Vec::new();
+    let result = super::sequence::deliver(
+        crate::input::key_inputs("Cmd+A").unwrap(),
+        &cx,
+        |input, cleanup, _| {
+            if cleanup {
+                releases.push(input.key);
+                if releases.len() == 1 {
+                    Err(Failure::new("ACTION_FAILED", "one release failed").uncertain())
+                } else {
+                    Ok(())
+                }
+            } else {
+                posts += 1;
+                if posts == 2 {
+                    Err(Failure::new("TIMEOUT", "down reply lost").uncertain())
+                } else {
+                    Ok(())
+                }
+            }
+        },
+    );
+    assert_eq!(result.unwrap_err().delivery, "uncertain");
+    assert_eq!(releases, vec![0, 55]);
+}
+#[test]
+fn denied_child_does_not_hide_accessible_siblings() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "denied", "Denied");
+        add(&mut world, "window", "later", "Later");
+        world.deny_first_child = true;
+    }
+    let w = handle(&mut computer);
+    let result = run(
+        &mut computer,
+        json!({"action":"find","window":w,"name":"Later"}),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(result["data"]["returned"], 1);
+}
+#[cfg(unix)]
+#[test]
+fn native_protocol_accepts_the_maximum_retained_identity_set() {
+    let _processes = crate::PROCESS_TESTS.lock().unwrap();
+    let ids: Vec<_> = (0..4256)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect();
+    let data = json!({"ids":ids});
+    assert!(data.to_string().len() > 64 * 1024);
+    assert!(data.to_string().len() < 256 * 1024);
+    let mut pipe = super::transport::Pipe::default();
+    let cancel = AtomicBool::new(false);
+    let result = pipe
+        .call(
+            std::path::Path::new("/bin/sh"),
+            &["-c", "IFS= read -r line; printf '%s\\n' '{\"data\":true}'"],
+            "retain",
+            &data,
+            &Context {
+                cancelled: &cancel,
+                deadline: Instant::now() + Duration::from_secs(3),
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(result, true);
+}
+
+#[test]
+fn inaccessible_children_consume_the_native_visit_budget() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        world.nodes.get_mut("window").unwrap().children = 100_000;
+        world.deny_all_children = true;
+    }
+    let w = handle(&mut computer);
+    let result = run(&mut computer, json!({"action":"snapshot","window":w}));
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["visited"], 500);
+    assert_eq!(result["data"]["complete"], false);
+    assert_eq!(world.lock().unwrap().child_reads, 499);
+}
+#[test]
+fn interactive_observations_keep_narrowing_containers_and_skip_passive_labels() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "group", "Group");
+        world.nodes.get_mut("group").unwrap().actions.clear();
+        add(&mut world, "group", "label", "Label");
+        world.nodes.get_mut("label").unwrap().actions = vec!["scroll_into_view".into()];
+        add(&mut world, "group", "button", "Target");
+    }
+    let w = handle(&mut computer);
+    let result = run(
+        &mut computer,
+        json!({"action":"snapshot","window":w,"mode":"interactive"}),
+    );
+    let nodes = result["data"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.iter().any(|n| n["name"] == "Group"));
+    assert!(nodes.iter().any(|n| n["name"] == "Target"));
+    assert!(!nodes.iter().any(|n| n["name"] == "Label"));
+    assert_eq!(result["data"]["visited"], 4);
+}
+#[cfg(unix)]
+#[test]
+fn cancelled_launcher_is_killed_and_reaped_without_an_orphan() {
+    let _processes = crate::PROCESS_TESTS.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("launcher.pid");
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "printf '%s' $$ > \"$1\"; exec sleep 5",
+            "owned-launcher",
+        ])
+        .arg(&pid_file);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let signal = cancel.clone();
+    let marker = pid_file.clone();
+    let ready = std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() {
+            assert!(Instant::now() < end, "launcher did not start");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let began = Instant::now();
+        signal.store(true, std::sync::atomic::Ordering::Release);
+        began
+    });
+    let result = super::launcher::run(
+        command,
+        &Context {
+            cancelled: &cancel,
+            deadline: Instant::now() + Duration::from_secs(10),
+        },
+    )
+    .unwrap_err();
+    let cancelled_at = ready.join().unwrap();
+    assert_eq!(result.code, "CANCELLED");
+    assert_eq!(result.delivery, "uncertain");
+    assert!(cancelled_at.elapsed() < Duration::from_millis(750));
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "owned-launcher", &pid])
+        .status()
+        .unwrap();
+    assert!(!status.success(), "owned transient launcher remains alive");
+}
+
+#[test]
+fn a_stalled_release_preserves_time_for_later_modifiers() {
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = 0;
+    let mut cleanup_attempts = 0;
+    let mut released = Vec::new();
+    let began = Instant::now();
+    let result = super::sequence::deliver(
+        crate::input::key_inputs("Cmd+A").unwrap(),
+        &cx,
+        |input, cleanup, cx| {
+            if !cleanup {
+                posts += 1;
+                return if posts == 2 {
+                    Err(Failure::new("TIMEOUT", "key down reply lost").uncertain())
+                } else {
+                    Ok(())
+                };
+            }
+            cleanup_attempts += 1;
+            if cleanup_attempts == 1 {
+                std::thread::sleep(
+                    cx.deadline.saturating_duration_since(Instant::now())
+                        + Duration::from_millis(1),
+                );
+                return Err(Failure::new("TIMEOUT", "release reply stalled").uncertain());
+            }
+            cx.check()?;
+            released.push(input.key);
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err().delivery, "uncertain");
+    assert_eq!(cleanup_attempts, 2);
+    assert_eq!(released, vec![55]);
+    assert!(began.elapsed() < Duration::from_secs(2));
+}

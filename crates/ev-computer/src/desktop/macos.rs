@@ -1,0 +1,245 @@
+//! One bounded, session-owned AX helper. Killing it invalidates all native handles.
+use super::{Backend, Context, Failure, Node, Request, Result, transport::Pipe};
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    process::Command,
+    sync::{Mutex, OnceLock},
+};
+struct Binary {
+    _directory: tempfile::TempDir,
+    path: std::path::PathBuf,
+}
+static BINARY: OnceLock<Binary> = OnceLock::new();
+static BUILD: Mutex<()> = Mutex::new(());
+pub(super) struct Mac {
+    pipe: Pipe,
+}
+impl Mac {
+    pub fn new() -> Self {
+        Self {
+            pipe: Pipe::default(),
+        }
+    }
+    #[allow(clippy::needless_pass_by_value)] // each adapter call owns its short-lived JSON request.
+    fn call(&mut self, op: &str, data: Value, cx: &Context<'_>, mutation: bool) -> Result<Value> {
+        let build_guard = loop {
+            cx.check()?;
+            match BUILD.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::WouldBlock) => cx.pause()?,
+                Err(_) => return Err(Failure::new("INTERNAL", "AX helper compiler lock poisoned")),
+            }
+        };
+        if BINARY.get().is_none() {
+            let directory = crate::private_tempdir()
+                .map_err(|_| Failure::new("INTERNAL", "create private helper directory"))?;
+            let source = directory.path().join("main.swift");
+            let path = directory.path().join("ax-helper");
+            std::fs::write(
+                &source,
+                format!(
+                    "{}\n{}",
+                    include_str!("../../assets/computer.swift"),
+                    include_str!("../../assets/accessibility.swift")
+                ),
+            )
+            .map_err(|_| Failure::new("INTERNAL", "write AX helper source"))?;
+            let mut command = Command::new("/usr/bin/xcrun");
+            command
+                .args(["swiftc", "-O", "-D", "COMPUTER_FOCUS_TESTS"])
+                .arg(source)
+                .arg("-o")
+                .arg(&path);
+            crate::native::macos::run_post(command, Some(cx.cancelled), cx.deadline).map_err(
+                |e| {
+                    cx.check().err().unwrap_or_else(|| {
+                        Failure::new("INTERNAL", format!("compile AX helper: {e}"))
+                    })
+                },
+            )?;
+            let _ = BINARY.set(Binary {
+                _directory: directory,
+                path,
+            });
+        }
+        drop(build_guard);
+        let path = &BINARY
+            .get()
+            .ok_or_else(|| Failure::new("INTERNAL", "AX helper unavailable"))?
+            .path;
+        self.pipe.call(path, &[], op, &data, cx, mutation)
+    }
+    fn physical(
+        &mut self,
+        request: &Request,
+        target: Option<&Node>,
+        cx: &Context<'_>,
+    ) -> Result<Value> {
+        let mut data = Value::Object(request.fields.clone());
+        data["id"] = target.map_or(Value::Null, |n| n.id.clone().into());
+        let point = self.call("prepare_input", data, cx, false)?;
+        let point = crate::Point {
+            x: point["x"].as_f64().unwrap_or(0.0),
+            y: point["y"].as_f64().unwrap_or(0.0),
+        };
+        let action = request.action();
+        let events = if action == "press" {
+            crate::input::key_inputs(&request.chord())
+                .map_err(|_| Failure::invalid("unsupported key chord"))?
+        } else if action == "physical_type" {
+            let legacy = crate::Request {
+                action: "type".into(),
+                text: request.string("text").into(),
+                ..Default::default()
+            };
+            crate::input::inputs(&legacy, &crate::Window::default())
+                .map_err(|_| Failure::invalid("invalid physical text"))?
+        } else {
+            let event = |kind: &str| crate::Input {
+                kind: kind.into(),
+                point,
+                ..Default::default()
+            };
+            let mut events = vec![event("move")];
+            if action == "physical_click" {
+                for count in 1..=request.number("count", 1) {
+                    for kind in ["down", "up"] {
+                        events.push(crate::Input {
+                            button: u32::from(request.string("button") == "right"),
+                            count: u32::try_from(count).unwrap_or(1),
+                            ..event(kind)
+                        });
+                    }
+                }
+            } else {
+                let amount = if matches!(request.string("direction"), "up" | "left") {
+                    80
+                } else {
+                    -80
+                };
+                for _ in 0..request.number("steps", 1) {
+                    events.push(crate::Input {
+                        dx: if matches!(request.string("direction"), "left" | "right") {
+                            amount
+                        } else {
+                            0
+                        },
+                        dy: if matches!(request.string("direction"), "up" | "down") {
+                            amount
+                        } else {
+                            0
+                        },
+                        ..event("scroll")
+                    });
+                }
+            }
+            events
+        };
+        let mut result = super::sequence::deliver(events, cx, |input, cleanup, cx| {
+            self.call(
+                if cleanup {
+                    "release_event"
+                } else {
+                    "input_event"
+                },
+                json!({"id":if cleanup {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)}),
+                cx,
+                true,
+            )?;
+            Ok(())
+        })?;
+        result["mechanism"] = "CGEvent".into();
+        result["pointer_moved"] =
+            (action == "physical_click" || action == "physical_scroll").into();
+        Ok(result)
+    }
+    fn node(value: Value) -> Result<Node> {
+        serde_json::from_value(value).map_err(|_| Failure::new("INTERNAL", "invalid AX node"))
+    }
+}
+impl Backend for Mac {
+    fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value> {
+        self.call("diagnostics", json!({}), cx, false)
+    }
+    fn windows(&mut self, cx: &Context<'_>) -> Result<Vec<Node>> {
+        serde_json::from_value(self.call("windows", json!({}), cx, false)?)
+            .map_err(|_| Failure::new("INTERNAL", "invalid AX windows"))
+    }
+    fn read(&mut self, node: &Node, window: &Node, cx: &Context<'_>) -> Result<Node> {
+        Self::node(self.call("read", json!({"id":node.id,"window":window.id}), cx, false)?)
+    }
+    fn child(&mut self, node: &Node, index: usize, cx: &Context<'_>) -> Result<Node> {
+        Self::node(self.call("child", json!({"id":node.id,"index":index}), cx, false)?)
+    }
+    fn act(&mut self, request: &Request, target: Option<&Node>, cx: &Context<'_>) -> Result<Value> {
+        if request.action() == "launch" {
+            let info = self.call(
+                "launch_info",
+                json!({"app":request.string("app")}),
+                cx,
+                false,
+            )?;
+            let mut command = Command::new("/usr/bin/open");
+            command.arg("-b").arg(request.string("app"));
+            let mut result = super::launcher::run(command, cx)?;
+            result["mechanism"] = "LaunchServices".into();
+            result["app"] = info;
+            return Ok(result);
+        }
+        if request.action() == "press" || request.action().starts_with("physical_") {
+            return self.physical(request, target, cx);
+        }
+        let mut data = Value::Object(request.fields.clone());
+        data["id"] = target.map_or(Value::Null, |n| n.id.clone().into());
+        self.call("act", data, cx, true)
+    }
+    fn retain(&mut self, ids: &[String], cx: &Context<'_>) -> Result<()> {
+        self.call("retain", json!({"ids":ids}), cx, false)?;
+        Ok(())
+    }
+    fn screenshot(&mut self, window: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
+        let metadata = self.call(
+            "capture_info",
+            json!({"id":window.map(|w| &w.id)}),
+            cx,
+            false,
+        )?;
+        let directory =
+            crate::private_tempdir().map_err(|_| Failure::new("INTERNAL", "capture directory"))?;
+        let path = directory.path().join("capture.png");
+        let mut command = Command::new("/usr/sbin/screencapture");
+        command.args(["-x", "-o", "-a", "-t", "png"]);
+        if let Some(id) = metadata["cg_id"].as_u64() {
+            command.arg("-l").arg(id.to_string());
+        } else {
+            command.arg("-m");
+        }
+        command.arg(&path);
+        crate::native::macos::run_post(command, Some(cx.cancelled), cx.deadline).map_err(|_| {
+            cx.check()
+                .err()
+                .unwrap_or_else(|| Failure::new("ACTION_FAILED", "native capture failed"))
+        })?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .map_err(|_| Failure::new("ACTION_FAILED", "capture file missing"))?
+            .take((16 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Failure::new("ACTION_FAILED", "read capture"))?;
+        if let Some(window) = window {
+            self.call("capture_info", json!({"id":window.id}), cx, false)
+                .and_then(|after| {
+                    if after == metadata {
+                        Ok(after)
+                    } else {
+                        Err(Failure::new(
+                            "STALE_REF",
+                            "window geometry changed during capture",
+                        ))
+                    }
+                })?;
+        }
+        Ok((metadata, bytes))
+    }
+}

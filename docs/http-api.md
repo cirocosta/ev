@@ -94,7 +94,7 @@ project, `if_title` for a title. A mismatch returns 409 `conflict`; reload and
 retry.
 
 **Limits.** Headers must arrive within 10 s. Bodies must arrive within 30 s
-(408) and fit the route's limit (413): 8 MiB for blobs, 6 MiB + 64 KiB for
+(408) and fit the route's limit (413): 16 MiB for blobs, 6 MiB + 64 KiB for
 file saves, 64 KiB for volume sessions, 2 MiB for other JSON. A `GET` body is
 never read. Handlers can be stricter with a 400: file text at most 1 MB.
 Volume uploads stream instead. A socket write that stalls for 30 s ends the

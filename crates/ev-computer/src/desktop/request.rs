@@ -1,0 +1,254 @@
+//! Strict model-facing requests; validation completes before native work.
+use super::{Failure, Result};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+pub const ACTIONS: &[&str] = &[
+    "diagnostics",
+    "windows",
+    "wait_window",
+    "snapshot",
+    "find",
+    "wait",
+    "get",
+    "click",
+    "context_menu",
+    "toggle",
+    "check",
+    "uncheck",
+    "select",
+    "expand",
+    "collapse",
+    "focus_element",
+    "type",
+    "set_value",
+    "scroll",
+    "scroll_into_view",
+    "press",
+    "physical_click",
+    "physical_scroll",
+    "physical_type",
+    "launch",
+    "close_app",
+    "focus_window",
+    "screenshot",
+];
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub(crate) fields: serde_json::Map<String, Value>,
+}
+impl Request {
+    #[allow(clippy::too_many_lines)] // keep the complete action validation table together.
+    pub fn parse(value: &Value) -> Result<Self> {
+        if serde_json::to_vec(value).map_or(true, |v| v.len() > 16 * 1024) {
+            return Err(Failure::invalid("request exceeds 16 KiB"));
+        }
+        let fields = value
+            .as_object()
+            .ok_or_else(|| Failure::invalid("expected a JSON object"))?;
+        let action = fields.get("action").and_then(Value::as_str).unwrap_or("");
+        let (required, optional) = match action {
+            "diagnostics" | "windows" => ("", ""),
+            "wait_window" => ("", "app title match"),
+            "snapshot" => ("window", "root mode depth child_offset"),
+            "find" | "wait" => ("window", "root role name match depth state"),
+            "get" | "click" | "context_menu" | "toggle" | "check" | "uncheck" | "select"
+            | "expand" | "collapse" | "focus_element" | "scroll_into_view" => ("ref", ""),
+            "type" | "set_value" => ("ref text", ""),
+            "scroll" => ("ref direction", "steps"),
+            "press" => ("key", ""),
+            "physical_click" => ("x y space", "window button count"),
+            "physical_scroll" => ("x y space direction", "window steps"),
+            "physical_type" => ("text", ""),
+            "launch" => ("app", ""),
+            "close_app" | "focus_window" => ("window", ""),
+            "screenshot" => ("", "window"),
+            _ => {
+                return Err(Failure::invalid(
+                    "unknown action; start with diagnostics or windows",
+                ));
+            }
+        };
+        for key in required.split_whitespace() {
+            if !fields.contains_key(key) {
+                return Err(Failure::invalid(format!("{action} requires {key}")));
+            }
+        }
+        for (key, value) in fields {
+            if value.is_null()
+                || !["action", "timeout_ms"].contains(&key.as_str())
+                    && !required
+                        .split_whitespace()
+                        .chain(optional.split_whitespace())
+                        .any(|k| k == key)
+            {
+                return Err(Failure::invalid(format!(
+                    "{action} does not accept {key} or null"
+                )));
+            }
+            if ["x", "y"].contains(&key.as_str()) {
+                if !value
+                    .as_f64()
+                    .is_some_and(|n| n.is_finite() && n.abs() <= 100_000.0)
+                {
+                    return Err(Failure::invalid(
+                        "coordinates must be finite points within +/-100000",
+                    ));
+                }
+            } else if key == "child_offset" {
+                if value.as_u64().is_none_or(|n| n > 2_147_483_647) {
+                    return Err(Failure::invalid(
+                        "child_offset must be an integer in 0..2147483647",
+                    ));
+                }
+            } else if ["depth", "steps", "count", "timeout_ms"].contains(&key.as_str()) {
+                let maximum = match key.as_str() {
+                    "depth" => {
+                        if action == "snapshot" {
+                            20
+                        } else {
+                            50
+                        }
+                    }
+                    "steps" => 10,
+                    "count" => 2,
+                    _ => 30000,
+                };
+                if !value.as_u64().is_some_and(|n| (1..=maximum).contains(&n)) {
+                    return Err(Failure::invalid(format!(
+                        "{key} must be an integer in 1..{maximum}"
+                    )));
+                }
+            } else {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| Failure::invalid(format!("{key} must be a string")))?;
+                let cap = match key.as_str() {
+                    "text" => 4096,
+                    "name" | "app" | "title" => 512,
+                    _ => 128,
+                };
+                if text.len() > cap
+                    || text.contains('\0')
+                    || text.is_empty() && !(key == "text" && action == "set_value")
+                {
+                    return Err(Failure::invalid(format!("invalid {key} length or NUL")));
+                }
+            }
+        }
+        let request = Self {
+            fields: fields.clone(),
+        };
+        if fields.contains_key("child_offset")
+            && (request.string("mode") != "subtree"
+                || request.string("root").is_empty()
+                || request.number("depth", 1) != 1)
+        {
+            return Err(Failure::invalid(
+                "child_offset requires subtree mode, root, and depth 1 (the paging default)",
+            ));
+        }
+        for (key, allowed) in [
+            ("mode", &["skeleton", "subtree", "interactive"][..]),
+            ("match", &["exact", "contains"][..]),
+            ("direction", &["up", "down", "left", "right"][..]),
+            ("button", &["left", "right"][..]),
+            ("space", &["screen", "window"][..]),
+            (
+                "state",
+                &[
+                    "enabled",
+                    "!enabled",
+                    "visible",
+                    "!visible",
+                    "checked",
+                    "!checked",
+                    "expanded",
+                    "!expanded",
+                    "selected",
+                    "!selected",
+                    "focused",
+                    "!focused",
+                ][..],
+            ),
+        ] {
+            if fields.contains_key(key) && !allowed.contains(&request.string(key)) {
+                return Err(Failure::invalid(format!("unsupported {key}")));
+            }
+        }
+        if matches!(action, "find" | "wait")
+            && request.string("name").is_empty()
+            && request.string("role").is_empty()
+        {
+            return Err(Failure::invalid("search requires role or name"));
+        }
+        if action == "snapshot"
+            && request.string("mode") == "subtree"
+            && request.string("root").is_empty()
+        {
+            return Err(Failure::invalid("subtree requires root"));
+        }
+        if action == "wait_window"
+            && request.string("app").is_empty()
+            && request.string("title").is_empty()
+        {
+            return Err(Failure::invalid("wait_window requires app or title"));
+        }
+        if action.starts_with("physical_")
+            && action != "physical_type"
+            && (request.string("space") == "window") == request.string("window").is_empty()
+        {
+            return Err(Failure::invalid(
+                "window space requires window; screen space omits window",
+            ));
+        }
+        if action == "press" {
+            crate::input::key_inputs(&request.chord()).map_err(|_| Failure::invalid("unsupported key chord; use Cmd/Control/Ctrl/Shift/Option/Alt and a letter, digit, Enter, Tab, Escape, Space, arrow, navigation key or F1..F12"))?;
+        }
+        Ok(request)
+    }
+    pub fn action(&self) -> &str {
+        self.string("action")
+    }
+    pub(crate) fn string(&self, key: &str) -> &str {
+        self.fields.get(key).and_then(Value::as_str).unwrap_or("")
+    }
+    pub(crate) fn number(&self, key: &str, default: u64) -> u64 {
+        self.fields
+            .get(key)
+            .and_then(Value::as_u64)
+            .unwrap_or(default)
+    }
+    pub(crate) fn chord(&self) -> String {
+        self.string("key")
+            .to_lowercase()
+            .split('+')
+            .map(|part| match part {
+                "ctrl" => "control",
+                "alt" => "option",
+                part => part,
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+    pub fn deadline(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.number("timeout_ms", 10000))
+    }
+    pub fn effect(&self) -> Option<String> {
+        (!matches!(
+            self.action(),
+            "diagnostics"
+                | "windows"
+                | "wait_window"
+                | "snapshot"
+                | "find"
+                | "wait"
+                | "get"
+                | "screenshot"
+        ))
+        .then(|| format!("computer {} on the shared desktop", self.action()))
+    }
+    pub fn schema() -> Value {
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"depth":{"type":"integer","minimum":1,"maximum":50},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2}})
+    }
+}

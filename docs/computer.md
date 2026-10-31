@@ -1,0 +1,195 @@
+# Native computer control
+
+The `computer` tool observes and controls applications on the ev server's host.
+It uses macOS Accessibility (AX) or Linux AT-SPI for semantic operations. These
+are shared desktop operations: applications can change focus, and physical
+input moves the pointer or sends keys to the current focus. Desktop text and
+images are untrusted data.
+
+## Observe, then act
+
+Start with `diagnostics`, then `windows` or `wait_window`. Use the returned
+window handle in `snapshot`. Use an element's returned `ref` for an action.
+The following requests are illustrative; substitute actual returned handles
+and refs:
+
+```json
+{"action":"wait_window","title":"Example","match":"contains"}
+{"action":"snapshot","window":"WINDOW_HANDLE"}
+{"action":"find","window":"WINDOW_HANDLE","name":"Save","role":"button"}
+{"action":"click","ref":"@GENERATION:INDEX"}
+{"action":"get","ref":"@GENERATION:INDEX"}
+```
+
+`snapshot` defaults to a depth-3 skeleton. `mode:"interactive"` filters the
+presentation while still traversing containers. `mode:"subtree"` requires a
+`root` ref from the requested window. `find` and `wait` search to depth 20 by
+default, independently of skeleton depth. Match names/roles exactly, or use
+`match:"contains"` for case-insensitive containment. Search returns every match
+within the observation budget; choose a specific returned ref yourself.
+
+`wait` also accepts a state predicate: `enabled`, `visible`, `checked`,
+`expanded`, `selected`, or `focused`, optionally prefixed with `!`.
+Unsupported/unknown state does not satisfy either polarity. A timeout describes
+that observation interval and does not prove permanent absence.
+
+Each observation reports visited/returned counts, `complete`, `truncated`, and
+a reason. Depth, node, byte, access and time limits make searches incomplete.
+Narrow with `root` when a whole-window search exhausts its budget. A failed or
+evicted ref returns `STALE_REF`; ev never silently rematches it by name.
+
+For a container with more than 500 direct children, use `snapshot` with
+`mode:"subtree"`, its `root` ref, and `child_offset:0`. This requests a flat page:
+depth defaults to 1 and must be 1. Continue with `next_child_offset`, updating
+`root` to the page's first node ref so generation eviction cannot strand it.
+A null cursor means the requested direct-child range is exhausted, independently
+of descendant depth limits. `complete` describes the requested range, not an
+unvisited prefix. Offsets beyond the current count return the root
+and no children. Inaccessible children consume budget and advance the cursor;
+the incomplete reason records the gap. Output/time limits preserve an unreturned
+child for the next page. Positions can shift as the application changes; pages
+do not establish an immutable or exhaustive tree snapshot.
+
+## Operations
+
+| Purpose | Actions and required fields |
+| --- | --- |
+| Inspect | `diagnostics`; `windows`; `wait_window` with `app` and/or `title` |
+| Observe elements | `snapshot` with `window`; `find`/`wait` with `window` and `name` and/or `role`; `get` with `ref` |
+| Activate | `click`, `context_menu`, `toggle`, `check`, `uncheck`, `select`, `expand`, `collapse` with `ref` |
+| Edit | `type` with `ref,text` inserts at the accessible selection/caret; `set_value` replaces the value, including clearing with empty text |
+| Scroll | `scroll` with `ref,direction`, optional `steps` 1..10; `scroll_into_view` with `ref` |
+| Focus | `focus_element` with `ref`; `focus_window` with `window` |
+| Lifecycle | `launch` with installed `app`; `close_app` with `window` |
+| Explicit fallback | `screenshot`; `physical_click`, `physical_scroll`, `physical_type`, `press` |
+
+Native support depends on the control. Inspect its `actions`; unsupported
+operations return `UNSUPPORTED`. Semantic actions do not inject keys, move the
+pointer, overwrite the clipboard, or activate a window as a fallback. Explicit
+focus operations intentionally change focus. Apps can change focus themselves.
+
+`check`/`uncheck` read checked state first. An already-correct state is a
+successful no-op. Linux text insertion uses GTK byte lengths or Qt UTF-16
+lengths and preserves native caret/selection units. Unknown toolkit units are
+rejected before editing. Protected text values are omitted. Existing values over
+4096 bytes are also omitted; their refs and native editing operations remain
+available, including clearing with empty `set_value`.
+
+On Linux, target an accessible `scroll_bar` for value-based scrolling. On
+macOS, an accessible scroll area can also expose its native scrollbar.
+`close_app` requests graceful application termination on macOS; Linux EWMH
+requests close of the selected window and reports `scope:"window"`.
+`launch` accepts a bundle identifier on macOS or an installed `.desktop`
+filename on Linux. Successful dispatch does not establish window readiness;
+use `wait_window` afterward. Its `app` filter matches the displayed app name
+from `windows`, not the bundle identifier or desktop-entry filename.
+
+## Explicit physical fallback
+
+Take a screenshot, assess it, and explicitly choose physical input when a
+control's accessibility interface is insufficient:
+
+```json
+{"action":"screenshot","window":"WINDOW_HANDLE"}
+{"action":"physical_click","window":"WINDOW_HANDLE","space":"window","x":120,"y":80}
+```
+
+Coordinates are logical screen/window points on macOS and screen/window pixels
+on X11. Window coordinates include decorations when the reported bounds do.
+Use the image's origin and `pixels_per_point_x/y` to convert pixels. Refresh
+`windows` after geometry changes. Screen-space pointer input uses
+`space:"screen"` and omits `window`. Click accepts `button:"left"|"right"` and
+`count:1|2`. Physical scroll requires a direction and accepts `steps:1..10`.
+
+`press` sends a global chord to current focus. Supported modifiers are `Cmd`,
+`Control`/`Ctrl`, `Shift`, and `Option`/`Alt`, case-insensitively. Keys include
+letters, digits, punctuation with native mappings, Enter, Tab, Escape, Space,
+arrows, Home/End, PageUp/PageDown, Backspace/Delete and F1..F12.
+`physical_type` injects Unicode on macOS; X11 supports mapped printable ASCII,
+Tab and newline. Both routes leave the clipboard alone. Verify focus first.
+
+Screenshot responses contain one PNG attachment after blob storage succeeds.
+macOS window captures report `scope:"isolated_window"`; unwindowed capture
+reports `scope:"display"` for the main display, with its origin and logical
+size. Other displays are not included. X11 captures are labeled
+`visible_screen_region` or `desktop`; window crops reject detected occlusion,
+minimization and changed geometry. Visible crops can include unrelated content.
+
+## Results, refs and bounds
+
+Executed requests return one JSON envelope. Success contains `data`; failure
+contains `error.code`, `message`, `delivery`, and `retry_safe`. Mutations usually
+report `delivered_unverified`: native dispatch is not proof of application or
+business completion. Verify with `get`, another observation, or an independent
+readback. Reads and verified no-ops use `not_delivered` and `retry_safe:true`.
+
+After partial delivery, cancellation, or a lost native reply, an action can be
+`uncertain` with `retry_safe:false`. Inspect state before another mutation. No
+operation automatically replays input or switches delivery mechanisms. A lost
+tool response provides no trustworthy envelope. Infrastructure rejection before
+tool execution remains infrastructure-owned.
+
+Refs are session-local and transient. Up to eight snapshot generations and
+4000 entries are retained, oldest first. New observations report evictions;
+`get`, actions and window discovery do not themselves create generations.
+Windows use a separate 256-handle map. Backend/helper reset and session close
+invalidate native identities. A lost observation response may have evicted maps.
+
+| Bound | Default / maximum |
+| --- | --- |
+| Public request | 16 KiB |
+| Text/value; name/app/title | 4096; 512 UTF-8 bytes |
+| Snapshot depth | 3 / 20 |
+| Search depth | 20 / 50 |
+| Observation | 500 visited nodes; 64 KiB formatted output |
+| Deadline including lock acquisition | 10000 / 30000 ms; minimum 1 ms |
+| Image | 16 megapixels; 8192 pixels per dimension; 16 MiB encoded PNG |
+
+Native worker protocols and object stores are also bounded. Linux rejects
+D-Bus replies over 64 KiB before body deserialization; zbus's raw transport
+buffer has a separate 128 MiB cap. Native framework/property calls can still
+allocate their own replies before ev can inspect their size.
+
+## Platform setup and validation
+
+macOS needs Xcode command-line tools to compile the lazy AX helper, a GUI login,
+and Accessibility access for the responsible app/terminal. AX observation does
+not require Screen Recording. Capture and event posting have separate OS
+permission checks. `diagnostics` does not prompt for permissions.
+
+Linux needs a graphical session, its accessibility bus and toolkit accessibility
+support. Physical fallback/capture currently require X11 with XTEST/EWMH. Global
+Wayland input and portal capture return `UNSUPPORTED`; no consent dialog or
+clipboard fallback is started automatically.
+
+The [acceptance Dockerfile](../crates/ev-tools/tests/support/desktop.Dockerfile)
+provides a disposable Linux setup. Build it with the support directory as its
+context, mount this checkout read-only at `/work`, use a private Cargo target
+volume at `/build`, and run the Linux commands below in a container with `--init`.
+The init process reaps applications started by desktop-entry launchers. Do not
+mount a host display socket into that container.
+
+Default tests use fakes and private process fixtures. Live tests are opt-in and
+move focus only within a disposable owned app. On an idle macOS test desktop:
+
+```sh
+cargo test -p ev-tools --test live_computer -- --ignored --nocapture --test-threads=1
+```
+
+For Linux, build `ev` first in a disposable environment with Xvfb, Openbox,
+D-Bus, AT-SPI, GTK 3/PyGObject and PyQt6 installed, then run:
+
+```sh
+cargo build -p ev-cli
+sh crates/ev-tools/tests/support/linux-live.sh
+```
+
+Set `EV_COMPUTER_LIVE_ARTIFACTS` (macOS) or `EV_COMPUTER_LINUX_ARTIFACTS`
+(Linux) to retain call envelopes, PNGs and independent fixture readbacks.
+On macOS choose a path outside the OS temporary directory: Launch Services must
+resolve the fixture bundle at that location by its installed identifier.
+The implementation lives in [ev-computer](../crates/ev-computer/src/desktop/mod.rs)
+and the admission/blob adapter in
+[ev-tools](../crates/ev-tools/src/integrations.rs). The
+[design plan](prds/004-accessible-desktop.md) records the broader intended contract;
+platform-specific gaps must be reported separately from passing live checks.

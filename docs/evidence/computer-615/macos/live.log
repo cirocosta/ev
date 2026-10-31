@@ -1,0 +1,69 @@
+   Compiling ev-computer v0.1.0 (/Users/ciro.costa/dev/cirocosta/ev/crates/ev-computer)
+   Compiling ev-tools v0.1.0 (/Users/ciro.costa/dev/cirocosta/ev/crates/ev-tools)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.20s
+     Running tests/live_computer.rs (target/debug/deps/live_computer-3fc475b0a55fdf45)
+
+running 3 tests
+test accessible_workflow_through_ev_tool_calls ... computer tool call 1 action="diagnostics" ok=true elapsed_ms=2777
+computer tool call 2 action="wait_window" ok=true elapsed_ms=122
+computer tool call 3 action="close_app" ok=true elapsed_ms=26
+computer tool call 4 action="launch" ok=true elapsed_ms=68
+computer tool call 5 action="wait_window" ok=true elapsed_ms=43
+computer tool call 6 action="snapshot" ok=true elapsed_ms=958
+computer tool call 7 action="find" ok=true elapsed_ms=1007
+computer tool call 8 action="toggle" ok=false elapsed_ms=21
+computer tool call 9 action="click" ok=true elapsed_ms=126
+computer tool call 10 action="find" ok=true elapsed_ms=1008
+computer tool call 11 action="set_value" ok=true elapsed_ms=22
+computer tool call 12 action="focus_window" ok=true elapsed_ms=48
+computer tool call 13 action="focus_element" ok=true elapsed_ms=26
+computer tool call 14 action="press" ok=true elapsed_ms=152
+computer tool call 15 action="type" ok=true elapsed_ms=25
+computer tool call 16 action="get" ok=true elapsed_ms=14
+computer tool call 17 action="find" ok=true elapsed_ms=749
+computer tool call 18 action="check" ok=true elapsed_ms=120
+computer tool call 19 action="check" ok=true elapsed_ms=12
+computer tool call 20 action="wait" ok=true elapsed_ms=733
+computer tool call 21 action="find" ok=true elapsed_ms=719
+computer tool call 22 action="scroll" ok=true elapsed_ms=17
+computer tool call 23 action="screenshot" ok=true elapsed_ms=168
+computer tool call 24 action="get" ok=true elapsed_ms=15
+computer tool call 25 action="windows" ok=true elapsed_ms=35
+computer tool call 26 action="physical_click" ok=true elapsed_ms=118
+computer tool call 27 action="focus_element" ok=true elapsed_ms=20
+computer tool call 28 action="press" ok=true elapsed_ms=112
+computer tool call 29 action="physical_type" ok=true elapsed_ms=65
+computer tool call 30 action="press" ok=true elapsed_ms=114
+computer tool call 31 action="physical_type" ok=true elapsed_ms=60
+computer tool call 32 action="press" ok=true elapsed_ms=115
+computer tool call 33 action="physical_type" ok=true elapsed_ms=70
+computer tool call 34 action="find" ok=true elapsed_ms=740
+computer tool call 35 action="get" ok=true elapsed_ms=14
+computer tool call 36 action="physical_scroll" ok=true elapsed_ms=97
+computer tool call 37 action="screenshot" ok=true elapsed_ms=126
+computer tool call 38 action="get" ok=true elapsed_ms=15
+computer tool call 39 action="set_value" ok=true elapsed_ms=17
+computer tool call 40 action="get" ok=false elapsed_ms=12
+computer tool call 41 action="find" ok=true elapsed_ms=708
+computer tool call 42 action="get" ok=true elapsed_ms=10
+computer tool call 43 action="wait_window" ok=true elapsed_ms=30
+computer tool call 44 action="snapshot" ok=true elapsed_ms=763
+computer tool call 45 action="find" ok=true elapsed_ms=3353
+computer tool call 46 action="snapshot" ok=true elapsed_ms=2444
+computer tool call 47 action="snapshot" ok=true elapsed_ms=1975
+computer tool call 48 action="get" ok=true elapsed_ms=14
+computer tool call 49 action="close_app" ok=true elapsed_ms=16
+live tool acceptance PASS toolkit=macos artifacts=/Users/ciro.costa/dev/cirocosta/ev/.agi.local/desktop615/acceptance-final/run-1793429517023585000
+ok
+test main_display_capture_reports_origin_and_retina_scale ... main display capture PASS 3024x1964 scale=2x2; pixels not retained
+ok
+test relaunched_fixture_cleanup_survives_unwind ... computer tool call 1 action="wait_window" ok=true elapsed_ms=127
+computer tool call 2 action="close_app" ok=true elapsed_ms=24
+computer tool call 3 action="launch" ok=true elapsed_ms=55
+
+thread 'relaunched_fixture_cleanup_survives_unwind' (36668194) panicked at crates/ev-tools/tests/live_computer.rs:233:9:
+owned fixture cleanup probe
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.12s

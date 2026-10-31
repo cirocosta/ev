@@ -1,0 +1,47 @@
+{
+  "reviews": [
+    {
+      "round": 1,
+      "source_archive_sha256": "155e6c14f42e7c3f1c3fd72ba5c960f52be523a0c6387bb7fe21788120a17f6d",
+      "scope": "immutable local source snapshot; not remote HEAD",
+      "findings_status": "repaired and followed by another independent review"
+    },
+    {
+      "round": 2,
+      "source_archive_sha256": "822418ac306422d3aacd3934b44aeceff974bb0e445a3e545950a8dfbb5880e8",
+      "scope": "immutable local source snapshot; not remote HEAD",
+      "findings_status": "repaired and followed by another independent review"
+    },
+    {
+      "round": 3,
+      "source_archive_sha256": "f1da2c93016c412a353477383295e19ab0a6e35344462e638885130de42171fd",
+      "scope": "immutable local source snapshot; not remote HEAD",
+      "findings_status": "repaired and followed by another independent review"
+    },
+    {
+      "round": 4,
+      "source_archive_sha256": "5b16636fb9d14d12b13ccacda1971ae3c40bac430b43bcb4f96bdd637bf3d919",
+      "scope": "immutable local source snapshot; not remote HEAD",
+      "findings_status": "repaired and followed by another independent review"
+    },
+    {
+      "round": 5,
+      "source_archive_sha256": "21fb8d850139e35fbcc0872901227b760f985a76270edf43c355ab57120b7f77",
+      "scope": "immutable local source snapshot; not remote HEAD",
+      "findings_status": "repaired and followed by another independent review"
+    },
+    {
+      "round": "pagination",
+      "source_archive_sha256": "ead41d25c11ebdac79d32b07391d4fa9eab3f87308b95b27ed870bb0a883e5c0",
+      "finding": "timeout/cancellation could skip an unreturned child",
+      "status": "regression reproduced and repaired"
+    },
+    {
+      "round": "pagination repair",
+      "source_archive_sha256": "2877c6e2396eabe9266e17b3be2b3a5ef9e6a815c4126e8c5f77573b8e7c681e",
+      "status": "no remaining actionable findings; mechanical clippy fixes followed"
+    }
+  ],
+  "final_followup": "no actionable findings in runtime, fixture lifecycle, tool help, or pagination repair",
+  "remote_approval_review": false
+}

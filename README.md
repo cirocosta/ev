@@ -89,6 +89,8 @@ Run `ev --help` for a summary of commands and flags.
 Start at the [documentation index](docs/README.md). It currently covers the
 desktop side in depth:
 
+- [Computer control](docs/computer.md): accessibility-first desktop tools and
+  explicit physical fallback on macOS and Linux.
 - [ev-view](docs/ev-view/README.md): the viewer, its architecture, and its
   features.
 - [ev-gui](docs/ev-gui/README.md): how the UI framework works, from entities

@@ -193,7 +193,8 @@ func receiver(_ window: Window, _ point: Point) throws {
 
 func held() -> Bool {
     let flags = CGEventSource.flagsState(.hidSystemState)
-    let modifiers: CGEventFlags = [.maskAlphaShift, .maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]
+    // Caps Lock is latched state, not a held modifier.
+    let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]
     if !flags.intersection(modifiers).isEmpty {
         return true
     }

@@ -36,13 +36,26 @@ fn browser_and_computer_validate_effects_before_execution() {
             ))
             .is_err()
     );
+    let invalid = call(
+        "computer",
+        json!({"action":"type","ref":"@invalid:0","text":"ok","unknown":1}),
+    );
+    assert!(tools.effect(&invalid).unwrap().is_none());
+    let rejected = tools.execute(&invalid, &AtomicBool::new(false));
+    assert!(rejected.failed);
+    let envelope: Value = serde_json::from_str(&rejected.text).unwrap();
+    assert_eq!(envelope["error"]["code"], "INVALID_ARGS");
+    assert_eq!(envelope["error"]["delivery"], "not_delivered");
+    assert_eq!(envelope["error"]["retry_safe"], true);
+    assert!(!tools.in_use());
     assert!(
         tools
             .effect(&call(
                 "computer",
-                json!({"action":"type","window":"w1","text":"ok","unknown":1})
+                json!({"action":"type","ref":"@invalid:0","text":"ok"})
             ))
-            .is_err()
+            .unwrap()
+            .is_some()
     );
     assert!(
         tools

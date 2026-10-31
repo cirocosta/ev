@@ -19,7 +19,7 @@ const THUMB_MAX_WIDTH: f32 = 240.;
 /// The side of a chip's square icon, in pixels.
 pub const ICON: f32 = 20.;
 
-/// The most bytes the server takes for one image.
+/// The viewer keeps uploads and Markdown resources within this byte budget.
 const MAX_BYTES: usize = 8 << 20;
 /// A PNG at least this large is compared with a JPEG of the same image.
 const PNG_LARGE: usize = 1 << 20;

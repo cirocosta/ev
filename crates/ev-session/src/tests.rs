@@ -2124,3 +2124,36 @@ fn a_signal_wakes_its_waits_when_set() {
     // a set flag ends a wait at once.
     assert!(signal.wait(Duration::from_secs(30)));
 }
+
+#[test]
+fn computer_sized_png_roundtrips_through_session_storage() {
+    use image::ImageEncoder as _;
+    let (width, height) = (2048, 1152);
+    let mut seed = 0x9e37_79b9_u32;
+    let pixels: Vec<u8> = (0..width * height * 4)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed.to_le_bytes()[0]
+        })
+        .collect();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new_with_quality(
+        &mut png,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::NoFilter,
+    )
+    .write_image(&pixels, width, height, image::ExtendedColorType::Rgba8)
+    .unwrap();
+    assert!(png.len() > 8 << 20);
+    assert!(png.len() <= 16 << 20);
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let stored = session.put_blob(&png).unwrap();
+    assert_eq!(stored["width"], width);
+    assert_eq!(stored["height"], height);
+    assert_eq!(session.blob(stored["ref"].as_str().unwrap()).unwrap(), png);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}

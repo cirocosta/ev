@@ -1,0 +1,103 @@
+{
+  "launch-readback.json": {
+    "checked": false,
+    "clicks": 0,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 0.0,
+    "selection": [],
+    "text": "",
+    "toolkit": "gtk"
+  },
+  "pagination-readback.json": {
+    "all_rows_in_order": true,
+    "direct_rows": 600,
+    "target": 550,
+    "target_ref_get": {
+      "actions": [
+        "scroll_into_view"
+      ],
+      "app": "",
+      "bounds": {
+        "height": 17.0,
+        "width": 560.0,
+        "x": -2147483648.0,
+        "y": -2147483648.0
+      },
+      "children": 0,
+      "delivery": "not_delivered",
+      "name": "Row 550",
+      "retry_safe": true,
+      "role": "label",
+      "states": {
+        "enabled": true,
+        "visible": false
+      },
+      "title": "",
+      "value": "Row 550"
+    }
+  },
+  "physical-scroll-readback.json": {
+    "checked": true,
+    "clicks": 2,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 127.20134223137481,
+    "selection": [],
+    "text": "physical ASCII",
+    "toolkit": "gtk"
+  },
+  "physical-text-readback.json": {
+    "checked": true,
+    "clicks": 2,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 84.30000000000001,
+    "selection": [],
+    "text": "physical ASCII",
+    "toolkit": "gtk"
+  },
+  "scroll-readback.json": {
+    "checked": true,
+    "clicks": 1,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 84.30000000000001,
+    "selection": [],
+    "text": "hé😀 replaced",
+    "toolkit": "gtk"
+  },
+  "selection-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 0.0,
+    "selection": [
+      0,
+      4
+    ],
+    "text": "aé😀z",
+    "toolkit": "gtk"
+  },
+  "semantic-click-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 0.0,
+    "selection": [],
+    "text": "",
+    "toolkit": "gtk"
+  },
+  "unicode-selection-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35830,
+    "rows": 100,
+    "scroll": 0.0,
+    "selection": [],
+    "text": "hé😀 replaced",
+    "toolkit": "gtk"
+  }
+}

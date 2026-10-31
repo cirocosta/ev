@@ -1,0 +1,121 @@
+{
+  "launch-readback.json": {
+    "checked": false,
+    "clicks": 0,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 0,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "",
+    "toolkit": "qt"
+  },
+  "pagination-readback.json": {
+    "all_rows_in_order": true,
+    "direct_rows": 600,
+    "target": 550,
+    "target_ref_get": {
+      "actions": [
+        "scroll_into_view"
+      ],
+      "app": "",
+      "bounds": {
+        "height": 14.0,
+        "width": 504.0,
+        "x": 381.0,
+        "y": 11252.0
+      },
+      "children": 0,
+      "delivery": "not_delivered",
+      "name": "Row 550",
+      "retry_safe": true,
+      "role": "label",
+      "states": {
+        "enabled": true,
+        "visible": true
+      },
+      "title": "",
+      "value": null
+    }
+  },
+  "physical-scroll-readback.json": {
+    "checked": true,
+    "clicks": 2,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 180,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "physical ASCII",
+    "toolkit": "qt"
+  },
+  "physical-text-readback.json": {
+    "checked": true,
+    "clicks": 2,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 60,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "physical ASCII",
+    "toolkit": "qt"
+  },
+  "scroll-readback.json": {
+    "checked": true,
+    "clicks": 1,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 60,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "hé😀 replaced",
+    "toolkit": "qt"
+  },
+  "selection-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 0,
+    "selection": [
+      0,
+      5
+    ],
+    "text": "aé😀z",
+    "toolkit": "qt"
+  },
+  "semantic-click-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 0,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "",
+    "toolkit": "qt"
+  },
+  "unicode-selection-readback.json": {
+    "checked": false,
+    "clicks": 1,
+    "pid": 35897,
+    "rows": 100,
+    "scroll": 0,
+    "selection": [
+      -1,
+      0
+    ],
+    "text": "hé😀 replaced",
+    "toolkit": "qt"
+  }
+}

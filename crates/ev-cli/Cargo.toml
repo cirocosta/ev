@@ -21,6 +21,7 @@ ev-voice = { path = "../ev-voice" }
 ev-mcp = { path = "../ev-mcp" }
 ev-provider = { path = "../ev-provider" }
 ev-store = { path = "../ev-store" }
+ev-computer = { path = "../ev-computer" }
 ev-tools = { path = "../ev-tools" }
 ev-remote = { path = "../ev-remote" }
 unicode-width = "0.2"

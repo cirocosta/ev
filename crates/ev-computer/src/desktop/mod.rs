@@ -1,0 +1,605 @@
+//! Accessibility-first computer sessions. Native adapters never choose physical fallback.
+mod launcher;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+mod request;
+mod sequence;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod transport;
+#[cfg(target_os = "linux")]
+pub use linux::worker as linux_worker;
+#[cfg(test)]
+mod tests;
+pub use request::Request;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+pub type Result<T> = std::result::Result<T, Failure>;
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
+    pub delivery: &'static str,
+    pub reset: bool,
+}
+impl Failure {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            delivery: "not_delivered",
+            reset: false,
+        }
+    }
+    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+        Self::new("INVALID_ARGS", message)
+    }
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn uncertain(mut self) -> Self {
+        self.delivery = "uncertain";
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn reset(mut self) -> Self {
+        self.reset = true;
+        self
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+impl std::error::Error for Failure {}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Node {
+    pub id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+    #[serde(default)]
+    pub states: HashMap<String, bool>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+    #[serde(default)]
+    pub children: usize,
+    #[serde(default)]
+    pub app: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub bounds: crate::Rect,
+}
+#[derive(Clone)]
+struct Entry {
+    window: String,
+    node: Node,
+}
+enum Work {
+    Visit(Node, usize),
+    Child(Node, usize, usize),
+}
+struct Snapshot {
+    generation: String,
+    entries: Vec<Entry>,
+}
+pub struct Context<'a> {
+    pub cancelled: &'a AtomicBool,
+    pub deadline: Instant,
+}
+impl Context<'_> {
+    pub(crate) fn check(&self) -> Result<()> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(Failure::new("CANCELLED", "computer request cancelled"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(Failure::new("TIMEOUT", "computer deadline elapsed"));
+        }
+        Ok(())
+    }
+    fn pause(&self) -> Result<()> {
+        self.check()?;
+        std::thread::sleep(
+            Duration::from_millis(40).min(self.deadline.saturating_duration_since(Instant::now())),
+        );
+        self.check()
+    }
+}
+trait Backend: Send {
+    fn diagnostics(&mut self, cx: &Context<'_>) -> Result<Value>;
+    fn windows(&mut self, cx: &Context<'_>) -> Result<Vec<Node>>;
+    fn read(&mut self, node: &Node, window: &Node, cx: &Context<'_>) -> Result<Node>;
+    fn child(&mut self, node: &Node, index: usize, cx: &Context<'_>) -> Result<Node>;
+    fn act(&mut self, request: &Request, target: Option<&Node>, cx: &Context<'_>) -> Result<Value>;
+    fn screenshot(&mut self, window: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)>;
+    fn retain(&mut self, _ids: &[String], _cx: &Context<'_>) -> Result<()> {
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub struct Computer {
+    backend: Option<Box<dyn Backend>>,
+    windows: VecDeque<(String, Node)>,
+    snapshots: VecDeque<Snapshot>,
+}
+impl Computer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn is_open(&self) -> bool {
+        self.backend.is_some()
+    }
+    pub fn close(&mut self) {
+        self.backend = None;
+        self.windows.clear();
+        self.snapshots.clear();
+    }
+    pub fn execute(&mut self, request: &Request, cx: &Context<'_>) -> crate::Observation {
+        let result = self.run(request, cx);
+        match result {
+            Ok((data, image)) => crate::Observation {
+                text: json!({"ok":true,"action":request.action(),"data":data}).to_string(),
+                image,
+                failed: false,
+            },
+            Err(error) => {
+                if error.reset {
+                    self.close();
+                }
+                failure(Some(request.action()), &error)
+            }
+        }
+    }
+    fn backend(&mut self) -> Result<&mut (dyn Backend + '_)> {
+        if self.backend.is_none() {
+            #[cfg(target_os = "macos")]
+            {
+                self.backend = Some(Box::new(macos::Mac::new()));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                self.backend = Some(Box::new(linux::Linux::new()));
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            return Err(Failure::new(
+                "UNSUPPORTED",
+                "computer supports Linux and macOS",
+            ));
+        }
+        match self.backend.as_mut() {
+            Some(backend) => Ok(backend.as_mut()),
+            None => Err(Failure::new("INTERNAL", "computer backend unavailable")),
+        }
+    }
+    fn window(&mut self, handle: &str, cx: &Context<'_>) -> Result<Node> {
+        let node = self
+            .windows
+            .iter()
+            .find(|(id, _)| id == handle)
+            .map(|(_, n)| n.clone())
+            .ok_or_else(|| {
+                Failure::new(
+                    "WINDOW_NOT_FOUND",
+                    "unknown or expired window handle; use windows",
+                )
+            })?;
+        self.backend()?.read(&node, &node, cx)
+    }
+    fn resolve(&mut self, reference: &str, cx: &Context<'_>) -> Result<(Node, String)> {
+        let (generation, index) = reference
+            .strip_prefix('@')
+            .and_then(|s| s.split_once(':'))
+            .ok_or_else(|| Failure::new("STALE_REF", "take a new snapshot"))?;
+        let index: usize = index
+            .parse()
+            .map_err(|_| Failure::new("STALE_REF", "invalid ref"))?;
+        let entry = self
+            .snapshots
+            .iter()
+            .find(|s| s.generation == generation)
+            .and_then(|s| s.entries.get(index))
+            .cloned()
+            .ok_or_else(|| Failure::new("STALE_REF", "snapshot expired; take a new snapshot"))?;
+        let window = self.window(&entry.window, cx).map_err(|mut e| {
+            if e.code == "WINDOW_NOT_FOUND" {
+                e.code = "STALE_REF";
+                e.message = "ref window expired".into();
+            }
+            e
+        })?;
+        Ok((
+            self.backend()?.read(&entry.node, &window, cx)?,
+            entry.window,
+        ))
+    }
+    fn list(&mut self, request: &Request, cx: &Context<'_>) -> Result<Value> {
+        let nodes = self.backend()?.windows(cx)?;
+        let mut listed = Vec::new();
+        let mut evicted = Vec::new();
+        for node in nodes.into_iter().take(256) {
+            if !matches_text(&node.app, request.string("app"), request.string("match"))
+                || !matches_text(
+                    &node.title,
+                    request.string("title"),
+                    request.string("match"),
+                )
+            {
+                continue;
+            }
+            let handle =
+                if let Some((id, old)) = self.windows.iter_mut().find(|(_, n)| n.id == node.id) {
+                    *old = node.clone();
+                    id.clone()
+                } else {
+                    let id = format!("w{}", uuid::Uuid::new_v4().simple());
+                    if self.windows.len() == 256
+                        && let Some((old, _)) = self.windows.pop_front()
+                    {
+                        evicted.push(old);
+                    }
+                    self.windows.push_back((id.clone(), node.clone()));
+                    id
+                };
+            listed.push(
+                json!({"window":handle,"app":node.app,"title":node.title,"bounds":node.bounds}),
+            );
+        }
+        self.prune(cx)?;
+        Ok(
+            json!({"windows":listed,"evicted_windows":evicted,"delivery":"not_delivered","retry_safe":true}),
+        )
+    }
+    #[allow(clippy::too_many_lines)] // one bounded traversal and publication transaction.
+    fn observe(&mut self, request: &Request, cx: &Context<'_>) -> Result<Value> {
+        let window = self.window(request.string("window"), cx)?;
+        let root = if request.string("root").is_empty() {
+            window
+        } else {
+            let (node, handle) = self.resolve(request.string("root"), cx)?;
+            if handle != request.string("window") {
+                return Err(Failure::invalid("root belongs to another window"));
+            }
+            node
+        };
+        let search = request.action() != "snapshot";
+        let paged = request.fields.contains_key("child_offset");
+        let child_offset = usize::try_from(request.number("child_offset", 0)).unwrap_or(usize::MAX);
+        let root_children = root.children;
+        let mut next_child = child_offset;
+        let depth = usize::try_from(request.number(
+            "depth",
+            if paged {
+                1
+            } else if search {
+                20
+            } else {
+                3
+            },
+        ))
+        .unwrap_or(3);
+        self.prune(cx)?;
+        let mut stack = vec![Work::Visit(root, 0)];
+        let mut entries = Vec::new();
+        let mut rows = Vec::new();
+        let generation = uuid::Uuid::new_v4().simple().to_string();
+        let mut reason = None;
+        let mut bytes = 1024;
+        let mut visited = 0;
+        while let Some(work) = stack.pop() {
+            if let Err(error) = cx.check() {
+                reason = Some(error.code);
+                break;
+            }
+            if visited == 500 && matches!(work, Work::Child(_, _, _)) {
+                reason = Some("node_limit");
+                break;
+            }
+            let (node, level) = match work {
+                Work::Visit(node, level) => {
+                    if entries.is_empty() {
+                        visited += 1;
+                    }
+                    (node, level)
+                }
+                Work::Child(parent, child_index, level) => {
+                    visited += 1;
+                    if paged && level == 0 {
+                        next_child = child_index;
+                    }
+                    if child_index + 1 < parent.children {
+                        stack.push(Work::Child(parent.clone(), child_index + 1, level));
+                    }
+                    match self.backend()?.child(&parent, child_index, cx) {
+                        Ok(child) => {
+                            stack.push(Work::Visit(child, level + 1));
+                        }
+                        Err(error) if error.reset => return Err(error),
+                        Err(error) if matches!(error.code, "TIMEOUT" | "CANCELLED") => {
+                            reason = Some(error.code);
+                            break;
+                        }
+                        Err(error) => {
+                            reason = Some(error.code);
+                            // inaccessible children consume budget but cannot trap every later page.
+                            if paged && level == 0 {
+                                next_child = child_index + 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
+            let index = entries.len();
+            let selected = (!search
+                || matches_text(&node.role, request.string("role"), request.string("match"))
+                    && matches_text(&node.name, request.string("name"), request.string("match"))
+                    && state_matches(&node, request.string("state")))
+                && (request.string("mode") != "interactive"
+                    || node.children > 0
+                    || node
+                        .actions
+                        .iter()
+                        .any(|a| !matches!(a.as_str(), "focus_element" | "scroll_into_view")));
+            if selected {
+                let row = json!({"ref":format!("@{generation}:{index}"),"depth":level,"role":node.role,"name":node.name,"value":node.value,"states":node.states,"actions":node.actions,"children":node.children});
+                let size = row.to_string().len();
+                if bytes + size > 60 * 1024 {
+                    reason = Some("output_limit");
+                    break;
+                }
+                bytes += size;
+                rows.push(row);
+            }
+            entries.push(Entry {
+                window: request.string("window").into(),
+                node: node.clone(),
+            });
+            if paged && level == 1 {
+                next_child += 1;
+            }
+            if node.children > 0 {
+                if level >= depth {
+                    reason.get_or_insert("depth_limit");
+                    continue;
+                }
+                // fetch the next indexed child only after processing the preceding subtree.
+                let start = if paged && level == 0 { child_offset } else { 0 };
+                if start < node.children {
+                    stack.push(Work::Child(node, start, level));
+                }
+            }
+        }
+        if search && rows.is_empty() {
+            return Err(Failure::new(
+                match reason {
+                    Some("TIMEOUT") => "TIMEOUT",
+                    Some("CANCELLED") => "CANCELLED",
+                    Some("PERMISSION_DENIED") => "PERMISSION_DENIED",
+                    Some(_) => "LIMIT_EXCEEDED",
+                    None => "ELEMENT_NOT_FOUND",
+                },
+                format!(
+                    "no matching element observed; incomplete reason: {}",
+                    reason.unwrap_or("none")
+                ),
+            ));
+        }
+        let retained = entries.len();
+        let mut evicted = Vec::new();
+        while self.snapshots.len() >= 8
+            || self
+                .snapshots
+                .iter()
+                .map(|s| s.entries.len())
+                .sum::<usize>()
+                + retained
+                > 4000
+        {
+            if let Some(old) = self.snapshots.pop_front() {
+                evicted.push(old.generation);
+            } else {
+                break;
+            }
+        }
+        self.snapshots.push_back(Snapshot {
+            generation: generation.clone(),
+            entries,
+        });
+        let mut data = json!({"generation":generation,"evicted_generations":evicted,"nodes":rows,"visited":visited,"returned":rows.len(),"complete":reason.is_none(),"truncated":reason.is_some(),"reason":reason,"delivery":"not_delivered","retry_safe":true});
+        if paged {
+            data["child_offset"] = child_offset.into();
+            data["next_child_offset"] = if next_child < root_children {
+                next_child.into()
+            } else {
+                Value::Null
+            };
+        }
+        Ok(data)
+    }
+    fn prune(&mut self, cx: &Context<'_>) -> Result<()> {
+        let ids: Vec<_> = self
+            .windows
+            .iter()
+            .map(|(_, n)| n.id.clone())
+            .chain(
+                self.snapshots
+                    .iter()
+                    .flat_map(|s| s.entries.iter().map(|e| e.node.id.clone())),
+            )
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        self.backend()?.retain(&ids, cx)
+    }
+    fn capture(&mut self, request: &Request, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
+        let window = if request.string("window").is_empty() {
+            None
+        } else {
+            Some(self.window(request.string("window"), cx)?)
+        };
+        let (mut data, bytes) = self.backend()?.screenshot(window.as_ref(), cx)?;
+        let (image, width, height) = crate::clean_png(&bytes).map_err(|_| {
+            Failure::new(
+                "LIMIT_EXCEEDED",
+                "capture exceeds image bounds or has invalid PNG",
+            )
+        })?;
+        if let (Some(w), Some(h)) = (
+            data["logical_width"].as_f64(),
+            data["logical_height"].as_f64(),
+        ) {
+            let sx = f64::from(width) / w;
+            let sy = f64::from(height) / h;
+            if !(0.5..=4.0).contains(&sx) || !(0.5..=4.0).contains(&sy) || (sx - sy).abs() > 0.02 {
+                return Err(Failure::new(
+                    "ACTION_FAILED",
+                    "capture geometry cannot be mapped to logical coordinates",
+                ));
+            }
+            data["pixels_per_point_x"] = sx.into();
+            data["pixels_per_point_y"] = sy.into();
+        }
+        data["timestamp_unix_ms"] = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .to_string()
+            .into();
+        data["pixel_width"] = width.into();
+        data["pixel_height"] = height.into();
+        read_delivery(&mut data);
+        Ok((data, image))
+    }
+    fn run(&mut self, request: &Request, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
+        cx.check()?;
+        let action = request.action();
+        let physical = action.starts_with("physical_")
+            || matches!(action, "press" | "focus_window" | "focus_element");
+        let _desktop = if physical {
+            Some(loop {
+                cx.check()?;
+                match crate::DESKTOP.try_lock() {
+                    Ok(guard) => break guard,
+                    Err(std::sync::TryLockError::WouldBlock) => cx.pause()?,
+                    Err(_) => return Err(Failure::new("INTERNAL", "desktop input lock poisoned")),
+                }
+            })
+        } else {
+            None
+        };
+        let data = match action {
+            "diagnostics" => {
+                let mut data = self.backend()?.diagnostics(cx)?;
+                read_delivery(&mut data);
+                data
+            }
+            "windows" => self.list(request, cx)?,
+            "wait_window" => loop {
+                let data = self.list(request, cx)?;
+                if data["windows"].as_array().is_some_and(|v| !v.is_empty()) {
+                    break data;
+                }
+                cx.pause()?;
+            },
+            "snapshot" | "find" => self.observe(request, cx)?,
+            "wait" => loop {
+                match self.observe(request, cx) {
+                    Ok(data) => break data,
+                    Err(error) if matches!(error.code, "ELEMENT_NOT_FOUND" | "LIMIT_EXCEEDED") => {
+                        cx.pause()?;
+                    }
+                    Err(error) => return Err(error),
+                }
+            },
+            "get" => {
+                let (node, _) = self.resolve(request.string("ref"), cx)?;
+                let mut data = serde_json::to_value(node)
+                    .map_err(|_| Failure::new("INTERNAL", "encode node"))?;
+                data.as_object_mut().map(|v| v.remove("id"));
+                read_delivery(&mut data);
+                data
+            }
+            "screenshot" => {
+                return self.capture(request, cx);
+            }
+            _ => {
+                let target = if !request.string("ref").is_empty() {
+                    Some(self.resolve(request.string("ref"), cx)?.0)
+                } else if !request.string("window").is_empty() {
+                    Some(self.window(request.string("window"), cx)?)
+                } else {
+                    None
+                };
+                if matches!(action, "physical_click" | "physical_scroll")
+                    && request.string("space") == "window"
+                {
+                    let observed = self
+                        .windows
+                        .iter()
+                        .find(|(id, _)| id == request.string("window"))
+                        .map(|(_, n)| n.bounds);
+                    if target.as_ref().map(|n| n.bounds) != observed {
+                        return Err(Failure::new(
+                            "STALE_REF",
+                            "window geometry changed since windows; refresh before physical input",
+                        ));
+                    }
+                }
+                if matches!(action, "check" | "uncheck") {
+                    let checked = target
+                        .as_ref()
+                        .and_then(|n| n.states.get("checked"))
+                        .ok_or_else(|| {
+                            Failure::new(
+                                "UNSUPPORTED",
+                                "checked state unavailable; no toggle dispatched",
+                            )
+                        })?;
+                    if *checked == (action == "check") {
+                        return Ok((
+                            json!({"already_satisfied":true,"delivery":"not_delivered","retry_safe":true}),
+                            Vec::new(),
+                        ));
+                    }
+                }
+                self.backend()?.act(request, target.as_ref(), cx)?
+            }
+        };
+        Ok((data, Vec::new()))
+    }
+}
+pub fn failure(action: Option<&str>, error: &Failure) -> crate::Observation {
+    crate::Observation { text: json!({"ok":false,"action":action,"error":{"code":error.code,"message":error.message,"delivery":error.delivery,"retry_safe":error.delivery == "not_delivered"}}).to_string(),failed:true,..Default::default() }
+}
+fn read_delivery(data: &mut Value) {
+    data["delivery"] = "not_delivered".into();
+    data["retry_safe"] = true.into();
+}
+fn matches_text(actual: &str, pattern: &str, mode: &str) -> bool {
+    pattern.is_empty()
+        || if mode == "contains" {
+            actual.to_lowercase().contains(&pattern.to_lowercase())
+        } else {
+            actual == pattern
+        }
+}
+fn state_matches(node: &Node, predicate: &str) -> bool {
+    if predicate.is_empty() {
+        true
+    } else {
+        let (name, wanted) = predicate
+            .strip_prefix('!')
+            .map_or((predicate, true), |p| (p, false));
+        node.states.get(name) == Some(&wanted)
+    }
+}

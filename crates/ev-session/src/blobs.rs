@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 use std::io::{Read, Write};
 
 /// The largest attachment a session stores, in bytes.
-pub const MAX_BLOB: usize = 8 << 20;
+pub const MAX_BLOB: usize = 16 << 20;
 impl Session {
     pub(crate) fn blob_directory(&self) -> PathBuf {
         self.config.directory.join(format!(
@@ -15,7 +15,9 @@ impl Session {
     }
     pub fn put_blob(&self, data: &[u8]) -> Result<Value> {
         if data.len() > MAX_BLOB {
-            return Err(SessionError::invalid("an attachment may have at most 8 MB"));
+            return Err(SessionError::invalid(
+                "an attachment may have at most 16 MiB",
+            ));
         }
         let mut description = describe(data)?;
         let reference = format!("{:x}", Sha256::digest(data));
