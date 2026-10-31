@@ -91,12 +91,7 @@ fn read_processes() -> Result<Vec<Process>, ServerError> {
                 .build()
         })
         .transpose()?;
-    let handle = owned
-        .as_ref()
-        .map_or_else(tokio::runtime::Handle::current, |runtime| {
-            runtime.handle().clone()
-        });
-    let bytes = handle.block_on(async {
+    let operation = async {
         let mut command = tokio::process::Command::new("ps");
         command
             .args(["-axo", "pid=,pgid=,rss=,time="])
@@ -123,7 +118,12 @@ fn read_processes() -> Result<Vec<Process>, ServerError> {
         tokio::time::timeout(TIMEOUT, operation)
             .await
             .map_err(|_| ServerError::internal("process table read timed out"))?
-    })?;
+    };
+    // only Runtime::block_on drives an owned current-thread runtime's I/O and timers.
+    let bytes = match owned {
+        Some(runtime) => runtime.block_on(operation),
+        None => tokio::runtime::Handle::current().block_on(operation),
+    }?;
     Ok(parse_ps(&bytes))
 }
 
@@ -265,6 +265,56 @@ mod tests {
     #[test]
     fn empty_owned_groups_do_not_read_process_table() {
         assert_eq!(snapshot(&BTreeSet::new()).unwrap(), BTreeMap::new());
+    }
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn process_table_drives_owned_and_ambient_runtimes() {
+        if let Ok(mode) = std::env::var("EV_PROCESS_RUNTIME_FIXTURE") {
+            if mode == "owned" {
+                assert!(!read_processes().unwrap().is_empty());
+            } else {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    assert!(
+                        !tokio::task::spawn_blocking(read_processes)
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .is_empty()
+                    );
+                });
+            }
+            return;
+        }
+        // the watchdog must not depend on the runtime under test.
+        for mode in ["owned", "ambient"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "procs::tests::process_table_drives_owned_and_ambient_runtimes",
+                    "--nocapture",
+                ])
+                .env("EV_PROCESS_RUNTIME_FIXTURE", mode)
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    assert!(status.success(), "{mode} runtime fixture failed: {status}");
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("{mode} runtime fixture stalled");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
     #[test]
     fn measures_live_owned_process_group() {
