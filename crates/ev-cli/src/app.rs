@@ -262,7 +262,7 @@ impl App {
     /// `ev decide`: an ask whose answer is Jev's, as JSON on stdout.
     fn judge(&self, input: &[String]) -> Result<()> {
         let args = Args::parse(input, &[], &[])?;
-        let question = words_or_stdin(&args)?.trim().to_owned();
+        let question = words_or_stdin(&args)?;
         if question.is_empty() {
             return Err(Error::Usage("decide requires a question".into()));
         }
@@ -272,8 +272,8 @@ impl App {
         let session = self.create(&client, &args)?;
         eprintln!("ev: session {}", session.id);
         let mut transcript = crate::judge::Transcript::default();
-        run_turn(&client, &session.id, &prompt, |message| {
-            if let Some(text) = transcript.observe(message) {
+        run_turn(&client, &session.id, &prompt, |event| {
+            if let Some(text) = transcript.record(event) {
                 writeln!(std::io::stderr(), "{text}")?;
             }
             Ok(())
@@ -821,8 +821,11 @@ fn unattended_response(
 }
 
 fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
-    run_turn(client, session, prompt, |message| {
-        if message.role == "assistant" && message.tool_calls.is_empty() && !message.text.is_empty()
+    run_turn(client, session, prompt, |event| {
+        if let Some(message) = event.message.as_ref()
+            && message.role == "assistant"
+            && message.tool_calls.is_empty()
+            && !message.text.is_empty()
         {
             writeln!(
                 std::io::stdout(),
@@ -834,13 +837,14 @@ fn run_ask(client: &Client, session: &str, prompt: &str) -> Result<()> {
     })
 }
 
-/// Runs `prompt` as one input, showing `observe` each message after it,
-/// and returns once the turn and the delegations it started are done.
+/// Runs `prompt` as one input, showing `observe` each message and
+/// code-mode call after it, and returns once the turn and the
+/// delegations it started are done.
 fn run_turn(
     client: &Client,
     session: &str,
     prompt: &str,
-    mut observe: impl FnMut(&ev_protocol::Message) -> Result<()>,
+    mut observe: impl FnMut(&ev_protocol::Event) -> Result<()>,
 ) -> Result<()> {
     client.claim(session)?;
     let input = Input {
@@ -850,6 +854,7 @@ fn run_turn(
         ..Input::default()
     };
     let mut submitted = false;
+    let mut delivery = Delivery::new(&input.id);
     let mut completed = false;
     let mut state = ev_protocol::State::default();
     let mut failed = None;
@@ -863,6 +868,7 @@ fn run_turn(
                 )));
                 return ControlFlow::Break(());
             }
+            let owned = delivery.owns(&event);
             let result = match event.kind.as_str() {
                 TYPE_LIVE if !submitted => {
                     submitted = true;
@@ -874,10 +880,8 @@ fn run_turn(
                     }
                     Ok(())
                 }
-                TYPE_MESSAGE if submitted => {
-                    if let Some(message) = event.message.as_ref()
-                        && let Err(error) = observe(message)
-                    {
+                TYPE_MESSAGE | ev_protocol::TYPE_CODEMODE_CALL if owned => {
+                    if let Err(error) = observe(&event) {
                         failed = Some(error);
                         return ControlFlow::Break(());
                     }
@@ -893,7 +897,7 @@ fn run_turn(
                     failed = Some(Error::Message("the input did not run".into()));
                     return ControlFlow::Break(());
                 }
-                TYPE_TURN_END if submitted => {
+                TYPE_TURN_END if owned => {
                     if let Some(end) = event.turn_end.as_ref().filter(|end| end.status != "done") {
                         failed = Some(Error::Message(format!(
                             "turn {}: {}",
@@ -929,9 +933,39 @@ fn run_turn(
     }
 }
 
+/// Which events belong to one input. A session resumed with --id may
+/// still be running an earlier turn when the input is queued, so only
+/// what follows the message that delivered the input is its own.
+struct Delivery<'a> {
+    input: &'a str,
+    delivered: bool,
+}
+
+impl<'a> Delivery<'a> {
+    const fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            delivered: false,
+        }
+    }
+
+    fn owns(&mut self, event: &ev_protocol::Event) -> bool {
+        if self.delivered {
+            return true;
+        }
+        self.delivered = event.kind == TYPE_MESSAGE
+            && event
+                .message
+                .as_ref()
+                .is_some_and(|message| message.role == "user" && message.input == self.input);
+        false
+    }
+}
+
 /// The prompt in the arguments, or else on stdin when it is no terminal.
 fn words_or_stdin(args: &Args) -> Result<String> {
-    let prompt = args.words.join(" ");
+    // a blank prompt is a usage error: the server would drop it unseen.
+    let prompt = args.words.join(" ").trim().to_owned();
     if prompt.is_empty() && !std::io::stdin().is_terminal() {
         return Ok(stdin_prompt()?.trim().to_owned());
     }
@@ -970,5 +1004,41 @@ mod prompt_tests {
         assert!(error.to_string().contains("exceeds 2 MiB"), "{error}");
         assert_eq!(prompt_from("ok".as_bytes()).unwrap(), "ok");
         assert!(prompt_from(&b"\xff"[..]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn event(kind: &str, message: &Value) -> ev_protocol::Event {
+        serde_json::from_value(json!({
+            "time": "2026-10-31T00:00:00Z", "type": kind, "message": message,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_earlier_turn_is_not_the_inputs_own() {
+        let mut delivery = Delivery::new("mine");
+        // a turn of a resumed session, still running when the input queued.
+        for event in [
+            event(TYPE_MESSAGE, &json!({"role": "user", "input": "earlier"})),
+            // a turn opening's voice context names no input.
+            event(
+                TYPE_MESSAGE,
+                &json!({"role": "user", "voice": true, "text": "mine"}),
+            ),
+            event(TYPE_MESSAGE, &json!({"role": "assistant", "text": "yes"})),
+            event(TYPE_TURN_END, &Value::Null),
+            event(TYPE_MESSAGE, &json!({"role": "user", "input": "mine"})),
+        ] {
+            assert!(!delivery.owns(&event), "{event:?}");
+        }
+        let reply = event(TYPE_MESSAGE, &json!({"role": "assistant", "text": "no"}));
+        assert!(delivery.owns(&reply));
+        assert!(delivery.owns(&event(TYPE_TURN_END, &Value::Null)));
     }
 }
