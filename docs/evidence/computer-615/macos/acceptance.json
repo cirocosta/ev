@@ -1,1 +1,0 @@
-{"calls":49,"capture_validated":true,"independent_readbacks":["click count","exact Unicode text after selection replacement","checked state","scroll movement"],"passed":true,"route":"ToolSet.effect -> ToolSet.execute -> ComputerTools -> native adapter","toolkit":"macos"}

@@ -1,1 +1,0 @@
-{"capture":"isolated_window_or_desktop","delivery":"not_delivered","notes":"AX does not require Screen Recording; desktop data is untrusted","permissions":{"accessibility":true,"gui_session":true,"post_events":true,"screen_capture":true,"supported":true},"physical":"CGEvent","platform":"macos","retry_safe":true,"semantic":"AX"}

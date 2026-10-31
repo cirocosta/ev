@@ -1,8 +1,0 @@
-   Compiling ev-computer v0.1.0 (/Users/ciro.costa/dev/cirocosta/ev/crates/ev-computer)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.43s
-     Running unittests src/lib.rs (target/debug/deps/ev_computer-d82c6856ccfed6e1)
-
-running 1 test
-test desktop::tests::flat_subtree_pages_reach_siblings_beyond_the_observation_budget ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 56 filtered out; finished in 0.04s
