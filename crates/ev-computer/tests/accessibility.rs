@@ -3,7 +3,7 @@
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::{fd::OwnedFd, unix::net::UnixStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
@@ -71,8 +71,7 @@ impl Drop for Helper {
     }
 }
 
-#[test]
-fn production_accessibility_framing_is_bounded_and_preserves_message_order() {
+fn compiled_helper() -> (tempfile::TempDir, PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("main.swift");
     let binary = directory.path().join("ax-helper");
@@ -95,6 +94,29 @@ fn production_accessibility_framing_is_bounded_and_preserves_message_order() {
             .unwrap()
             .success()
     );
+    (directory, binary)
+}
+
+#[test]
+fn production_accessibility_preserves_native_failure_diagnostics() {
+    let (_directory, binary) = compiled_helper();
+    let mut helper = Helper::start(&binary);
+    let request = serde_json::json!({
+        "op":"input_event",
+        "data":{"input":{"kind":"unsupported","point":{"x":0,"y":0},
+            "button":0,"count":0,"key":0,"flags":0,"text":"","dx":0,"dy":0}}
+    });
+    helper.write(format!("{request}\n").as_bytes());
+    let error = helper.response();
+    assert_eq!(error["error"]["code"], "ACTION_FAILED");
+    assert_eq!(error["error"]["message"], "unsupported native input");
+    assert_eq!(error["error"]["dispatched"], false);
+    helper.finish(0);
+}
+
+#[test]
+fn production_accessibility_framing_is_bounded_and_preserves_message_order() {
+    let (_directory, binary) = compiled_helper();
     // retain touches only the helper's empty object store, never the desktop.
     let request = br#"{"op":"retain","data":{"ids":[]}}"#;
     let frame = |size: usize| {

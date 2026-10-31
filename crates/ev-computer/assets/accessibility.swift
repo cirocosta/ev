@@ -406,6 +406,7 @@ while true {
             replyLimit = axReplyLimit(request["op"] as? String ?? "")
             reply = try ["data": axHandle(request)]
         } catch let error as AXFailure { reply = ["error": ["code": error.code, "message": error.message, "dispatched": axDispatched]] }
+        catch let error as Failure { reply = ["error": ["code": "ACTION_FAILED", "message": error.message, "dispatched": axDispatched]] }
         catch { reply = ["error": ["code": "ACTION_FAILED", "message": "native accessibility operation failed", "dispatched": axDispatched]] }
         var bytes = try JSONSerialization.data(withJSONObject: reply, options: [.sortedKeys])
         if bytes.count > replyLimit {
