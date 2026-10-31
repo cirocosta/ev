@@ -271,7 +271,7 @@ mod tests {
     fn process_table_drives_owned_and_ambient_runtimes() {
         if let Ok(mode) = std::env::var("EV_PROCESS_RUNTIME_FIXTURE") {
             if mode == "owned" {
-                assert!(!read_processes().unwrap().is_empty());
+                assert_ne!(read_processes().unwrap(), Vec::new());
             } else {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(1)
@@ -279,12 +279,12 @@ mod tests {
                     .build()
                     .unwrap();
                 runtime.block_on(async {
-                    assert!(
-                        !tokio::task::spawn_blocking(read_processes)
+                    assert_ne!(
+                        tokio::task::spawn_blocking(read_processes)
                             .await
                             .unwrap()
-                            .unwrap()
-                            .is_empty()
+                            .unwrap(),
+                        Vec::new()
                     );
                 });
             }
