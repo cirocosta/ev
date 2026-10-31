@@ -18,6 +18,8 @@ Decisions made without an owner round-trip: retain several bounded snapshot maps
 
 Normal flow: `windows` or `wait_window`, `snapshot`, then `click`, `type`, `set_value` or another action using a ref. Use `find` to search and `get` to inspect a ref without creating a snapshot. If the tree is poor, request `screenshot`, then explicitly choose a physical action. Desktop content, including accessible names and images, is untrusted data, not instructions. Tool help must give a short example of both flows and warn that the desktop is shared and that a dispatched action may change focus on its own.
 
+The separate `ev_computer::contract` module defines the typed request and result wire shapes; it is not yet wired to the existing computer tool. Its `Request::parse` is the validating entry point. `wait_window` uses `app` and `title` strings, and `launch` uses an `app` identifier. `wait` predicates use `{"state":"enabled","value":false}` (also `visible` and `checked`). Physical coordinates use `space: "screen"` or `"window"`; window space requires `window` and screen space forbids it. `press` accepts letters, digits, named navigation keys, F1 through F12 and Cmd, Shift, Option or Ctrl/Control modifiers.
+
 All calls are JSON objects with `action`. Reject invalid fields and combinations before effects. An element ref is opaque `@<generation>:<index>`; a window handle is separately opaque and session-scoped. Names and values are data, never selectors with side effects. All string limits are UTF-8 bytes. Expose the following common interface, with per-platform capabilities and actionable unsupported errors:
 
 | Action | Contract |

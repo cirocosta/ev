@@ -1,5 +1,6 @@
 //! Verified macOS window actions with per-session opaque references.
 
+pub mod contract;
 mod input;
 mod native;
 mod request;
