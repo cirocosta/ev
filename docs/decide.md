@@ -27,10 +27,15 @@ and `no`: the caller's question, word for word, with a guard that says to
 answer yes only when the evidence shows it.
 
 The answer comes from that tool call's typed result, never from the agent's
-prose. A call that asked anything but exactly this question counts for
-nothing, and the result is checked as the tool checks it. Jev must answer
-once: a second answer fails the command, so an agent cannot ask again until
-Jev says yes. Calls that failed, as when Jev is unavailable, do not count.
+prose, and the result is checked as the tool checks it. Jev must answer once,
+and only this question: a second answer, an answer to any other question, an
+answer from `verify_claim` or `rank_evidence`, or a call to any of the three
+from a code-mode script fails the command. Otherwise an agent could ask a
+rewording, see a no, and adjust its evidence until Jev says yes. Calls that
+failed, as when Jev is unavailable, do not count. Only what follows the
+command's own input counts, so a turn still running in a session resumed with
+`--id` cannot supply the answer. One gap remains: a subagent the session
+delegates to can ask Jev, and its calls are not checked.
 As with Jev's turn verdicts, an answer counts only at a confidence of 0.8 or
 more.
 
@@ -69,6 +74,6 @@ gets one line of JSON:
 | 0 | `decision` is `yes` | the JSON |
 | 1 | `decision` is `no` or `uncertain` | the JSON |
 | 2 | a usage error, such as a missing or overlong question; also `--help` | empty |
-| 3 | no answer: the server, the turn, or Jev failed, or Jev was asked twice or never | empty |
+| 3 | no answer: the server, the turn, or Jev failed, or Jev was asked twice, another question, or never | empty |
 
 A script that must tell "no" from "could not decide" checks for 1 and 3.
