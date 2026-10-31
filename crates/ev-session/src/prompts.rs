@@ -215,6 +215,8 @@ mod tests {
     fn code_mode_guidance_reaches_only_native_tool_loops() {
         let native = compose(&json!({"cwd":"/project"}), false);
         assert!(native.contains("Code mode:"));
+        assert!(native.contains("For computer workflows"));
+        assert!(native.contains("never replay the whole program blindly"));
         assert!(
             compose(&json!({"cwd":"/project","parent":{"session":"p"}}), false)
                 .contains("Code mode:")

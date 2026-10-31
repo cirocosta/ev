@@ -8,8 +8,11 @@ images are untrusted data.
 
 ## Observe, then act
 
-Start with `diagnostics`, then `windows` or `wait_window`. Use the returned
-window handle in `snapshot`. Use an element's returned `ref` for an action.
+Start with `diagnostics` when backend or permission readiness is unknown. For a
+named window, use `wait_window` with `title` and `match:"exact"` directly;
+otherwise use `windows`. Select a specific returned handle, then start with a
+default or shallow `snapshot`. Use `find` or a rooted subtree for missing controls
+rather than increasing whole-window depth speculatively. Act on observed refs.
 The following requests are illustrative; substitute actual returned handles
 and refs:
 
@@ -87,6 +90,23 @@ requests close of the selected window and reports `scope:"window"`.
 filename on Linux. Successful dispatch does not establish window readiness;
 use `wait_window` afterward. Its `app` filter matches the displayed app name
 from `windows`, not the bundle identifier or desktop-entry filename.
+
+## Compose bounded workflows
+
+When `codemode` is offered, group independent deterministic actions on already
+observed, unambiguous refs with compact verification using serial `call` steps.
+Verify prerequisites before dependent actions; dispatch alone does not prove an
+edit completed before a submit. Return relevant values/states, delivery and
+completeness rather than whole trees. Nested computer replies contain a parsed
+envelope in `(get reply "data")` and its success payload in
+`(get reply "data" "data")`. Screenshot attachments remain available within
+codemode's attachment limits even when the final expression returns only metadata;
+assess the image before visual input.
+Failed calls stop without rollback. Inspect current state and delivery evidence
+after failure or a lost response; never blindly replay the program.
+
+For scroll verification, capture meaningful bounds or position before and after
+dispatch. Delivery does not establish movement, especially at a scroll boundary.
 
 ## Explicit physical fallback
 

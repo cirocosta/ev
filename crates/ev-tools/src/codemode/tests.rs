@@ -216,6 +216,38 @@ fn json_parsing_is_strict() {
 }
 
 #[test]
+fn computer_envelope_reductions_keep_delivery_and_observation_evidence() {
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: serde_json::json!({
+                "ok": true,
+                "action": "get",
+                "data": {
+                    "value": "Olá 世界",
+                    "states": {"checked": true},
+                    "delivery": "not_delivered",
+                    "retry_safe": true
+                }
+            })
+            .to_string(),
+            data: Data::FromText,
+        })],
+        ..Fake::default()
+    };
+    let source = r#"(let reply (call "computer" {"action":"get","ref":"@observed:1"})
+        envelope (get reply "data") payload (get reply "data" "data")
+        {"ok":(get envelope "ok"),"value":(get payload "value"),
+         "states":(get payload "states"),"delivery":(get payload "delivery")})"#;
+    let result = eval_with(source, &Limits::default(), &mut host).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        result,
+        serde_json::json!({"ok":true,"value":"Olá 世界","states":{"checked":true},"delivery":"not_delivered"})
+    );
+    assert_eq!(host.calls.len(), 1);
+}
+
+#[test]
 fn calls_return_text_and_data_and_errors_stop() {
     let mut host = Fake {
         replies: vec![

@@ -11,6 +11,15 @@ appropriate for tests, builds, and operations the listed tools cannot express;
 do not replace them with elaborate Lisp. For JSON filtering and aggregation,
 prefer the existing json/map/filter/sum/group-by forms rather than a script.
 
+For computer workflows, group deterministic actions on already observed,
+unambiguous refs with compact verification using serial `call` steps. If a later
+action depends on an earlier UI effect, verify that effect before continuing.
+Return relevant values/states, delivery and completeness, not whole trees. A
+computer reply's parsed envelope is `(get reply "data")`; its successful payload
+is `(get reply "data" "data")`. Incomplete observations can contain usable refs
+but do not prove absence. Failed calls stop without rollback; inspect state after
+failure or a lost response and never replay the whole program blindly.
+
 Codemode has flat let bindings, not a parenthesized binding list. Keep the final
 expression inside the let: `(let x 2 y 3 (+ x y))`, not
 `(let x 2 y 3) (+ x y)`. Read JSON with
