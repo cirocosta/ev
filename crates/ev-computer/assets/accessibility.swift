@@ -106,6 +106,12 @@ func axSettable(_ element: AXUIElement, _ name: String) -> Bool {
     return AXUIElementIsAttributeSettable(element, name as CFString, &result) == .success && result.boolValue
 }
 
+func axDisplayText(_ name: String, role: String, protected: Bool, value: CFTypeRef?) -> (name: String, value: String?) {
+    guard !protected, let text = value as? String, text.utf8.count <= 4096 else { return (name, nil) }
+    // static labels commonly expose their text only through AXValue, not AXTitle.
+    return (name.isEmpty && role == "AXStaticText" ? text : name, text)
+}
+
 func axNode(_ id: String) throws -> [String: Any] {
     let entry = try axResolve(id); let element = entry.element
     let subrole = try axString(element, "AXSubrole")
@@ -162,8 +168,10 @@ func axNode(_ id: String) throws -> [String: Any] {
     if name.isEmpty {
         name = try axString(element, "AXHelp", cap: Int.max)
     }
+    let text = axDisplayText(name, role: entry.role, protected: protected, value: protected ? nil : axOptional(element, "AXValue"))
+    name = text.name
     var node: [String: Any] = ["id": id, "role": axRole(entry.role), "name": axBoundedText(name), "name_truncated": name.utf8.count > 512, "states": states, "actions": actions, "children": max(0, count)]
-    if !protected, let value = axOptional(element, "AXValue") as? String, value.utf8.count <= 4096 {
+    if let value = text.value {
         node["value"] = value
     }
     if let bounds = try? geometry(element) {

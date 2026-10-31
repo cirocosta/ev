@@ -176,7 +176,10 @@ Native worker protocols and object stores are also bounded. On macOS, display
 names and titles longer than 512 UTF-8 bytes end with `...`; native identity
 attributes are not truncated. Returned labels include truncation flags; truncated
 labels cannot satisfy exact matches. `contains` searches only the retained prefix,
-not the omitted suffix. Window listing does not inspect child controls,
+not the omitted suffix. Unnamed macOS static labels use their admitted text value
+as the searchable name; editable/protected roles do not use this fallback. Values
+over 4096 bytes remain omitted and do not supply a fallback name. Window listing
+does not inspect child controls,
 so an unrelated window's child-count error cannot block discovery. Inspecting
 that affected window can still fail explicitly. Large public window lists report
 `truncated:true` at the output budget; use `wait_window` with an app/title filter

@@ -378,6 +378,13 @@ fn accessible_workflow_through_ev_tool_calls() {
     let listed = windows["windows"].as_array().unwrap();
     assert_eq!(listed.len(), 1);
     let window = listed[0]["window"].clone();
+    if kind == "macos" {
+        let row = driver.find(&window, "Row 0", Some("label"));
+        let row = driver.call(json!({"action":"get","ref":row}));
+        assert_eq!(row["name"], "Row 0");
+        assert_eq!(row["value"], "Row 0");
+        assert_eq!(row["name_truncated"], false);
+    }
     let original_pid = state(&root, |_| true)["pid"].clone();
     driver.call(json!({"action":"close_app","window":window}));
     let end = Instant::now() + Duration::from_secs(3);

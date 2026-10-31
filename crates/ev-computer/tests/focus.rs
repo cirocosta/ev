@@ -25,6 +25,26 @@ fn accessibility_display_text_is_bounded_without_splitting_unicode() {
         assert(encoded.count > 64 * 1024)
         assert(encoded.count < axReplyLimit("windows"))
         assert(axReplyLimit("read") == 64 * 1024)
+        let label = axDisplayText("", role: "AXStaticText", protected: false, value: "Row 0" as CFString)
+        assert(label.name == "Row 0" && label.value == "Row 0")
+        assert(axDisplayText("Explicit", role: "AXStaticText", protected: false, value: "Value" as CFString).name == "Explicit")
+        for role in ["AXTextField", "AXTextArea", "AXSecureTextField", "AXButton"] {
+            assert(axDisplayText("", role: role, protected: false, value: "private" as CFString).name.isEmpty)
+        }
+        let secure = axDisplayText("", role: "AXStaticText", protected: true, value: "secret" as CFString)
+        assert(secure.name.isEmpty && secure.value == nil)
+        assert(axDisplayText("", role: "AXStaticText", protected: false, value: NSNumber(value: 42)).name.isEmpty)
+        for size in [512, 513, 4096, 4097] {
+            let value = String(repeating: "a", count: size)
+            let text = axDisplayText("", role: "AXStaticText", protected: false, value: value as CFString)
+            assert(text.name == (size <= 4096 ? value : ""))
+            assert(text.value == (size <= 4096 ? value : nil))
+            assert(axBoundedText(text.name).utf8.count <= 512)
+        }
+        let unicode = String(repeating: "é😀", count: 100)
+        let text = axDisplayText("", role: "AXStaticText", protected: false, value: unicode as CFString)
+        assert(text.name == unicode && text.value == unicode)
+        assert(axBoundedText(text.name).hasSuffix("..."))
         for text in [String(repeating: "a", count: 600), String(repeating: "é😀", count: 200)] {
             let bounded = axBoundedText(text)
             assert(bounded.utf8.count <= 512)
