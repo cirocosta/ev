@@ -481,12 +481,23 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             code,
             retry_after,
             ..
-        } if *status == 429
-            || (500..600).contains(status)
+        } if *status == 429 || code.parse::<u16>().is_ok_and(|n| n == 429) => {
+            // a rate limit lasts seconds to a minute, and agents running in
+            // parallel share it: back off long enough to outlast it
+            Some(
+                retry_after
+                    .unwrap_or(Duration::from_secs(2 << (attempt - 1)))
+                    .min(RATE_LIMIT_MAX_DELAY),
+            )
+        }
+        Error::Provider {
+            status,
+            code,
+            retry_after,
+            ..
+        } if (500..600).contains(status)
             || code == "server_is_overloaded"
-            || code
-                .parse::<u16>()
-                .is_ok_and(|n| n == 429 || (500..600).contains(&n)) =>
+            || code.parse::<u16>().is_ok_and(|n| (500..600).contains(&n)) =>
         {
             Some(
                 retry_after
@@ -495,6 +506,51 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             )
         }
         _ => None,
+    }
+}
+
+/// The longest wait before retrying a rate-limited request.
+const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn provider(status: u16, code: &str, retry_after: Option<Duration>) -> Error {
+        Error::Provider {
+            status,
+            code: code.into(),
+            message: String::new(),
+            retry_after,
+        }
+    }
+
+    #[test]
+    fn rate_limits_back_off_long_enough_to_outlast_them() {
+        let limited = provider(429, "", None);
+        let delays: Vec<_> = (1..=5).map(|a| retry_delay(a, &limited)).collect();
+        let s = Duration::from_secs;
+        assert_eq!(
+            delays,
+            [Some(s(2)), Some(s(4)), Some(s(8)), Some(s(16)), None]
+        );
+        // a provider's own hint wins, up to a minute
+        assert_eq!(retry_delay(1, &provider(429, "", Some(s(30)))), Some(s(30)));
+        assert_eq!(
+            retry_delay(1, &provider(429, "", Some(s(600)))),
+            Some(s(60))
+        );
+        assert_eq!(retry_delay(2, &provider(400, "429", None)), Some(s(4)));
+        // overloaded servers keep their short retries
+        assert_eq!(
+            retry_delay(1, &provider(503, "", None)),
+            Some(Duration::from_millis(200))
+        );
+        assert_eq!(
+            retry_delay(1, &provider(503, "", Some(s(600)))),
+            Some(s(10))
+        );
+        assert_eq!(retry_delay(1, &provider(400, "bad_request", None)), None);
     }
 }
 pub(crate) async fn wait_retry(delay: Duration, cancel: &AtomicBool) -> Result<Duration, Error> {
