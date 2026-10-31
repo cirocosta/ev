@@ -83,6 +83,8 @@ pub struct Observation {
 #[derive(Debug)]
 enum PostFailure {
     Rejected(Error),
+    // only the macOS backend can leave a post's outcome unknown
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Unknown(Error),
 }
 
