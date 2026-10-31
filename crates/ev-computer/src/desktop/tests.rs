@@ -10,6 +10,13 @@ struct World {
     deny_all_children: bool,
     child_reads: usize,
     child_error: Option<&'static str>,
+    capture: Option<(Value, Vec<u8>)>,
+    capture_stop: Option<CaptureStop>,
+    capture_calls: usize,
+}
+enum CaptureStop {
+    Cancel,
+    Expire,
 }
 struct Fake(Arc<Mutex<World>>);
 impl Backend for Fake {
@@ -61,8 +68,20 @@ impl Backend for Fake {
             Ok(json!({"delivery":"delivered_unverified","retry_safe":false}))
         }
     }
-    fn screenshot(&mut self, _: Option<&Node>, _: &Context<'_>) -> Result<(Value, Vec<u8>)> {
-        Err(Failure::new("UNSUPPORTED", "fake capture"))
+    fn screenshot(&mut self, _: Option<&Node>, cx: &Context<'_>) -> Result<(Value, Vec<u8>)> {
+        let mut world = self.0.lock().unwrap();
+        world.capture_calls += 1;
+        match world.capture_stop {
+            Some(CaptureStop::Cancel) => cx.cancelled.store(true, Ordering::Release),
+            Some(CaptureStop::Expire) => {
+                std::thread::sleep(cx.deadline.saturating_duration_since(Instant::now()));
+            }
+            None => {}
+        }
+        world
+            .capture
+            .clone()
+            .ok_or_else(|| Failure::new("UNSUPPORTED", "fake capture"))
     }
 }
 fn setup() -> (Computer, Arc<Mutex<World>>) {
@@ -116,6 +135,91 @@ fn add(world: &mut World, parent: &str, id: &str, name: &str) {
     let children = world.children.entry(parent.into()).or_default();
     children.push(id.into());
     world.nodes.get_mut(parent).unwrap().children = children.len();
+}
+fn capture_png() -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[0, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    png
+}
+#[test]
+fn screenshot_completion_respects_cancellation_before_validating_png() {
+    for bytes in [capture_png(), b"invalid PNG".to_vec()] {
+        let (mut computer, world) = setup();
+        {
+            let mut world = world.lock().unwrap();
+            world.capture = Some((json!({}), bytes));
+            world.capture_stop = Some(CaptureStop::Cancel);
+        }
+        let cancel = AtomicBool::new(false);
+        let result = computer.execute(
+            &Request::parse(&json!({"action":"screenshot"})).unwrap(),
+            &Context {
+                cancelled: &cancel,
+                deadline: Instant::now() + Duration::from_secs(1),
+            },
+        );
+        let body: Value = serde_json::from_str(&result.text).unwrap();
+        assert_eq!(body["error"]["code"], "CANCELLED", "{body}");
+        assert_eq!(body["error"]["delivery"], "not_delivered");
+        assert_eq!(body["error"]["retry_safe"], true);
+        assert!(result.failed);
+        assert_eq!(result.image, Vec::<u8>::new());
+    }
+}
+#[test]
+fn screenshot_completion_respects_deadline_after_capture() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        world.capture = Some((json!({}), capture_png()));
+        world.capture_stop = Some(CaptureStop::Expire);
+    }
+    let cancel = AtomicBool::new(false);
+    let result = computer.execute(
+        &Request::parse(&json!({"action":"screenshot"})).unwrap(),
+        &Context {
+            cancelled: &cancel,
+            deadline: Instant::now() + Duration::from_millis(20),
+        },
+    );
+    let body: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(body["error"]["code"], "TIMEOUT", "{body}");
+    assert_eq!(world.lock().unwrap().capture_calls, 1);
+    assert_eq!(body["error"]["delivery"], "not_delivered");
+    assert!(result.failed);
+    assert_eq!(result.image, Vec::<u8>::new());
+}
+#[test]
+fn screenshot_normalization_preserves_image_and_geometry_validation() {
+    let (mut computer, world) = setup();
+    world.lock().unwrap().capture =
+        Some((json!({"logical_width":1,"logical_height":1}), capture_png()));
+    let cancel = AtomicBool::new(false);
+    let observation = computer.execute(
+        &Request::parse(&json!({"action":"screenshot"})).unwrap(),
+        &Context {
+            cancelled: &cancel,
+            deadline: Instant::now() + Duration::from_secs(1),
+        },
+    );
+    let image = image::load_from_memory(&observation.image).unwrap();
+    assert_eq!((image.width(), image.height()), (1, 1));
+    let result: Value = serde_json::from_str(&observation.text).unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["pixel_width"], 1);
+    assert_eq!(result["data"]["pixels_per_point_x"], 1.0);
+    world.lock().unwrap().capture = Some((json!({}), b"invalid PNG".to_vec()));
+    let result = run(&mut computer, json!({"action":"screenshot"}));
+    assert_eq!(result["error"]["code"], "LIMIT_EXCEEDED");
+    world.lock().unwrap().capture = Some((
+        json!({"logical_width":100,"logical_height":1}),
+        capture_png(),
+    ));
+    let result = run(&mut computer, json!({"action":"screenshot"}));
+    assert_eq!(result["error"]["code"], "ACTION_FAILED");
 }
 #[test]
 fn lower_node_budgets_bound_native_child_reads_and_preserve_exact_completion() {

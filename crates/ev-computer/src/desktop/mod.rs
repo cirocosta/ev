@@ -486,7 +486,10 @@ impl Computer {
             Some(self.window(request.string("window"), cx)?)
         };
         let (mut data, bytes) = self.backend()?.screenshot(window.as_ref(), cx)?;
-        let (image, width, height) = crate::clean_png(&bytes).map_err(|_| {
+        cx.check()?;
+        let normalized = crate::clean_png(&bytes);
+        cx.check()?;
+        let (image, width, height) = normalized.map_err(|_| {
             Failure::new(
                 "LIMIT_EXCEEDED",
                 "capture exceeds image bounds or has invalid PNG",
