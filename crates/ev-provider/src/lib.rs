@@ -482,11 +482,17 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             retry_after,
             ..
         } if *status == 429 || code.parse::<u16>().is_ok_and(|n| n == 429) => {
+            // an exhausted quota or plan does not come back by waiting
+            if QUOTA_CODES.contains(&code.as_str()) {
+                return None;
+            }
             // a rate limit lasts seconds to a minute, and agents running in
-            // parallel share it: back off long enough to outlast it
+            // parallel share it: back off long enough to outlast it, and
+            // no less than the provider asks
+            let backoff = Duration::from_secs(2 << (attempt - 1));
             Some(
                 retry_after
-                    .unwrap_or(Duration::from_secs(2 << (attempt - 1)))
+                    .map_or(backoff, |hint| hint.max(backoff))
                     .min(RATE_LIMIT_MAX_DELAY),
             )
         }
@@ -511,6 +517,20 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
 
 /// The longest wait before retrying a rate-limited request.
 const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(60);
+/// 429 codes that waiting cannot fix: the account is out of quota.
+const QUOTA_CODES: [&str; 2] = ["insufficient_quota", "usage_limit_reached"];
+
+/// A response's `Retry-After` in seconds, at most the longest wait.
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let secs = headers
+        .get("Retry-After")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    Some(Duration::from_secs(secs).min(RATE_LIMIT_MAX_DELAY))
+}
 
 #[cfg(test)]
 mod retry_tests {
@@ -534,8 +554,20 @@ mod retry_tests {
             delays,
             [Some(s(2)), Some(s(4)), Some(s(8)), Some(s(16)), None]
         );
-        // a provider's own hint wins, up to a minute
+        // a provider's own hint wins when longer, up to a minute; a
+        // shorter one does not cut the backoff
         assert_eq!(retry_delay(1, &provider(429, "", Some(s(30)))), Some(s(30)));
+        assert_eq!(retry_delay(3, &provider(429, "", Some(s(1)))), Some(s(8)));
+        assert_eq!(retry_delay(1, &provider(429, "", Some(s(0)))), Some(s(2)));
+        // an exhausted quota fails at once
+        assert_eq!(
+            retry_delay(1, &provider(429, "insufficient_quota", None)),
+            None
+        );
+        assert_eq!(
+            retry_delay(1, &provider(429, "usage_limit_reached", None)),
+            None
+        );
         assert_eq!(
             retry_delay(1, &provider(429, "", Some(s(600)))),
             Some(s(60))
@@ -551,6 +583,23 @@ mod retry_tests {
             Some(s(10))
         );
         assert_eq!(retry_delay(1, &provider(400, "bad_request", None)), None);
+    }
+
+    #[test]
+    fn retry_after_is_read_in_seconds_up_to_a_minute() {
+        let h = |v: &str| {
+            let mut m = reqwest::header::HeaderMap::new();
+            m.insert("Retry-After", v.parse().unwrap());
+            retry_after(&m)
+        };
+        let s = Duration::from_secs;
+        assert_eq!(h("45"), Some(s(45)));
+        assert_eq!(h(" 7 "), Some(s(7)));
+        assert_eq!(h("600"), Some(s(60)));
+        // an HTTP date or garbage is no hint
+        assert_eq!(h("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+        assert_eq!(h("soon"), None);
+        assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
     }
 }
 pub(crate) async fn wait_retry(delay: Duration, cancel: &AtomicBool) -> Result<Duration, Error> {

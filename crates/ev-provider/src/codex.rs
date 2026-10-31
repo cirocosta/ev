@@ -177,7 +177,7 @@ impl Codex {
                 }
                 let status=response.status().as_u16();
                 if status!=200 {
-                    let delay=response.headers().get("Retry-After").and_then(|s|s.to_str().ok()).and_then(|s|s.parse::<u64>().ok()).map(|n|Duration::from_secs(n.min(10)));
+                    let delay=crate::retry_after(response.headers());
                     let bytes=crate::read_response(response,64<<10,cancel).await?;
                     let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);
                     return Err(crate::fault(status,&value,delay));
