@@ -364,14 +364,15 @@ impl Manager {
                         &reference[..12]
                     ))
                 })?;
-            if !file.metadata()?.is_file() || file.metadata()?.len() > 8 << 20 {
+            if !file.metadata()?.is_file() || file.metadata()?.len() > crate::MAX_BLOB as u64 {
                 return Err(SessionError::invalid(
                     "attachment must be a bounded regular file",
                 ));
             }
             let mut data = Vec::new();
-            file.take((8 << 20) + 1).read_to_end(&mut data)?;
-            if data.len() > 8 << 20 || format!("{:x}", Sha256::digest(&data)) != reference {
+            file.take((crate::MAX_BLOB + 1) as u64)
+                .read_to_end(&mut data)?;
+            if data.len() > crate::MAX_BLOB || format!("{:x}", Sha256::digest(&data)) != reference {
                 return Err(SessionError::invalid("attachment hash mismatch"));
             }
             total += data.len();
@@ -2031,6 +2032,34 @@ mod tests {
             fixture.root.is_dir(),
             "the shared directory stays available"
         );
+    }
+
+    #[test]
+    fn fork_copies_large_attachment() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let id = text(&source.info(), "id").to_owned();
+        let bytes = vec![42_u8; (8 << 20) + 1];
+        let reference = format!("{:x}", Sha256::digest(&bytes));
+        fs::create_dir_all(source.blob_directory()).unwrap();
+        fs::write(source.blob_directory().join(&reference), &bytes).unwrap();
+        let input = new_id();
+        record(
+            &source,
+            "input",
+            "input",
+            json!({"id":input,"mode":"queue","text":"image"}),
+        );
+        record(&source, "turn.start", "turn_start", json!({"id":"turn"}));
+        record(
+            &source,
+            "message",
+            "message",
+            json!({"role":"user","input":input,"text":"image","attachments":[{"ref":reference,"mime":"image/png","size":bytes.len(),"width":1,"height":1}]}),
+        );
+        let boundary = lock(&source.inner).state.last_seq;
+        let fork = fixture.manager.fork(&id, &new_id(), boundary).unwrap();
+        assert_eq!(fork.blob(&reference).unwrap(), bytes);
     }
 
     #[test]

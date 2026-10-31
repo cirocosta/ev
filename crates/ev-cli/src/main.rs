@@ -63,6 +63,14 @@ impl From<serde_json::Error> for Error {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__computer-helper")) {
+        std::process::exit(if ev_computer::desktop::linux_worker().is_ok() {
+            0
+        } else {
+            1
+        });
+    }
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {

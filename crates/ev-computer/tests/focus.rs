@@ -1,6 +1,57 @@
 #![cfg(target_os = "macos")]
 
 #[test]
+fn accessibility_display_text_is_bounded_without_splitting_unicode() {
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("main.swift");
+    let binary = directory.path().join("accessibility-tests");
+    let accessibility = include_str!("../assets/accessibility.swift")
+        .split("// newline-delimited bounded messages;")
+        .next()
+        .unwrap();
+    std::fs::write(
+        &script,
+        format!(
+            "{}\n{}\n{}",
+            include_str!("../assets/computer.swift"),
+            accessibility,
+            r#"
+        assert(axBoundedText("short") == "short")
+        assert(axBoundedText(String(repeating: "a", count: 512)).utf8.count == 512)
+        let listedWindows = (0..<256).map { _ in
+            ["id": UUID().uuidString, "role": "window", "title": String(repeating: "\u{0001}", count: 512), "app": String(repeating: "\u{0002}", count: 512), "title_truncated": true] as [String: Any]
+        }
+        let encoded = try JSONSerialization.data(withJSONObject: ["data": listedWindows])
+        assert(encoded.count > 64 * 1024)
+        assert(encoded.count < axReplyLimit("windows"))
+        assert(axReplyLimit("read") == 64 * 1024)
+        for text in [String(repeating: "a", count: 600), String(repeating: "é😀", count: 200)] {
+            let bounded = axBoundedText(text)
+            assert(bounded.utf8.count <= 512)
+            assert(bounded.hasSuffix("..."))
+            assert(text.hasPrefix(String(bounded.dropLast(3))))
+        }
+        "#
+        ),
+    )
+    .unwrap();
+    let status = std::process::Command::new("/usr/bin/xcrun")
+        .args(["swiftc", "-D", "COMPUTER_FOCUS_TESTS"])
+        .arg(&script)
+        .arg("-o")
+        .arg(&binary)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(
+        std::process::Command::new(binary)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
 fn native_focus_verification() {
     let directory = tempfile::tempdir().unwrap();
     let script = directory.path().join("main.swift");

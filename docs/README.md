@@ -23,6 +23,11 @@ versions, conventions, errors and retry safety, and event streams. The
 explains nested delegation, the shared tree budget, lifecycle fences, and passive
 peer authorization.
 
+## Native computer control
+
+[Computer control](computer.md) covers accessibility trees, snapshot refs,
+semantic actions, physical fallback, permissions and live desktop verification.
+
 ## ev-view: the desktop viewer
 
 Start with the [overview](ev-view/README.md) to learn how to run the viewer and

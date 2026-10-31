@@ -47,7 +47,7 @@ fmt:
 
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
-COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support
+COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift
 
 .PHONY: swift-fmt swift-check swift-format-version
 swift-format-version:

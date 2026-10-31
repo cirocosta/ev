@@ -302,6 +302,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "APFS rejects non-UTF-8 filenames before the scanner runs"
+    )]
     fn includes_keep_non_utf8_paths() {
         let home = tempfile::tempdir().unwrap();
         let ssh = home.path().join(".ssh");

@@ -1,6 +1,6 @@
 use crate::{Error, Point, Request, Window};
 use serde::Serialize;
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize, Serialize)]
 pub(crate) struct Input {
     pub kind: String,
     pub point: Point,

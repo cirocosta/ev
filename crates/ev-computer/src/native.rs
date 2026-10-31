@@ -93,18 +93,7 @@ impl Backend for Native {
                 deadline,
             )
             .map_err(PostFailure::Unknown)?;
-            match response.get("posted").and_then(serde_json::Value::as_bool) {
-                Some(true) if response.get("error").is_none() => Ok(()),
-                Some(false) => Err(PostFailure::Rejected(
-                    response
-                        .get("error")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("native preflight rejected input")
-                        .to_owned()
-                        .into(),
-                )),
-                _ => Err(PostFailure::Unknown("invalid native post response".into())),
-            }
+            classify_post(&response)
         }
     }
     fn release(&mut self, input: &Input, deadline: Instant) -> Result<(), Error> {
@@ -163,7 +152,23 @@ impl Backend for Native {
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+fn classify_post(response: &serde_json::Value) -> Result<(), PostFailure> {
+    match response.get("posted").and_then(serde_json::Value::as_bool) {
+        Some(true) if response.get("error").is_none() => Ok(()),
+        Some(false) => Err(PostFailure::Rejected(
+            response
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("native preflight rejected input")
+                .to_owned()
+                .into(),
+        )),
+        _ => Err(PostFailure::Unknown("invalid native post response".into())),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos {
     use crate::Error;
     use std::{
         io::Read,
@@ -438,6 +443,7 @@ mod tests {
 
     #[test]
     fn checked_post_wait_observes_inflight_cancellation() {
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let signal = cancel.clone();
         let setter = std::thread::spawn(move || {
@@ -460,6 +466,7 @@ mod tests {
 
     #[test]
     fn post_wait_bounds_inherited_pipe_and_terminates_owned_group() {
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 1 & exit 0"]);
         let began = Instant::now();
@@ -475,6 +482,7 @@ mod tests {
 
     #[test]
     fn release_wait_has_its_own_deadline_without_action_cancellation() {
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "printf true"]);
         let output = run_post(command, None, Instant::now() + Duration::from_secs(1)).unwrap();
@@ -490,16 +498,28 @@ mod tests {
 
     #[test]
     fn native_post_protocol_distinguishes_rejection_from_uncertain_transport() {
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let directory = crate::private_tempdir().unwrap();
         let input = Input {
             text: "private typed text".into(),
             ..Input::default()
         };
+        assert!(super::classify_post(&serde_json::json!({"posted":true})).is_ok());
+        match super::classify_post(&serde_json::json!({"posted":false,"error":"stale target"})) {
+            Err(PostFailure::Rejected(error)) => assert_eq!(error.to_string(), "stale target"),
+            other => panic!("unexpected classification: {other:?}"),
+        }
+        for value in [
+            serde_json::json!({"error":"not an explicit rejection"}),
+            serde_json::json!({"posted":true,"error":"contradictory response"}),
+        ] {
+            assert!(matches!(
+                super::classify_post(&value),
+                Err(PostFailure::Unknown(_))
+            ));
+        }
+        // process startup has its own deadline tests; transport failures remain uncertain.
         for response in [
-            r#"printf '%s' '{"posted":true}'"#,
-            r#"printf '%s' '{"posted":false,"error":"stale target"}'"#,
-            r#"printf '%s' '{"error":"not an explicit rejection"}'"#,
-            r#"printf '%s' '{"posted":true,"error":"contradictory response"}'"#,
             "printf '%s' '{truncated'",
             "printf '%s' 'private typed text' >&2; exit 1",
             r#"printf '%s' '{"posted":false}'; printf '%70000s' ''"#,
@@ -515,21 +535,16 @@ mod tests {
                 &AtomicBool::new(false),
                 Instant::now() + Duration::from_secs(1),
             );
-            match (index, result) {
-                (0, Ok(())) => {}
-                (1, Err(PostFailure::Rejected(error))) => {
-                    assert_eq!(error.to_string(), "stale target");
-                }
-                (2.., Err(PostFailure::Unknown(error))) => {
-                    assert!(!error.to_string().contains(&input.text));
-                }
-                (_, other) => panic!("unexpected post classification: {other:?}"),
-            }
+            assert!(
+                matches!(result,Err(PostFailure::Unknown(ref error)) if !error.to_string().contains(&input.text)),
+                "transport case {index}: {result:?}"
+            );
         }
     }
 
     #[test]
     fn native_release_requires_explicit_confirmation() {
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let directory = crate::private_tempdir().unwrap();
         let input = Input {
             kind: "key_up".into(),
@@ -550,6 +565,7 @@ mod tests {
     fn native_driver_helper_counts_are_per_event_not_per_action() {
         use crate::{Computer, Request};
         use std::collections::HashMap;
+        let _processes = crate::PROCESS_TESTS.lock().unwrap();
         let directory = crate::private_tempdir().unwrap();
         let window = Window {
             id: 1,

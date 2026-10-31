@@ -244,6 +244,10 @@ fn private_temp() -> std::io::Result<tempfile::TempDir> {
 
 #[cfg(unix)]
 #[tokio::test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "APFS rejects non-UTF-8 filenames before project checkout runs"
+)]
 async fn non_utf8_git_names_remain_independent_and_do_not_block_safe_removal() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let source = private_temp().unwrap();

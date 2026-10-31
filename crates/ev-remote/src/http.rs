@@ -18,8 +18,21 @@ trait Connection: Read + Write {
 }
 impl Connection for UnixStream {
     fn timeout(&self, timeout: Duration) -> std::io::Result<()> {
-        self.set_read_timeout(Some(timeout))?;
-        self.set_write_timeout(Some(timeout))
+        let result = self
+            .set_read_timeout(Some(timeout))
+            .and_then(|()| self.set_write_timeout(Some(timeout)));
+        // Darwin rejects timeout changes after peer close, but buffered bytes and EOF remain readable.
+        #[cfg(target_os = "macos")]
+        if result
+            .as_ref()
+            .is_err_and(|error| error.raw_os_error() == Some(nix::libc::EINVAL))
+            && self
+                .peer_addr()
+                .is_err_and(|error| error.raw_os_error() == Some(nix::libc::EINVAL))
+        {
+            return Ok(());
+        }
+        result
     }
 }
 impl Connection for TcpStream {
@@ -258,6 +271,31 @@ mod tests {
         );
         server.join().unwrap();
         result
+    }
+
+    #[test]
+    fn unix_closed_peer_response_remains_readable_with_deadline() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = Endpoint::Unix(path)
+            .connect(Duration::from_secs(5))
+            .unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(b"buffered response").unwrap();
+        drop(server);
+        let mut timed = Timed {
+            inner: client,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        let mut bytes = Vec::new();
+        timed.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"buffered response");
+        timed.deadline = Instant::now();
+        assert_eq!(
+            timed.read(&mut [0]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
     }
 
     #[test]
