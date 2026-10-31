@@ -732,21 +732,18 @@ fn deferred_read_between_eager_calls_preserves_serial_effects_and_failure_warnin
 }
 
 #[test]
-fn documented_glob_then_read_stages_execute_locally() {
-    let guide = include_str!("../../../../evals/concurrency-design.md");
-    let source = guide
-        .split("```lisp\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
+fn glob_then_read_stages_execute_locally() {
+    let source = r#"(let listing (resolve (defer "glob_files" {"pattern": "*.md"}))
+     paths (get listing "data" "matches")
+     reads (map path paths (defer "read_file" {"path": path}))
+     replies (resolve reads)
+     (map reply replies (get reply "data" "content")))"#;
     let script = Script::new(vec![program("outer", source)]);
     let (root, manager, session) = fixture(&script);
     fs::write(root.join("a.md"), "first").unwrap();
     fs::write(root.join("b.md"), "second").unwrap();
     session
-        .submit("client", input("run documented stages"))
+        .submit("client", input("run glob then read stages"))
         .unwrap();
     done(&session);
     let result = outer(&session, "outer");
