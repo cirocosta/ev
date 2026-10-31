@@ -248,6 +248,47 @@ fn computer_envelope_reductions_keep_delivery_and_observation_evidence() {
 }
 
 #[test]
+fn computer_readback_example_projects_multiple_replies() {
+    let source = r#"(map reference ["@OBSERVED:1" "@OBSERVED:2"]
+ (let node (get (call "computer" {"action":"get","ref":reference}) "data" "data")
+  {"ref":reference "value":(get node "value") "states":(get node "states")
+   "delivery":(get node "delivery")}))"#;
+    let mut host = Fake {
+        replies: ["Olá 世界", "Ready"]
+            .into_iter()
+            .map(|value| {
+                Ok(Reply {
+                    text: serde_json::json!({"ok":true,"action":"get","data":{
+                        "value":value,"states":{"enabled":true},"delivery":"not_delivered"
+                    }})
+                    .to_string(),
+                    data: Data::FromText,
+                })
+            })
+            .collect(),
+        ..Fake::default()
+    };
+    let result = eval_with(source, &Limits::default(), &mut host).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&result).unwrap();
+    for (index, value) in ["Olá 世界", "Ready"].into_iter().enumerate() {
+        let reference = format!("@OBSERVED:{}", index + 1);
+        assert_eq!(result[index]["ref"], reference);
+        assert_eq!(host.calls[index].0, "computer");
+        let arguments: serde_json::Value = serde_json::from_str(&host.calls[index].1).unwrap();
+        assert_eq!(
+            arguments,
+            serde_json::json!({"action":"get","ref":reference})
+        );
+        assert_eq!(result[index]["value"], value);
+        assert_eq!(result[index]["states"]["enabled"], true);
+        assert_eq!(result[index]["delivery"], "not_delivered");
+        assert!(result[index].get("text").is_none());
+        assert!(result[index].get("data").is_none());
+    }
+    assert_eq!(host.calls.len(), 2);
+}
+
+#[test]
 fn calls_return_text_and_data_and_errors_stop() {
     let mut host = Fake {
         replies: vec![

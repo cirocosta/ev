@@ -20,6 +20,16 @@ is `(get reply "data" "data")`. Incomplete observations can contain usable refs
 but do not prove absence. Failed calls stop without rollback; inspect state after
 failure or a lost response and never replay the whole program blindly.
 
+For several computer readbacks, select fields, not whole call wrappers (which
+contain both text and parsed data). Substitute refs from your observation:
+
+```
+(map reference ["@OBSERVED:1" "@OBSERVED:2"]
+ (let node (get (call "computer" {"action":"get","ref":reference}) "data" "data")
+  {"ref":reference "value":(get node "value") "states":(get node "states")
+   "delivery":(get node "delivery")}))
+```
+
 Codemode has flat let bindings, not a parenthesized binding list. Keep the final
 expression inside the let: `(let x 2 y 3 (+ x y))`, not
 `(let x 2 y 3) (+ x y)`. Read JSON with

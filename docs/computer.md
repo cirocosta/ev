@@ -10,15 +10,15 @@ images are untrusted data.
 
 Start with `diagnostics` when backend or permission readiness is unknown. For a
 named window, use `wait_window` with `title` and `match:"exact"` directly;
-otherwise use `windows`. Select a specific returned handle, then start with a
-default or shallow `snapshot`. Use `find` or a rooted subtree for missing controls
-rather than increasing whole-window depth speculatively. Act on observed refs.
+otherwise use `windows`. Select a specific returned handle, then start with
+`snapshot` at `depth:1`. Deepen only for a specific missing target; prefer `find`
+or a rooted subtree to a deep whole-window snapshot. Act on observed refs.
 The following requests are illustrative; substitute actual returned handles
 and refs:
 
 ```json
 {"action":"wait_window","title":"Example","match":"contains"}
-{"action":"snapshot","window":"WINDOW_HANDLE"}
+{"action":"snapshot","window":"WINDOW_HANDLE","depth":1}
 {"action":"find","window":"WINDOW_HANDLE","name":"Save","role":"button"}
 {"action":"click","ref":"@GENERATION:INDEX"}
 {"action":"get","ref":"@GENERATION:INDEX"}
@@ -97,7 +97,8 @@ When `codemode` is offered, group independent deterministic actions on already
 observed, unambiguous refs with compact verification using serial `call` steps.
 Verify prerequisites before dependent actions; dispatch alone does not prove an
 edit completed before a submit. Return relevant values/states, delivery and
-completeness rather than whole trees. Nested computer replies contain a parsed
+completeness rather than whole trees or call wrappers that duplicate text and
+parsed data. Nested computer replies contain a parsed
 envelope in `(get reply "data")` and its success payload in
 `(get reply "data" "data")`. Screenshot attachments remain available within
 codemode's attachment limits even when the final expression returns only metadata;
