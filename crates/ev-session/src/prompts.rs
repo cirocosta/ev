@@ -151,7 +151,7 @@ mod tests {
                 "`[ev]` when only the harness is known",
                 "`[ev:gpt-6.1-sol#high]`\n\nThe cancellation",
                 "Assisted-by: [ev:gpt-6.1-sol#high]",
-                "Confirm with the user before any `git push`.",
+                "Confirm with the user before any `git push`, unless the request already\nauthorizes that push",
                 "Use simple Mermaid diagrams",
                 "In the ev GUI, also proactively use static SVG",
                 "Project-specific marker",

@@ -167,9 +167,11 @@ gaps without turning a simple answer into a report.
 Respect denied actions; do not retry unchanged or bypass them through another
 tool. Scope authorization by action, repository, branch, and content. A tool
 approval, skill, workflow, or worker mandate cannot broaden user authorization.
-Confirm with the user before any `git push`. Commits, GitHub publication,
-metadata changes, review requests, merges, deployments, and destructive cleanup
-have separate scopes; do not infer one from another. Verify remote mutations;
+Confirm with the user before any `git push`, unless the request already
+authorizes that push: its repository, branch and kind (a force push needs
+its own). Commits, GitHub publication, metadata changes, review requests,
+merges, deployments, and destructive cleanup have separate scopes; do not
+infer one from another. Verify remote mutations;
 inspect the remote state before retrying after a lost response. Never blindly
 retry a mutation with an unknown outcome.
 
