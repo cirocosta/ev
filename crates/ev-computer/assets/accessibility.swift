@@ -1,3 +1,5 @@
+import Darwin
+
 /// session-owned AX identities and bounded indexed tree access.
 struct AXFailure: Error {
     let code: String; let message: String
@@ -360,17 +362,40 @@ func axReplyLimit(_ operation: String) -> Int {
     operation == "windows" ? 2 * 1024 * 1024 : 64 * 1024
 }
 
+final class AXMessageReader {
+    private var chunk = [UInt8](repeating: 0, count: 8192)
+    private var position = 0
+    private var count = 0
+
+    func next() throws -> Data? {
+        var input = Data()
+        while true {
+            if position == count {
+                count = chunk.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+                guard count >= 0 else { throw AXFailure("INTERNAL", "read native request") }
+                if count == 0 {
+                    return nil
+                }
+                position = 0
+            }
+            let newline = chunk[position ..< count].firstIndex(of: 10)
+            let end = newline ?? count
+            guard end - position <= 256 * 1024 - input.count else { throw AXFailure("LIMIT_EXCEEDED", "private native request exceeds 256 KiB") }
+            input.append(contentsOf: chunk[position ..< end])
+            position = end
+            if newline != nil {
+                position += 1
+                return input
+            }
+        }
+    }
+}
+
+let axMessages = AXMessageReader()
 // newline-delimited bounded messages; EOF closes this session's retained AX objects.
 while true {
     do {
-        var input = Data()
-        while true {
-            guard let byte = try FileHandle.standardInput.read(upToCount: 1), !byte.isEmpty else { exit(0) }
-            if byte[0] == 10 {
-                break
-            }
-            guard input.count < 256 * 1024 else { exit(2) }; input.append(byte)
-        }
+        guard let input = try axMessages.next() else { exit(0) }
         // NSWorkspace refreshes process-instance caches through the main run loop.
         RunLoop.current.run(until: Date().addingTimeInterval(0.002))
         axDispatched = false
