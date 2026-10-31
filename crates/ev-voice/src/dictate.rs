@@ -465,6 +465,11 @@ struct Capture {
     native: Option<native::Attempt>,
 }
 impl Capture {
+    // only the macOS capture awaits while starting
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     async fn start(
         input: Option<&std::path::Path>,
         updates: Arc<Updates>,
