@@ -502,7 +502,7 @@ fn sweeps_alongside_lifecycle_work_and_shutdown() {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         let unloads = scope.spawn(|| unloader(&manager, &stop));
-        for _ in 0..10 {
+        for count in 1..=10 {
             let fork = new_id();
             drop(manager.fork(&id, &fork, message).unwrap());
             manager.archive(&fork, "client", false, false).unwrap();
@@ -511,7 +511,14 @@ fn sweeps_alongside_lifecycle_work_and_shutdown() {
                 manager.describe(&fork).unwrap_err().code,
                 ErrorCode::NotFound
             );
-            assert_eq!(manager.get(&id).unwrap().events(), before);
+            let events = manager.get(&id).unwrap().events();
+            assert_eq!(&events[..before.len()], before);
+            assert_eq!(events.len(), before.len() + count);
+            assert!(
+                events[before.len()..]
+                    .iter()
+                    .all(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+            );
         }
         // shutdown while the sweep runs: later sweeps unload nothing.
         manager.shutdown().unwrap();
