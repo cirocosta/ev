@@ -127,7 +127,12 @@ fn freeze_jobs(
 
 impl Root {
     pub(super) fn begin_project_archive(&mut self, id: String, cx: &mut Context<Self>) {
-        if !self.leave_archive_review(cx) {
+        if self
+            .archive_review
+            .as_ref()
+            .is_some_and(|view| view.read(cx).working())
+            || !self.leave_archive_review(cx)
+        {
             return;
         }
         let Ok(machines) = &self.machines else {

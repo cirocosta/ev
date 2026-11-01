@@ -124,12 +124,10 @@ impl Root {
 
     /// Navigation discards a pending form, but cannot detach an archive worker.
     pub(super) fn leave_archive_review(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .archive_review
-            .as_ref()
-            .is_some_and(|view| view.read(cx).working())
+        if let Some(view) = &self.archive_review
+            && view.read(cx).working()
         {
-            return false;
+            return view.read(cx).direct;
         }
         if self.archive_review.take().is_some() {
             self.project_archive = None;
@@ -182,7 +180,12 @@ impl Root {
         direct: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.leave_archive_review(cx) {
+        if self
+            .archive_review
+            .as_ref()
+            .is_some_and(|view| view.read(cx).working())
+            || !self.leave_archive_review(cx)
+        {
             return;
         }
         let Some(session) = tree.iter().find(|(k, _)| k == key).map(|(_, s)| s.clone()) else {
@@ -426,13 +429,19 @@ impl Root {
                 .rev()
                 .find(|key| !completed.contains(key))
                 .cloned()
+            && let Some(client) = self.client_for(&next.0)
         {
-            self.select_tab(&next, cx);
+            // background completion must not dismiss the page or settings above the tabs.
+            let page = self.page.take();
+            let events = std::mem::take(&mut self.page_events);
+            self.select(next.0, next.1, &client, cx);
+            self.page = page;
+            self.page_events = events;
         }
         for key in completed {
             self.close_tab(key, cx);
         }
-        if closes_selection {
+        if closes_selection && self.page.is_none() && !self.settings.visible {
             self.focus_composer(cx);
         }
     }
@@ -586,6 +595,86 @@ pub(super) mod tests {
                 root.selected,
                 Some(("mac".into(), super::super::fixture::session(8).id))
             );
+        });
+    }
+
+    #[gpui::test]
+    fn direct_archive_keeps_navigation_available_without_replacing_worker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (client, task) = stub(vec![(200, serde_json::json!({}))]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(
+                [5, 8, 10].into_iter().map(super::super::fixture::session),
+            ));
+            for id in [5, 10, 8] {
+                root.select_tab(&key(id), cx);
+            }
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.begin_archive(&key(5), cx);
+            let worker = root.archive_review.clone().unwrap();
+            assert!(worker.read(cx).working());
+            root.select_tab(&key(10), cx);
+            assert_eq!(root.selected, Some(key(10)));
+            root.close_tab_by_reader(&key(8), cx);
+            assert!(!root.tabs.contains(&key(8)));
+            root.begin_archive(&key(10), cx);
+            root.begin_archive_review(&key(10), cx);
+            root.begin_project_archive("project".into(), cx);
+            assert_eq!(root.archive_review.as_ref(), Some(&worker));
+            assert_eq!(root.archive_review_key, Some(key(5)));
+        });
+        cx.run_until_parked();
+        assert_eq!(task.join().unwrap().len(), 1);
+        root.update(cx, |root, _| {
+            assert!(root.archive_review.is_none());
+            assert!(!root.tabs.contains(&key(5)));
+            assert_eq!(root.selected, Some(key(10)));
+        });
+    }
+
+    #[gpui::test]
+    fn direct_archive_completion_keeps_settings_open(cx: &mut gpui::TestAppContext) {
+        let (client, task) = stub(vec![(200, serde_json::json!({}))]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(
+                [5, 8].into_iter().map(super::super::fixture::session),
+            ));
+            for id in [8, 5] {
+                root.select_tab(&key(id), cx);
+            }
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.begin_archive(&key(5), cx);
+            root.request_settings(cx);
+            assert!(root.settings.visible);
+        });
+        cx.run_until_parked();
+        assert_eq!(task.join().unwrap().len(), 1);
+        root.update(cx, |root, _| {
+            assert!(root.settings.visible);
+            assert!(root.archive_review.is_none());
+            assert_eq!(root.selected, Some(key(8)));
+            assert!(!root.tabs.contains(&key(5)));
         });
     }
 
