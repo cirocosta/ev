@@ -1830,7 +1830,7 @@ mod tests {
         let original = turn.items.len();
         for anchor in [1, 1, 4] {
             turn.items.push(Item::Note(ev_protocol::Note::ForkCreated {
-                time: Default::default(),
+                time: ev_protocol::Time::default(),
                 fork: ev_protocol::ForkCreated::default(),
                 anchor: Some(anchor),
             }));

@@ -264,15 +264,14 @@ impl Manager {
             origin_title
         };
         let origin_title: String = origin_title.chars().take(200).collect();
-        let fork_title: String = format!("Fork of {origin_title}")
-            .chars()
-            .take(200)
-            .collect();
         let origin = ev_protocol::ForkOrigin {
             session: source.into(),
             seq,
+            fork_title: format!("Fork of {origin_title}")
+                .chars()
+                .take(200)
+                .collect(),
             title: origin_title,
-            fork_title,
         };
         let mut branch = validate_history(&events)?;
         let time = json!(now());

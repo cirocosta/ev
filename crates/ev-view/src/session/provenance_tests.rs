@@ -50,7 +50,7 @@ fn provenance_link_is_bounded_and_opens_the_exact_origin_on_click_and_key_releas
     let (_, cx) = cx.add_window_view(|_, _| Provenance {
         session,
         note: ev_protocol::Note::ForkOrigin {
-            time: Default::default(),
+            time: ev_protocol::Time::default(),
             origin: ev_protocol::ForkOrigin {
                 session: "origin".into(),
                 seq: 123,

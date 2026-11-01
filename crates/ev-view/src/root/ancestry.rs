@@ -192,7 +192,6 @@ pub(super) struct Shape {
     /// listing order.
     first: Vec<usize>,
     kids: Vec<usize>,
-    roots: Vec<usize>,
     /// Archived, or delegated by a conversation that is.
     gone: Vec<bool>,
     descendants: Vec<usize>,
@@ -320,7 +319,6 @@ impl Shape {
                 kids[first[p]] = i;
             }
         }
-        let roots = (0..n).filter(|&i| parent[i].is_none()).collect();
         let mut descendants = vec![0; n];
         for &i in order.iter().rev() {
             if let Some(p) = parent[i] {
@@ -333,7 +331,6 @@ impl Shape {
             parent,
             first,
             kids,
-            roots,
             gone,
             descendants,
             order,
@@ -402,9 +399,14 @@ impl<'a> Forest<'a> {
         self.places.at.get(machine)?.get(&address(s)).copied()
     }
 
-    /// The conversations that start a tree, in listing order.
+    #[cfg(test)]
     pub(super) fn roots(&self) -> impl Iterator<Item = Entry<'a>> + '_ {
-        self.shape.roots.iter().map(|&i| self.entries[i])
+        self.shape
+            .parent
+            .iter()
+            .enumerate()
+            .filter(|(_, parent)| parent.is_none())
+            .map(|(i, _)| self.entries[i])
     }
 
     /// The conversations that `i` came from, nearest first.

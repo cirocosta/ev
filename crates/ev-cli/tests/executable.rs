@@ -612,6 +612,15 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
         .unwrap();
     let target = ev_client::new_input_id();
     let fork = client.fork(&source.id, &target, boundary).unwrap();
+    let after_fork = fs::read(&path).unwrap();
+    assert!(
+        after_fork.starts_with(&original),
+        "fork must preserve origin history"
+    );
+    let receipt: Value = serde_json::from_slice(&after_fork[original.len()..]).unwrap();
+    assert_eq!(receipt["type"], "fork.created");
+    assert_eq!(receipt["fork_created"]["session"], target);
+    assert_eq!(receipt["fork_created"]["seq"], boundary);
     assert_eq!(fork.cwd, source.cwd);
     assert_eq!(fork.status, "idle");
     client.claim(&target).unwrap();
@@ -654,7 +663,10 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
             .count(),
         1
     );
-    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(
+        fs::read(&path).unwrap() == after_fork,
+        "fork work must not change origin history"
+    );
     for key in ["cwd", "settings", "instructions", "skills", "discovery"] {
         assert_eq!(
             fork_events[0]["session"][key], events[0]["session"][key],
@@ -672,7 +684,10 @@ fn ordinary_fork_inherits_context_submits_once_and_archives_independently() {
             .status,
         "closed"
     );
-    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(
+        fs::read(&path).unwrap() == after_fork,
+        "fork work must not change origin history"
+    );
 }
 
 #[test]

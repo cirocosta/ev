@@ -461,31 +461,7 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
-            crate::TYPE_FORK_CREATED => {
-                if let Some(fork) = e.fork_created.as_deref() {
-                    let at = self.source(fork.seq);
-                    let note = Note::ForkCreated {
-                        time: e.time,
-                        fork: fork.clone(),
-                        anchor: at.map(|(_, item)| item),
-                    };
-                    if let Some(Entry::Turn(turn)) =
-                        at.and_then(|(entry, _)| self.entries.get_mut(entry))
-                    {
-                        turn.items.push(Item::Note(note));
-                    } else {
-                        self.note(note);
-                    }
-                }
-            }
-            crate::TYPE_FORK_ORIGIN => {
-                if let Some(origin) = e.fork_origin.as_deref() {
-                    self.entries.push(Entry::Note(Note::ForkOrigin {
-                        time: e.time,
-                        origin: origin.clone(),
-                    }));
-                }
-            }
+            crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),
             crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
             crate::TYPE_FILE_EDIT => {
                 if let Some(edit) = &e.file_edit {
@@ -570,6 +546,30 @@ impl Transcript {
             _ => {}
         }
         Rest::Nothing
+    }
+
+    fn fork_provenance(&mut self, e: &Event) {
+        if e.kind == crate::TYPE_FORK_CREATED {
+            let Some(fork) = e.fork_created.as_deref() else {
+                return;
+            };
+            let at = self.source(fork.seq);
+            let note = Note::ForkCreated {
+                time: e.time,
+                fork: fork.clone(),
+                anchor: at.map(|(_, item)| item),
+            };
+            if let Some(Entry::Turn(turn)) = at.and_then(|(entry, _)| self.entries.get_mut(entry)) {
+                turn.items.push(Item::Note(note));
+            } else {
+                self.note(note);
+            }
+        } else if let Some(origin) = e.fork_origin.as_deref() {
+            self.entries.push(Entry::Note(Note::ForkOrigin {
+                time: e.time,
+                origin: origin.clone(),
+            }));
+        }
     }
 
     /// Notes the facts that a memory message or a memory call's result
