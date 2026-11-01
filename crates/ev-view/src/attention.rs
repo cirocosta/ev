@@ -1,4 +1,4 @@
-//! What a session asks of the reader, as the sidebar's dots show it: an
+//! What a session asks of the reader, as status labels and marks show it: an
 //! approval or a question waits, or a turn finished since this viewer
 //! last showed the session. The viewer keeps what it showed in a small
 //! file beside the local server's state, so unread survives a restart.
@@ -65,14 +65,6 @@ pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
     }
 }
 
-/// How fast the dots must redraw for `marks`: `None` when none moves,
-/// so that an idle window draws nothing.
-pub fn frame_interval(marks: impl IntoIterator<Item = Mark>) -> Option<Duration> {
-    marks.into_iter().any(Mark::moves).then_some(HALO_FRAME)
-}
-
-// a slow breath reads as smooth at a low rate, and each frame costs.
-const HALO_FRAME: Duration = Duration::from_millis(50);
 /// One breath of the halo, in and out.
 const BREATH: Duration = Duration::from_millis(2400);
 
@@ -711,20 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn only_moving_marks_ask_for_frames() {
-        assert_eq!(
-            frame_interval([Mark::Quiet, Mark::Unread, Mark::Failed]),
-            None
-        );
-        assert_eq!(
-            frame_interval([Mark::Running]),
-            None,
-            "a running dot is still"
-        );
-        assert_eq!(
-            frame_interval([Mark::Running, Mark::Question]),
-            Some(HALO_FRAME)
-        );
+    fn breath_eases_between_its_endpoints() {
         let start = Instant::now();
         assert!(breath(start, start) < 0.01);
         assert!(breath(start, start + BREATH / 2) > 0.99);
@@ -732,7 +711,7 @@ mod tests {
 
     #[test]
     fn a_breath_rides_frames_drawn_for_other_reasons() {
-        let every = HALO_FRAME;
+        let every = Duration::from_millis(50);
         let mut halos = Halos::new(Spots::default());
         let now = Instant::now();
         assert_eq!(halos.due(now, every), Duration::ZERO, "never drawn");

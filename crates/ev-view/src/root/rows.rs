@@ -53,16 +53,15 @@ impl Root {
             .into_any_element()
     }
 
-    /// A new session the server still prepares: its dot says whether
-    /// setup runs or failed, and a click opens its page.
+    /// A new session the server still prepares; a click opens its page.
     fn setup_row(&self, id: &str, title: &str, state: State, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.shows_setup(id);
-        let (mark, label) = match state {
-            State::Running => (Mark::Running, "Setting up"),
-            State::Sending => (Mark::Running, "Sending"),
-            State::Ready => (Mark::Unread, "Ready"),
-            State::Failed => (Mark::Failed, "Failed"),
-            State::Stopped => (Mark::Quiet, "Stopped"),
+        let label = match state {
+            State::Running => "Setting up",
+            State::Sending => "Sending",
+            State::Ready => "Ready",
+            State::Failed => "Failed",
+            State::Stopped => "Stopped",
         };
         let id = id.to_owned();
         clickable(gpui::ElementId::Name(format!("setup/{id}").into()))
@@ -75,7 +74,6 @@ impl Root {
             .when(selected, |row| row.bg(theme::selected()))
             .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
             .on_click(cx.listener(move |root, _, _, cx| root.show_setup(&id, cx)))
-            .child(attention::dot(mark, None))
             .child(
                 div()
                     .flex_1()
@@ -233,7 +231,6 @@ impl Root {
             .unwrap_or(s.updated);
         self.session_row_control(&key, draggable, cx)
             .when(stale, |row| row.opacity(0.55))
-            .child(attention::dot(sidebar_dot(shown), Some(&self.spots)))
             .child(
                 div()
                     .flex_1()
@@ -461,15 +458,6 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn sidebar_dot(shown: Mark) -> Mark {
-    // the question label already signals that an answer is needed.
-    if shown == Mark::Question {
-        Mark::Quiet
-    } else {
-        shown
-    }
-}
-
 fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
     let status = if stale {
         "Offline"
@@ -501,8 +489,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn question_label_replaces_the_sidebar_dot() {
-        assert_eq!(sidebar_dot(Mark::Question), Mark::Quiet);
+    fn session_labels_carry_status_without_dots() {
         assert_eq!(
             session_status(Mark::Question, false),
             ("Question", theme::attention())
@@ -511,14 +498,14 @@ mod tests {
             session_status(Mark::Question, true),
             ("Offline", theme::faint())
         );
-        for mark in [
-            Mark::Approval,
-            Mark::Unread,
-            Mark::Running,
-            Mark::Failed,
-            Mark::Quiet,
+        for (mark, label) in [
+            (Mark::Approval, "Approval"),
+            (Mark::Unread, "New result"),
+            (Mark::Running, "Working"),
+            (Mark::Failed, "Failed"),
+            (Mark::Quiet, ""),
         ] {
-            assert_eq!(sidebar_dot(mark), mark);
+            assert_eq!(session_status(mark, false).0, label);
         }
     }
 }

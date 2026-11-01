@@ -218,8 +218,6 @@ pub(super) struct Shape {
 /// What the conversations of a [`Shape`] need from the reader, which
 /// moves as the seen record does while the trees stand.
 pub(super) struct Marks {
-    /// Each conversation's own mark.
-    own: Vec<Mark>,
     /// The most pressing mark among each conversation's descendants.
     hidden: Vec<Mark>,
 }
@@ -237,15 +235,13 @@ impl Marks {
                 hidden[p] = hidden[p].min(hidden[i]).min(marks[i]);
             }
         }
-        Self { own: marks, hidden }
+        Self { hidden }
     }
 }
 
 /// A conversation as a branch shows it.
 pub(super) struct Node<'a> {
     pub(super) entry: Entry<'a>,
-    /// Its own mark.
-    pub(super) mark: Mark,
     /// Its level in the branch, at most [`DEPTH`].
     pub(super) depth: u8,
     pub(super) descendants: usize,
@@ -453,7 +449,6 @@ impl<'a> Forest<'a> {
             let open = !kids.is_empty() && self.open.binary_search(&i).is_ok();
             visit(Node {
                 entry,
-                mark: self.marks.own[i],
                 depth: u8::try_from(depth).unwrap_or(u8::MAX).min(DEPTH),
                 descendants: self.shape.descendants[i],
                 open,

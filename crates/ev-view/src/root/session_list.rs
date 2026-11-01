@@ -236,7 +236,7 @@ impl Root {
                 forest.unfold(&self.unfolded);
             }
         }
-        self.append_session_roots(&filtered, forest.as_ref(), machines, &mut rows);
+        Self::append_session_roots(&filtered, forest.as_ref(), machines, &mut rows);
         self.session_list_messages(machines, &mut rows);
         let found = match place {
             Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
@@ -253,7 +253,6 @@ impl Root {
     }
 
     fn append_session_roots<'a>(
-        &self,
         filtered: &[Entry<'a>],
         forest: Option<&super::ancestry::Forest<'a>>,
         machines: &[crate::feed::MachineSessions],
@@ -278,7 +277,7 @@ impl Root {
         }
         let at = locate(machines);
         for root in roots {
-            self.session_tree(root, forest, 0., &at, rows);
+            Self::session_tree(root, forest, 0., &at, rows);
         }
     }
 

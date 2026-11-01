@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, pr
 use super::Root;
 use super::ancestry::Forest;
 use super::listing::{Entry, project_key};
-use crate::attention::{self, Mark};
+use crate::attention::Mark;
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
 use crate::feed::MachineSessions;
@@ -46,14 +46,6 @@ impl Root {
             });
             (every, task)
         });
-    }
-
-    /// Notes that a dot of `mark` is drawn this frame.
-    pub(super) fn drawn(&self, mark: Mark) {
-        if let Some(every) = attention::frame_interval([super::rows::sidebar_dot(mark)]) {
-            let fastest = self.frames.get().map_or(every, |f| f.min(every));
-            self.frames.set(Some(fastest));
-        }
     }
 
     /// A provenance crumb selects the corresponding feed scope.
@@ -382,7 +374,6 @@ impl Root {
     /// A session's row, followed by the rows of the conversations it
     /// started while its branch is unfolded.
     pub(super) fn session_tree(
-        &self,
         entry: Entry,
         forest: Option<&Forest>,
         indent: f32,
@@ -390,7 +381,6 @@ impl Root {
         out: &mut Vec<SideRow>,
     ) {
         let Some((forest, root)) = forest.and_then(|f| Some((f, f.find(entry)?))) else {
-            self.drawn(attention::mark(entry.0, entry.1, Some(&self.seen)));
             out.push(SideRow::new(
                 indent,
                 Side::Session {
@@ -405,7 +395,6 @@ impl Root {
             return;
         };
         forest.walk(root, |node| {
-            self.drawn(node.mark.min(node.hidden));
             out.push(SideRow::new(
                 indent,
                 Side::Session {
@@ -420,8 +409,7 @@ impl Root {
         });
     }
 
-    /// Draws the sidebar for its own view: the moving dots it draws
-    /// decide how often the halos redraw.
+    /// Draws the sidebar for its own cached view.
     pub(super) fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let _trace = crate::perf::span(c"sidebar");
         let scroll_to = self.scroll_to.take();

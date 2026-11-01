@@ -308,11 +308,9 @@ impl Render for Probe {
     }
 }
 
-/// A window with nothing to breathe asks for no frames; a waiting
-/// approval asks for the halo's, which redraw the sidebar and leave the
-/// session view as it was.
+/// Sidebar status labels ask for no animation frames, even with pending approvals.
 #[test]
-fn only_the_dots_breathe() {
+fn sidebar_status_labels_do_not_request_animation() {
     let mut cx = TestAppContext::single();
     let quiet = (0..SESSIONS)
         .map(session)
@@ -331,7 +329,8 @@ fn only_the_dots_breathe() {
     });
     frame(&root, cx);
     let interval = root.read_with(cx, |root, _| root.breath.as_ref().map(|(every, _)| *every));
-    assert_eq!(interval, Some(Duration::from_millis(50)));
+    assert!(interval.is_none());
+    assert_eq!(idle(cx).frames, 0);
     let (halos, sidebar) = root.read_with(cx, |root, _| {
         (root.halos.clone(), root.sidebar_view.clone())
     });
@@ -361,7 +360,7 @@ fn only_the_dots_breathe() {
         "a breath redrew more than the halos"
     );
     assert_eq!(after.2, before.2 + 30, "a breath is one frame of the halos");
-    // filtering every dot out retires the animation rather than polling hidden rows.
+    // filtering every session out must leave the sidebar idle too.
     root.update(cx, |root, cx| {
         root.session_filter_event(
             &super::session_filters::Event::Query("no matching conversation".into()),
@@ -373,15 +372,15 @@ fn only_the_dots_breathe() {
 }
 
 #[test]
-fn hiding_sidebar_retires_moving_dots() {
+fn hiding_and_showing_sidebar_keeps_status_labels_idle() {
     for collapse in [false, true] {
         let mut cx = TestAppContext::single();
         let waiting = session(0);
         let (root, cx) = window(&mut cx, listing(std::iter::once(waiting)), true);
         frame(&root, cx);
         let halos = root.read_with(cx, |root, _| {
-            assert!(!root.spots.borrow().is_empty());
-            assert!(root.breath.is_some());
+            assert!(root.spots.borrow().is_empty());
+            assert!(root.breath.is_none());
             root.halos.clone()
         });
         root.update(cx, |_, cx| {
@@ -407,8 +406,8 @@ fn hiding_sidebar_retires_moving_dots() {
         assert_eq!(halos.read_with(cx, |h, _| h.frames), before);
         root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
         root.read_with(cx, |root, _| {
-            assert!(!root.spots.borrow().is_empty());
-            assert!(root.breath.is_some());
+            assert!(root.spots.borrow().is_empty());
+            assert!(root.breath.is_none());
         });
     }
 }
