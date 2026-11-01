@@ -1,7 +1,5 @@
-//! Which listed conversations started which, as the sidebar nests them:
-//! a subagent under the session that delegated it, and a fork under
-//! the conversation it came from. Provenance only shapes
-//! the list; archive and delete follow subagent ownership alone.
+//! Sidebar ownership: subagents nest under the session that delegated them.
+//! Forks are independent conversations; their origin is provenance, not ownership.
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -20,13 +18,9 @@ pub(super) const DEPTH: u8 = 3;
 /// How far each level of a branch sits in, as in the files tree.
 pub(super) const STEP: f32 = 14.;
 
-/// The conversation `s` came from: the session that delegated it, or
-/// else the one it forked from.
+/// The session that delegated `s`; forks do not create ownership.
 pub(super) fn origin(s: &SessionInfo) -> Option<&str> {
-    s.parent
-        .as_ref()
-        .map(|p| p.session.as_str())
-        .or_else(|| s.fork.as_ref().map(|f| f.session.as_str()))
+    s.parent.as_ref().map(|p| p.session.as_str())
 }
 
 /// The conversations `all` shows at its top level, in its order: every

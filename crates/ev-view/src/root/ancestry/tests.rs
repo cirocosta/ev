@@ -121,22 +121,22 @@ fn cache_reuses_exclusive_places_after_readdressing_reordering_and_machine_chang
 fn exclusive_places_refill_complete_scopes_and_keep_machine_and_duplicate_identity() {
     let sessions = family();
     let root = &sessions[0];
-    let fork = &sessions[3];
+    let child = &sessions[1];
     let first = [
         ("long-machine", root),
-        ("long-machine", fork),
+        ("long-machine", child),
         ("xps", root),
-        ("xps", fork),
+        ("xps", child),
         ("long-machine", root),
     ];
     let shorter = [
         ("m", root),
-        ("m", fork),
+        ("m", child),
         ("xps", root),
-        ("xps", fork),
+        ("xps", child),
         ("m", root),
     ];
-    let shrunk = [("xps", root), ("xps", fork)];
+    let shrunk = [("xps", root), ("xps", child)];
     let seen = seen();
     let mut cache = Cache::default();
     let places = {
@@ -230,7 +230,7 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
             "the filtered scope is global, not a removed machine"
         );
         let (rows, _) = root.side_rows(None);
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 3);
         assert_eq!(root.forests.borrow().0.len(), 2);
     });
 }
@@ -253,7 +253,12 @@ fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
     root.update(cx, |root, _| {
         assert_eq!(
             feed_sessions(root),
-            [("root".into(), 0), ("other".into(), 0)]
+            [
+                ("root".into(), 0),
+                ("fork".into(), 0),
+                ("other".into(), 0),
+                ("refork".into(), 0)
+            ]
         );
         let shape = root
             .forests
@@ -275,7 +280,12 @@ fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
         root.replace_listing(Ok(machines));
         assert_eq!(
             feed_sessions(root),
-            [("other".into(), 0), ("root".into(), 0)]
+            [
+                ("other".into(), 0),
+                ("root".into(), 0),
+                ("fork".into(), 0),
+                ("refork".into(), 0)
+            ]
         );
         let forests = root.forests.borrow();
         let current = forests
@@ -291,18 +301,18 @@ fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
 }
 
 #[test]
-fn branches_follow_listing_order_beneath_their_origin() {
+fn delegated_children_nest_but_forks_are_independent() {
     let sessions = family();
     let all = on_mac(&sessions);
     let mut forest = Forest::new(&all, &seen()).unwrap();
     assert_eq!(
         walk_open(&mut forest),
         [
-            ("root", 0, 4),
+            ("root", 0, 2),
             ("agent", 1, 1),
             ("deep", 2, 0),
-            ("fork", 1, 1),
-            ("refork", 2, 0),
+            ("fork", 0, 0),
+            ("refork", 0, 0),
         ]
     );
     // a listing without origins needs no forest.
@@ -417,18 +427,11 @@ fn folded_branches_carry_their_most_pressing_mark() {
     let mut forest = Forest::new(&all, &seen()).unwrap();
     let mut folded = Vec::new();
     forest.walk(0, |n| folded.push((n.descendants, n.hidden)));
-    assert_eq!(folded, [(4, Mark::Approval)]);
+    assert_eq!(folded, [(2, Mark::Approval)]);
     let mut open = Vec::new();
     forest.unfold(&HashSet::from([("mac".into(), "root".into())]));
     forest.walk(0, |n| open.push((n.entry.1.id.as_str(), n.hidden)));
-    assert_eq!(
-        open,
-        [
-            ("root", Mark::Quiet),
-            ("agent", Mark::Approval),
-            ("fork", Mark::Running),
-        ]
-    );
+    assert_eq!(open, [("root", Mark::Quiet), ("agent", Mark::Approval),]);
 }
 
 fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entity<Root> {
@@ -469,7 +472,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
     root.update(cx, |root, _| {
         root.reveal("mac", "deep");
         root.reveal("mac", "refork");
-        for id in ["root", "agent", "fork"] {
+        for id in ["root", "agent"] {
             assert!(root.unfolded.contains(&("mac".into(), id.into())));
         }
         assert!(!root.activity.borrow().filtering());
@@ -479,8 +482,8 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
                 ("root".into(), 0),
                 ("agent".into(), 1),
                 ("deep".into(), 2),
-                ("fork".into(), 1),
-                ("refork".into(), 2),
+                ("fork".into(), 0),
+                ("refork".into(), 0),
             ]
         );
     });
@@ -570,12 +573,19 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
         })
     };
     draw(cx);
-    // root, agent, deep, and the fork, whose own fork stays folded.
-    assert_eq!(drawn(cx).len(), 4);
+    // delegated children nest; independent forks remain visible alongside the root.
+    assert_eq!(drawn(cx).len(), 5);
     let fold = cx.debug_bounds("kids/mac/root").expect("the root's toggle");
     cx.simulate_click(fold.center(), Modifiers::default());
     draw(cx);
-    assert_eq!(drawn(cx), [("root".into(), Mark::Question)]);
+    assert_eq!(
+        drawn(cx),
+        [
+            ("root".into(), Mark::Question),
+            ("fork".into(), Mark::Quiet),
+            ("refork".into(), Mark::Quiet)
+        ]
+    );
     root.read_with(cx, |root, _| {
         assert_eq!(root.selected, Some(("mac".into(), "deep".into())));
         assert!(
@@ -586,7 +596,7 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
     });
     cx.simulate_click(fold.center(), Modifiers::default());
     draw(cx);
-    assert_eq!(drawn(cx).len(), 4, "the branch opens as it was");
+    assert_eq!(drawn(cx).len(), 5, "the branch opens as it was");
 }
 
 #[gpui::test]
@@ -607,7 +617,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
                 ("root".into(), 0),
                 ("agent".into(), 1),
                 ("deep".into(), 2),
-                ("fork".into(), 1),
+                ("fork".into(), 0),
             ]
         );
         let rows = root.side_rows(None).0;
@@ -618,7 +628,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
                 _ => None,
             })
             .collect();
-        assert_eq!(counts, [3, 1], "a count says what unfolding shows");
+        assert_eq!(counts, [2, 1], "a count says what unfolding shows");
         assert_eq!(
             root.archive_records()
                 .iter()
