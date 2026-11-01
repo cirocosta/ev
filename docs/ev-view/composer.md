@@ -138,7 +138,7 @@ highlight and wrap, Tab or Enter picks, and Esc clears the box.
 | `/goal` | Keep working toward an objective until Jev verifies it |
 | `/plan` | Plan before implementing (`/plan on`, `/plan off`) |
 | `/voice` | Talk to this session (`on`, `off`, `end`, `mute`, `unmute`) |
-| `/fork` | Compose a fork from the last message |
+| `/fork` | [Compose a fork](forks.md) from the last message |
 | `/fold`, `/unfold`, `/timeline`, `/changes`, `/files` | Change what the session view shows |
 | `/new`, `/rename`, `/archive`, `/help` | New session, rename, archive directly, list commands |
 
@@ -156,15 +156,6 @@ above the feed: the objective, a `Stand` (`Working`, `Auditing` shown as
 Pause, Resume, Edit, Clear. Edit writes `/goal edit <objective>` into the
 box, unless it already holds a draft (`goal_action` in
 [session/judging.rs](../../crates/ev-view/src/session/judging.rs)).
-
-`/fork` opens the existing composer at the last recorded message. Its optional
-prompt and images go only to the new fork; an empty fork stays idle. The fork
-starts as **Fork of &lt;origin title&gt;** and remains an independent sidebar
-session. Neutral transcript links mark **Fork created: ...** at the chosen
-origin message and **Forked from ...** after the inherited history. The latter
-opens the exact origin message. These notes do not enter model context.
-Retries preserve the original prompt, images and request identity, while later
-draft edits remain unsent. Review comments must be removed before forking.
 
 ## Attachments and screenshots
 
