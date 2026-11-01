@@ -337,12 +337,12 @@ impl Root {
         self.persistence.recovery_open
     }
 
-    fn recovery_other_modal(&self) -> bool {
+    fn recovery_other_modal(&self, cx: &gpui::App) -> bool {
         self.settings.visible
             || self.connection.is_some()
             || self.connection_wanted.is_some()
             || self.deletion.is_some()
-            || self.archive_review_visible()
+            || self.archive_review_visible(cx)
             || !matches!(self.palette, super::palette::State::Closed)
     }
 
@@ -350,7 +350,7 @@ impl Root {
         if self.recovery_open() {
             self.persistence.recovery_open = false;
         } else {
-            if self.recovery_other_modal() {
+            if self.recovery_other_modal(cx) {
                 return;
             }
             self.persistence.recovery_opening += 1;
@@ -390,7 +390,7 @@ impl Root {
             // check the previous frame's distinct Root ancestor before unmounting.
             if focus.opening != self.persistence.recovery_opening
                 || !focus.handle.contains_focused(window, cx)
-                || self.recovery_other_modal()
+                || self.recovery_other_modal(cx)
             {
                 return;
             }
@@ -419,7 +419,7 @@ impl Root {
                 let _ = root.update(cx, |root, cx| {
                     if !root.recovery_open()
                         || opening != root.persistence.recovery_opening
-                        || root.recovery_other_modal()
+                        || root.recovery_other_modal(cx)
                         || root
                             .persistence
                             .recovery_focus

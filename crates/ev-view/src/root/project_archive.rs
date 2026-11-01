@@ -290,6 +290,7 @@ mod tests {
         cx.run_until_parked();
         root.update(cx, |root, cx| {
             assert_eq!(root.project_archive.as_ref().unwrap().jobs.len(), 2);
+            assert!(root.archive_review_visible(cx));
             let view = root.archive_review.clone().unwrap();
             assert!(view.read(cx).confirmation.is_some());
             view.update(cx, Review::submit);
@@ -357,6 +358,7 @@ mod tests {
             });
             cx.run_until_parked();
             root.update(cx, |root, cx| {
+                assert!(root.archive_review_visible(cx));
                 let view = root.archive_review.clone().unwrap();
                 assert!(
                     view.read(cx)

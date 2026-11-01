@@ -191,7 +191,7 @@ impl Root {
     /// another client waits for a second click, as the composer does.
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
         if act == Act::Archive {
-            self.begin_archive_review(&key, cx);
+            self.begin_archive(&key, cx);
             return;
         }
         let (Some(s), Some(client)) = (self.listed(&key).cloned(), self.client(&key.0)) else {

@@ -241,7 +241,7 @@ impl Root {
             |root, view, _: &crate::session::RequestArchive, cx| {
                 let view = view.read(cx);
                 let key = (view.machine.clone(), view.id.clone());
-                root.begin_archive_review(&key, cx);
+                root.begin_archive(&key, cx);
             },
         ));
         let file = session.read(cx).file_tab(cx);

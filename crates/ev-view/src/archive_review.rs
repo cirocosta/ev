@@ -48,6 +48,7 @@ pub(crate) enum ConfirmationPhase {
 
 pub(crate) struct Review {
     pub summary: Entity<Editor>,
+    pub direct: bool,
     pub confirmation: Option<String>,
     pub confirmation_phase: ConfirmationPhase,
     labels: Entity<Editor>,
@@ -95,6 +96,7 @@ impl Review {
         });
         Self {
             summary,
+            direct: false,
             confirmation: None,
             confirmation_phase: ConfirmationPhase::Ready,
             labels,

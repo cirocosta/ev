@@ -43,7 +43,7 @@ impl Root {
                     .on_drop(
                         cx.listener(|root, drag: &super::project::Drag, _, cx| match drag {
                             super::project::Drag::Session(key) => {
-                                root.begin_archive_review(key, cx);
+                                root.begin_archive(key, cx);
                             }
                         }),
                     )

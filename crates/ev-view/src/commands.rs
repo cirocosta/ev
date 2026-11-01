@@ -60,7 +60,7 @@ const COMMANDS: [(Command, &str, &str); 16] = [
     (
         Command::Archive,
         "/archive",
-        "Review changes before removing the workspace",
+        "Archive this session and remove its managed workspace",
     ),
     (Command::Help, "/help", "List the commands"),
 ];
@@ -466,11 +466,14 @@ mod tests {
     }
 
     #[test]
-    fn archive_replaces_close_and_explains_review() {
+    fn archive_replaces_close_and_explains_cleanup() {
         assert_eq!(labels("/archive").unwrap(), ["/archive"]);
         assert_eq!(labels("/close").unwrap(), Vec::<String>::new());
         let (_, detail) = catalog().find(|(name, _)| *name == "/archive").unwrap();
-        assert_eq!(detail, "Review changes before removing the workspace");
+        assert_eq!(
+            detail,
+            "Archive this session and remove its managed workspace"
+        );
     }
 
     #[test]

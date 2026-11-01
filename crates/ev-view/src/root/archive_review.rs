@@ -113,9 +113,11 @@ impl Root {
         }
     }
 
-    pub(super) fn archive_review_visible(&self) -> bool {
-        self.archive_review.is_some()
-            && !self.settings.visible
+    pub(super) fn archive_review_visible(&self, cx: &gpui::App) -> bool {
+        self.archive_review.as_ref().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.direct || !view.working()
+        }) && !self.settings.visible
             && (self.selected == self.archive_review_key
                 || matches!(self.page, Some(super::Page::Archive(_))))
     }
@@ -152,6 +154,11 @@ impl Root {
         }
     }
 
+    pub(super) fn begin_archive(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let tree = self.archive_tree(key);
+        self.prepare_archive(key, tree, None, true, cx);
+    }
+
     pub(super) fn begin_archive_review(&mut self, key: &Key, cx: &mut Context<Self>) {
         let tree = self.archive_tree(key);
         self.begin_frozen_archive_review(key, tree, None, cx);
@@ -162,6 +169,17 @@ impl Root {
         key: &Key,
         tree: Vec<(Key, ev_client::SessionInfo)>,
         clients: Option<&std::collections::HashMap<String, Client>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.prepare_archive(key, tree, clients, false, cx);
+    }
+
+    fn prepare_archive(
+        &mut self,
+        key: &Key,
+        tree: Vec<(Key, ev_client::SessionInfo)>,
+        clients: Option<&std::collections::HashMap<String, Client>>,
+        direct: bool,
         cx: &mut Context<Self>,
     ) {
         if !self.leave_archive_review(cx) {
@@ -222,14 +240,21 @@ impl Root {
         let suggest = session.archive.as_ref().is_none_or(|a| !a.complete)
             && session.review.is_none()
             && suggestion.trim().is_empty();
-        self.hide_settings(cx);
-        if !matches!(self.page, Some(super::Page::Archive(_))) {
-            self.open_archived_record(&key.0, &key.1, false, cx);
-        }
-        self.archive_review = Some(view.clone());
-        self.archive_review_key = Some(key.clone());
-        if suggest {
-            view.update(cx, Review::refresh);
+        if direct {
+            view.update(cx, |view, _| view.direct = true);
+            self.archive_review = Some(view.clone());
+            self.archive_review_key = Some(key.clone());
+            view.update(cx, Review::submit);
+        } else {
+            self.hide_settings(cx);
+            if !matches!(self.page, Some(super::Page::Archive(_))) {
+                self.open_archived_record(&key.0, &key.1, false, cx);
+            }
+            self.archive_review = Some(view.clone());
+            self.archive_review_key = Some(key.clone());
+            if suggest {
+                view.update(cx, Review::refresh);
+            }
         }
         cx.notify();
     }
@@ -389,6 +414,29 @@ impl Root {
         applied
     }
 
+    fn close_archived_tabs(&mut self, completed: &[Key], cx: &mut Context<Self>) {
+        let closes_selection = self
+            .selected
+            .as_ref()
+            .is_some_and(|key| completed.contains(key));
+        if closes_selection
+            && let Some(next) = self
+                .tab_used
+                .iter()
+                .rev()
+                .find(|key| !completed.contains(key))
+                .cloned()
+        {
+            self.select_tab(&next, cx);
+        }
+        for key in completed {
+            self.close_tab(key, cx);
+        }
+        if closes_selection {
+            self.focus_composer(cx);
+        }
+    }
+
     fn send_archive_review(
         view: Entity<Review>,
         targets: Vec<Target>,
@@ -415,11 +463,14 @@ impl Root {
                 }
                 let applied = root.apply_archive_outcomes(outcomes, owner.as_ref(), &approved, cx);
                 if applied.failures.is_empty() {
-                    let show_record = root.archive_review_visible() || root.selected == owner;
+                    let show_record = root.archive_review_visible(cx) || root.selected == owner;
                     root.archive_review = None;
                     root.archive_review_key = None;
                     if root.project_archive.is_some() {
                         root.advance_project_archive(cx);
+                    } else if view.read(cx).direct {
+                        root.close_archived_tabs(&applied.completed, cx);
+                        root.refresh_archive_page(cx);
                     } else if show_record {
                         root.show_archive(owner, cx);
                     } else {
@@ -436,6 +487,16 @@ impl Root {
                         let uncertain = !applied.owner_known && v.approved.is_none();
                         v.failed(approved, uncertain, applied.failures.join("\n"), cx);
                     });
+                    if view.read(cx).direct
+                        && let Some(owner) = owner
+                    {
+                        root.archive_review = None;
+                        root.close_archived_tabs(&view.read(cx).completed.clone(), cx);
+                        root.hide_settings(cx);
+                        root.open_archived_record(&owner.0, &owner.1, false, cx);
+                        root.archive_review = Some(view.clone());
+                        root.archive_review_key = Some(owner);
+                    }
                 }
                 cx.notify();
             });
@@ -487,6 +548,269 @@ pub(super) mod tests {
             bodies
         });
         (client, task)
+    }
+
+    #[gpui::test]
+    fn archive_action_submits_without_opening_review(cx: &mut gpui::TestAppContext) {
+        let (client, task) = stub(vec![(200, serde_json::json!({}))]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(
+                [5, 8].into_iter().map(super::super::fixture::session),
+            ));
+            let key = ("mac".into(), super::super::fixture::session(5).id);
+            let other = ("mac".into(), super::super::fixture::session(8).id);
+            root.select_tab(&other, cx);
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.act(key.clone(), Act::Archive, cx);
+            assert!(!root.archive_review_visible(cx));
+            assert!(root.archive_review.as_ref().unwrap().read(cx).working());
+            assert_eq!(root.selected, Some(other));
+            assert!(!root.tabs.contains(&key));
+            assert!(root.page.is_none());
+        });
+        cx.run_until_parked();
+        assert_eq!(task.join().unwrap().len(), 1);
+        root.update(cx, |root, _| {
+            assert!(root.archive_review.is_none());
+            assert!(root.page.is_none());
+            assert_eq!(
+                root.selected,
+                Some(("mac".into(), super::super::fixture::session(8).id))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn slash_archive_closes_last_tab_without_opening_review(cx: &mut gpui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let (client, task) = stub(vec![(200, serde_json::json!({}))]);
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(
+                super::super::fixture::session(5),
+            )));
+            let key = ("mac".into(), super::super::fixture::session(5).id);
+            root.select_tab(&key, cx);
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            let session = root.session.clone().unwrap();
+            session.update(cx, |_, cx| cx.emit(crate::session::RequestArchive));
+        });
+        cx.run_until_parked();
+        assert_eq!(task.join().unwrap().len(), 1);
+        root.update(cx, |root, _| {
+            assert!(root.archive_review.is_none());
+            assert!(root.selected.is_none());
+            assert!(root.session.is_none());
+            assert_eq!(root.tabs, Vec::<Key>::new());
+            assert!(root.page.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn direct_archive_closes_tree_tabs_and_selects_most_recent_survivor(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+        let (client, task) = stub(vec![
+            (200, serde_json::json!({})),
+            (200, serde_json::json!({})),
+        ]);
+        root.update(cx, |root, cx| {
+            let owner = super::super::fixture::session(5);
+            let mut child = super::super::fixture::session(7);
+            child.controller.clear();
+            child.parent = Some(ev_protocol::Parent {
+                session: owner.id.clone(),
+                machine: "mac".into(),
+                call: "c".into(),
+            });
+            root.machines = Ok(super::super::fixture::listing(
+                [
+                    owner,
+                    child,
+                    super::super::fixture::session(8),
+                    super::super::fixture::session(10),
+                ]
+                .into_iter(),
+            ));
+            for id in [5, 8, 10, 7, 8, 5] {
+                root.select_tab(&key(id), cx);
+            }
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.act(key(5), Act::Archive, cx);
+            assert!(!root.archive_review_visible(cx));
+            assert_eq!(root.selected, Some(key(5)));
+        });
+        cx.run_until_parked();
+        assert_eq!(task.join().unwrap().len(), 2);
+        root.update(cx, |root, _| {
+            assert!(root.archive_review.is_none());
+            assert!(root.page.is_none());
+            assert_eq!(root.selected, Some(key(8)));
+            assert!(!root.tabs.contains(&key(5)));
+            assert!(!root.tabs.contains(&key(7)));
+            assert!(root.tabs.contains(&key(10)));
+            assert!(
+                root.listed(&key(5))
+                    .unwrap()
+                    .archive
+                    .as_ref()
+                    .unwrap()
+                    .complete
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn direct_archive_dirty_workspace_opens_blocker_without_force(cx: &mut gpui::TestAppContext) {
+        let owner = super::super::fixture::session(5);
+        let key = (String::from("mac"), owner.id.clone());
+        let (client, task) = stub(vec![
+            (
+                409,
+                serde_json::json!({"code":"workspace_dirty", "error":"uncommitted changes"}),
+            ),
+            (
+                200,
+                serde_json::json!([{"id":owner.id,"cwd":owner.cwd,"status":"idle","updated":owner.updated}]),
+            ),
+        ]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            root.machines = Ok(super::super::fixture::listing(std::iter::once(owner)));
+            root.select_tab(&key, cx);
+            root.machines.as_mut().unwrap()[0].server.client = client;
+            root.act(key.clone(), Act::Archive, cx);
+        });
+        cx.run_until_parked();
+        let bodies = task.join().unwrap();
+        assert_ne!(bodies[0]["force"], true);
+        root.update(cx, |root, cx| {
+            assert!(root.archive_review_visible(cx));
+            let view = root.archive_review.as_ref().unwrap().read(cx);
+            assert!(!view.working());
+            assert!(view.dirty);
+            assert_eq!(view.dirty_keys, vec![key.clone()]);
+            assert_eq!(root.selected, Some(key.clone()));
+            assert!(root.tabs.contains(&key));
+            assert!(
+                !root
+                    .listed(&key)
+                    .unwrap()
+                    .archive
+                    .as_ref()
+                    .is_some_and(|a| a.complete)
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn partial_archive_closes_completed_tabs_before_retry_or_cancel(cx: &mut gpui::TestAppContext) {
+        for retry in [false, true] {
+            let owner = super::super::fixture::session(5);
+            let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+            let mut dirty = super::super::fixture::session(7);
+            dirty.controller.clear();
+            let mut clean = super::super::fixture::session(8);
+            for child in [&mut dirty, &mut clean] {
+                child.parent = Some(ev_protocol::Parent {
+                    session: owner.id.clone(),
+                    machine: "mac".into(),
+                    call: "c".into(),
+                });
+            }
+            let mut responses = vec![
+                (200, serde_json::json!({})),
+                (
+                    409,
+                    serde_json::json!({"code":"workspace_dirty", "error":"dirty"}),
+                ),
+                (200, serde_json::json!([])),
+            ];
+            if retry {
+                responses.extend([(200, serde_json::json!({})), (200, serde_json::json!({}))]);
+            }
+            let (client, task) = stub(responses);
+            let (_, rx) = async_channel::bounded(1);
+            let root = cx.new(|cx| {
+                Root::with_feed(
+                    None,
+                    rx,
+                    crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                    cx,
+                )
+            });
+            root.update(cx, |root, cx| {
+                root.machines = Ok(super::super::fixture::listing(
+                    [owner, dirty, clean].into_iter(),
+                ));
+                for id in [8, 7, 5] {
+                    root.select_tab(&key(id), cx);
+                }
+                root.machines.as_mut().unwrap()[0].server.client = client;
+                root.begin_archive(&key(5), cx);
+            });
+            cx.run_until_parked();
+            root.update(cx, |root, cx| {
+                assert!(!root.tabs.contains(&key(8)));
+                assert!(root.tabs.contains(&key(7)));
+                assert!(root.tabs.contains(&key(5)));
+                let view = root.archive_review.clone().unwrap();
+                assert_eq!(view.read(cx).completed, vec![key(8)]);
+                view.update(cx, |view, cx| {
+                    if retry {
+                        // the workspace was cleaned externally; retry without discarding anything.
+                        view.mark_working();
+                        cx.emit(ReviewEvent::Submit {
+                            review: ArchiveReview::default(),
+                            force: false,
+                        });
+                    } else {
+                        cx.emit(ReviewEvent::Cancel);
+                    }
+                });
+            });
+            cx.run_until_parked();
+            assert_eq!(task.join().unwrap().len(), if retry { 5 } else { 3 });
+            root.update(cx, |root, _| {
+                assert!(root.archive_review.is_none());
+                assert!(!root.tabs.contains(&key(8)));
+                assert_eq!(root.tabs.is_empty(), retry);
+            });
+        }
     }
 
     #[test]
@@ -679,7 +1003,7 @@ pub(super) mod tests {
             assert!(root.archive_review.is_none());
             root.begin_archive_review(&owner_key, cx);
             assert_eq!(root.selected, Some(owner_key));
-            assert!(root.archive_review_visible());
+            assert!(root.archive_review_visible(cx));
             assert_ne!(root.archive_review.as_ref(), Some(&review));
         });
     }

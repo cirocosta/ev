@@ -19,7 +19,7 @@ impl Render for Root {
             || self.page.is_some()
             || self.connection.is_some()
             || self.deletion.is_some()
-            || self.archive_review_visible()
+            || self.archive_review_visible(cx)
             || !matches!(self.palette, super::palette::State::Closed)
         {
             self.dismiss_file_path_menu(window, cx);
@@ -107,7 +107,7 @@ impl Render for Root {
 
 impl Root {
     fn frame_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        let frame = frame.when(!self.archive_review_visible(), |frame| {
+        let frame = frame.when(!self.archive_review_visible(cx), |frame| {
             Self::session_actions(frame, cx)
         });
         let frame = self.connection_actions(frame, cx);
@@ -198,7 +198,7 @@ impl Root {
         if self.page.is_some()
             || self.settings.visible
             || self.connection.is_some()
-            || self.archive_review_visible()
+            || self.archive_review_visible(cx)
         {
             return;
         }
@@ -258,7 +258,7 @@ impl Root {
         self.open_wanted_palette(window, cx);
         self.prepare_recovery(window, cx);
         if self.deletion.is_none()
-            && !self.archive_review_visible()
+            && !self.archive_review_visible(cx)
             && !self.palette.is_open()
             && self.connection.is_none()
         {
@@ -267,7 +267,7 @@ impl Root {
     }
 
     fn conversation_pane(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.archive_review_visible() {
+        if self.archive_review_visible(cx) {
             return main_pane(self.archive_review.clone().unwrap().into_any_element())
                 // pass a definite width to the review before measuring wrapped text.
                 .flex()
