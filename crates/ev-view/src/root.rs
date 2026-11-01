@@ -181,6 +181,7 @@ pub struct Root {
     connection_selection: Option<(gpui::EntityId, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<Key>,
+    expanded_children: HashSet<Key>,
     /// The sidebar's forests, kept from frame to frame: their trees
     /// while listings keep them.
     forests: std::cell::RefCell<ancestry::Cache>,
@@ -704,6 +705,7 @@ impl Root {
             connection_wanted: None,
             connection_selection: None,
             unfolded: HashSet::new(),
+            expanded_children: HashSet::new(),
             forests: std::cell::RefCell::default(),
             listing_changes: 0,
             side_built: None,

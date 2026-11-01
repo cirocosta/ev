@@ -80,13 +80,15 @@ Archives and machine details. With a catalog project selected, it also offers
 before any catalog mutation. Assign an existing session through its context
 menu; its project association changes without moving workspace files.
 
-Sessions nest by provenance
-([ancestry.rs](../../crates/ev-view/src/root/ancestry.rs)): a delegate under its
-owner, a fork under its source, to depth 3. A folded branch carries its hidden
-attention mark. Filter results force matching branches open and omit fold
-buttons; clearing filters restores stored folds. Archived owners and their
+Only delegated subagents nest under their owners, to depth 3
+([ancestry.rs](../../crates/ev-view/src/root/ancestry.rs)). Forks are independent
+sessions. An open branch shows three descendant rows, then **View more (N)**;
+**View less** restores the preview without changing the active session.
+Opening a child reveals its branch. Hidden attention contributes to the owner's
+textual status. Filter results show all matching children and omit fold buttons;
+clearing filters restores stored folds and previews. Archived owners and their
 delegated history appear in Archives, not the live feed. Independent live forks
-stay live. Archive and deletion still follow ownership, not fork provenance.
+stay live. Archive and deletion follow ownership, not fork provenance.
 
 [activity.rs](../../crates/ev-view/src/root/activity.rs) ranks waiting approvals
 and questions, running work, unread results/failures, then quiet sessions.

@@ -39,6 +39,63 @@ fn ids(root: &Root) -> Vec<String> {
 }
 
 #[test]
+fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child() {
+    let mut cx = TestAppContext::single();
+    let mut sessions = vec![session("parent", "alpha", 90)];
+    sessions.extend((0..6).map(|n| {
+        let mut child = session(&format!("child-{n}"), "alpha", 10);
+        child.parent = Some(ev_protocol::Parent {
+            session: "parent".into(),
+            machine: "mac".into(),
+            call: n.to_string(),
+        });
+        child
+    }));
+    let root = root(&mut cx, sessions);
+    root.update(&mut cx, |root, _| {
+        let key = ("mac".into(), "parent".into());
+        root.unfolded.insert(key.clone());
+        let rows = root.side_rows(None).0;
+        assert_eq!(ids(root).len(), 4);
+        assert!(matches!(
+            rows.last().unwrap().side,
+            Side::ChildrenMore {
+                remaining: 3,
+                expanded: false,
+                ..
+            }
+        ));
+        let before = root.side_inputs();
+        root.expanded_children.insert(key.clone());
+        assert_ne!(root.side_inputs(), before);
+        assert_eq!(ids(root).len(), 7);
+        assert!(matches!(
+            root.side_rows(None).0.last().unwrap().side,
+            Side::ChildrenMore { expanded: true, .. }
+        ));
+        root.expanded_children.remove(&key);
+        root.activity.get_mut().query = "child".into();
+        assert_eq!(ids(root).len(), 6);
+        assert!(
+            !root
+                .side_rows(None)
+                .0
+                .iter()
+                .any(|row| matches!(row.side, Side::ChildrenMore { .. }))
+        );
+        root.activity.get_mut().query.clear();
+        assert_eq!(ids(root).len(), 4);
+        root.reveal("mac", "child-5");
+        assert!(ids(root).contains(&"child-5".into()));
+        assert!(root.expanded_children.contains(&key));
+        let mut listing = root.machines.clone();
+        listing.as_mut().unwrap()[0].sessions_mut().unwrap().clear();
+        root.replace_listing(listing);
+        assert!(root.expanded_children.is_empty());
+    });
+}
+
+#[test]
 fn ownership_order_preserves_exact_canonical_addresses_and_machine_identity() {
     let mut older = session("same", "older", 10);
     older.status = "closed".into();

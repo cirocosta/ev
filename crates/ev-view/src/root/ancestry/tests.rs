@@ -537,6 +537,58 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mut TestAppContext) {
+    let mut sessions = vec![session("root", None, None)];
+    sessions.extend((0..6).map(|n| session(&format!("child-{n}"), Some("root"), None)));
+    let mut grandchild = session("grandchild", Some("child-5"), None);
+    grandchild.status = "question".into();
+    sessions.push(grandchild);
+    let (_, rx) = async_channel::bounded(1);
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = Root::with_feed(None, rx, seen(), cx);
+        root.machines = Ok(fixture::listing(sessions.into_iter()));
+        root.selected = Some(("mac".into(), "root".into()));
+        root.unfolded.insert(("mac".into(), "root".into()));
+        root
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        root.read_with(cx, |root, _| root.sidebar_view.clone())
+            .update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear());
+    };
+    draw(cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(feed_sessions(root).len(), 4);
+        assert!(matches!(
+            root.side[0].side,
+            Side::Session {
+                hidden: Mark::Question,
+                ..
+            }
+        ));
+    });
+    let more = cx.debug_bounds("children-more/mac/root").unwrap();
+    cx.simulate_click(more.center(), Modifiers::default());
+    draw(cx);
+    root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    draw(cx);
+    root.read_with(cx, |root, _| {
+        assert_eq!(feed_sessions(root).len(), 4);
+        assert_eq!(root.selected, Some(("mac".into(), "root".into())));
+    });
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    draw(cx);
+    root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
+}
+
+#[gpui::test]
 fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContext) {
     let mut sessions = family();
     sessions[2].status = "question".into();

@@ -7,7 +7,6 @@ use rustc_hash::FxHashSet;
 use gpui::{Context, KeyDownEvent, ListOffset, Window, px};
 
 use super::Root;
-use super::ancestry::top_level;
 use super::empty::Facts;
 use super::listing::{self, Entry, archived};
 use super::session_filters::Event;
@@ -236,7 +235,7 @@ impl Root {
                 forest.unfold(&self.unfolded);
             }
         }
-        Self::append_session_roots(&filtered, forest.as_ref(), machines, &mut rows);
+        self.append_session_roots(&filtered, forest.as_ref(), machines, filtering, &mut rows);
         self.session_list_messages(machines, &mut rows);
         let found = match place {
             Some(Reveal::Project(key)) => rows.iter().position(|row| match row.side {
@@ -253,9 +252,11 @@ impl Root {
     }
 
     fn append_session_roots<'a>(
+        &self,
         filtered: &[Entry<'a>],
         forest: Option<&super::ancestry::Forest<'a>>,
         machines: &[crate::feed::MachineSessions],
+        filtering: bool,
         rows: &mut Vec<SideRow>,
     ) {
         // The earliest member promotes its whole branch, including active children.
@@ -269,15 +270,13 @@ impl Root {
                 roots.push(root);
             }
         }
-        if forest.is_none() {
-            roots = top_level(None, filtered)
-                .into_iter()
-                .filter(|e| !archived(e.1))
-                .collect();
-        }
         let at = locate(machines);
         for root in roots {
+            let start = rows.len();
             Self::session_tree(root, forest, 0., &at, rows);
+            if !filtering {
+                self.limit_children(root, machines, start, rows);
+            }
         }
     }
 
@@ -349,6 +348,15 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "tab" {
+            if event.keystroke.modifiers.shift {
+                window.focus_prev();
+            } else {
+                window.focus_next();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if !self.sidebar_focus.is_focused(window) {
             return;
         }

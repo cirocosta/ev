@@ -113,6 +113,42 @@ impl Root {
         let body = match &row.side {
             Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
+            Side::ChildrenMore {
+                at,
+                remaining,
+                expanded,
+            } => {
+                let Some((machine, session)) = entry(*at) else {
+                    return div().into_any_element();
+                };
+                let key = (machine.to_string(), session.id.clone());
+                div()
+                    .id(crate::cards::hashed("children-more", &key))
+                    .debug_selector(|| format!("children-more/{machine}/{}", session.id))
+                    .focusable()
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .h(px(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .rounded_md()
+                    .text_xs()
+                    .text_color(theme::faint())
+                    .hover(|row| row.bg(theme::hover()).text_color(theme::muted()))
+                    .focus(|row| row.bg(theme::selected()))
+                    .on_click(cx.listener(move |root, _, _, cx| {
+                        cx.stop_propagation();
+                        toggle(&mut root.expanded_children, key.clone());
+                        cx.notify();
+                    }))
+                    .child(if *expanded {
+                        "View less".to_owned()
+                    } else {
+                        format!("View more ({remaining})")
+                    })
+                    .into_any_element()
+            }
             Side::Session {
                 at,
                 descendants,
@@ -414,6 +450,7 @@ impl Root {
 fn frame(row: &SideRow, body: AnyElement) -> AnyElement {
     let depth = match row.side {
         Side::Session { depth, .. } => depth,
+        Side::ChildrenMore { .. } => 1,
         _ => 0,
     };
     let inset = SIDE_PAD + row.indent;

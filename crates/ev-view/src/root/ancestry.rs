@@ -23,15 +23,6 @@ pub(super) fn origin(s: &SessionInfo) -> Option<&str> {
     s.parent.as_ref().map(|p| p.session.as_str())
 }
 
-/// The conversations `all` shows at its top level, in its order: every
-/// one when `forest` is `None`.
-pub(super) fn top_level<'a>(forest: Option<&Forest<'a>>, all: &[Entry<'a>]) -> Vec<Entry<'a>> {
-    match forest {
-        Some(forest) => forest.roots().collect(),
-        None => all.to_vec(),
-    }
-}
-
 /// The forests the sidebar keeps between its frames, one per listing
 /// scope: the trees while the listings keep them, the marks while the
 /// listing and the seen record stay the same.

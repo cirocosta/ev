@@ -100,6 +100,11 @@ impl Root {
                 .forest(None, &all, &self.seen, self.listing_changes)
             && let Some(i) = forest.find(entry)
         {
+            if let Some(top) = forest.ancestors(i).last() {
+                let (machine, session) = all[top];
+                self.expanded_children
+                    .insert((machine.to_string(), session.id.clone()));
+            }
             for parent in forest.ancestors(i) {
                 let (machine, session) = all[parent];
                 self.unfolded
@@ -159,7 +164,9 @@ impl Root {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|root, _, window, _| {
-                    window.focus(&root.sidebar_focus);
+                    if !window.default_prevented() {
+                        window.focus(&root.sidebar_focus);
+                    }
                 }),
             )
             .on_key_down(cx.listener(Self::session_list_key))
@@ -238,6 +245,7 @@ impl Root {
             (&s.id, &s.title, s.state).hash(&mut h);
         }
         set(self.unfolded.iter()).hash(&mut h);
+        set(self.expanded_children.iter()).hash(&mut h);
         set(self
             .placements
             .projects
@@ -273,7 +281,7 @@ impl Root {
         let Ok(machines) = &self.machines else {
             return;
         };
-        if self.unfolded.is_empty() {
+        if self.unfolded.is_empty() && self.expanded_children.is_empty() {
             return;
         }
         let listed: rustc_hash::FxHashSet<(&str, &str)> = machines
@@ -287,6 +295,8 @@ impl Root {
                 .any(|m| m.server.machine == machine && m.sessions.is_ok())
         };
         self.unfolded
+            .retain(|(m, id)| !known(m) || listed.contains(&(m.as_str(), id.as_str())));
+        self.expanded_children
             .retain(|(m, id)| !known(m) || listed.contains(&(m.as_str(), id.as_str())));
     }
 
@@ -409,6 +419,56 @@ impl Root {
         });
     }
 
+    /// Bound an open tree without changing its branch folds or listing order.
+    pub(super) fn limit_children(
+        &self,
+        root: Entry,
+        machines: &[MachineSessions],
+        start: usize,
+        rows: &mut Vec<SideRow>,
+    ) {
+        const PREVIEW: usize = 3;
+        let count = rows.len() - start - 1;
+        if count <= PREVIEW {
+            return;
+        }
+        let key = (root.0.to_owned(), root.1.id.clone());
+        let expanded = self.expanded_children.contains(&key);
+        if !expanded {
+            let mut hidden = Mark::Quiet;
+            for row in &rows[start + 1 + PREVIEW..] {
+                if let Side::Session {
+                    at: (mi, si),
+                    hidden: folded,
+                    ..
+                } = row.side
+                {
+                    let session = &machines[mi].sessions.as_ref().expect("listed session")[si];
+                    hidden = hidden.min(folded).min(crate::attention::mark(
+                        &machines[mi].server.machine,
+                        session,
+                        Some(&self.seen),
+                    ));
+                }
+            }
+            if let Side::Session { hidden: mark, .. } = &mut rows[start].side {
+                *mark = (*mark).min(hidden);
+            }
+            rows.truncate(start + 1 + PREVIEW);
+        }
+        let Side::Session { at, .. } = rows[start].side else {
+            return;
+        };
+        rows.push(SideRow::new(
+            0.,
+            Side::ChildrenMore {
+                at,
+                remaining: count - PREVIEW,
+                expanded,
+            },
+        ));
+    }
+
     /// Draws the sidebar for its own cached view.
     pub(super) fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let _trace = crate::perf::span(c"sidebar");
@@ -457,7 +517,8 @@ impl SideRow {
         }
         match (&self.side, &other.side) {
             // within one feed, an address names one conversation.
-            (Side::Session { at: a, .. }, Side::Session { at: b, .. }) => a == b,
+            (Side::Session { at: a, .. }, Side::Session { at: b, .. })
+            | (Side::ChildrenMore { at: a, .. }, Side::ChildrenMore { at: b, .. }) => a == b,
             _ => self.side == other.side,
         }
     }
@@ -473,6 +534,11 @@ pub(super) enum Side {
     },
     /// Why there is nothing to list, and whether it went wrong.
     Message(String, bool),
+    ChildrenMore {
+        at: At,
+        remaining: usize,
+        expanded: bool,
+    },
     /// A conversation, `depth` levels into its branch. `hidden` is the
     /// most pressing mark its folded branch hides; `parent_gone` says a
     /// subagent of an archived session is archived with it.
