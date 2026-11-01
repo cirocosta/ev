@@ -69,6 +69,8 @@ pub(crate) struct Intent {
     pub target: String,
     pub input: Option<String>,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ev_protocol::Attachment>,
 }
 
 impl Intent {
@@ -88,6 +90,7 @@ impl Intent {
             target,
             input,
             prompt,
+            attachments: Vec::new(),
         }
     }
 
@@ -102,7 +105,7 @@ impl Intent {
             || self.seq == 0
             || !id(&self.target)
             || self.input.as_deref().is_some_and(|input| !id(input))
-            || (self.input.is_none() && !self.prompt.is_empty())
+            || (self.input.is_none() && (!self.prompt.is_empty() || !self.attachments.is_empty()))
         {
             return Err(io::Error::other(
                 "invalid pending fork record; preserve it for recovery",
@@ -329,8 +332,22 @@ mod tests {
     #[test]
     fn durable_intent_survives_interruption_and_reuses_exact_payload() {
         let dir = directory();
-        let saved = intent();
+        let mut saved = intent();
+        let legacy = serde_json::to_value(&saved).unwrap();
+        assert!(legacy.get("attachments").is_none());
+        assert_eq!(serde_json::from_value::<Intent>(legacy).unwrap(), saved);
+        saved.attachments.push(ev_protocol::Attachment {
+            reference: "a".repeat(64),
+            name: "Screenshot 1".into(),
+            mime: "image/png".into(),
+            size: 11,
+            width: 1,
+            height: 1,
+        });
         drop(Attempt::begin(&dir, &saved).unwrap());
+        let mut changed = saved.clone();
+        changed.attachments[0].name = "Different payload".into();
+        assert!(Attempt::begin(&dir, &changed).is_err());
         assert_eq!(discover(&dir).unwrap().0, vec![saved.clone()]);
         let retry = Attempt::begin(&dir, &saved).unwrap();
         assert!(

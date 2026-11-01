@@ -157,6 +157,15 @@ Pause, Resume, Edit, Clear. Edit writes `/goal edit <objective>` into the
 box, unless it already holds a draft (`goal_action` in
 [session/judging.rs](../../crates/ev-view/src/session/judging.rs)).
 
+`/fork` opens the existing composer at the last recorded message. Its optional
+prompt and images go only to the new fork; an empty fork stays idle. The fork
+starts as **Fork of &lt;origin title&gt;** and remains an independent sidebar
+session. Neutral transcript links mark **Fork created: ...** at the chosen
+origin message and **Forked from ...** after the inherited history. The latter
+opens the exact origin message. These notes do not enter model context.
+Retries preserve the original prompt, images and request identity, while later
+draft edits remain unsent. Review comments must be removed before forking.
+
 ## Attachments and screenshots
 
 [session/attaching.rs](../../crates/ev-view/src/session/attaching.rs)

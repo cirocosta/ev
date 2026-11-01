@@ -238,6 +238,7 @@ impl SessionView {
         let equivalent = |saved: &super::fork_composer::Saved| {
             saved.seq == intent.seq
                 && saved.prompt == intent.prompt
+                && saved.attachments == intent.attachments
                 && saved
                     .identity
                     .as_ref()
@@ -291,6 +292,7 @@ impl SessionView {
                     self.fork_recoveries.push(super::fork_composer::Saved {
                         seq: intent.seq,
                         prompt: intent.prompt.clone(),
+                        attachments: intent.attachments.clone(),
                         identity: Some((intent.target.clone(), input.clone())),
                         draft: Some(intent.prompt.clone()),
                     });
@@ -735,6 +737,7 @@ mod tests {
                 fork_composer: Some(super::super::fork_composer::Saved {
                     seq: 8,
                     prompt: "frozen".into(),
+                    attachments: Vec::new(),
                     identity: Some((composed.clone(), input.clone())),
                     draft: Some("unsent variant".into()),
                 }),

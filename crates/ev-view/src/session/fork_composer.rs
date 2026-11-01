@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct Saved {
     pub seq: u64,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<ev_protocol::Attachment>,
     pub identity: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
@@ -39,8 +41,10 @@ impl SessionView {
             self.notice = Some("Finish the current fork or exit fork mode first.".into());
             return false;
         }
-        if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
-            self.notice = Some("Remove attachments and review comments before forking. They remain with this session.".into());
+        if self.draft_count() != 0 {
+            self.notice = Some(
+                "Remove review comments before forking. They remain with this session.".into(),
+            );
             return false;
         }
         let Some(seq) = self.last_fork_seq() else {
@@ -51,6 +55,7 @@ impl SessionView {
             Saved {
                 seq,
                 prompt: prompt.clone(),
+                attachments: Vec::new(),
                 identity: None,
                 draft: Some(prompt),
             },
@@ -113,11 +118,28 @@ impl SessionView {
         if self.reviewing.composing.is_some() {
             return;
         }
-        if !self.attaching.pending.is_empty() || self.draft_count() != 0 {
-            self.notice = Some("Forks start with a plain prompt. Remove attachments and review comments first; they have not been sent.".into());
-            cx.notify();
-            return;
-        }
+        let retry = self
+            .fork_composer
+            .as_ref()
+            .is_some_and(|composer| composer.saved.identity.is_some());
+        let attachments = if retry {
+            None
+        } else {
+            if self.draft_count() != 0 {
+                self.notice =
+                    Some("Remove review comments before forking. They have not been sent.".into());
+                cx.notify();
+                return;
+            }
+            match self.attaching.ready() {
+                Ok(attachments) => Some(attachments),
+                Err(why) => {
+                    self.notice = Some(why);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
         let Some(composer) = self
             .fork_composer
             .as_mut()
@@ -125,7 +147,6 @@ impl SessionView {
         else {
             return;
         };
-        let retry = composer.saved.identity.is_some();
         let Some((revision, text)) = self.editor.read(cx).draft_snapshot() else {
             return;
         };
@@ -136,6 +157,7 @@ impl SessionView {
         }
         if !retry {
             composer.saved.prompt = text.trim().to_string();
+            composer.saved.attachments = attachments.unwrap_or_default();
             composer.saved.identity = Some((ev_client::new_input_id(), ev_client::new_input_id()));
         }
         // edits made after an uncertain send remain a draft; retry only the frozen payload.
@@ -143,6 +165,20 @@ impl SessionView {
         composer.pending = true;
         composer.error = None;
         let saved = composer.saved.clone();
+        let accepted_attachments: Vec<_> = self
+            .attaching
+            .pending
+            .iter()
+            .filter_map(|pending| {
+                if let super::attaching::Upload::Ready(attachment) = &pending.state
+                    && saved.attachments.contains(attachment)
+                {
+                    Some((pending.key, attachment.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let directory = self.forking.directory.clone();
         let (target, input) = saved
             .identity
@@ -150,7 +186,7 @@ impl SessionView {
             .expect("fork identity allocated above");
         let recovery = self.forking.recovering.contains(&target);
         let retry_target = target.clone();
-        let intent = crate::fork_intents::Intent::new(
+        let mut intent = crate::fork_intents::Intent::new(
             self.machine.clone(),
             self.id.clone(),
             saved.seq,
@@ -158,6 +194,7 @@ impl SessionView {
             Some(input),
             saved.prompt.clone(),
         );
+        intent.attachments.clone_from(&saved.attachments);
         let (client, source) = (self.client.clone(), self.id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -174,7 +211,7 @@ impl SessionView {
                 Ok(attempt) => {
                     if this.update(cx, |view, cx| view.fork_intent_persisted(&retry_target, cx)).is_err() { return; }
                     cx.background_executor().spawn(async move {
-                        match create(&client, &source, &saved) {
+                        match create(&client, &source, &saved, retry) {
                             Ok(session) => {
                                 attempt.finish().map_err(|error| CreationFailure::uncertain(format!("The fork was created, but its recovery record could not be cleared: {error}. Retry opens the same fork")))?;
                                 Ok(session)
@@ -195,6 +232,7 @@ impl SessionView {
                         view.forget_fork_identity(&retry_target);
                         view.fork_composer = None;
                         view.finish_draft(accepted_revision, true, cx);
+                        view.attaching.pending.retain(|pending| !matches!(&pending.state, super::attaching::Upload::Ready(attachment) if accepted_attachments.iter().any(|(key, sent)| *key == pending.key && sent == attachment)));
                         view.sync_placeholder(cx);
                         view.suggest(cx);
                         cx.emit(CompanionCreated {
@@ -394,6 +432,7 @@ fn create(
     client: &ev_client::Client,
     source: &str,
     saved: &Saved,
+    retry: bool,
 ) -> Result<String, CreationFailure> {
     let (target, input) = saved
         .identity
@@ -415,7 +454,19 @@ fn create(
             "Server returned a different session instead of the requested ordinary fork",
         ));
     }
-    if !saved.prompt.is_empty() {
+    for attachment in &saved.attachments {
+        // an accepted upload outlives the origin, even when its response was lost.
+        if retry && client.blob(target, &attachment.reference).is_ok() {
+            continue;
+        }
+        let bytes = client
+            .blob(source, &attachment.reference)
+            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+        client
+            .upload(target, &attachment.mime, &bytes, &mut |_| {})
+            .map_err(|error| CreationFailure::uncertain(error.to_string()))?;
+    }
+    if !saved.prompt.is_empty() || !saved.attachments.is_empty() {
         // an unclaimed fork accepts input. a retry already accepted by the
         // server also succeeds without taking control from another viewer.
         client
@@ -424,6 +475,7 @@ fn create(
                 &ev_protocol::Input {
                     id: input.clone(),
                     text: saved.prompt.clone(),
+                    attachments: saved.attachments.clone(),
                     mode: ev_protocol::QUEUE.into(),
                     ..Default::default()
                 },
@@ -509,12 +561,22 @@ mod tests {
                 reader.read_exact(&mut bytes).unwrap();
                 let input: Value = if bytes.is_empty() {
                     Value::Null
+                } else if request.contains("/blobs ") {
+                    Value::String(String::from_utf8(bytes).unwrap())
                 } else {
                     serde_json::from_slice(&bytes).unwrap()
                 };
-                let body = if status != 200 { json!({"error":"creation refused", "code":if status == 400 { "invalid" } else if status == 403 { "forbidden" } else if status == 410 { "closed" } else { "network" }}) }
-                    else if request.contains("/fork ") { json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}) }
-                    else { json!({}) }.to_string();
+                let body = if status != 200 {
+                    json!({"error":"creation refused", "code":if status == 400 { "invalid" } else if status == 403 { "forbidden" } else if status == 410 { "closed" } else { "network" }}).to_string()
+                } else if request.contains("/fork ") {
+                    json!({"id":input["id"],"cwd":"/tmp","status":"idle","updated":"2026-10-23T12:00:00Z"}).to_string()
+                } else if request.starts_with("GET ") {
+                    "image bytes".into()
+                } else if request.contains("/blobs ") {
+                    serde_json::to_string(&attachment()).unwrap()
+                } else {
+                    json!({}).to_string()
+                };
                 requests.push((request, input));
                 write!(stream, "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -550,7 +612,115 @@ mod tests {
             assert!(view.fork_composer.is_none());
             view.open_fork_composer(String::new(), cx);
             assert_eq!(view.capture_fork_composer(cx).unwrap().prompt, "");
+            view.attaching
+                .restore_interrupted(&["Unfinished screenshot".into()]);
+            view.create_composed_fork(cx);
+            assert!(view.capture_fork_composer(cx).unwrap().identity.is_none());
+            assert!(
+                view.notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.contains("did not upload"))
+            );
         });
+    }
+
+    fn attachment() -> ev_protocol::Attachment {
+        ev_protocol::Attachment {
+            reference: "a".repeat(64),
+            name: "Screenshot 1".into(),
+            mime: "image/png".into(),
+            size: 11,
+            width: 1,
+            height: 1,
+        }
+    }
+
+    #[test]
+    fn attachment_only_fork_transfers_and_retries_the_frozen_input() {
+        for failed_step in 0..4 {
+            let mut statuses = vec![200; failed_step];
+            statuses.push(502);
+            statuses.extend(if failed_step == 3 {
+                vec![200, 200, 200]
+            } else {
+                vec![200, 404, 200, 200, 200]
+            });
+            let (client, worker) = server(statuses);
+            let saved = Saved {
+                seq: 7,
+                prompt: String::new(),
+                attachments: vec![attachment()],
+                identity: Some(("target".into(), "input".into())),
+                draft: None,
+            };
+            assert!(create(&client, "source", &saved, false).is_err());
+            let restored: Saved =
+                serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+            assert_eq!(
+                create(&client, "source", &restored, true).unwrap(),
+                "target"
+            );
+            let requests = worker.join().unwrap();
+            let retry = &requests[failed_step + 1..];
+            assert!(retry[0].0.contains("/source/fork "));
+            assert!(
+                retry[1]
+                    .0
+                    .contains(&format!("/target/blobs/{} ", attachment().reference))
+            );
+            if failed_step == 3 {
+                assert_eq!(retry.len(), 3, "accepted uploads need no surviving origin");
+                assert_eq!(requests[3], retry[2]);
+            } else {
+                assert!(
+                    retry[2]
+                        .0
+                        .contains(&format!("/source/blobs/{} ", attachment().reference))
+                );
+                assert!(retry[3].0.contains("/target/blobs "));
+                assert_eq!(retry[3].1, "image bytes");
+            }
+            let input = retry.last().unwrap();
+            assert!(input.0.contains("/target/inputs "));
+            assert_eq!(input.1["attachments"], json!([attachment()]));
+            assert_eq!(input.1["text"], "");
+            assert_eq!(input.1["id"], "input");
+        }
+    }
+
+    #[gpui::test]
+    fn fork_accepts_ready_attachments_and_preserves_later_draft_images(cx: &mut TestAppContext) {
+        let (client, worker) = server(vec![200, 200, 200, 502, 200, 200, 200]);
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.attaching.restore(&[attachment()]);
+            assert!(view.open_fork_composer("with image".into(), cx));
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(
+                view.capture_fork_composer(cx).unwrap().attachments,
+                vec![attachment()]
+            );
+            view.attaching.pending.clear();
+            let mut later = attachment();
+            later.name = "Later image".into();
+            view.attaching.restore(&[later.clone()]);
+            view.attaching
+                .restore_interrupted(&["Still uploading".into()]);
+            view.prefill("later draft", cx);
+            view.create_composed_fork(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(view.fork_composer.is_none());
+            assert_eq!(view.box_text(cx), "later draft");
+            assert_eq!(view.attaching.pending.len(), 2);
+        });
+        let requests = worker.join().unwrap();
+        assert_eq!(requests[3], requests[6]);
     }
 
     #[test]
@@ -559,10 +729,11 @@ mod tests {
         let saved = Saved {
             seq: 7,
             prompt: String::new(),
+            attachments: Vec::new(),
             identity: Some(("target".into(), "input".into())),
             draft: None,
         };
-        assert_eq!(create(&client, "source", &saved).unwrap(), "target");
+        assert_eq!(create(&client, "source", &saved, false).unwrap(), "target");
         let requests = worker.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].1, json!({"id":"target","seq":7}));
@@ -579,13 +750,17 @@ mod tests {
             let saved = Saved {
                 seq: 7,
                 prompt: "original prompt".into(),
+                attachments: Vec::new(),
                 identity: Some(("target".into(), "input".into())),
                 draft: None,
             };
-            assert!(create(&client, "source", &saved).is_err());
+            assert!(create(&client, "source", &saved, false).is_err());
             let restored: Saved =
                 serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
-            assert_eq!(create(&client, "source", &restored).unwrap(), "target");
+            assert_eq!(
+                create(&client, "source", &restored, true).unwrap(),
+                "target"
+            );
             let requests = worker.join().unwrap();
             let forks: Vec<_> = requests
                 .iter()
@@ -951,6 +1126,7 @@ mod tests {
                 seq: 1,
                 prompt: "recovered".into(),
                 draft: None,
+                attachments: Vec::new(),
                 identity: Some(("saved-target".into(), "saved-input".into())),
             });
             cx.notify();
@@ -1138,6 +1314,7 @@ mod tests {
             view.fork_recoveries.push(Saved {
                 seq: 7,
                 prompt: "sent".into(),
+                attachments: Vec::new(),
                 identity: Some((target.clone(), ev_client::new_input_id())),
                 draft: Some("unsent variant".into()),
             });
@@ -1165,6 +1342,7 @@ mod tests {
                 fork_composer: Some(Saved {
                     seq: 7,
                     prompt: "frozen prompt".into(),
+                    attachments: Vec::new(),
                     identity: Some((target.clone(), input.clone())),
                     draft: Some("unsent edit".into()),
                 }),
