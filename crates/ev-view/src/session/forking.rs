@@ -17,6 +17,7 @@ pub(super) struct Forking {
     pub(super) legacy: std::collections::HashSet<String>,
     targets: std::collections::HashMap<u64, String>,
     pending: Option<u64>,
+    pub(super) reveal: Option<u64>,
     /// The transcript row under the pointer: only its message builds a
     /// fork control, so other rows pay nothing for it.
     row: Option<usize>,
@@ -29,6 +30,7 @@ impl Default for Forking {
             legacy: std::collections::HashSet::default(),
             targets: std::collections::HashMap::default(),
             pending: None,
+            reveal: None,
             row: None,
             #[cfg(not(test))]
             directory: crate::record::path("view-fork-intents"),
@@ -58,6 +60,30 @@ const CONTROLS: f32 = 22.;
 const TIP: &str = "Fork from here: a new conversation through this message. Files stay shared.";
 
 impl SessionView {
+    pub(crate) fn reveal_message(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.forking.reveal = Some(seq);
+        self.restore_anchor = None;
+        self.opening = super::listing::Opening::Applied;
+        self.scroll_intent_generation
+            .set(self.scroll_intent_generation.get().wrapping_add(1));
+        self.apply_message_reveal(cx);
+    }
+
+    pub(super) fn apply_message_reveal(&mut self, cx: &mut Context<Self>) {
+        if !self.replayed {
+            return;
+        }
+        let Some(seq) = self.forking.reveal.take() else {
+            return;
+        };
+        if let Some(source) = self.transcript.source(seq) {
+            self.reveal(source, cx);
+        } else {
+            self.notice = Some("The linked message is no longer available in this session.".into());
+            cx.notify();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn set_fork_client(&mut self, client: ev_client::Client) {
         self.client = client;
@@ -513,6 +539,44 @@ mod tests {
             requests
         });
         (client, worker)
+    }
+
+    #[gpui::test]
+    fn linked_message_waits_for_replay_and_overrides_saved_scroll(cx: &mut TestAppContext) {
+        let view = view(cx, crate::bench_client());
+        view.update(cx, |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+            let seq = view.last_fork_seq().unwrap();
+            let key = view.transcript.source(seq).unwrap();
+            let local = view.capture_local(cx).0;
+            view.restore_anchor = Some((local, 0));
+            view.reveal_message(seq, cx);
+            assert_eq!(view.forking.reveal, Some(seq));
+            assert!(view.restore_anchor.is_none());
+            view.apply_workbench_event(
+                serde_json::from_value(
+                    serde_json::json!({"type":"live", "time":"2026-11-01T12:00:00Z"}),
+                )
+                .unwrap(),
+                cx,
+            );
+            assert!(view.forking.reveal.is_none());
+            assert!(view.folds.open.contains(&key.0));
+            assert!(view.folds.full.contains(&Key::top(key.0, key.1)));
+            let index = view
+                .rows
+                .iter()
+                .position(|(row, _)| *row == super::super::rows::Row::Item(key.0, key.1))
+                .unwrap();
+            assert_eq!(view.list.logical_scroll_top().item_ix, index);
+            view.reveal_message(u64::MAX, cx);
+            assert!(
+                view.notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.contains("linked message"))
+            );
+        });
     }
 
     #[test]

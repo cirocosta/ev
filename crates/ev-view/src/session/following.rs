@@ -292,6 +292,7 @@ impl SessionView {
         // workspace lifecycle events update the first entry, even when
         // unreadable events have added notes after it.
         let mut setup_changed = false;
+        let mut fork_created = false;
         // a batch of text frames changes only the streaming row.
         let mut only_text = true;
         let mut streamed = false;
@@ -327,6 +328,7 @@ impl SessionView {
                     kind,
                     TYPE_WORKSPACE_BASE | TYPE_WORKSPACE_READY | TYPE_WORKSPACE_ERROR
                 );
+                fork_created |= kind == ev_protocol::TYPE_FORK_CREATED;
                 only_meta &= kind == TYPE_META;
                 only_activity &= kind == TYPE_STATUS
                     && e.status.as_ref().is_none_or(|s| s.activity != "compacting");
@@ -378,7 +380,8 @@ impl SessionView {
             self.refresh_visible_explorer(cx);
         }
         // completing replay opens earlier turns, not just the last entry.
-        let from = if lifecycle || setup_changed || (!was_replayed && self.replayed) {
+        let from = if lifecycle || setup_changed || fork_created || (!was_replayed && self.replayed)
+        {
             0
         } else {
             last
@@ -415,6 +418,7 @@ impl SessionView {
         self.reading_after_batch(reading, reset);
         self.refresh_after_events(reset, from, only_activity, &terminal_entries, cx);
         self.apply_restored_anchor(cx);
+        self.apply_message_reveal(cx);
     }
 
     fn apply_stream(&mut self, event: &ev_protocol::Event) -> bool {

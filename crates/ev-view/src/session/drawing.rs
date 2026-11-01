@@ -5,7 +5,7 @@ use std::rc::Rc;
 use ev_protocol::{Entry, Item, Turn};
 use gpui::{
     AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Styled, Window, div, list, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px,
 };
 
 use super::rows::{
@@ -23,6 +23,19 @@ use crate::review;
 use crate::subagent::Child;
 use crate::theme;
 use crate::tools;
+
+struct ForkTip(String);
+
+impl gpui::Render for ForkTip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(480.))
+            .p_2()
+            .bg(theme::selected())
+            .text_xs()
+            .child(self.0.clone())
+    }
+}
 
 impl SessionView {
     /// The transcript's rows. The list lays them out apart from the rest
@@ -96,7 +109,7 @@ impl SessionView {
                     } else {
                         16.
                     };
-                    pad(cards::note(note, &self.transcript.state.session.cwd), top)
+                    pad(self.note_card(Key::top(row_entry(row), 0), note, view), top)
                 }
                 (Row::Voice(_, line), _) => self.voice_line_row(line, previous),
                 _ => empty(),
@@ -426,12 +439,71 @@ impl SessionView {
                     toggle.update(cx, |v, cx| v.toggle(key, cx));
                 })
             }
-            Some(Item::Note(note)) => self.note_card(key, note),
+            Some(Item::Note(note)) => self.note_card(key, note, view),
             None => div().into_any_element(),
         }
     }
 
-    fn note_card(&self, key: Key, note: &ev_protocol::Note) -> AnyElement {
+    fn note_card(&self, key: Key, note: &ev_protocol::Note, view: &Entity<Self>) -> AnyElement {
+        let link = match note {
+            ev_protocol::Note::ForkCreated { fork, .. } => {
+                Some(("Fork created: ", &fork.title, &fork.session, None))
+            }
+            ev_protocol::Note::ForkOrigin { origin, .. } => Some((
+                "Forked from ",
+                &origin.title,
+                &origin.session,
+                Some(origin.seq),
+            )),
+            _ => None,
+        };
+        if let Some((prefix, title, session, seq)) = link {
+            let text = format!("{prefix}{title}");
+            let tip = text.clone();
+            let request = super::OpenSession {
+                machine: key
+                    .call
+                    .and_then(|call| self.children.get(&call))
+                    .map_or(&self.machine, |child| &child.machine)
+                    .clone(),
+                session: session.clone(),
+            };
+            let view = view.clone();
+            let link = div()
+                .id(cards::hashed("fork-link", key))
+                .debug_selector(|| "fork-provenance-link".into())
+                .min_w_0()
+                .truncate()
+                .cursor_pointer()
+                .rounded_sm()
+                .focusable()
+                .tab_index(0)
+                .on_key_down(|event, window, cx| {
+                    if event.keystroke.key == "tab" {
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev();
+                        } else {
+                            window.focus_next();
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+                .hover(|link| link.text_color(theme::link()))
+                .focus(|link| link.bg(theme::selected()))
+                .tooltip(move |_, cx| gpui::AppContext::new(cx, |_| ForkTip(tip.clone())).into())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view.update(cx, |_, cx| match seq {
+                        Some(seq) => cx.emit(super::OpenAt {
+                            session: request.clone(),
+                            seq,
+                        }),
+                        None => cx.emit(request.clone()),
+                    });
+                })
+                .child(text);
+            return cards::rule_note_content(link).into_any_element();
+        }
         let transcript = key
             .call
             .and_then(|call| self.children.get(&call))
@@ -2016,6 +2088,10 @@ mod skill_row_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "provenance_tests.rs"]
+mod provenance_tests;
 
 #[cfg(test)]
 #[path = "readability_tests.rs"]

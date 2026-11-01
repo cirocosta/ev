@@ -491,9 +491,12 @@ impl SessionView {
     /// Opens the conversation this one was forked from.
     fn open_fork_source(&mut self, cx: &mut Context<Self>) {
         if let Some(fork) = &self.transcript.state.session.fork {
-            cx.emit(super::OpenSession {
-                machine: self.machine.clone(),
-                session: fork.session.clone(),
+            cx.emit(super::OpenAt {
+                session: super::OpenSession {
+                    machine: self.machine.clone(),
+                    session: fork.session.clone(),
+                },
+                seq: fork.seq,
             });
         }
     }

@@ -714,12 +714,42 @@ fn steps_with(
         if Some(item) == plan {
             steps.push(Step::Plan(entry, item));
         } else if !is_plan(&turn.items[item])
+            && !matches!(
+                &turn.items[item],
+                Item::Note(ev_protocol::Note::ForkCreated {
+                    anchor: Some(_),
+                    ..
+                })
+            )
             && !shown_as_question(turn, &turn.items[item])
             && !matches!(&turn.items[item], Item::Thinking { text, .. } if text.trim().is_empty())
         {
             steps.push(Step::Item(entry, item));
         }
         item += 1;
+    }
+    // receipts keep their append-only item keys, but follow the message they name.
+    for (item, value) in turn.items.iter().enumerate().rev() {
+        let Item::Note(ev_protocol::Note::ForkCreated {
+            anchor: Some(anchor),
+            ..
+        }) = value
+        else {
+            continue;
+        };
+        let containing_run = runs
+            .iter()
+            .find(|(start, end)| start <= anchor && anchor < end);
+        let position = steps.iter().rposition(|step| match step {
+            Step::Item(_, i) | Step::Nested(_, i) | Step::Plan(_, i) => i == anchor,
+            Step::Run(_, i) => containing_run.is_some_and(|(start, _)| start == i),
+            _ => false,
+        });
+        if let Some(position) = position {
+            steps.insert(position + 1, Step::Item(entry, item));
+        } else {
+            steps.push(Step::Item(entry, item));
+        }
     }
 }
 
@@ -1790,6 +1820,49 @@ mod tests {
     use super::super::fixture;
     use super::*;
     use ev_protocol::Event;
+
+    #[test]
+    fn fork_receipts_follow_their_message_or_containing_run() {
+        let mut t = separated_tool_groups(1);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let original = turn.items.len();
+        for anchor in [1, 1, 4] {
+            turn.items.push(Item::Note(ev_protocol::Note::ForkCreated {
+                time: Default::default(),
+                fork: ev_protocol::ForkCreated::default(),
+                anchor: Some(anchor),
+            }));
+        }
+        let mut scratch = Scratch::default();
+        steps(turn, 0, |_| false, &mut scratch);
+        assert_eq!(
+            scratch.steps,
+            vec![
+                Step::Run(0, 0),
+                Step::Item(0, original),
+                Step::Item(0, original + 1),
+                Step::Item(0, 4),
+                Step::Item(0, original + 2),
+            ]
+        );
+        steps(turn, 0, |_| true, &mut scratch);
+        let anchor = scratch
+            .steps
+            .iter()
+            .position(|step| *step == Step::Nested(0, 1))
+            .unwrap();
+        assert_eq!(
+            &scratch.steps[anchor + 1..anchor + 4],
+            &[
+                Step::Item(0, original),
+                Step::Item(0, original + 1),
+                Step::Nested(0, 2),
+            ]
+        );
+        assert_eq!(turn.items.len(), original + 3);
+    }
 
     #[test]
     fn thinking_only_activity_tracks_liveness_and_metadata_shape() {

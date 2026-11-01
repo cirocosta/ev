@@ -43,6 +43,13 @@ pub struct OpenSession {
     pub session: String,
 }
 
+/// Opens a linked message after the destination finishes replaying.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenAt {
+    pub session: OpenSession,
+    pub seq: u64,
+}
+
 /// Asks the window to open a session this view just created, which no
 /// listing may name yet.
 #[derive(Debug, Clone)]
@@ -306,6 +313,7 @@ pub struct JevContinue {
 }
 
 impl EventEmitter<OpenSession> for SessionView {}
+impl EventEmitter<OpenAt> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
 impl EventEmitter<CompanionCreated> for SessionView {}
 impl EventEmitter<OpenContextDock> for SessionView {}

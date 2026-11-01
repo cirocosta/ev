@@ -27,6 +27,7 @@ pub(super) struct Wanted {
     pub(super) machine: Option<String>,
     /// A prefix of its id.
     pub(super) prefix: String,
+    pub(super) seq: Option<u64>,
 }
 
 /// A page the main pane shows instead of a session.
@@ -84,8 +85,14 @@ impl Root {
                 ))
             });
         if let Some((machine, id, client)) = found {
+            let seq = wanted.seq;
             self.open = None;
             self.navigate_session(machine, id, &client, cx);
+            if let Some(seq) = seq
+                && let Some(session) = &self.session
+            {
+                session.update(cx, |view, cx| view.reveal_message(seq, cx));
+            }
         }
     }
 
@@ -96,6 +103,7 @@ impl Root {
             local: false,
             machine: Some(request.machine.clone()).filter(|m| !m.is_empty()),
             prefix: request.session.clone(),
+            seq: None,
         });
         self.open_requested(cx);
         if self.open.is_some() {
@@ -359,6 +367,18 @@ impl Root {
                 if !root.settings.visible {
                     root.open_session(request, cx);
                 }
+            }),
+            cx.subscribe(session, |root, _, request: &crate::session::OpenAt, cx| {
+                if root.settings.visible {
+                    return;
+                }
+                root.open = Some(Wanted {
+                    local: false,
+                    machine: Some(request.session.machine.clone()).filter(|m| !m.is_empty()),
+                    prefix: request.session.session.clone(),
+                    seq: Some(request.seq),
+                });
+                root.open_requested(cx);
             }),
             cx.subscribe(
                 session,
@@ -859,6 +879,7 @@ mod tests {
                 local: true,
                 machine: None,
                 prefix: exact.id.clone(),
+                seq: None,
             });
             root.open_requested(cx);
             assert!(root.selected.is_none(), "no exact local session exists yet");

@@ -493,11 +493,13 @@ impl Root {
                 machine: None,
                 prefix,
                 local: false,
+                seq: None,
             },
             OpenTarget::Local(prefix) => Wanted {
                 machine: None,
                 prefix,
                 local: true,
+                seq: None,
             },
         });
         root.prefs = Preferences::load();
@@ -664,6 +666,7 @@ impl Root {
                 machine: None,
                 prefix,
                 local: false,
+                seq: None,
             }),
             setups: Vec::new(),
             composer_focus: None,
