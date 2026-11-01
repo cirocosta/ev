@@ -52,6 +52,7 @@ type Queue<T> = Arc<(Mutex<Pending<T>>, Condvar)>;
 
 pub struct Store<T> {
     directory: PathBuf,
+    #[cfg(test)]
     primary: bool,
     queue: Queue<T>,
     results: Arc<Mutex<Option<Result<(), String>>>>,
@@ -93,12 +94,14 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
             })?;
         Ok(Self {
             directory,
+            #[cfg(test)]
             primary,
             queue,
             results,
         })
     }
 
+    #[cfg(test)]
     pub fn primary(&self) -> bool {
         self.primary
     }

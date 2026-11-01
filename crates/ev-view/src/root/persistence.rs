@@ -112,13 +112,7 @@ impl Root {
         self.persistence.status = Status::Ready;
         match result {
             Ok((store, restored, recoveries)) => {
-                if !store.primary() {
-                    self.report("info", "Secondary viewer", "Another viewer owns the shared workbench. Drafts in this window use separate recovery files.", cx);
-                }
                 self.persistence.recoveries = recoveries;
-                if !self.persistence.recoveries.is_empty() {
-                    self.report("info", "Recovery drafts available", "Open File > Recovery Drafts to recover saved text explicitly. Nothing is sent automatically.", cx);
-                }
                 if let Some(restored) = restored {
                     self.restore_record(restored, cx);
                 }
@@ -854,7 +848,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
     #[test]
-    fn workbench_load_secondary_ownership_is_informational() {
+    fn workbench_load_secondary_with_recoveries_is_quiet() {
         let mut cx = TestAppContext::single();
         let directory = std::env::temp_dir().join(format!(
             "ev-secondary-workbench-{}",
@@ -871,8 +865,19 @@ mod tests {
         primary.flush().unwrap();
         let secondary = Arc::new(Store::<Snapshot>::open(directory.clone()).unwrap());
         assert!(!secondary.primary());
+        secondary
+            .save(
+                Snapshot::default(),
+                BTreeMap::from([(
+                    serde_json::to_string(&key).unwrap(),
+                    "recovery draft".into(),
+                )]),
+            )
+            .unwrap();
+        secondary.flush().unwrap();
         let restored = secondary.load().unwrap();
         let recoveries = secondary.recovery_files().unwrap();
+        assert_eq!(recoveries.len(), 1);
         let root = cx.new(|cx| {
             let (_, rx) = async_channel::bounded(1);
             let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
@@ -884,13 +889,9 @@ mod tests {
             assert!(!root.persistence.store.as_ref().unwrap().primary());
             assert!(root.persistence.timer.is_some());
             assert_eq!(root.persistence.pending[&key].1, "saved draft");
+            assert_eq!(root.persistence.recoveries.len(), 1);
             let inbox = root.inbox.read(cx);
-            let notices = inbox.all().collect::<Vec<_>>();
-            assert_eq!(notices.len(), 1);
-            let (_, notice) = notices[0];
-            assert_eq!(notice.kind, "info");
-            assert_eq!(notice.title, "Secondary viewer");
-            assert!(notice.detail.contains("separate recovery files"));
+            assert_eq!(inbox.all().count(), 0);
             assert_eq!(inbox.unread(), 0);
         });
         drop(root);
