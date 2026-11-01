@@ -677,6 +677,28 @@ fn the_advertised_example_runs() {
 }
 
 #[test]
+fn default_output_limit_is_one_mib() {
+    let limits = Limits::default();
+    assert_eq!(limits.output, 1 << 20);
+    assert!(DESCRIPTION.contains("1 MiB result"));
+    for extra in [0, 1] {
+        let mut host = Fake {
+            replies: vec![Ok(Reply {
+                text: "x".repeat(limits.output - 2 + extra),
+                data: Data::Value(serde_json::Value::Null),
+            })],
+            ..Fake::default()
+        };
+        let result = eval_with(r#"(get (call "t" {}) "text")"#, &limits, &mut host);
+        if extra == 0 {
+            assert_eq!(result.unwrap().len(), limits.output);
+        } else {
+            assert!(result.unwrap_err().message.contains("final result exceeds"));
+        }
+    }
+}
+
+#[test]
 fn shared_values_cannot_encode_past_the_limits() {
     // each level doubles the encoding while memory stays linear.
     let mut source = String::from("(let x0 (list \"0123456789\" \"0123456789\")");
