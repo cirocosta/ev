@@ -866,6 +866,8 @@ done
         }
     }
     fn request(stream: &mut std::net::TcpStream) -> Value {
+        // macOS accepts inherit the listener's nonblocking mode.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
