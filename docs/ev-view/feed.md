@@ -4,7 +4,7 @@ The feed is the scrolling transcript of a session tab. This page explains
 what you see and how it is built from the event log: events become a
 `Transcript`, that becomes list rows with shapes, tool calls are grouped and
 cached, and shell output, subagents, the timeline, search, comments, and
-attention dots fit around it. Read it before changing a card or grouping rule.
+attention marks fit around it. Read it before changing a card or grouping rule.
 
 Related: [architecture.md](architecture.md) (the pipeline),
 [documents.md](documents.md) (Markdown and diagrams in answers), and
@@ -133,7 +133,7 @@ because the list lays rows out apart from the tree. See
 
 The bar, transcript, and inspector are separate views (`pane::Panes` in
 [session/pane.rs](../../crates/ev-view/src/session/pane.rs)), so a keystroke
-or a sidebar dot frame reuses the drawn transcript.
+in the composer reuses the drawn transcript.
 
 A conversation opens once on its last user message after replay, even if a
 turn is still running. A saved position, active search, or intervening reader
@@ -277,11 +277,10 @@ go out as a review with your next message, the box text as its summary. See
 facts (model versus tool time, tools, files, children); `summary::Memo` keeps
 finished turns, so an event costs only the running turn.
 
-[attention.rs](../../crates/ev-view/src/attention.rs) drives the sidebar dots.
-`attention::mark` ranks a session `Approval`, `Question`, `Unread`, `Failed`,
-`Running`, or `Quiet`; the first three "need you" and show blue, and the first
-two breathe. `Halos` redraws only the dots, on a 50 ms frame interval, and an
-idle window draws nothing. Unread state is the `Seen` record, `view-seen.json`
+[attention.rs](../../crates/ev-view/src/attention.rs) ranks sessions as
+`Approval`, `Question`, `Unread`, `Failed`, `Running`, or `Quiet`; the first
+three "need you". Sidebar rows show status text without dots or animation.
+Unread state is the `Seen` record, `view-seen.json`
 beside the local server's socket, so it survives a restart; sessions not seen
 for 60 days drop out. Cmd-J ("Next Session Needing You") cycles through them
 with `attention::next`, most pressing first.

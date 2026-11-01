@@ -189,8 +189,8 @@ Root draws the sidebar and the empty pane as cached views of their own (`Part`
 in [frame.rs](../../crates/ev-view/src/root/frame.rs)), and a session view
 draws its bar, transcript, inspector, and composer as separate panes
 ([pane.rs](../../crates/ev-view/src/session/pane.rs)). A key typed in the
-composer or a frame of the sidebar's breathing dots then reuses everything
-else as drawn. [Workspace](workspace.md) describes what these parts show.
+composer then reuses everything else as drawn. [Workspace](workspace.md)
+describes what these parts show.
 
 ## How results reach the UI
 

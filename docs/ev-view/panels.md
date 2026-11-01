@@ -24,7 +24,7 @@ where pages and panes sit in the window.
 | Settings | page or window | `cmd-,`, app menu, `ev-view settings` |
 | Notifications | bell, center, toasts | top bar bell |
 | Archive library | page | sidebar "Archive" row |
-| Archive review | page | `/archive`, drop on "Archive" |
+| Archive review | page | library review, archive blocker, project archive |
 | Changes | pane | `cmd-shift-c`, `/changes`, session bar |
 | Review comments | inline cards | hover button on an anchor |
 | Inspector | right pane | `cmd-r`, View menu |
@@ -186,15 +186,17 @@ sidebar's "Archive" row, or by clicking an archived session.
 
 ## Archive review
 
-[archive_review.rs](../../crates/ev-view/src/archive_review.rs) is the
-review you do before ev removes a managed workspace. It shows an editable
-summary (with "Refresh draft"), labels, details, and "Archive session". It
-opens from the `/archive` slash command, by dropping a session on the
-sidebar's "Archive" row, or from the library.
+The archive icon, `/archive`, and dropping on "Archive" submit directly.
+Confirmed archives close their tabs; the most recently used surviving tab
+replaces an archived selection, or the session list if no tabs remain.
+Other views stay put. Cleanup checks still protect managed workspaces.
 
-- If the workspace has local changes, archiving first asks you to confirm
-  discarding uncommitted files and unpushed commits ("Discard
-  permanently"), which only a plain mouse click accepts.
+[archive_review.rs](../../crates/ev-view/src/archive_review.rs) offers summary,
+labels, and details for blockers or explicit library review. Project archive
+confirmations remain separate. Archiving preserves history and stops descendants.
+
+- Dirty workspaces require explicit consent to discard uncommitted files and
+  unpushed commits ("Discard permanently"), accepted only by a plain mouse click.
 - A refreshed suggestion never overwrites a summary you edited.
 - When approval is uncertain, the exact summary and labels are kept so a
   retry sends the same thing. Network work happens in the root, not here.

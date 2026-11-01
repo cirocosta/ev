@@ -23,7 +23,7 @@ scale and omits controls.
 
 [frame.rs](../../crates/ev-view/src/root/frame.rs) builds the frame as one
 row: the sidebar, the main pane, and a resize edge between them. Layers drawn
-over the row include the breathing-dot halos, the notification bell and
+over the row include the notification bell and
 center, toasts, context menus, the delete dialog, the recovery
 panel, the command palette, and machine connection. The sidebar and the empty
 main pane are cached `Part` views: they redraw when `Root` changes, not on
@@ -113,25 +113,24 @@ workbench layouts.
 [attention.rs](../../crates/ev-view/src/attention.rs) turns a listed session
 into one `Mark`, most pressing first:
 
-| Mark | When | Dot |
+| Mark | When | Sidebar status |
 | --- | --- | --- |
-| `Approval` | An approval waits | Blue, breathing |
-| `Question` | A question waits | Blue, breathing |
-| `Unread` | A turn finished since this viewer last showed the session | Blue |
-| `Failed` | The last turn failed, or the session's label says blocked | Red |
-| `Running` | A turn runs | Muted, still |
+| `Approval` | An approval waits | Approval |
+| `Question` | A question waits | Question |
+| `Unread` | A turn finished since this viewer last showed the session | New result |
+| `Failed` | The last turn failed, or the session's label says blocked | Failed |
+| `Running` | A turn runs | Working |
 | `Quiet` | Idle and seen, or closed | None |
 
-The blue marks "need you" (`Mark::needs_you`). Subagents never count as
-unread; their results belong to the parent. `Seen` records what this viewer
+Approval, question, and unread marks "need you" (`Mark::needs_you`).
+Subagents never count as unread; their results belong to the parent. `Seen` records what this viewer
 showed in `view-seen.json`, so unread marks survive a restart.
 `NextNeedingYou` (Cmd-J) opens the next session whose mark needs you, or
 reports "Nothing needs you".
 
-Breathing dots are animated without redrawing the sidebar. Each moving dot
-records where it was drawn in `Spots`, and the `Halos` view repaints only those
-spots. `frame_interval` asks for a frame every 50 ms while any drawn dot
-moves, and for none otherwise, so an idle window draws nothing.
+Sidebar rows use status text rather than dots, including nested sessions.
+These labels request no animation frames. Offline machines show "Offline"
+instead of the session status.
 
 ## Tabs, columns, and the workbench
 

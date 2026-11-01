@@ -140,7 +140,7 @@ highlight and wrap, Tab or Enter picks, and Esc clears the box.
 | `/voice` | Talk to this session (`on`, `off`, `end`, `mute`, `unmute`) |
 | `/fork` | Compose a fork from the last message |
 | `/fold`, `/unfold`, `/timeline`, `/changes`, `/files` | Change what the session view shows |
-| `/new`, `/rename`, `/archive`, `/help` | New session, rename, archive review, list commands |
+| `/new`, `/rename`, `/archive`, `/help` | New session, rename, archive directly, list commands |
 
 A `Pick` says what a chip does: `Run`, `Choose` (write the name and a space
 to show choices), `With` a choice, or `Unavailable`, which explains why

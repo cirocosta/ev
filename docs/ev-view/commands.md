@@ -260,7 +260,7 @@ Typing `/` in the message box shows suggestion chips from
 | `/fold`, `/unfold`, `/timeline` | Fold or unfold every turn; toggle the timeline |
 | `/changes`, `/files` | Toggle Changes; browse the workspace files |
 | `/fork` | Compose a fork from the last message, optional prompt |
-| `/rename`, `/archive` | Rename; review changes before removing the workspace |
+| `/rename`, `/archive` | Rename; archive directly and remove the managed workspace |
 | `/help` | List the commands |
 
 While chips show, the editor is in "suggesting" mode: arrows move the
