@@ -283,6 +283,16 @@ pub struct Child {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    ForkCreated {
+        time: Time,
+        fork: crate::ForkCreated,
+        /// Derived item in the same turn; existing item identities never shift.
+        anchor: Option<usize>,
+    },
+    ForkOrigin {
+        time: Time,
+        origin: crate::ForkOrigin,
+    },
     DiagramRepair(Box<crate::DiagramRepair>),
     FileEdit {
         time: Time,
@@ -451,6 +461,31 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
+            crate::TYPE_FORK_CREATED => {
+                if let Some(fork) = e.fork_created.as_deref() {
+                    let at = self.source(fork.seq);
+                    let note = Note::ForkCreated {
+                        time: e.time,
+                        fork: fork.clone(),
+                        anchor: at.map(|(_, item)| item),
+                    };
+                    if let Some(Entry::Turn(turn)) =
+                        at.and_then(|(entry, _)| self.entries.get_mut(entry))
+                    {
+                        turn.items.push(Item::Note(note));
+                    } else {
+                        self.note(note);
+                    }
+                }
+            }
+            crate::TYPE_FORK_ORIGIN => {
+                if let Some(origin) = e.fork_origin.as_deref() {
+                    self.entries.push(Entry::Note(Note::ForkOrigin {
+                        time: e.time,
+                        origin: origin.clone(),
+                    }));
+                }
+            }
             crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
             crate::TYPE_FILE_EDIT => {
                 if let Some(edit) = &e.file_edit {

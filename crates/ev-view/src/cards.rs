@@ -2265,6 +2265,8 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
+        Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
+        Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => {
             let status = if repair.status == "requested" {
                 "interrupted"
@@ -2342,19 +2344,17 @@ fn diagram_repair(repair: &ev_protocol::DiagramRepair, status: &str) -> AnyEleme
 
 /// Quiet text set into a thin rule across the column.
 pub(crate) fn rule_note(text: impl Into<SharedString>) -> Div {
+    rule_note_content(div().whitespace_normal().child(text.into()))
+}
+
+pub(crate) fn rule_note_content(content: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
         .text_xs()
         .text_color(theme::faint())
         .child(div().flex_none().w(px(24.)).h(px(1.)).bg(theme::border()))
-        .child(
-            div()
-                .min_w_0()
-                .mx_2()
-                .whitespace_normal()
-                .child(text.into()),
-        )
+        .child(div().min_w_0().mx_2().child(content))
         .child(div().flex_1().h(px(1.)).bg(theme::border()))
 }
 

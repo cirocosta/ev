@@ -321,7 +321,7 @@ impl AuthoritativeState {
         // passive mail arrival is not session activity; its delivery is.
         if !matches!(
             event.kind.as_str(),
-            "meta" | "observation" | "bug.report" | "mail"
+            "meta" | "observation" | "bug.report" | "mail" | "fork.created"
         ) {
             self.updated = Some(event.time);
         }

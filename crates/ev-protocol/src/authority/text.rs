@@ -133,6 +133,8 @@ fn decodes_alike(e: &Event) -> bool {
         compact,
         settings,
         meta: _,
+        fork_created: _,
+        fork_origin: _,
         observation: _,
         goal,
         planning: _,

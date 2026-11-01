@@ -106,6 +106,8 @@ pub const TYPE_CLOSE: &str = "close";
 pub const TYPE_SETTINGS: &str = "settings";
 pub const TYPE_PLANNING: &str = "planning";
 pub const TYPE_META: &str = "meta";
+pub const TYPE_FORK_CREATED: &str = "fork.created";
+pub const TYPE_FORK_ORIGIN: &str = "fork.origin";
 pub const TYPE_OBSERVATION: &str = "observation";
 pub const TYPE_FILE_EDIT: &str = "file.edit";
 pub const TYPE_DIAGRAM_REPAIR: &str = "diagram.repair";
@@ -234,6 +236,10 @@ pub struct Event {
     pub settings: Option<Change>,
     #[serde(default)]
     pub meta: Option<Box<MetaChange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_created: Option<Box<ForkCreated>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_origin: Option<Box<ForkOrigin>>,
     #[serde(default)]
     pub observation: Option<Box<Observation>>,
     #[serde(default)]
@@ -442,6 +448,25 @@ pub struct Discovery {
 pub struct Fork {
     pub session: String,
     pub seq: u64,
+}
+
+/// A durable receipt in the origin, with the fork's title at creation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ForkCreated {
+    pub session: String,
+    pub seq: u64,
+    pub title: String,
+}
+
+/// The boundary after inherited history, before the fork's own work.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ForkOrigin {
+    pub session: String,
+    pub seq: u64,
+    pub title: String,
+    pub fork_title: String,
 }
 
 /// Links a child session to the session and tool call that started it.

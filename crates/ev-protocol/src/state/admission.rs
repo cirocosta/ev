@@ -60,9 +60,50 @@ impl State {
             crate::TYPE_GOAL => self.check_goal_event(e),
             crate::TYPE_OBSERVATION => self.check_observation_event(e),
             TYPE_META => check_meta_event(e),
+            crate::TYPE_FORK_CREATED => self.check_fork_created(e),
+            crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e),
             _ => Ok(()),
         }
     }
+    pub(super) fn check_fork_created(&self, e: &Event) -> Result<(), String> {
+        let fork = e.fork_created.as_deref().ok_or("missing fork receipt")?;
+        if !valid_id(&fork.session)
+            || fork.session == self.session.id
+            || self.message_seqs.binary_search(&fork.seq).is_err()
+            || fork.seq >= e.seq
+            || fork.title.trim().is_empty()
+            || fork.title.chars().count() > 200
+            || self.fork_created.contains_key(&fork.session)
+        {
+            return Err("fork receipt needs a new target, an earlier message, and a title".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_fork_origin(&self, e: &Event) -> Result<(), String> {
+        let origin = e.fork_origin.as_deref().ok_or("missing fork origin")?;
+        let matches = self
+            .session
+            .fork
+            .as_ref()
+            .is_some_and(|fork| fork.session == origin.session && fork.seq == origin.seq);
+        if !matches
+            || !valid_id(&origin.session)
+            || origin.session == self.session.id
+            || origin.seq == 0
+            || self.fork_origin.is_some()
+            || self.turn.is_some()
+            || !self.queue().is_empty()
+            || self.closed
+            || [origin.title.as_str(), origin.fork_title.as_str()]
+                .iter()
+                .any(|title| title.trim().is_empty() || title.chars().count() > 200)
+        {
+            return Err("fork origin must match its header at an idle boundary".into());
+        }
+        Ok(())
+    }
+
     pub(super) fn check_session_event(e: &Event) -> Result<(), String> {
         let session = e.session.as_ref().filter(|s| !s.id.is_empty());
         let session = session.ok_or("missing session")?;

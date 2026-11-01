@@ -210,6 +210,7 @@ impl Manager {
                     "target belongs to a different request",
                 ));
             }
+            self.record_fork_created(source, target, &existing)?;
             return Ok(existing);
         }
         let source_events = self.capture_lifecycle(source)?;
@@ -238,9 +239,108 @@ impl Manager {
         if let Some(id) = branch.view.effective_project_id() {
             events[0]["session"]["project_id"] = json!(id);
         }
-        validate_history(&events)?;
+        let origin_title = source_state
+            .view
+            .meta
+            .title
+            .as_ref()
+            .map(|title| title.text.as_str())
+            .or_else(|| {
+                source_state
+                    .view
+                    .label
+                    .as_ref()
+                    .map(|label| label.title.as_str())
+            })
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or(&source_state.view.title)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let origin_title = if origin_title.is_empty() {
+            "Untitled session"
+        } else {
+            origin_title
+        };
+        let origin_title: String = origin_title.chars().take(200).collect();
+        let fork_title: String = format!("Fork of {origin_title}")
+            .chars()
+            .take(200)
+            .collect();
+        let origin = ev_protocol::ForkOrigin {
+            session: source.into(),
+            seq,
+            title: origin_title,
+            fork_title,
+        };
+        let mut branch = validate_history(&events)?;
+        let time = json!(now());
+        branch_event(
+            &mut events,
+            &mut branch,
+            &time,
+            "meta",
+            "meta",
+            json!({"title":origin.fork_title,"client":"ev"}),
+        )?;
+        branch_event(
+            &mut events,
+            &mut branch,
+            &time,
+            ev_protocol::TYPE_FORK_ORIGIN,
+            "fork_origin",
+            json!(origin),
+        )?;
         self.publish_branch(source, target, &events)?;
-        self.load_locked(target)
+        let fork = self.load_locked(target)?;
+        self.record_fork_created(source, target, &fork)?;
+        Ok(fork)
+    }
+
+    fn record_fork_created(&self, source: &str, target: &str, fork: &Session) -> Result<()> {
+        let origin = lock(&fork.inner).state.view.fork_origin.clone();
+        // legacy targets keep their retry contract without a historical migration.
+        let Some(origin) = origin else {
+            return Ok(());
+        };
+        let session = match self.existing_lifecycle(source) {
+            Ok(session) => session,
+            Err(error)
+                if error.code == ErrorCode::Closed && !self.stopped.load(Ordering::Acquire) =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let receipt = ev_protocol::ForkCreated {
+            session: target.into(),
+            seq: origin.seq,
+            title: origin.fork_title,
+        };
+        let mut owner = lock(&session.inner);
+        if owner.broken.is_some() {
+            session.repair_storage(&mut owner)?;
+        }
+        if let Some(previous) = owner.state.view.fork_created.get(target) {
+            return if previous == &receipt {
+                Ok(())
+            } else {
+                Err(SessionError::conflict(
+                    "fork receipt belongs to a different request",
+                ))
+            };
+        }
+        session.append(
+            &mut owner,
+            ev_protocol::TYPE_FORK_CREATED,
+            "fork_created",
+            json!(receipt),
+            AppendClass::Normal,
+        )
     }
 
     pub(crate) fn existing_lifecycle(&self, id: &str) -> Result<Option<Arc<Session>>> {
@@ -1179,6 +1279,8 @@ fn fork_events(source: &[Value], target: &str, seq: u64) -> Result<Vec<Value>> {
         if matches!(
             kind,
             "project.association"
+                | ev_protocol::TYPE_FORK_CREATED
+                | ev_protocol::TYPE_FORK_ORIGIN
                 | "bug.report"
                 | "observation"
                 | "companion.exchange"
@@ -1565,13 +1667,44 @@ mod tests {
                         && event["message"]["failed"] == true
                 )
         );
-        assert_eq!(source.events(), original);
+        let source_events = source.events();
+        assert_eq!(&source_events[..original.len()], original);
+        assert_eq!(source_events.len(), original.len() + 1);
+        assert_eq!(
+            source_events.last().unwrap()["fork_created"],
+            json!({
+                "session":target,"seq":boundary,"title":"Fork of question"
+            })
+        );
+        assert_eq!(
+            fork.events().last().unwrap()["fork_origin"],
+            json!({
+                "session":id,"seq":boundary,"title":"question","fork_title":"Fork of question"
+            })
+        );
+        assert_eq!(
+            lock(&fork.inner)
+                .state
+                .view
+                .meta
+                .title
+                .as_ref()
+                .unwrap()
+                .text,
+            "Fork of question"
+        );
+        assert!(Arc::ptr_eq(
+            &fork,
+            &fixture.manager.fork(&id, &target, boundary).unwrap()
+        ));
+        assert_eq!(source.events(), source_events);
         assert_eq!(
             fork.events()[0]["session"]["fork"],
             json!({"session":id,"seq":boundary})
         );
         assert!(fixture.manager.fork(&id, &target, boundary - 1).is_err());
         fs::remove_file(fixture.manager.path(&id)).unwrap();
+        lock(&fixture.manager.sessions).remove(&id);
         assert!(Arc::ptr_eq(
             &fork,
             &fixture.manager.fork(&id, &target, boundary).unwrap()
@@ -1579,7 +1712,130 @@ mod tests {
     }
 
     #[test]
-    fn fork_writes_its_records_with_one_sync() {
+    fn fork_title_uses_current_metadata_and_stays_stable_after_renames() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        record(
+            &source,
+            "meta",
+            "meta",
+            json!({"title":"Current title","client":"person"}),
+        );
+        let id = text(&source.info(), "id").to_owned();
+        let target = new_id();
+        let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(
+            lock(&fork.inner)
+                .state
+                .view
+                .meta
+                .title
+                .as_ref()
+                .unwrap()
+                .text,
+            "Fork of Current title"
+        );
+        record(
+            &fork,
+            "meta",
+            "meta",
+            json!({"title":"Renamed fork","client":"person"}),
+        );
+        record(
+            &source,
+            "meta",
+            "meta",
+            json!({"title":"Renamed origin","client":"person"}),
+        );
+        fixture.manager.fork(&id, &target, boundary).unwrap();
+        let origin = lock(&fork.inner).state.view.fork_origin.clone().unwrap();
+        assert_eq!(origin.title, "Current title");
+        assert_eq!(origin.fork_title, "Fork of Current title");
+        assert_eq!(
+            lock(&source.inner).state.view.fork_created[&target].title,
+            "Fork of Current title"
+        );
+    }
+
+    #[test]
+    fn fork_receipt_sync_failure_keeps_target_and_retries_once() {
+        let fixture = Fixture::new();
+        let source = fixture.session();
+        let boundary = transcript(&source);
+        let id = text(&source.info(), "id").to_owned();
+        let target = new_id();
+        lock(&source.inner).journal.fail_next_sync();
+        assert!(fixture.manager.fork(&id, &target, boundary).is_err());
+        assert!(fixture.manager.path(&target).is_file());
+        let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+        assert_eq!(text(&fork.info(), "status"), "idle");
+        assert_eq!(
+            source
+                .events()
+                .iter()
+                .filter(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+                .count(),
+            1
+        );
+        let mut config = (*fixture.manager.config).clone();
+        fixture.manager.shutdown().unwrap();
+        config.bugs = None;
+        let reopened = Manager::open(config).unwrap();
+        reopened.fork(&id, &target, boundary).unwrap();
+        assert_eq!(
+            reopened
+                .get(&id)
+                .unwrap()
+                .events()
+                .iter()
+                .filter(|event| text(event, "type") == ev_protocol::TYPE_FORK_CREATED)
+                .count(),
+            1
+        );
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn fork_retry_repairs_a_published_boundary_but_leaves_legacy_forks_unchanged() {
+        let fixture = Fixture::new();
+        for provenance in [false, true] {
+            let source = fixture.session();
+            let boundary = transcript(&source);
+            let id = text(&source.info(), "id").to_owned();
+            let target = new_id();
+            let original = source.events();
+            let mut events = fork_events(&original, &target, boundary).unwrap();
+            if provenance {
+                let mut state = validate_history(&events).unwrap();
+                branch_event(&mut events, &mut state, &json!(now()), ev_protocol::TYPE_FORK_ORIGIN, "fork_origin", json!({
+                    "session":id,"seq":boundary,"title":"Original title","fork_title":"Fork of original title"
+                })).unwrap();
+            }
+            fixture
+                .manager
+                .publish_branch(&id, &target, &events)
+                .unwrap();
+            let fork = fixture.manager.fork(&id, &target, boundary).unwrap();
+            assert_eq!(fork.events(), events);
+            assert_eq!(
+                source.events().len(),
+                original.len() + usize::from(provenance)
+            );
+            if provenance {
+                assert_eq!(
+                    source.events().last().unwrap()["fork_created"]["title"],
+                    "Fork of original title"
+                );
+            }
+            let settled = source.events();
+            fixture.manager.fork(&id, &target, boundary).unwrap();
+            assert_eq!(source.events(), settled);
+        }
+    }
+
+    #[test]
+    fn fork_writes_branch_and_receipt_with_constant_syncs() {
         let fixture = Fixture::new();
         let mut syncs = Vec::new();
         for extra in [0, 20] {
@@ -1601,7 +1857,7 @@ mod tests {
             assert_eq!(fs::read(path).unwrap(), written);
         }
         // the longer second source costs no more.
-        assert_eq!(syncs, [1, 1]);
+        assert_eq!(syncs, [2, 2]);
     }
 
     #[test]
@@ -2017,6 +2273,7 @@ mod tests {
                 .iter()
                 .any(|event| event["message"]["text"] == "answer")
         );
+        let before_archive = source.events();
         fork.claim("owner").unwrap();
         fixture
             .manager
@@ -2025,7 +2282,7 @@ mod tests {
         assert_eq!(fork.info()["status"], "closed");
         assert_eq!(
             source.events(),
-            original,
+            before_archive,
             "archiving a fork cannot change its source"
         );
         assert!(

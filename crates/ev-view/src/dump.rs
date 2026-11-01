@@ -256,6 +256,8 @@ fn visible_note(note: &Note, full: bool) -> String {
 
 fn note_line(note: &Note) -> String {
     match note {
+        Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
+        Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => format!(
             "diagram repair {} · attempt {} · {} block {}: {}",
             repair.status,

@@ -470,7 +470,7 @@ fn restart_reconciles_every_open_deferred_read_in_admission_order() {
 }
 
 #[test]
-fn fork_reconciles_copied_reads_without_canceling_or_changing_source() {
+fn fork_reconciles_copied_reads_without_canceling_source_work() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let id = text(&session.info(), "id").to_owned();
     admit_open_deferred_reads(&session);
@@ -492,7 +492,13 @@ fn fork_reconciles_copied_reads_without_canceling_or_changing_source() {
     let source_events = session.events();
     let fork = manager.fork(&id, &new_id(), boundary).unwrap();
     assert_all_deferred_reads_reconciled(&fork.events());
-    assert_eq!(session.events(), source_events);
+    let after = session.events();
+    assert_eq!(&after[..source_events.len()], source_events);
+    assert_eq!(after.len(), source_events.len() + 1);
+    assert_eq!(
+        after.last().unwrap()["type"],
+        ev_protocol::TYPE_FORK_CREATED
+    );
     assert!(!source_cancel.load(Ordering::Relaxed));
     assert_eq!(lock(&session.inner).state.open_nested_calls().len(), 3);
     lock(&session.inner).cancel = None;

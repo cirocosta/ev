@@ -34,6 +34,8 @@ pub struct State {
     pub title: String,
     /// The title and description people set.
     pub meta: crate::event::Meta,
+    pub fork_created: HashMap<String, crate::ForkCreated>,
+    pub fork_origin: Option<crate::ForkOrigin>,
     /// How many messages the log holds; the transcript keeps the
     /// messages themselves.
     pub messages: usize,
@@ -65,6 +67,7 @@ pub struct State {
     /// Changed only by `apply` and `skip`.
     pub last_seq: u64,
 
+    message_seqs: Vec<u64>,
     diagram_latest: u64,
     diagram_assistants: Vec<u64>,
     diagram_request_seq: u64,
@@ -226,6 +229,13 @@ impl State {
             crate::TYPE_PLANNING => self.apply_planning(e),
             crate::TYPE_GOAL => self.apply_goal(e),
             crate::TYPE_OBSERVATION => self.apply_observation(e),
+            crate::TYPE_FORK_CREATED => self.check_fork_created(e).map(|()| {
+                let fork = e.fork_created.as_deref().expect("validated fork receipt");
+                self.fork_created.insert(fork.session.clone(), fork.clone());
+            }),
+            crate::TYPE_FORK_ORIGIN => self.check_fork_origin(e).map(|()| {
+                self.fork_origin = e.fork_origin.as_deref().cloned();
+            }),
             TYPE_META => check_meta_event(e).map(|()| {
                 self.meta
                     .edit(e.meta.as_ref().expect("validated metadata"), e.time);
@@ -586,6 +596,7 @@ impl State {
             self.diagram_assistants.push(e.seq);
         }
         self.messages += 1;
+        self.message_seqs.push(e.seq);
         Ok(())
     }
 

@@ -179,6 +179,8 @@ fn message_event(seq: u64, time: Time, message: crate::Message) -> Event {
         compact: None,
         settings: None,
         meta: None,
+        fork_created: None,
+        fork_origin: None,
         observation: None,
         goal: None,
         planning: None,
