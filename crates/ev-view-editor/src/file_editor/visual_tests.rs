@@ -255,3 +255,18 @@ fn visual_gq_routes_keys_and_input_without_yanking(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("u ctrl-r");
     editor.read_with(cx, |e, _| assert_eq!(e.text(), expected));
 }
+
+#[gpui::test]
+fn join_viewport_keys_and_native_input(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) =
+        cx.add_window_view(|_, cx| FileEditor::new("one\r\n  two\r\nthree".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("v j shift-j");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "one two\r\nthree"));
+    cx.simulate_keystrokes("u g g");
+    cx.simulate_input("VjJ");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "one two\r\nthree"));
+    cx.simulate_keystrokes("u g g shift-j");
+    editor.read_with(cx, |e, _| assert_eq!(e.text(), "one two\r\nthree"));
+}

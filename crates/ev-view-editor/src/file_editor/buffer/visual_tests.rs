@@ -526,3 +526,104 @@ fn visual_gq_noop_keeps_redo_and_prefixes_do_not_leak() {
     b.command("q");
     assert_eq!(b.text(), "one\ntwo");
 }
+
+#[test]
+fn join_visual_full_rows_and_undo() {
+    for nl in ["\n", "\r\n"] {
+        for mode in ["v", "V", "ctrl-v"] {
+            for reversed in [false, true] {
+                let original = format!("outside{nl}  e\u{301}😀{nl}\tβ {nl}  end{nl}outside");
+                let expected = format!("outside{nl}  e\u{301}😀 β end{nl}outside");
+                let mut b = Buffer::new(original.clone());
+                b.command("j");
+                if reversed {
+                    b.command("j");
+                    b.command("j");
+                }
+                b.command("l");
+                b.command(mode);
+                b.command(if reversed { "k" } else { "j" });
+                b.command(if reversed { "k" } else { "j" });
+                assert!(b.is_visual_command("J"));
+                b.command("J");
+                assert_eq!(b.text(), expected);
+                assert_eq!(b.cursor, "outside".len() + nl.len() + "  e\u{301}😀".len());
+                assert_eq!(b.visual_mode(), None);
+                assert_eq!(b.take_yank(), None);
+                assert_eq!(b.undo.len(), 1);
+                b.command("u");
+                assert_eq!(b.text(), original);
+                b.command("ctrl-r");
+                assert_eq!(b.text(), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn join_cursor_stays_on_new_grapheme_boundary() {
+    for mode in ["", "v", "V", "ctrl-v"] {
+        let mut b = Buffer::new("a \n\u{301}b".into());
+        if !mode.is_empty() {
+            b.command(mode);
+            b.command("j");
+        }
+        let original_cursor = b.cursor;
+        b.command("J");
+        assert_eq!(b.text(), "a \u{301}b");
+        assert_eq!(b.cursor, 1);
+        b.command("u");
+        assert_eq!(b.text(), "a \n\u{301}b");
+        assert_eq!(b.cursor, original_cursor);
+        b.command("ctrl-r");
+        assert_eq!(b.cursor, 1);
+        b.command("x");
+        assert_eq!(b.text(), "ab");
+    }
+}
+
+#[test]
+fn join_normal_counts_whitespace_and_noop_redo() {
+    for (original, expected) in [
+        ("a\n  b", "a b"),
+        ("a \n\tb", "a b"),
+        ("\n b", "b"),
+        ("a\n", "a"),
+        ("😀\r\n β\n c", "😀 β c"),
+    ] {
+        let mut b = Buffer::new(original.into());
+        b.command("3");
+        b.command("J");
+        assert_eq!(b.text(), expected);
+        b.command("u");
+        assert_eq!(b.text(), original);
+    }
+    let mut b = Buffer::new("a\nb\nc".into());
+    b.command("J");
+    assert_eq!(b.text(), "a b\nc");
+    for text in ["", "abc", "one\nlast"] {
+        for mode in ["v", "V", "ctrl-v", ""] {
+            let mut b = Buffer::new(text.into());
+            b.command("G");
+            if !mode.is_empty() {
+                b.command(mode);
+            }
+            b.command("J");
+            assert_eq!(b.text(), text);
+            assert_eq!(b.visual_mode(), None);
+            assert!(b.undo.is_empty());
+        }
+    }
+    for mode in ["v", "V", "ctrl-v", ""] {
+        let mut b = Buffer::new("abc".into());
+        b.command("x");
+        b.command("u");
+        if !mode.is_empty() {
+            b.command(mode);
+        }
+        b.command("J");
+        assert_eq!(b.visual_mode(), None);
+        b.command("ctrl-r");
+        assert_eq!(b.text(), "bc");
+    }
+}

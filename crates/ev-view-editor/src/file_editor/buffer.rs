@@ -359,12 +359,20 @@ impl Buffer {
     pub fn is_visual_command(&self, key: &str) -> bool {
         self.visual.is_some()
             && self.pending.is_empty()
-            && matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U" | "gq")
+            && matches!(key, "d" | "x" | "y" | "c" | "s" | "u" | "U" | "gq" | "J")
     }
 
     fn visual_command(&mut self, key: &str) -> bool {
         if !self.is_visual_command(key) {
             return false;
+        }
+        if key == "J" {
+            let visual = self.visual.as_ref().unwrap();
+            let first = self.row(visual.anchor.min(self.cursor));
+            let last = self.row(visual.anchor.max(self.cursor));
+            self.clear_visual();
+            self.join_lines(first, last);
+            return true;
         }
         if key == "gq" {
             self.visual_reflow();
@@ -434,6 +442,39 @@ impl Buffer {
             }
         }
         true
+    }
+
+    fn join_lines(&mut self, first: usize, last: usize) {
+        if first == last {
+            return;
+        }
+        let start = self.row_start(first);
+        let join = self.row_end(first);
+        let end = self.row_end(last);
+        let mut joined = self.text[start..join].to_owned();
+        for row in first + 1..=last {
+            let content = self.text[self.row_start(row)..self.row_end(row)]
+                .trim_start_matches(char::is_whitespace);
+            if !content.is_empty()
+                && joined
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_whitespace())
+            {
+                joined.push(' ');
+            }
+            joined.push_str(content);
+        }
+        // removing a newline can merge graphemes across the join boundary.
+        let cursor = start
+            + graphemes(&joined)
+                .take_while(|(offset, _)| *offset <= join - start)
+                .last()
+                .map_or(0, |(offset, _)| offset);
+        self.change(|b| {
+            b.splice(start..end, &joined);
+            b.cursor = cursor;
+        });
     }
 
     fn visual_reflow(&mut self) {

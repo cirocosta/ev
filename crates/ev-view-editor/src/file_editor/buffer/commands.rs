@@ -116,6 +116,11 @@ impl Buffer {
                 let motion = self.motion("$", count, None).unwrap();
                 self.operate(if key == "C" { 'c' } else { 'd' }, motion);
             }
+            "J" => {
+                let first = self.row(self.cursor);
+                let last = first.saturating_add(n.max(2) - 1).min(self.rows() - 1);
+                self.join_lines(first, last);
+            }
             "S" => self.operator_input('c', "c", count, ""),
             "u" => self.undo(false),
             "ctrl-r" => self.undo(true),
