@@ -756,6 +756,7 @@ impl NewSession {
                 .update(cx, |e, cx| e.set_text(&path, cx));
             self.directory.prefill_origin = Some(path);
         }
+        self.git.open = false;
         self.directory.open = true;
         self.dismissed = true;
         self.focus = Focus::Directory;
@@ -788,6 +789,7 @@ impl NewSession {
         if self.pending {
             return;
         }
+        self.directory.open = false;
         self.git.open = true;
         self.dismissed = true;
         self.focus = Focus::Git;
@@ -1177,6 +1179,100 @@ mod tests {
             assert_eq!(submit.inputs, [] as [VolumeInput; 0]);
             assert!(submit.first.text.contains("@dir:~/Replacement work"));
         }
+    }
+
+    #[gpui::test]
+    fn submission_rejects_conflicting_live_directory_inputs(cx: &mut gpui::TestAppContext) {
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            draft.places = vec![Place {
+                machine: "selected".into(),
+                local: false,
+                client: Client::new(ev_client::Endpoint::Socket("/selected".into()), "test"),
+            }];
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            assert!(draft.insert(Reference::Directory("~/work".into()), cx));
+            // bypass insertion validation to exercise the final submission guard.
+            draft
+                .references
+                .insert("conflict".into(), Reference::Folder("/copy".into()));
+            draft.editor.update(cx, |e, cx| {
+                e.open_mentions(cx);
+                let (range, _) = e.mention_query().unwrap();
+                e.insert_mention(range, "folder:copy", "conflict".into(), cx);
+            });
+            draft.submit(cx);
+            assert!(!draft.pending);
+            assert!(
+                draft
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("cannot use copied inputs")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn switching_context_forms_retains_fields_without_blocking_submission(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        draft.update(cx, |draft, cx| {
+            draft.places = vec![Place {
+                machine: "selected".into(),
+                local: false,
+                client: Client::new(ev_client::Endpoint::Socket("/selected".into()), "test"),
+            }];
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            draft.open_directory(cx);
+            draft
+                .directory
+                .path
+                .update(cx, |e, cx| e.set_text("~/kept path", cx));
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @repo:", cx));
+            // mirror the deferred editor observer after editing the prompt.
+            draft.dismissed = false;
+            assert!(draft.picking(cx));
+            draft.highlighted = draft.choice_count(cx) - 1;
+            draft.choose(cx);
+            assert!(draft.git.open);
+            assert!(!draft.directory.open);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/kept path");
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text("https://host/repo", cx));
+            draft.git.branch.update(cx, |e, cx| e.set_text("main", cx));
+            draft.add_git(cx);
+            assert!(!draft.git.open);
+            draft.submit(cx);
+            assert!(draft.pending, "an inactive form must not block sending");
+            draft.rejected(cx);
+
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            draft.open_git(cx);
+            draft
+                .git
+                .repository
+                .update(cx, |e, cx| e.set_text("https://host/kept", cx));
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @dir:", cx));
+            draft.dismissed = false;
+            assert!(draft.picking(cx));
+            draft.highlighted = draft.results(cx).len() + usize::from(draft.folder_offered(cx));
+            draft.choose(cx);
+            assert!(draft.directory.open);
+            assert!(!draft.git.open);
+            assert_eq!(draft.git.repository.read(cx).text(), "https://host/kept");
+            draft.add_directory(cx);
+            assert!(!draft.directory.open);
+            draft.submit(cx);
+            assert!(draft.pending, "an inactive form must not block sending");
+        });
     }
 
     #[gpui::test]

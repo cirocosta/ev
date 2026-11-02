@@ -753,6 +753,7 @@ mod tests {
                     let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
                     assert_eq!(response.status(), StatusCode::OK);
                     let info = value(response).await;
+                    assert_eq!(info["id"], id);
                     assert_eq!(info["cwd"], expand_home(path).unwrap());
                     assert!(info["workspace"].is_null());
                     assert!(info["volume"].is_null());
