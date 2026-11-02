@@ -941,6 +941,45 @@ fn deferred_eval(source: &str, limits: &Limits, host: &mut DeferredFake) -> Resu
 }
 
 #[test]
+fn keyed_read_example_preserves_catalog_identity() {
+    struct Keyed(DeferredFake);
+    impl Host for Keyed {
+        fn call(&mut self, _: &str, _: &str) -> Result<Reply, String> {
+            Err("the example must use only deferred reads".into())
+        }
+        fn resolve(
+            &mut self,
+            calls: &[DeferredCall],
+            max_reply_bytes: usize,
+        ) -> Result<Vec<ResolvedReply>, String> {
+            let mut replies = self.0.resolve(calls, max_reply_bytes)?;
+            for reply in &mut replies {
+                reply.reply.data = Data::Value(serde_json::json!({
+                    "content": if reply.recipe == 0 { "a" } else { "bbbb" }
+                }));
+            }
+            Ok(replies)
+        }
+    }
+    let example = r#"(let reads (reduce acc {} row rows (assoc acc (get row "id") (defer "read_file" {"path":(get row "path")}))) replies (resolve reads) (map row rows [(get row "id") (len (get replies (get row "id") "data" "content"))]))"#;
+    assert!(DESCRIPTION.contains(example));
+    let source = format!(
+        "(let rows {} {example})",
+        r#"[{"id":"z","path":"z.json"} {"id":"a","path":"a.json"}]"#
+    );
+    let mut host = Keyed(DeferredFake::default());
+    assert_eq!(
+        Program::compile(&source, &Limits::default())
+            .unwrap()
+            .run(&mut host, &AtomicBool::new(false))
+            .unwrap(),
+        r#"[["z",1],["a",4]]"#
+    );
+    assert_eq!(host.0.batches, [vec![0, 1]]);
+    assert_eq!(host.0.calls.len(), 2);
+}
+
+#[test]
 fn recipe_identity_survives_reuse_and_reversed_completion() {
     let mut host = DeferredFake::default();
     let source = r#"(let a (defer "read_file" {"path":"a"})
