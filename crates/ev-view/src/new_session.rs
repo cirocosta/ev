@@ -519,10 +519,15 @@ impl NewSession {
         self.next_key += 1;
         let key = self.next_key.to_string();
         let token = reference.token();
+        let directory = matches!(reference, Reference::Directory(_));
         self.references.insert(key.clone(), reference);
         self.editor.update(cx, |editor, cx| {
             editor.insert_mention(range, &token, key, cx);
         });
+        if directory {
+            self.git.open = false;
+            self.close_directory(cx);
+        }
         self.error = None;
         self.dismissed = true;
         cx.notify();
@@ -1178,6 +1183,63 @@ mod tests {
             assert!(submit.create.project_id.is_some());
             assert_eq!(submit.inputs, [] as [VolumeInput; 0]);
             assert!(submit.first.text.contains("@dir:~/Replacement work"));
+        }
+    }
+
+    #[gpui::test]
+    fn inline_directory_acceptance_closes_context_forms(cx: &mut gpui::TestAppContext) {
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        let submissions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = submissions.clone();
+        let _subscription = draft.update(cx, |_, cx| {
+            cx.subscribe(&draft, move |_, _, submit: &Submit, _| {
+                captured.borrow_mut().push(submit.clone());
+            })
+        });
+        for git in [false, true] {
+            for keyboard in [false, true] {
+                draft.update(cx, |draft, cx| {
+                    draft.places = vec![Place {
+                        machine: "selected".into(),
+                        local: false,
+                        client: Client::new(
+                            ev_client::Endpoint::Socket("/selected".into()),
+                            "test",
+                        ),
+                    }];
+                    draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+                    if git {
+                        draft.open_git(cx);
+                    } else {
+                        draft.open_directory(cx);
+                    }
+                    draft
+                        .editor
+                        .update(cx, |e, cx| e.set_text("Inspect @dir:~/work", cx));
+                    if keyboard {
+                        draft.highlighted = 0;
+                        draft.choose(cx);
+                    } else {
+                        // the mouse picker accepts through this same insertion path.
+                        let reference = draft.results(cx)[0].clone();
+                        assert!(draft.insert(reference, cx));
+                    }
+                    assert!(!draft.directory.open);
+                    assert!(!draft.git.open);
+                    assert!(matches!(draft.focus, Focus::Prompt));
+                    assert_eq!(draft.editor.read(cx).mentions().len(), 1);
+                    draft.submit(cx);
+                    assert!(draft.pending);
+                    draft.rejected(cx);
+                });
+            }
+        }
+        let submissions = submissions.borrow();
+        assert_eq!(submissions.len(), 4);
+        for submit in submissions.iter() {
+            assert_eq!(submit.create.cwd, "~/work");
+            assert!(!submit.create.general);
+            assert_eq!(submit.inputs, [] as [VolumeInput; 0]);
         }
     }
 
