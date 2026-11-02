@@ -230,13 +230,22 @@ use its machine filter to seed an explicit machine in a new draft.
 ## Starting a new session
 
 New Session (Cmd-N), Home, and the sidebar's **New** button open the same
-retained draft page,
-[new_session.rs](../../crates/ev-view/src/new_session.rs). Opening it never
-creates anything on a server; sidebar filters only seed the project mention
-and selected machine. The draft can reference a project, a
-Git repository to copy (an endpoint, a required branch, and an optional full
-commit), a local folder to copy (offered only over the local socket), or
-previous work from a closed session.
+retained [draft page](../../crates/ev-view/src/new_session.rs). Opening it creates
+nothing on a server; sidebar filters seed the project and machine. The draft
+can reference a project, a Git copy (endpoint, branch, optional full commit),
+a local folder copy (local socket only), or previous work from a closed session.
+
+Use **@ > Use existing directory...** to work in one existing directory on
+the selected server. Enter an absolute path, `~`, or `~/...`; the server
+expands its own HOME. Relative paths and `~user` are invalid. Paths retain case,
+spaces and Unicode. Use the explicit field for spaces; Enter confirms and
+Escape retains the path for reopening on the same server. Without spaces,
+accept the `@dir:~/work/repo` suggestion. Raw text alone does not select cwd.
+One project tag may group the session. Files are used in place, without mkdir,
+copying or cloning. Copied inputs and managed output volumes are unavailable;
+ordinary attachments and file creation still work. Context pins the server.
+Accepted labels remain in the first message, including a directory-only message;
+this does not open an empty session without a first input.
 
 When you send, the page emits `Submit` and `Root::start_setup_with_origin`
 creates a `Setup` ([starting.rs](../../crates/ev-view/src/root/starting.rs)).
@@ -274,16 +283,11 @@ deletes nothing a server made.
 
 ## Directory sessions
 
-A directory session runs in an existing directory on a machine you pick, with
-no project provisioning ([directory_session.rs](../../crates/ev-view/src/directory_session.rs)).
-New Directory Session (Cmd-Shift-N) or **More > New in directory** opens the form.
-`check_path` only checks the path lexically, because the directory may be on
-another machine: it must be absolute or start with `~`, which that machine's
-server resolves. Directory creation bypasses placement and project lookup
-([directory.rs](../../crates/ev-view/src/root/directory.rs)).
+The separate New Directory Session (Cmd-Shift-N) or **More > New in directory**
+form also selects an existing directory, without project provisioning
+([directory_session.rs](../../crates/ev-view/src/directory_session.rs)).
 
-From a terminal, `ev view DIR` creates the session on the local server and
-opens it; see [Launch the viewer](README.md#launch-the-viewer).
+From a terminal, `ev view DIR` creates and opens a local session; see [Launch the viewer](README.md#launch-the-viewer).
 
 ## Pitfalls
 

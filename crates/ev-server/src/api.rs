@@ -725,6 +725,59 @@ mod tests {
         app.sessions.shutdown().unwrap();
     }
 
+    #[test]
+    fn directory_home_is_expanded_only_by_the_server() {
+        const CHILD: &str = "EV_TEST_DIRECTORY_HOME";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            std::fs::create_dir(home.path().join("Case 雪 work")).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "api::tests::directory_home_is_expanded_only_by_the_server",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (_root, app) = fixture(true);
+            for (index, path) in ["~", "~/Case 雪 work"].into_iter().enumerate() {
+                let id = format!("{index:032x}");
+                let body = json!({"id":id,"cwd":path}).to_string();
+                for _ in 0..2 {
+                    let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let info = value(response).await;
+                    assert_eq!(info["cwd"], expand_home(path).unwrap());
+                    assert!(info["workspace"].is_null());
+                    assert!(info["volume"].is_null());
+                }
+            }
+            // closing an unmanaged directory never turns it into previous-work output.
+            for id in [format!("{:032x}", 0), format!("{:032x}", 1)] {
+                let session = app.sessions.get(&id).unwrap();
+                session.close("test").unwrap();
+                assert!(session.info()["volume"].is_null());
+            }
+            let file = app.config.cwd.join("ordinary.txt");
+            std::fs::write(&file, "file").unwrap();
+            for (index, path) in [file, app.config.cwd.join("missing")]
+                .into_iter()
+                .enumerate()
+            {
+                let body = json!({"id":format!("{:032x}", index + 10),"cwd":path}).to_string();
+                let response = request(app.clone(), "POST", "/v1/sessions", &body).await;
+                assert!(response.status().is_client_error());
+            }
+            app.sessions.shutdown().unwrap();
+        });
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn organizational_project_volume_http_preserves_inputs_and_retry() {
         let (root, app) = fixture(true);

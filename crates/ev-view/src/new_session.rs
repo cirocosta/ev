@@ -22,6 +22,7 @@ pub enum Reference {
         commit: String,
     },
     Folder(String),
+    Directory(String),
     Previous {
         handle: String,
         name: String,
@@ -36,6 +37,7 @@ impl Reference {
                 .next()
                 .unwrap_or(repository)
                 .trim_end_matches(".git"),
+            Self::Directory(path) => path,
             Self::Folder(path) => path.rsplit('/').next().unwrap_or(path),
             Self::Previous { name, .. } => name,
         }
@@ -47,6 +49,9 @@ impl Reference {
                 .as_deref()
                 .unwrap_or("Organizes sessions; no repository implied"),
             Self::Git { repository, .. } => repository,
+            Self::Directory(_) => {
+                "Works in place on the selected machine; no copied inputs or managed outputs"
+            }
             Self::Folder(path) => path,
             Self::Previous { handle, .. } => handle,
         }
@@ -55,6 +60,7 @@ impl Reference {
         let kind = match self {
             Self::Project(_) => "project",
             Self::Git { .. } => "repo",
+            Self::Directory(_) => "dir",
             Self::Folder(_) => "folder",
             Self::Previous { .. } => "output",
         };
@@ -64,6 +70,7 @@ impl Reference {
         match self {
             Self::Project(_) => "Projects",
             Self::Git { .. } => "Repositories (copies)",
+            Self::Directory(_) => "Directory (in place)",
             Self::Folder(_) => "Folders (copies)",
             Self::Previous { .. } => "Previous work (closed sessions only)",
         }
@@ -87,6 +94,7 @@ enum Focus {
     Send,
     Folder,
     Git,
+    Directory,
 }
 
 /// The Git copy form: an explicit endpoint, branch and optional commit.
@@ -114,6 +122,12 @@ impl GitForm {
     }
 }
 
+struct DirectoryForm {
+    open: bool,
+    prefill_origin: Option<String>,
+    path: Entity<Editor>,
+}
+
 pub struct NewSession {
     places: Vec<Place>,
     selected: usize,
@@ -122,6 +136,7 @@ pub struct NewSession {
     session: Entity<crate::session::SessionView>,
     send: FocusHandle,
     git: GitForm,
+    directory: DirectoryForm,
     catalog: Vec<Reference>,
     references: HashMap<String, Reference>,
     generation: u64,
@@ -155,6 +170,9 @@ impl NewSession {
         let editor = session.read(cx).composer_editor();
         let send = session.read(cx).initial_send_focus();
         let git = GitForm::new(cx);
+        let directory = cx.new(|cx| {
+            Editor::new("~/work/repo or absolute path (spaces allowed)", cx).single_line()
+        });
         let mut events = vec![
             cx.observe(&editor, |this: &mut Self, _, cx| {
                 this.dismissed = false;
@@ -199,22 +217,7 @@ impl NewSession {
                 },
             ),
         ];
-        for field in git.editors() {
-            events.push(
-                cx.subscribe(
-                    field,
-                    |this: &mut Self, _, event: &EditorEvent, cx| match event {
-                        EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
-                        EditorEvent::Interrupt => {
-                            this.git.open = false;
-                            this.focus = Focus::Prompt;
-                            cx.notify();
-                        }
-                        _ => {}
-                    },
-                ),
-            );
-        }
+        events.extend(Self::form_events(&git, &directory, cx));
         let mut this = Self {
             places,
             selected,
@@ -223,6 +226,11 @@ impl NewSession {
             session,
             send,
             git,
+            directory: DirectoryForm {
+                open: false,
+                prefill_origin: None,
+                path: directory,
+            },
             catalog: Vec::new(),
             references: HashMap::new(),
             generation: 0,
@@ -239,6 +247,41 @@ impl NewSession {
         this
     }
 
+    fn form_events(
+        git: &GitForm,
+        directory: &Entity<Editor>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        let mut events = Vec::new();
+        events.push(
+            cx.subscribe(
+                directory,
+                |this: &mut Self, _, event: &EditorEvent, cx| match event {
+                    EditorEvent::Send | EditorEvent::Queue => this.add_directory(cx),
+                    EditorEvent::Interrupt => this.close_directory(cx),
+                    _ => {}
+                },
+            ),
+        );
+        for field in git.editors() {
+            events.push(
+                cx.subscribe(
+                    field,
+                    |this: &mut Self, _, event: &EditorEvent, cx| match event {
+                        EditorEvent::Send | EditorEvent::Queue => this.add_git(cx),
+                        EditorEvent::Interrupt => {
+                            this.git.open = false;
+                            this.focus = Focus::Prompt;
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                ),
+            );
+        }
+        events
+    }
+
     pub fn select_machine(&mut self, machine: &str, cx: &mut Context<Self>) {
         if self.pending {
             return;
@@ -246,11 +289,14 @@ impl NewSession {
         if machine.is_empty() {
             return;
         }
-        let has_references = self.git.open || !self.editor.read(cx).mentions().is_empty();
+        let has_references =
+            self.directory.open || self.git.open || !self.editor.read(cx).mentions().is_empty();
         if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
             if index == self.selected {
                 self.unavailable = None;
             } else if !has_references {
+                self.directory.path.update(cx, |e, cx| e.set_text("", cx));
+                self.directory.prefill_origin = None;
                 self.selected = index;
                 self.unavailable = None;
                 self.catalog.clear();
@@ -273,6 +319,8 @@ impl NewSession {
         }
         if let Some(index) = self.places.iter().position(|p| p.machine == machine) {
             if self.selected != index {
+                self.directory.path.update(cx, |e, cx| e.set_text("", cx));
+                self.directory.prefill_origin = None;
                 self.selected = index;
                 self.catalog.clear();
                 self.load(cx);
@@ -293,7 +341,7 @@ impl NewSession {
     }
 
     pub fn has_draft(&self, cx: &App) -> bool {
-        self.git.open || self.session.read(cx).initial_has_work(cx)
+        self.directory.open || self.git.open || self.session.read(cx).initial_has_work(cx)
     }
     pub fn focus_prompt(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
@@ -387,12 +435,20 @@ impl NewSession {
             .mention_query()
             .map(|(_, query)| query.to_lowercase())
             .unwrap_or_default();
-        self.catalog
+        let mut results: Vec<_> = self
+            .catalog
             .iter()
             .filter(|r| r.token().to_lowercase().contains(&query))
             .take(24)
             .cloned()
-            .collect()
+            .collect();
+        if let Some((_, query)) = self.editor.read(cx).mention_query()
+            && let Some(path) = query.strip_prefix("dir:")
+            && crate::directory_session::check_path(path).is_ok()
+        {
+            results.insert(0, Reference::Directory(path.into()));
+        }
+        results
     }
 
     fn folder_offered(&self, cx: &App) -> bool {
@@ -409,7 +465,7 @@ impl NewSession {
     }
 
     fn choice_count(&self, cx: &App) -> usize {
-        self.results(cx).len() + usize::from(self.folder_offered(cx)) + 1
+        self.results(cx).len() + usize::from(self.folder_offered(cx)) + 2
     }
 
     fn choose(&mut self, cx: &mut Context<Self>) {
@@ -418,14 +474,17 @@ impl NewSession {
         } else if self.folder_offered(cx) && self.highlighted == self.results(cx).len() {
             self.focus = Focus::Folder;
             cx.notify();
+        } else if self.highlighted == self.results(cx).len() + usize::from(self.folder_offered(cx))
+        {
+            self.open_directory(cx);
         } else {
             self.open_git(cx);
         }
     }
 
-    fn insert(&mut self, reference: Reference, cx: &mut Context<Self>) {
+    fn insert(&mut self, reference: Reference, cx: &mut Context<Self>) -> bool {
         if self.pending {
-            return;
+            return false;
         }
         if matches!(reference, Reference::Project(_))
             && self
@@ -437,10 +496,25 @@ impl NewSession {
         {
             self.error = Some("Only one project can organize a session. Remove the existing project mention first.".into());
             cx.notify();
-            return;
+            return false;
+        }
+        let mut live: Vec<_> = self
+            .editor
+            .read(cx)
+            .mentions()
+            .iter()
+            .filter_map(|m| self.references.get(&m.key))
+            .collect();
+        live.push(&reference);
+        if let Err(error) = freeze(&live) {
+            self.error = Some(error);
+            cx.notify();
+            return false;
         }
         let Some((range, _)) = self.editor.read(cx).mention_query() else {
-            return;
+            self.error = Some("Type @ in the prompt to choose where to add this context.".into());
+            cx.notify();
+            return false;
         };
         self.next_key += 1;
         let key = self.next_key.to_string();
@@ -452,6 +526,7 @@ impl NewSession {
         self.error = None;
         self.dismissed = true;
         cx.notify();
+        true
     }
 
     fn folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -489,7 +564,7 @@ impl NewSession {
         if self.pending {
             return;
         }
-        if self.git.open || self.unavailable.is_some() {
+        if self.directory.open || self.git.open || self.unavailable.is_some() {
             return;
         }
         let text = self.editor.read(cx).text().trim().to_owned();
@@ -519,7 +594,14 @@ impl NewSession {
             .iter()
             .filter_map(|m| self.references.get(&m.key))
             .collect();
-        let (project_id, inputs) = freeze(&live);
+        let (project_id, cwd, inputs) = match freeze(&live) {
+            Ok(intent) => intent,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         let settings = self.session.read(cx).initial_settings();
         let submit = Submit {
             composer: self.session.clone(),
@@ -528,7 +610,8 @@ impl NewSession {
             client: place.client.clone(),
             create: Create {
                 id: ev_client::new_input_id(),
-                general: true,
+                general: cwd.is_none(),
+                cwd: cwd.unwrap_or_default(),
                 project_id,
                 provider: settings.provider,
                 model: settings.model,
@@ -563,13 +646,39 @@ impl NewSession {
     }
 }
 
-fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
+type Intent = (Option<String>, Option<String>, Vec<VolumeInput>);
+fn freeze(references: &[&Reference]) -> Result<Intent, String> {
+    let mut cwd = None;
+    for reference in references {
+        if let Reference::Directory(path) = reference {
+            crate::directory_session::check_path(path)?;
+            if cwd.replace(path.clone()).is_some() {
+                return Err(
+                    "Only one directory can be used. Remove the existing directory mention first."
+                        .into(),
+                );
+            }
+        }
+    }
+    if cwd.is_some()
+        && references
+            .iter()
+            .any(|r| !matches!(r, Reference::Directory(_) | Reference::Project(_)))
+    {
+        return Err(
+            "Directory sessions work in place and cannot use copied inputs or managed outputs."
+                .into(),
+        );
+    }
     let mut project = None;
     let mut inputs: Vec<VolumeInput> = Vec::new();
     let mut seen = HashSet::new();
     for reference in references {
         if let Reference::Project(p) = reference {
             project = Some(p.id.clone());
+            continue;
+        }
+        if matches!(reference, Reference::Directory(_)) {
             continue;
         }
         let identity = match reference {
@@ -580,7 +689,7 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
             } => ("git", repository.as_str(), branch.as_str(), commit.as_str()),
             Reference::Folder(path) => ("folder", path.as_str(), "", ""),
             Reference::Previous { handle, .. } => ("volume", handle.as_str(), "", ""),
-            Reference::Project(_) => unreachable!(),
+            Reference::Project(_) | Reference::Directory(_) => unreachable!(),
         };
         if !seen.insert(identity) {
             continue;
@@ -624,14 +733,57 @@ fn freeze(references: &[&Reference]) -> (Option<String>, Vec<VolumeInput>) {
             }
             Reference::Folder(path) => input.directory.clone_from(path),
             Reference::Previous { handle, .. } => input.volume.clone_from(handle),
-            Reference::Project(_) => unreachable!(),
+            Reference::Project(_) | Reference::Directory(_) => unreachable!(),
         }
         inputs.push(input);
     }
-    (project, inputs)
+    Ok((project, cwd, inputs))
 }
 
 impl NewSession {
+    fn open_directory(&mut self, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        if let Some((_, query)) = self.editor.read(cx).mention_query()
+            && let Some(path) = query.strip_prefix("dir:")
+            && !path.is_empty()
+            && self.directory.prefill_origin.as_deref() != Some(path)
+        {
+            let path = path.to_owned();
+            self.directory
+                .path
+                .update(cx, |e, cx| e.set_text(&path, cx));
+            self.directory.prefill_origin = Some(path);
+        }
+        self.directory.open = true;
+        self.dismissed = true;
+        self.focus = Focus::Directory;
+        cx.notify();
+    }
+
+    fn close_directory(&mut self, cx: &mut Context<Self>) {
+        self.directory.open = false;
+        self.focus = Focus::Prompt;
+        cx.notify();
+    }
+
+    fn add_directory(&mut self, cx: &mut Context<Self>) {
+        let path = self.directory.path.read(cx).text().to_owned();
+        if self.insert(Reference::Directory(path), cx) {
+            self.close_directory(cx);
+        }
+    }
+
+    fn directory_form(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div().px(px(theme::READING_INSET)).flex().flex_col().gap_2()
+            .child("Use an existing directory on the selected machine (no copied inputs or managed outputs)")
+            .child(crate::forms::field("Directory", crate::forms::input(&self.directory.path, 32.)))
+            .child(div().flex().gap_2()
+                .child(button("add-directory", "Use directory").on_click(cx.listener(|this, _, _, cx| this.add_directory(cx))))
+                .child(button("cancel-directory", "Cancel").on_click(cx.listener(|this, _, _, cx| this.close_directory(cx)))))
+    }
+
     fn open_git(&mut self, cx: &mut Context<Self>) {
         if self.pending {
             return;
@@ -667,14 +819,16 @@ impl NewSession {
             return;
         }
         // the prompt keeps its mention range while the explicit fields have focus.
-        self.insert(
+        if !self.insert(
             Reference::Git {
                 repository,
                 branch,
                 commit,
             },
             cx,
-        );
+        ) {
+            return;
+        }
         self.git.open = false;
         for editor in self.git.editors() {
             editor.update(cx, |editor, cx| editor.set_text("", cx));
@@ -748,7 +902,9 @@ impl NewSession {
                         )
                         .on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.insert(reference.clone(), cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                this.insert(reference.clone(), cx);
+                            }),
                         ),
                 );
             }
@@ -769,10 +925,19 @@ impl NewSession {
                     );
             }
             picker = picker.child(
-                button("mention-git", "Copy Git repository...")
+                button("mention-directory", "Use existing directory...")
                     .when(
                         self.highlighted
                             == self.results(cx).len() + usize::from(self.folder_offered(cx)),
+                        |d| d.bg(theme::selected()),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.open_directory(cx))),
+            );
+            picker = picker.child(
+                button("mention-git", "Copy Git repository...")
+                    .when(
+                        self.highlighted
+                            == self.results(cx).len() + usize::from(self.folder_offered(cx)) + 1,
                         |d| d.bg(theme::selected()),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.open_git(cx))),
@@ -842,6 +1007,10 @@ impl Render for NewSession {
             Focus::Send => self.send.focus(window),
             Focus::None => {}
             Focus::Folder => self.folder(window, cx),
+            Focus::Directory => {
+                use gpui::Focusable as _;
+                self.directory.path.read(cx).focus_handle(cx).focus(window);
+            }
             Focus::Git => {
                 use gpui::Focusable as _;
                 self.git.repository.read(cx).focus_handle(cx).focus(window);
@@ -874,6 +1043,7 @@ impl Render for NewSession {
                             .child("What would you like to do?"),
                     )
                     .child(prompt)
+                    .when(self.directory.open, |d| d.child(self.directory_form(cx)))
                     .when(self.git.open, |d| d.child(self.git_form(cx)))
                     .children(self.error.as_ref().map(|error| {
                         div()
@@ -892,7 +1062,7 @@ impl Render for NewSession {
                                 .text_xs()
                                 .text_color(theme::faint())
                                 .child(format!(
-                                    "Runs on {} · @ adds a project or working copies",
+                                    "Runs on {} · @ adds a project, directory, or working copies",
                                     self.places[0].machine
                                 )),
                         )
@@ -912,6 +1082,228 @@ fn button(
 mod tests {
     use super::*;
     use gpui::Focusable as _;
+    #[test]
+    fn directory_intent_preserves_paths_and_rejects_copied_inputs() {
+        for path in ["/remote/Case/雪 work", "~", "~/Work"] {
+            let dir = Reference::Directory(path.into());
+            assert_eq!(dir.token(), format!("dir:{path}"));
+            let (_, cwd, inputs) = freeze(&[&dir]).unwrap();
+            assert_eq!(cwd.as_deref(), Some(path));
+            assert_eq!(inputs, [] as [VolumeInput; 0]);
+            assert!(freeze(&[&dir, &dir]).is_err());
+            for input in [
+                Reference::Folder("/copy".into()),
+                Reference::Git {
+                    repository: "https://host/repo".into(),
+                    branch: "main".into(),
+                    commit: String::new(),
+                },
+                Reference::Previous {
+                    handle: "volume".into(),
+                    name: "work".into(),
+                },
+            ] {
+                assert!(freeze(&[&dir, &input]).is_err());
+                assert!(freeze(&[&input, &dir]).is_err());
+            }
+        }
+        for path in ["relative", "~user", ""] {
+            assert!(freeze(&[&Reference::Directory(path.into())]).is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn directory_mentions_use_live_identity_and_pin_the_selected_client(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = submitted.clone();
+        let _subscription = draft.update(cx, |_, cx| {
+            cx.subscribe(&draft, move |_, _, submit: &Submit, _| {
+                captured.borrow_mut().push(submit.clone());
+            })
+        });
+        for local in [true, false] {
+            draft.update(cx, |draft, cx| {
+                draft.places = ["chosen", "other"]
+                    .into_iter()
+                    .map(|machine| Place {
+                        machine: machine.into(),
+                        local,
+                        client: Client::new(
+                            ev_client::Endpoint::Socket(format!("/{machine}").into()),
+                            "test",
+                        ),
+                    })
+                    .collect();
+                draft.selected = 0;
+                draft
+                    .editor
+                    .update(cx, |e, cx| e.set_text("Inspect @dir:~/Case/雪", cx));
+                assert_eq!(draft.results(cx)[0].token(), "dir:~/Case/雪");
+                // raw text remains a general first message, not authoritative cwd.
+                draft.submit(cx);
+                draft.rejected(cx);
+                draft.choose(cx);
+                assert_eq!(draft.editor.read(cx).mentions().len(), 1);
+                draft.select_machine("other", cx);
+                assert_eq!(draft.selected, 0);
+                draft.editor.update(cx, |e, cx| {
+                    e.set_text("Inspect @", cx);
+                });
+                assert!(draft.insert(Reference::Directory("~/Replacement work".into()), cx));
+                draft.editor.update(cx, |e, cx| {
+                    e.open_mentions(cx);
+                });
+                assert!(!draft.insert(Reference::Directory("/second".into()), cx));
+                assert!(!draft.insert(Reference::Folder("/copy".into()), cx));
+                assert!(draft.insert(project("Group"), cx));
+                draft.submit(cx);
+                draft.rejected(cx);
+            });
+        }
+        let submitted = submitted.borrow();
+        assert_eq!(submitted.len(), 4);
+        for pair in submitted.as_chunks::<2>().0 {
+            assert!(pair[0].create.general);
+            assert_eq!(pair[0].create.cwd, "");
+            let submit = &pair[1];
+            assert_eq!(submit.machine, "chosen");
+            assert!(format!("{:?}", submit.client).contains("/chosen"));
+            assert_eq!(submit.create.cwd, "~/Replacement work");
+            assert!(!submit.create.general);
+            assert!(submit.create.project_id.is_some());
+            assert_eq!(submit.inputs, [] as [VolumeInput; 0]);
+            assert!(submit.first.text.contains("@dir:~/Replacement work"));
+        }
+    }
+
+    #[gpui::test]
+    fn directory_form_retains_edits_for_same_query_and_prefills_new_query(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @dir:~/Work", cx));
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Work");
+            draft
+                .directory
+                .path
+                .update(cx, |e, cx| e.set_text("~/Work/雪 project", cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.directory.open);
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Work/雪 project");
+            draft.close_directory(cx);
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @dir:~/Other", cx));
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Other");
+            draft.close_directory(cx);
+            draft.places = ["selected", "other"]
+                .into_iter()
+                .map(|machine| Place {
+                    machine: machine.into(),
+                    local: false,
+                    client: Client::new(
+                        ev_client::Endpoint::Socket(format!("/{machine}").into()),
+                        "test",
+                    ),
+                })
+                .collect();
+            draft.select_machine("other", cx);
+            assert_eq!(draft.selected, 1);
+            assert_eq!(draft.directory.path.read(cx).text(), "");
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Other");
+            draft.close_directory(cx);
+            draft.editor.update(cx, |e, cx| e.set_text("", cx));
+            let Reference::Project(group) = project("Group") else {
+                unreachable!();
+            };
+            draft.seed_project("selected", group, cx);
+            assert_eq!(draft.selected, 0);
+            assert_eq!(draft.directory.path.read(cx).text(), "");
+            draft
+                .editor
+                .update(cx, |e, cx| e.set_text("Inspect @dir:~/Other", cx));
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Other");
+        });
+    }
+
+    #[gpui::test]
+    fn directory_form_keyboard_retains_path_and_blocks_submission(cx: &mut gpui::TestAppContext) {
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
+        cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
+        draft.update(cx, |draft, cx| {
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
+            draft.places = ["selected", "other"]
+                .into_iter()
+                .map(|machine| Place {
+                    machine: machine.into(),
+                    local: false,
+                    client: Client::new(
+                        ev_client::Endpoint::Socket(format!("/{machine}").into()),
+                        "test",
+                    ),
+                })
+                .collect();
+            draft.open_directory(cx);
+            assert!(draft.has_draft(cx));
+            draft.select_machine("other", cx);
+            assert_eq!(
+                draft.selected, 0,
+                "an unconfirmed path also pins the server"
+            );
+            draft.submit(cx);
+            assert!(
+                !draft.pending,
+                "the main composer cannot bypass the open form"
+            );
+        });
+        cx.run_until_parked();
+        cx.simulate_input("relative");
+        cx.simulate_keystrokes("enter");
+        draft.update(cx, |draft, cx| {
+            assert!(draft.directory.open);
+            assert!(draft.error.is_some());
+            assert_eq!(draft.directory.path.read(cx).text(), "relative");
+            draft
+                .directory
+                .path
+                .update(cx, |e, cx| e.set_text("~/Case/雪 work", cx));
+        });
+        cx.simulate_keystrokes("escape");
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.directory.open);
+            assert_eq!(draft.editor.read(cx).text(), "Inspect @");
+            draft.open_directory(cx);
+            assert_eq!(draft.directory.path.read(cx).text(), "~/Case/雪 work");
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        draft.update(cx, |draft, cx| {
+            assert!(!draft.directory.open);
+            assert_eq!(draft.editor.read(cx).mentions().len(), 1);
+            assert!(draft.editor.read(cx).text().contains("@dir:~/Case/雪 work"));
+            draft.editor.update(cx, |e, cx| e.set_text("Inspect", cx));
+            draft.open_directory(cx);
+            draft.add_directory(cx);
+            assert!(draft.directory.open, "missing range must retain the form");
+            assert!(draft.error.as_deref().unwrap().contains("Type @"));
+        });
+    }
+
     fn project(name: &str) -> Reference {
         Reference::Project(WorkProject {
             archived: false,
@@ -1170,7 +1562,7 @@ mod tests {
                 .iter()
                 .filter_map(|m| draft.references.get(&m.key))
                 .collect();
-            assert_eq!(freeze(&live).0, None);
+            assert_eq!(freeze(&live).unwrap().0, None);
         });
     }
 
@@ -1208,7 +1600,7 @@ mod tests {
                 .iter()
                 .filter_map(|m| draft.references.get(&m.key))
                 .collect();
-            let (project, inputs) = freeze(&live);
+            let (project, _, inputs) = freeze(&live).unwrap();
             assert!(project.is_none());
             assert_eq!(inputs.len(), 1);
             assert_eq!(inputs[0].repository, "git@host:owner/app.git");
@@ -1229,7 +1621,7 @@ mod tests {
             branch: "branch#main".into(),
             commit: String::new(),
         };
-        let (_, inputs) = freeze(&[&first, &second, &first]);
+        let (_, _, inputs) = freeze(&[&first, &second, &first]).unwrap();
         assert_eq!(inputs.len(), 2);
         assert_ne!(inputs[0].repository, inputs[1].repository);
     }
@@ -1241,7 +1633,7 @@ mod tests {
             branch: "main".into(),
             commit: "a".repeat(40),
         };
-        let (_, inputs) = freeze(&[&reference]);
+        let (_, _, inputs) = freeze(&[&reference]).unwrap();
         assert_eq!(inputs[0].repository, "https://example.invalid/api.git");
         assert_eq!(inputs[0].branch, "main");
         assert_eq!(inputs[0].commit, "a".repeat(40));
@@ -1289,7 +1681,7 @@ mod tests {
             handle: "volume-id".into(),
             name: "répo".into(),
         };
-        let (id, inputs) = freeze(&[&project, &folder, &previous, &folder, &previous]);
+        let (id, _, inputs) = freeze(&[&project, &folder, &previous, &folder, &previous]).unwrap();
         assert_eq!(id.as_deref(), Some("project"));
         assert_eq!(inputs.len(), 2);
         assert_eq!(inputs[0].name, "r-po");
