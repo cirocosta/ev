@@ -226,6 +226,9 @@ impl Vm<'_> {
             }
             Iter::Sum => match v {
                 Value::Num(n) => frame.total += n,
+                Value::Null => {
+                    return Err("sum needs numbers, not null; handle null explicitly in the sum body if the task defines a default. get-or preserves present null".into());
+                }
                 other => return Err(format!("sum needs numbers, not {}", other.kind())),
             },
             Iter::Reduce => unreachable!("reduce stores its accumulator"),

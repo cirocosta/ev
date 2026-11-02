@@ -620,6 +620,19 @@ fn sum_totals_without_reduce() {
 }
 
 #[test]
+fn null_sum_explains_present_null_and_explicit_default() {
+    let source = r#"(sum row [{"cents":null} {} {"cents":5}] (get-or row "cents" 0))"#;
+    let error = err(source);
+    assert!(error.contains("get-or preserves present null"), "{error}");
+    assert_eq!(
+        ok(
+            r#"(sum row [{"cents":null} {} {"cents":5}] (let amount (get-or row "cents" 0) (if (= amount null) 0 amount)))"#
+        ),
+        "5"
+    );
+}
+
+#[test]
 fn grouping_and_object_updates() {
     let rows = r#"(list (object "c" "x" "n" 1) (object "c" "y" "n" 2) (object "c" "x" "n" 3))"#;
     assert_eq!(
