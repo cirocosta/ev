@@ -49,3 +49,27 @@ fn plan_steps_use_one_nested_level_below_the_title(cx: &mut TestAppContext) {
     );
     assert!(step.right() <= px(360.));
 }
+
+#[test]
+fn shared_tool_marks_keep_semantic_status_colors() {
+    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+        theme::set_appearance(appearance);
+        for name in ["read_file", "edit_file", "write_file", "shell", "subagent"] {
+            for (status, color) in [
+                (Status::Done, theme::faint()),
+                (Status::Running, theme::accent()),
+                (Status::Failed("synthetic failure".into()), theme::danger()),
+            ] {
+                let mut icon = mark(&status, tool_icon(name));
+                assert_eq!(
+                    icon.style().text.as_ref().unwrap().color,
+                    Some(color.into())
+                );
+            }
+        }
+        assert_ne!(theme::muted(), theme::danger());
+        assert_ne!(theme::muted(), theme::added());
+        assert_ne!(theme::muted(), theme::removed());
+    }
+    theme::set_appearance(gpui::WindowAppearance::Light);
+}

@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, Div, Entity, FontWeight, IntoElement, ParentElement, Stateful, div, prelude::*, px,
-};
+use gpui::{AnyElement, Div, Entity, IntoElement, ParentElement, Stateful, div, prelude::*};
 
-use super::{Shown, Tip, chevron, clickable, details, hashed};
+use super::{
+    Shown, Tip, call_line, chevron, clickable, details, file_path, hashed, mark, tool_icon,
+};
 use crate::{
     diff::{self, Diff},
     session::{Key, SessionView},
@@ -18,22 +18,19 @@ pub(super) fn card(
     key: Key,
     tool: &ev_protocol::ToolCallItem,
     diff: &Rc<Diff>,
-    shown: &Shown,
+    (status, shown): (&tools::Status, &Shown),
     cwd: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let expanded = shown.expanded && !diff.lines.is_empty();
-    let header = header(key, tool, expanded, cwd, view);
-    let mut card = div()
-        .id(hashed("selection-item", key))
-        .child(diff::header(header, expanded));
+    let header = header(key, tool, status, expanded, cwd, view);
+    let mut card = div().id(hashed("selection-item", key)).child(header);
     if expanded && !shown.inline {
         let view = view.clone();
         card = card.child(diff::block(
             diff,
             &format!("diff-{row}"),
             shown.full,
-            true,
             move |_, cx| {
                 view.update(cx, |view, cx| view.toggle_full(key, cx));
             },
@@ -45,22 +42,15 @@ pub(super) fn card(
 fn header(
     key: Key,
     tool: &ev_protocol::ToolCallItem,
+    status: &tools::Status,
     expanded: bool,
     cwd: &str,
     view: &Entity<SessionView>,
 ) -> Stateful<Div> {
     let toggle = view.clone();
     let keyboard = view.clone();
-    clickable(hashed("change", key))
+    call_line(hashed("change", key))
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
-        .h(px(24.))
-        .px_1()
-        .mx(px(-4.))
-        .flex()
-        .items_center()
-        .gap_1()
-        .text_size(px(theme::ACTIVITY_TEXT))
-        .hover(|header| header.bg(theme::fade(theme::hover(), 0.4)))
         .focusable()
         .tab_index(0)
         .focus(|header| header.bg(theme::hover()))
@@ -72,10 +62,14 @@ fn header(
             }
         })
         .child(chevron(expanded))
+        .child(mark(status, tool_icon(&tool.call.name)))
         .children(tools::changed_file(tool).map(|(path, line)| {
             open_button(key, path, line, view).flex_1().min_w_0().child(
-                super::PathText::new(format!("{}:{line}", tools::hint_in(&tool.call, cwd)))
-                    .directory_color(theme::faint()),
+                file_path(
+                    format!("{}:{line}", tools::hint_in(&tool.call, cwd)),
+                    theme::muted(),
+                )
+                .debug_selector(|| "activity-title".into()),
             )
         }))
         .child(
@@ -102,8 +96,6 @@ fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) ->
         .flex()
         .items_center()
         .rounded_sm()
-        .text_color(theme::text())
-        .font_weight(FontWeight::MEDIUM)
         .hover(|button| button.bg(theme::hover()))
         .focusable()
         .tab_index(0)

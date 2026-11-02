@@ -14,6 +14,17 @@ use gpui::{
 
 const ELLIPSIS: &str = "\u{2026}";
 
+#[cfg(test)]
+thread_local! {
+    static PAINTED: std::cell::RefCell<Vec<(String, TextStyle, Option<Hsla>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Captures inherited path typography from the real rendered feed, not a mock card.
+#[cfg(test)]
+pub(crate) fn take_painted_styles() -> Vec<(String, TextStyle, Option<Hsla>)> {
+    PAINTED.with(|styles| std::mem::take(&mut *styles.borrow_mut()))
+}
+
 pub struct PathText {
     text: SharedString,
     /// Where the file name and the `:line` start in `text`.
@@ -176,6 +187,12 @@ impl Element for PathText {
         window: &mut Window,
         cx: &mut App,
     ) {
+        #[cfg(test)]
+        PAINTED.with(|styles| {
+            styles
+                .borrow_mut()
+                .push((self.text.to_string(), style.clone(), self.directory_color));
+        });
         let line_height = style
             .line_height
             .to_pixels(style.font_size, window.rem_size());

@@ -224,11 +224,7 @@ impl SessionView {
             return div().into_any_element();
         };
         let id = ElementId::NamedInteger("diff".into(), ix as u64);
-        // only completed changes have an attached, framed header.
-        let edge = diff::Edge {
-            first: row.edge.first && tools::changed_file(tool).is_none(),
-            last: row.edge.last,
-        };
+        let edge = row.edge;
         let body = match row.line {
             DiffLine::Line(line) => {
                 let extra = self.line_extra(ix, row, line, view);
@@ -1678,12 +1674,8 @@ mod diff_preview_tests {
         }
     }
 
-    #[gpui::test]
-    fn child_run_opens_one_inline_edit_and_preserves_its_fold(cx: &mut TestAppContext) {
-        let call = (0, 1);
-        let run = Key::child(call, 0, 1);
-        let sibling = Key::child(call, 0, 2);
-        let view = cx.new(|cx| {
+    fn child_edit_session(cx: &mut TestAppContext, call: (usize, usize)) -> Entity<SessionView> {
+        cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
                 "test".into(),
@@ -1714,58 +1706,88 @@ mod diff_preview_tests {
             view.folds.calls.insert(Key::top(call.0, call.1));
             view.relayout(true);
             view
-        });
-        view.update(cx, |view, _cx| {
-            assert!(
-                view.rows
-                    .iter()
-                    .any(|(row, _)| *row == Row::Child(call, Step::Item(0, 2)))
-            );
-            assert!(!view.folds.calls.contains(&run));
-            assert!(!view.folds.calls.contains(&sibling));
-        });
-        let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
-        cx.update(|window, cx| window.draw(cx).clear());
-        let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
-        let gutter = cx
-            .debug_bounds("activity-gutter")
-            .expect("outer activity rail");
-        let child = cx.debug_bounds("child-activity").expect("inner child rail");
-        assert_eq!(
-            child.left() - gutter.left(),
-            px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_CENTER)
-        );
-        assert_eq!(child.right(), gutter.right());
-        let header = cx
-            .debug_bounds("activity-disclosure")
-            .expect("child edit disclosure");
-        cx.simulate_click(header.center(), gpui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let opened = cx.debug_bounds("child-edit-preview").unwrap().size.height;
-        assert!(
-            opened > folded + px(50.),
-            "opened child renders its inline diff"
-        );
-        view.update(cx, |view, cx| {
-            assert!(view.folds.calls.contains(&run));
-            assert!(!view.folds.calls.contains(&sibling));
-            view.toggle_activity(run, cx);
-            assert!(
-                !view
-                    .rows
-                    .iter()
-                    .any(|(row, _)| matches!(row, Row::Child(_, Step::Item(_, 1..=4))))
-            );
-            view.toggle_activity(run, cx);
-            assert!(view.folds.calls.contains(&run));
-            assert!(!view.folds.calls.contains(&sibling));
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert_eq!(
-            cx.debug_bounds("child-edit-preview").unwrap().size.height,
-            opened,
-            "reopening preserves the inline diff"
-        );
+        })
+    }
+
+    #[gpui::test]
+    fn child_run_opens_one_inline_edit_and_preserves_its_fold(cx: &mut TestAppContext) {
+        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+            theme::set_appearance(appearance);
+            for width in [460., 1120.] {
+                let call = (0, 1);
+                let run = Key::child(call, 0, 1);
+                let sibling = Key::child(call, 0, 2);
+                let view = child_edit_session(cx, call);
+                view.update(cx, |view, _cx| {
+                    assert!(
+                        view.rows
+                            .iter()
+                            .any(|(row, _)| *row == Row::Child(call, Step::Item(0, 2)))
+                    );
+                    assert!(!view.folds.calls.contains(&run));
+                    assert!(!view.folds.calls.contains(&sibling));
+                });
+                let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
+                cx.simulate_resize(gpui::size(px(width), px(1200.)));
+                cx.update(|window, cx| window.draw(cx).clear());
+                let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
+                let gutter = cx
+                    .debug_bounds("activity-gutter")
+                    .expect("outer activity rail");
+                let child = cx.debug_bounds("child-activity").expect("inner child rail");
+                assert_eq!(
+                    child.left() - gutter.left(),
+                    px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_CENTER)
+                );
+                assert_eq!(child.right(), gutter.right());
+                let header = cx
+                    .debug_bounds("activity-disclosure")
+                    .expect("child edit disclosure");
+                cx.simulate_click(header.center(), gpui::Modifiers::default());
+                cx.update(|window, cx| window.draw(cx).clear());
+                let opened = cx.debug_bounds("child-edit-preview").unwrap().size.height;
+                let frame = cx
+                    .debug_bounds("diff-frame")
+                    .expect("inline child diff rail");
+                let header = cx
+                    .debug_bounds("activity-tool-0-1")
+                    .expect("child edit header");
+                assert_eq!(
+                    frame.top() - header.bottom(),
+                    px(4.),
+                    "inline diff starts its own output rail"
+                );
+                assert_eq!(
+                    frame.left() - (header.left() + px(4.)),
+                    px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+                );
+                assert!(
+                    opened > folded + px(50.),
+                    "opened child renders its inline diff"
+                );
+                view.update(cx, |view, cx| {
+                    assert!(view.folds.calls.contains(&run));
+                    assert!(!view.folds.calls.contains(&sibling));
+                    view.toggle_activity(run, cx);
+                    assert!(
+                        !view
+                            .rows
+                            .iter()
+                            .any(|(row, _)| matches!(row, Row::Child(_, Step::Item(_, 1..=4))))
+                    );
+                    view.toggle_activity(run, cx);
+                    assert!(view.folds.calls.contains(&run));
+                    assert!(!view.folds.calls.contains(&sibling));
+                });
+                cx.update(|window, cx| window.draw(cx).clear());
+                assert_eq!(
+                    cx.debug_bounds("child-edit-preview").unwrap().size.height,
+                    opened,
+                    "reopening preserves the inline diff"
+                );
+            }
+        }
+        theme::set_appearance(gpui::WindowAppearance::Light);
     }
 
     #[gpui::test]
@@ -1919,6 +1941,15 @@ mod diff_preview_tests {
             assert!(
                 view.files.visible,
                 "the focused action also opens with Enter"
+            );
+            assert_eq!(view.rows, before);
+        });
+        view.update(cx, |view, _| view.files.visible = false);
+        cx.simulate_keystrokes("space");
+        view.read_with(cx, |view, _| {
+            assert!(
+                view.files.visible,
+                "the focused action also opens with Space"
             );
             assert_eq!(view.rows, before);
         });

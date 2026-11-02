@@ -34,6 +34,74 @@ fn prose(events: &mut Vec<Event>, text: &str) {
     ));
 }
 
+/// Mixed activity headers shared by the native demo and rendered feed tests.
+pub(crate) fn headers(long: bool, grouped: bool) -> Vec<Event> {
+    let mut events = vec![
+        event(
+            json!({"type":"session","session":{"id":"header-study","cwd":"/work/ev"}}),
+            1,
+        ),
+        event(
+            json!({"type":"turn.start","turn_start":{"id":"headers"}}),
+            2,
+        ),
+    ];
+    let directory = if long {
+        "long-directory/".repeat(12)
+    } else {
+        "src/".into()
+    };
+    for (i, name) in [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "shell",
+        "subagent",
+        "read_file",
+        "edit_file",
+        "shell",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !grouped {
+            prose(&mut events, "Inspect the next activity.");
+        }
+        let path = format!("/work/ev/{directory}file{i}.rs");
+        let mut facts = if matches!(name, "edit_file" | "write_file") {
+            json!({"edit":{"path":path,"added":1,"removed":1},"diff":{"path":path,"hunks":[{"old_start":1,"old_lines":1,"new_start":1,"new_lines":1,"lines":["-old", "+new"]}]}})
+        } else if name == "shell" {
+            json!({"shell":{"id":format!("sh{i}"),"exit_code":if i == 7 {101} else {0},"background":false}})
+        } else {
+            Value::Null
+        };
+        if i == 7 {
+            facts["tests"] = json!({"runner":"cargo","files":[{"file":"src/header_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"nested","status":"fail","message":"synthetic assertion"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}});
+        }
+        call(
+            &mut events,
+            &format!("header-{i}"),
+            name,
+            json!({"path":path,"old_string":"old","new_string":"new","content":"new","command":"printf synthetic","task":"Review synthetic layout","machine":"offline-study","session":"synthetic-child"}),
+            if name == "shell" {
+                json!({"id":format!("sh{i}"),"running":false,"exit_code":if i == 7 {101} else {0},"output":"Synthetic output\n"}).to_string()
+            } else {
+                "Synthetic result".into()
+            },
+            12,
+            facts,
+        );
+    }
+    for value in [
+        json!({"type":"thinking","thinking":{"op":"delta","turn":"headers","segment":"reasoning","delta":"Compare the activity headers."}}),
+        json!({"type":"thinking","thinking":{"op":"end","turn":"headers","segment":"reasoning","duration_ms":1200,"truncated":false,"interrupted":false}}),
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"pending","name":"read_file","arguments":{"path":"/work/ev/pending.rs"}}]}}),
+    ] {
+        events.push(event(value, events.len() + 1));
+    }
+    events
+}
+
 pub(super) fn events() -> Vec<Event> {
     let mut events = vec![
         event(
@@ -118,7 +186,16 @@ pub(super) fn events() -> Vec<Event> {
         json!({"type":"turn.end","turn_end":{"id":"study","status":"done"}}),
         events.len() + 1,
     ));
-    events
+    let mut mixed = headers(true, true);
+    mixed.push(event(
+        json!({"type":"turn.end","turn_end":{"id":"headers","status":"done"}}),
+        mixed.len() + 1,
+    ));
+    mixed.extend(events.into_iter().skip(1));
+    for (i, event) in mixed.iter_mut().enumerate() {
+        event.seq = (i + 1) as u64;
+    }
+    mixed
 }
 
 pub(super) fn location(id: &str) -> (usize, usize) {
@@ -154,7 +231,7 @@ pub(super) fn child() -> Vec<Event> {
     ] {
         write!(text, "### {title}\n\nThe compact presentation preserves the original content. Expand the preview to inspect the full explanation, then collapse it to return to scanning the conversation.\n\n- Keep controls aligned with the reading column.\n- Preserve status and exact original output.\n- Verify the same interaction at narrow and wide widths.\n\n").expect("write synthetic reply");
     }
-    [
+    let mut events: Vec<Event> = [
         json!({"type":"session","session":{"id":"synthetic-child","cwd":"/work/ev"}}),
         json!({"type":"turn.start","turn_start":{"id":"review"}}),
         json!({"type":"message","message":{"role":"assistant","text":text}}),
@@ -163,7 +240,31 @@ pub(super) fn child() -> Vec<Event> {
     .into_iter()
     .enumerate()
     .map(|(i, v)| event(v, i + 1))
-    .collect()
+    .collect();
+    let tail = events.split_off(2);
+    call(
+        &mut events,
+        "child-read",
+        "read_file",
+        json!({"path":"/work/ev/src/layout.rs"}),
+        "Synthetic source".into(),
+        3,
+        Value::Null,
+    );
+    call(
+        &mut events,
+        "child-edit",
+        "edit_file",
+        json!({"path":"/work/ev/src/layout.rs","old_string":"old","new_string":"new"}),
+        "Synthetic edit".into(),
+        4,
+        json!({"edit":{"path":"/work/ev/src/layout.rs","added":1,"removed":1},"diff":{"path":"/work/ev/src/layout.rs","hunks":[{"old_start":1,"old_lines":1,"new_start":1,"new_lines":1,"lines":["-old", "+new"]}]}}),
+    );
+    events.extend(tail);
+    for (i, event) in events.iter_mut().enumerate() {
+        event.seq = (i + 1) as u64;
+    }
+    events
 }
 
 pub(super) fn image() -> Vec<u8> {

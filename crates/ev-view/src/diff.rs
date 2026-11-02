@@ -420,18 +420,6 @@ fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
     )
 }
 
-/// The file header starts the rail, and ends it when folded or empty.
-pub fn header(body: impl IntoElement, expanded: bool) -> AnyElement {
-    frame(
-        Edge {
-            first: true,
-            last: !expanded,
-        },
-        div().child(body),
-    )
-    .into_any_element()
-}
-
 /// What a line's row adds to the line: the button that opens a comment
 /// on it, whether it is in a commented range, and the cards under it.
 #[derive(Default)]
@@ -553,7 +541,6 @@ pub fn block(
     diff: &Rc<Diff>,
     id: &str,
     full: bool,
-    attached: bool,
     on_expand: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let (count, hidden) = shown(diff, full);
@@ -577,7 +564,7 @@ pub fn block(
         });
     frame(
         Edge {
-            first: !attached,
+            first: true,
             last: true,
         },
         body,
@@ -747,7 +734,7 @@ mod tests {
             let on_expand =
                 move |_: &mut gpui::Window, _: &mut gpui::App| activated.set(activated.get() + 1);
             if self.1 {
-                block(&self.0, "child-footer", false, true, on_expand)
+                block(&self.0, "child-footer", false, on_expand)
             } else {
                 show_all(
                     &self.0,

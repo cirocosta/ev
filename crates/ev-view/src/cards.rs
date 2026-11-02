@@ -33,6 +33,8 @@ use crate::theme;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 pub use layer::layer;
 pub use path::PathText;
+#[cfg(test)]
+pub(crate) use path::take_painted_styles;
 
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
@@ -492,6 +494,20 @@ pub fn disclosure(open: bool) -> Svg {
     icons::icon(Icon::chevron(open), 12., theme::faint()).ml_1p5()
 }
 
+/// The quiet file-location style shared by reads and completed changes.
+fn file_path(hint: String, color: gpui::Rgba) -> Div {
+    div()
+        .flex()
+        .min_w_0()
+        .truncate()
+        .font_family(theme::MONO)
+        .font_weight(FontWeight::NORMAL)
+        .text_xs()
+        .text_color(color)
+        .debug_selector(|| "file-path".into())
+        .child(PathText::new(hint).directory_color(theme::faint()))
+}
+
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
@@ -512,11 +528,7 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
         .min_w_0()
         .truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        arg.flex()
-            .font_family(theme::MONO)
-            .text_xs()
-            .debug_selector(|| "file-path".into())
-            .child(path::PathText::new(hint).directory_color(theme::faint()))
+        file_path(hint, color).when(!file_location, gpui::Styled::ml_1)
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -927,7 +939,7 @@ pub fn tool(
     if let Body::Diff(diff) = body
         && tools::changed_file(tool).is_some()
     {
-        return change::card(row, key, tool, diff, &shown, cwd, view);
+        return change::card(row, key, tool, diff, (status, &shown), cwd, view);
     }
     let mcp_preview = match &listing {
         Some(Listing::Mcp { preview, .. }) => Some(*preview),
@@ -1907,7 +1919,6 @@ fn expanded_body(
             diff,
             &format!("diff-{row}"),
             full,
-            false,
             show_all,
         ));
     }
@@ -2433,7 +2444,13 @@ pub fn thinking(
         .debug_selector(|| "thinking-toggle".into())
         .on_click(move |_, _, cx| on_toggle(cx))
         .child(chevron(open))
-        .child(div().text_color(theme::muted()).child(label))
+        .child(div().w(px(MARK_WIDTH)).flex_none())
+        .child(
+            div()
+                .debug_selector(|| "activity-title".into())
+                .text_color(theme::muted())
+                .child(label),
+        )
         .when(truncated, |line| {
             line.child(
                 div()
@@ -2446,8 +2463,8 @@ pub fn thinking(
         body = body.child(border::single(
             div()
                 .debug_selector(|| "thinking-text".into())
-                .ml(px(MARK_CENTER))
-                .pl(px(MARK_WIDTH - MARK_CENTER))
+                .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                .pl_3()
                 .border_l_1()
                 .border_color(theme::border())
                 .text_size(px(theme::SMALL))

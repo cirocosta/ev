@@ -16,7 +16,7 @@ use crate::{
     theme,
 };
 
-mod activity;
+pub(crate) mod activity;
 
 const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
 const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
@@ -126,7 +126,13 @@ impl Host {
 
     fn section(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |view, cx| match section {
-            "Activity" => view.reveal((0, 0), cx),
+            "Headers" => {
+                for id in ["header-1", "header-2"] {
+                    view.jump(activity::location(id), cx);
+                }
+                view.reveal(activity::location("header-0"), cx);
+            }
+            "Activity" => view.reveal(activity::location("command-0"), cx),
             "Results" => {
                 view.jump(activity::location("identity"), cx);
                 view.jump(activity::location("sessions"), cx);
@@ -267,19 +273,23 @@ impl Render for Host {
                     .text_color(theme::muted())
                     .child("Synthetic session feed — commands are not executed")
                     .when(self.activity, |bar| {
-                        bar.children(["Activity", "Results", "Agent", "Image"].map(|section| {
-                            div()
-                                .id(section)
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.section(section, window, cx);
-                                }))
-                                .child(section)
-                        }))
+                        bar.children(["Headers", "Activity", "Results", "Agent", "Image"].map(
+                            |section| {
+                                div()
+                                    .id(section)
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .hover(|button| {
+                                        button.bg(theme::hover()).text_color(theme::text())
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.section(section, window, cx);
+                                    }))
+                                    .child(section)
+                            },
+                        ))
                     })
                     .child(
                         div()

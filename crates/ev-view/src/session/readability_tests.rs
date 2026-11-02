@@ -155,10 +155,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     assert_eq!(expanded.left(), gutter.left());
     assert_eq!(expanded.right(), gutter.right());
     let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-    assert_eq!(
-        disclosure.left() - expanded.left(),
-        px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH + 1.)
-    );
+    assert_eq!(disclosure.left() - expanded.left(), px(20.));
     // the file rail's hover target extends four pixels past its content.
     assert_eq!(header.right(), expanded.right() + px(4.));
 }
@@ -169,6 +166,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
         super::super::fixture::diff_session(1, 1),
         super::super::fixture::diff_session(4, 1),
         fixture("tests"),
+        crate::terminal_demo::activity::headers(true, true),
     ] {
         let session = session(&events, cx);
         session.update(cx, |session, _| {
@@ -191,7 +189,10 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
         });
         cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
         cx.update(|window, cx| window.draw(cx).clear());
-        let column = cx.debug_bounds("transcript-column").unwrap();
+        let column = cx
+            .debug_bounds("transcript-column")
+            .or_else(|| cx.debug_bounds("activity-gutter"))
+            .unwrap();
         let mut edge = None;
         for (_, row) in rows {
             host.update(cx, |host, cx| {
@@ -219,6 +220,13 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
                 _ => unreachable!(),
             };
             let content = cx.debug_bounds(selector).unwrap();
+            if let Row::Diff(row) = row {
+                assert_eq!(
+                    content.top() - gutter.top(),
+                    px(if row.edge.first { 4. } else { 0. }),
+                    "first diff edge: {row:?}"
+                );
+            }
             assert_eq!(
                 content.left() - gutter.left(),
                 px(20. + if nested { 20. } else { 0. } + inset)
@@ -751,4 +759,218 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
         cx.simulate_keystrokes("enter");
         cx.update(|window, cx| window.draw(cx).clear());
     }
+}
+
+#[gpui::test]
+fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppContext) {
+    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+        theme::set_appearance(appearance);
+        for (width, long) in [(460., true), (460., false), (1120., true), (1120., false)] {
+            for grouped in [false, true] {
+                for expanded in [false, true] {
+                    let events = crate::terminal_demo::activity::headers(long, grouped);
+                    let session = session(&events, cx);
+                    session.update(cx, |v, _| {
+                        for (e, entry) in v.transcript.entries.iter().enumerate() {
+                            let Entry::Turn(turn) = entry else { continue };
+                            for (i, item) in turn.items.iter().enumerate() {
+                                let key = Key::top(e, i);
+                                v.folds.runs.insert(key);
+                                match item {
+                                    Item::Tool(tool) if tools::changed_file(tool).is_some() => {
+                                        if !expanded {
+                                            v.folds.calls.insert(key);
+                                        }
+                                    }
+                                    Item::Tool(_) | Item::Thinking { .. } if expanded => {
+                                        v.folds.calls.insert(key);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        v.relayout(true);
+                    });
+                    let rows = session.read_with(cx, |v, _| {
+                        v.rows
+                            .iter()
+                            .filter_map(|(row, _)| {
+                                let (e, i, nested) = match *row {
+                                    Row::Item(e, i) => (e, i, false),
+                                    Row::Nested(e, i) => (e, i, true),
+                                    _ => return None,
+                                };
+                                let Entry::Turn(turn) = &v.transcript.entries[e] else {
+                                    return None;
+                                };
+                                matches!(turn.items[i], Item::Tool(_) | Item::Thinking { .. })
+                                    .then_some((*row, e, i, nested))
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    assert_eq!(rows.len(), 10, "every mixed activity is visible: {rows:?}");
+                    session.read_with(cx, |v, _| {
+                        assert_eq!(
+                            v.rows
+                                .iter()
+                                .filter(|(row, _)| matches!(row, Row::Activity(..)))
+                                .count(),
+                            if grouped { 1 } else { 8 }
+                        );
+                    });
+                    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+                        session: session.clone(),
+                        only: None,
+                    });
+                    cx.simulate_resize(gpui::size(px(width), px(1800.)));
+                    for (row, _e, _i, nested) in rows {
+                        host.update(cx, |host, cx| {
+                            host.only = Some(row);
+                            cx.notify();
+                        });
+                        cx.update(|window, cx| window.draw(cx).clear());
+                        let gutter = cx.debug_bounds("activity-gutter").unwrap();
+                        let inset = px(20. + if nested { 20. } else { 0. });
+                        let terminal = cx.debug_bounds("process-terminal");
+                        if let Some(terminal) = terminal {
+                            assert_eq!(terminal.left() - gutter.left(), inset, "{row:?}");
+                            let title = cx.debug_bounds("terminal-title").unwrap();
+                            assert_eq!(
+                                title.left() - gutter.left(),
+                                inset + px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+                            );
+                        } else {
+                            let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+                            assert_eq!(
+                                disclosure.left() - gutter.left(),
+                                inset,
+                                "{row:?}, width={width}, grouped={grouped}, expanded={expanded}, {appearance:?}"
+                            );
+                            let title = cx
+                                .debug_bounds("activity-title")
+                                .expect("shared content column");
+                            assert_eq!(
+                                title.left() - disclosure.left(),
+                                px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH),
+                                "{row:?}"
+                            );
+                            assert!(title.size.width > px(0.));
+                            assert_thought_output_rail(cx, expanded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    theme::set_appearance(gpui::WindowAppearance::Light);
+}
+
+fn assert_thought_output_rail(cx: &mut gpui::VisualTestContext, expanded: bool) {
+    if cx.debug_bounds("thinking-toggle").is_none() {
+        return;
+    }
+    let body = cx.debug_bounds("thinking-text");
+    assert_eq!(body.is_some(), expanded);
+    if let Some(body) = body {
+        let title = cx.debug_bounds("activity-title").unwrap();
+        assert_eq!(
+            body.left(),
+            title.left(),
+            "thought output rail shares the tool output column"
+        );
+    }
+}
+
+#[gpui::test]
+fn mixed_file_paths_use_quiet_normal_mono_in_both_palettes(cx: &mut TestAppContext) {
+    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+        theme::set_appearance(appearance);
+        let session = session(&crate::terminal_demo::activity::headers(true, false), cx);
+        let rows = session.read_with(cx, |v, _| v.rows.iter().filter_map(|(row, _)| {
+            let Row::Item(e, i) = *row else { return None };
+            let Entry::Turn(turn) = &v.transcript.entries[e] else { return None };
+            matches!(&turn.items[i], Item::Tool(tool) if matches!(tool.call.name.as_str(), "read_file" | "edit_file" | "write_file"))
+                .then_some(*row)
+        }).collect::<Vec<_>>());
+        assert_eq!(rows.len(), 6);
+        let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+            session: session.clone(),
+            only: None,
+        });
+        cx.simulate_resize(gpui::size(px(460.), px(900.)));
+        for row in rows {
+            cards::take_painted_styles();
+            host.update(cx, |host, cx| {
+                host.only = Some(row);
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            let paths = cards::take_painted_styles();
+            assert!(!paths.is_empty(), "path was actually painted: {row:?}");
+            for (_, style, directory) in paths {
+                assert_eq!(
+                    style.color,
+                    gpui::Hsla::from(theme::muted()),
+                    "{row:?} {appearance:?}"
+                );
+                assert_eq!(directory, Some(gpui::Hsla::from(theme::faint())));
+                assert_eq!(style.font_family.as_ref(), theme::MONO);
+                assert_eq!(style.font_weight, gpui::FontWeight::NORMAL, "{row:?}");
+                assert_eq!(style.font_size.to_pixels(px(16.)), px(12.), "{row:?}");
+            }
+        }
+    }
+    theme::set_appearance(gpui::WindowAppearance::Light);
+}
+
+#[gpui::test]
+fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestAppContext) {
+    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+        theme::set_appearance(appearance);
+        for width in [460., 1120.] {
+            let session = session(&crate::terminal_demo::activity::headers(true, true), cx);
+            session.update(cx, |v, cx| v.fold_groups(None, true, cx));
+            session.read_with(cx, |v, _| {
+                assert_eq!(
+                    v.rows
+                        .iter()
+                        .filter(|(row, _)| matches!(row, Row::Activity(..)))
+                        .count(),
+                    1
+                );
+                assert!(
+                    !v.rows
+                        .iter()
+                        .any(|(row, _)| matches!(row, Row::Item(..) | Row::Diff(..)))
+                );
+            });
+            let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+                session: session.clone(),
+                only: None,
+            });
+            cx.simulate_resize(gpui::size(px(width), px(1800.)));
+            cx.update(|window, cx| window.draw(cx).clear());
+            let closed = cx.debug_bounds("activity-group-toggle").unwrap();
+            let gutter = cx.debug_bounds("activity-gutter").unwrap();
+            let title = cx.debug_bounds("activity-title").unwrap();
+            assert_eq!(closed.left() + px(4.) - gutter.left(), px(20.));
+            assert_eq!(
+                title.left() - gutter.left(),
+                px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+            );
+            cx.simulate_click(closed.center(), gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert_eq!(cx.debug_bounds("activity-group-toggle").unwrap(), closed);
+            session.read_with(cx, |v, _| {
+                assert!(v.rows.iter().any(|(row, _)| matches!(row, Row::Diff(..))));
+                assert!(v.folds.activities.is_empty());
+            });
+            let read = cx.debug_bounds("activity-tool-0-0").unwrap();
+            let edit = cx.debug_bounds("activity-tool-0-1").unwrap();
+            let thought = cx.debug_bounds("thinking-toggle").unwrap();
+            assert_eq!(read.left(), edit.left());
+            assert_eq!(read.left(), thought.left());
+        }
+    }
+    theme::set_appearance(gpui::WindowAppearance::Light);
 }
