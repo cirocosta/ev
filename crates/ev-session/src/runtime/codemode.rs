@@ -184,6 +184,9 @@ impl Host<'_> {
                 ev_tools::cap_at(tool, 128)
             );
         }
+        if self.started > 0 && self.completed == self.started && self.stopped.is_none() {
+            status.push_str("; all started nested tool calls have recorded successful results; the codemode program failed");
+        }
         if self.started == 0 {
             status.push_str("; no nested tools were started");
         } else {

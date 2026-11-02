@@ -119,7 +119,7 @@ fn iteration_forms_preserve_order() {
 fn data_builtins() {
     let row = r#"(object "a" (list 1 (object "b" "deep")))"#;
     assert_eq!(ok(&format!("(get {row} \"a\" 1 \"b\")")), "\"deep\"");
-    assert!(err(&format!("(get {row} \"z\")")).contains("missing key \"z\"; keys are a"));
+    assert!(err(&format!("(get {row} \"z\")")).contains("missing key \"z\"; keys are \"a\""));
     assert!(err("(get (list 1) 1)").contains("outside an array of 1"));
     assert!(err("(get (list 1) 0.5)").contains("outside"));
     assert_eq!(
@@ -1133,5 +1133,143 @@ fn failed_demand_stops_before_following_eager_call() {
         failure
             .to_string()
             .contains("observed read failure after owned drain")
+    );
+}
+
+#[test]
+fn lookup_diagnostics_identify_bounded_local_segments() {
+    for (source, segment, fragment) in [
+        (r#"(get null "description")"#, 1, "got null and string"),
+        (
+            r#"(get {"data":null} "data" "description")"#,
+            2,
+            "got null and string",
+        ),
+        (r#"(get {"a":[]} "a" 0)"#, 2, "outside an array"),
+        (r#"(get {} "missing")"#, 1, "missing key"),
+        ("(get [] -1)", 1, "outside an array"),
+        ("(get [] 0.5)", 1, "outside an array"),
+        (r#"(get [] "x")"#, 1, "got array and string"),
+        (
+            r#"(get {} {"secret":"VALUE-SENTINEL"})"#,
+            1,
+            "got object and object",
+        ),
+    ] {
+        let failure = eval(source).unwrap_err();
+        assert_eq!(failure.at, Some((1, 1)));
+        assert!(
+            failure.message.contains(&format!("path segment {segment}")),
+            "{failure}"
+        );
+        assert!(failure.message.contains(fragment), "{failure}");
+        assert!(!failure.message.contains("VALUE-SENTINEL"));
+    }
+    let failure = eval("\n (get null 0)").unwrap_err();
+    assert_eq!(failure.at, Some((2, 2)));
+    let entries = (0..20)
+        .map(|i| {
+            format!(
+                "{}:\"VALUE-SENTINEL\"",
+                serde_json::to_string(&format!("{i:02}{}", "😀\n\"".repeat(50))).unwrap()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let failure = eval(&format!("(get {{{entries}}} \"absent\")")).unwrap_err();
+    assert!(failure.to_string().len() <= 1024);
+    assert!(failure.message.contains("[truncated]"));
+    assert!(!failure.message.contains("VALUE-SENTINEL"));
+    assert!(!failure.message.contains("12😀"));
+    for key in ["quote\"\n\u{0001}😀".to_owned(), "😀\n\"".repeat(3000)] {
+        let encoded = serde_json::to_string(&key).unwrap();
+        for source in [
+            format!("(get {{}} {encoded})"),
+            format!("(get {{{encoded}:\"VALUE-SENTINEL\"}} \"absent\")"),
+        ] {
+            let failure = eval(&source).unwrap_err();
+            assert!(
+                failure.to_string().len() <= 1024,
+                "{}",
+                failure.to_string().len()
+            );
+            assert!(!failure.message.contains('\n'));
+            assert!(!failure.message.contains("VALUE-SENTINEL"));
+            assert!(failure.message.contains("\\n"));
+            let descriptor = failure
+                .message
+                .split_once(" (")
+                .unwrap()
+                .1
+                .split_once("): ")
+                .unwrap()
+                .0;
+            let _: String = serde_json::from_str(descriptor).unwrap();
+        }
+    }
+}
+
+#[test]
+fn scalar_equality_and_get_or_keep_their_semantics() {
+    for (source, kinds) in [
+        ("(= {} null)", "object and null"),
+        ("(= null {})", "null and object"),
+        ("(= [] [])", "array and array"),
+        ("(= [] {})", "array and object"),
+    ] {
+        let failure = err(source);
+        assert!(failure.contains(kinds), "{failure}");
+        assert!(failure.contains("selected scalar fields"), "{failure}");
+    }
+    assert_eq!(
+        ok("(list (= null null) (= 1 \"1\") (= 9007199254740993 9007199254740993))"),
+        "[true,false,true]"
+    );
+    assert_eq!(
+        ok(
+            r#"(list (get-or {} "x" 7) (get-or {"x":null} "x" 7) (get-or [] -1 7) (get-or [] 0.5 7))"#
+        ),
+        "[7,null,7,7]"
+    );
+    assert!(err(r#"(get-or null "x" 7)"#).contains("got null and string"));
+}
+
+#[test]
+fn advertised_synthetic_response_example_executes() {
+    let source =
+        r#"(let reply (call "lookup" {}) (get reply "data" "issue" "fields" "description"))"#;
+    assert!(DESCRIPTION.contains(source));
+    for data in [
+        Data::FromText,
+        Data::Value(json!({"issue":{"fields":{"description":"example"}}})),
+    ] {
+        let mut host = Fake {
+            replies: vec![Ok(Reply {
+                text: r#"{"issue":{"fields":{"description":"example"}}}"#.into(),
+                data,
+            })],
+            ..Fake::default()
+        };
+        assert_eq!(
+            eval_with(source, &Limits::default(), &mut host).unwrap(),
+            "\"example\""
+        );
+        assert_eq!(host.calls.len(), 1);
+    }
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: "not JSON".into(),
+            data: Data::FromText,
+        })],
+        ..Fake::default()
+    };
+    assert_eq!(
+        eval_with(
+            r#"(get (call "lookup" {}) "data")"#,
+            &Limits::default(),
+            &mut host
+        )
+        .unwrap(),
+        "null"
     );
 }

@@ -162,6 +162,7 @@ fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     let message = text(&result, "text");
     assert!(message.contains("declined"), "{message}");
     assert!(message.contains("started=1 completed=0"), "{message}");
+    assert!(!message.contains("all started nested"));
     assert!(message.contains("write_file"), "{message}");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
@@ -216,6 +217,7 @@ fn programs_cannot_reach_forbidden_or_unoffered_tools() {
     ] {
         let result = outer(&session, id);
         assert_eq!(result["failed"], true);
+        assert!(!text(&result, "text").contains("all started nested"));
         assert!(text(&result, "text").contains(expected), "{id}: {result}");
         assert!(
             text(&result, "text").contains("no nested tools were started"),
@@ -243,6 +245,7 @@ fn forbidden_call_after_a_write_preserves_the_effect_warning() {
     let result = outer(&session, "outer");
     assert_eq!(result["failed"], true);
     let message = text(&result, "text");
+    assert!(!message.contains("all started nested"));
     assert!(
         message.contains("call session_list directly instead"),
         "{message}"
@@ -714,6 +717,7 @@ fn deferred_read_between_eager_calls_preserves_serial_effects_and_failure_warnin
     let result = outer(&session, "outer");
     assert_eq!(result["failed"], true);
     let message = text(&result, "text");
+    assert!(!message.contains("all started nested"));
     assert!(
         message.contains("call session_list directly instead"),
         "{message}"
@@ -760,4 +764,53 @@ fn glob_then_read_stages_execute_locally() {
     assert_eq!(contents, json!(["first", "second"]));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn successful_write_then_local_failure_keeps_recorded_success() {
+    for tail in [
+        r#"(get null "description")"#,
+        r#"(do (resolve (defer "read_file" {"path":"kept"})) (get null "description"))"#,
+    ] {
+        let source =
+            format!(r#"(do (call "write_file" {{"path":"kept","content":"once"}}) {tail})"#);
+        let script = Script::new(vec![program("outer", &source)]);
+        let (root, manager, session) = fixture(&script);
+        session
+            .submit("client", input("write then inspect"))
+            .unwrap();
+        done(&session);
+        assert_eq!(fs::read_to_string(root.join("kept")).unwrap(), "once");
+        let result = outer(&session, "outer");
+        assert_eq!(result["failed"], true);
+        let message = text(&result, "text");
+        assert!(message.contains("all started nested tool calls have recorded successful results; the codemode program failed"), "{message}");
+        assert!(message.contains("earlier effects remain"));
+        let count = if tail.starts_with("(do") { 2 } else { 1 };
+        assert!(message.contains(&format!("started={count} completed={count}")));
+        let events = session.events();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| text(e, "type") == "codemode.call"
+                    && e["codemode_call"]["call"]["name"] == "write_file")
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| text(e, "type") == "codemode.result")
+                .count(),
+            if tail.starts_with("(do") { 2 } else { 1 }
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|e| text(e, "type") == "codemode.result")
+                .all(|e| e["codemode_result"]["failed"] == false)
+        );
+        manager.shutdown().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }

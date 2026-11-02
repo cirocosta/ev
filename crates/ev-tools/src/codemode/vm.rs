@@ -5,6 +5,7 @@ use super::recipe::Recipes;
 use super::value::{self, Array, Value};
 use super::{Budget, Host, Program, json};
 use std::cmp::Ordering as Order;
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -151,7 +152,7 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
                 }
                 let equal = value::equal(&stack[n - 2], &stack[n - 1]).ok_or_else(|| {
                     (
-                        "= compares scalars; arrays and objects are not comparable".to_string(),
+                        format!("= compares scalars; arrays and objects are not comparable; got {} and {}. Compare selected scalar fields, not whole collections; do not use equality as an unknown-type probe", stack[n - 2].kind(), stack[n - 1].kind()),
                         Some(pc),
                     )
                 })?;
@@ -165,8 +166,8 @@ pub fn run(program: &Program, host: &mut dyn Host, cancel: &AtomicBool) -> Resul
             Op::Get(n) => {
                 let base = stack.len() - n as usize - 1;
                 let mut current = &stack[base];
-                for key in &stack[base + 1..] {
-                    current = get(current, key).map_err(|e| (e, Some(pc)))?;
+                for (segment, key) in stack[base + 1..].iter().enumerate() {
+                    current = get(current, key, segment + 1).map_err(|e| (e, Some(pc)))?;
                 }
                 let found = current.clone();
                 for v in stack.drain(base + 1..) {
@@ -576,24 +577,114 @@ fn index(i: f64, len: usize) -> Option<usize> {
     (i.fract() == 0.0 && i >= 0.0 && i < count(len)).then_some(i as usize)
 }
 
-fn get<'a>(container: &'a Value, key: &Value) -> Result<&'a Value, String> {
-    match (container, key) {
-        (Value::Obj(o), Value::Str(k)) => o.get(k).ok_or_else(|| {
-            let mut known: Vec<&str> = o.entries.iter().take(12).map(|(k, _)| &**k).collect();
-            if o.entries.len() > 12 {
-                known.push("...");
+// reserve room for the u32 source location and truncation notice in a 1 KiB error.
+const LOOKUP_ERROR_BYTES: usize = 1024;
+const LOOKUP_TRUNCATED: &str = "... [truncated]";
+
+struct LookupDiagnostic {
+    text: String,
+    truncated: bool,
+}
+impl LookupDiagnostic {
+    fn quoted(&mut self, key: &str) {
+        let mut quoted = String::from("\"");
+        for ch in key.chars() {
+            let token = match ch {
+                '"' => "\\\"".to_owned(),
+                '\\' => "\\\\".to_owned(),
+                '\n' => "\\n".to_owned(),
+                '\r' => "\\r".to_owned(),
+                '\t' => "\\t".to_owned(),
+                c if c.is_control() => format!("\\u{:04x}", u32::from(c)),
+                c => c.to_string(),
+            };
+            if quoted.len() + token.len() > 160 {
+                quoted.push_str("... [truncated]");
+                break;
             }
-            format!("missing key {:?}; keys are {}", &**k, known.join(", "))
-        }),
-        (Value::Arr(a), Value::Num(i)) => index(*i, a.items.len())
-            .map(|i| &a.items[i])
-            .ok_or_else(|| format!("index {i} is outside an array of {}", a.items.len())),
-        _ => Err(format!(
-            "get needs an object and string key, or an array and index; got {} and {}",
-            container.kind(),
-            key.kind()
-        )),
+            quoted.push_str(&token);
+        }
+        quoted.push('"');
+        let _ = self.write_str(&quoted);
     }
+    fn key(&mut self, key: &Value) {
+        match key {
+            Value::Str(s) => self.quoted(s),
+            Value::Num(n) => {
+                let _ = write!(self, "{n}");
+            }
+            _ => {
+                let _ = self.write_str(key.kind());
+            }
+        }
+    }
+}
+impl std::fmt::Write for LookupDiagnostic {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if self.truncated {
+            return Ok(());
+        }
+        if self.text.len() + text.len() > LOOKUP_ERROR_BYTES - 64 - LOOKUP_TRUNCATED.len() {
+            self.truncated = true;
+        } else {
+            self.text.push_str(text);
+        }
+        Ok(())
+    }
+}
+
+fn get<'a>(container: &'a Value, key: &Value, segment: usize) -> Result<&'a Value, String> {
+    match (container, key) {
+        (Value::Obj(o), Value::Str(k)) => {
+            if let Some(value) = o.get(k) {
+                return Ok(value);
+            }
+        }
+        (Value::Arr(a), Value::Num(i)) => {
+            if let Some(i) = index(*i, a.items.len()) {
+                return Ok(&a.items[i]);
+            }
+        }
+        _ => {}
+    }
+    let mut error = LookupDiagnostic {
+        text: String::new(),
+        truncated: false,
+    };
+    let _ = write!(error, "get path segment {segment} (");
+    error.key(key);
+    let _ = error.write_str("): ");
+    match (container, key) {
+        (Value::Obj(o), Value::Str(k)) => {
+            let _ = error.write_str("missing key ");
+            error.quoted(k);
+            let _ = error.write_str("; keys are ");
+            for (i, (key, _)) in o.entries.iter().take(12).enumerate() {
+                if i > 0 {
+                    let _ = error.write_str(", ");
+                }
+                error.quoted(key);
+            }
+            if o.entries.len() > 12 {
+                let _ = error.write_str(", ...");
+            }
+        }
+        (Value::Arr(a), Value::Num(i)) => {
+            let _ = write!(error, "index {i} is outside an array of {}", a.items.len());
+        }
+        _ => {
+            let _ = write!(
+                error,
+                "get needs an object and string key, or an array and index; got {} and {}",
+                container.kind(),
+                key.kind()
+            );
+        }
+    }
+    if error.truncated {
+        error.text.push_str(LOOKUP_TRUNCATED);
+    }
+    Err(error.text)
 }
 
 fn arithmetic_error(a: &Value, b: &Value) -> String {
