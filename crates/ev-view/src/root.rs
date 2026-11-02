@@ -131,6 +131,8 @@ pub struct Root {
     retained: HashMap<Key, Entity<SessionView>>,
     /// A session to open once a machine lists it.
     open: Option<Wanted>,
+    /// launches wait independently of in-window navigation until discovery lists them.
+    launches: Vec<Wanted>,
     /// New sessions the servers still prepare, oldest first.
     setups: Vec<starting::Setup>,
     /// The view whose box takes the focus at the next frame.
@@ -663,6 +665,7 @@ impl Root {
             selected: None,
             session: None,
             retained: HashMap::new(),
+            launches: Vec::new(),
             open: open.map(|prefix| Wanted {
                 machine: None,
                 prefix,

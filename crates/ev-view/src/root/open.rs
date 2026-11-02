@@ -58,9 +58,52 @@ impl Page {
 }
 
 impl Root {
-    pub(super) fn open_requested(&mut self, cx: &mut Context<Self>) {
-        let (Some(wanted), Ok(machines)) = (&self.open, &self.machines) else {
+    /// accept a launch from another process without replacing the workbench.
+    pub(crate) fn request_open(&mut self, target: OpenTarget, cx: &mut Context<Self>) {
+        if self.launches.len() >= 32 {
+            self.report("failed", "Cannot open session", "32 launch requests are still waiting for session discovery; try again after they resolve", cx);
             return;
+        }
+        self.launches.push(match target {
+            OpenTarget::Cluster(prefix) => Wanted {
+                local: false,
+                machine: None,
+                prefix,
+                seq: None,
+            },
+            OpenTarget::Local(prefix) => Wanted {
+                local: true,
+                machine: None,
+                prefix,
+                seq: None,
+            },
+        });
+        self.open_requested(cx);
+        if !self.launches.is_empty()
+            && let Some(refresh) = &self.refresh
+        {
+            // the worker refreshes the listing before replying; no reply is needed here.
+            let _ = refresh.request(String::new());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_requested(&mut self, cx: &mut Context<Self>) {
+        let navigation = self
+            .open
+            .take()
+            .filter(|wanted| !self.resolve_requested(wanted, cx));
+        for wanted in std::mem::take(&mut self.launches) {
+            if !self.resolve_requested(&wanted, cx) {
+                self.launches.push(wanted);
+            }
+        }
+        self.open = navigation;
+    }
+
+    fn resolve_requested(&mut self, wanted: &Wanted, cx: &mut Context<Self>) -> bool {
+        let Ok(machines) = &self.machines else {
+            return false;
         };
         let found = machines
             .iter()
@@ -86,14 +129,15 @@ impl Root {
             });
         if let Some((machine, id, client)) = found {
             let seq = wanted.seq;
-            self.open = None;
             self.navigate_session(machine, id, &client, cx);
             if let Some(seq) = seq
                 && let Some(session) = &self.session
             {
                 session.update(cx, |view, cx| view.reveal_message(seq, cx));
             }
+            return true;
         }
+        false
     }
 
     /// Opens a session another view points at, such as a subagent's child.
@@ -894,6 +938,93 @@ mod tests {
             root.open_requested(cx);
             assert_eq!(root.selected, Some(("mac".into(), exact.id)));
             assert!(root.open.is_none());
+        });
+    }
+    #[gpui::test]
+    fn launch_requests_reuse_tabs_and_keep_local_routing(cx: &mut TestAppContext) {
+        let (root, cx) = super::super::recovery_tests::setup(cx);
+        cx.cx.update(|cx| {
+            let count = cx.windows().len();
+            crate::handle_launch(crate::instance::Request::Local(format!("{:032x}", 5)), cx);
+            assert_eq!(
+                cx.windows().len(),
+                count,
+                "handoff must reuse the main window"
+            );
+        });
+        root.update(cx, |root, cx| {
+            assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 5))));
+            let existing = root.retained[&("mac".into(), format!("{:032x}", 5))].clone();
+            let count = root.retained.len();
+            root.request_open(OpenTarget::Local(format!("{:032x}", 5)), cx);
+            assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 5))));
+            assert_eq!(root.retained.len(), count);
+            assert_eq!(
+                root.retained[&("mac".into(), format!("{:032x}", 5))],
+                existing
+            );
+            let missing = format!("{:032x}", 99);
+            root.request_open(OpenTarget::Local(missing.clone()), cx);
+            assert!(root.launches.last().unwrap().local);
+            assert_eq!(root.launches.last().unwrap().prefix, missing);
+            root.request_open(OpenTarget::Cluster("0000".into()), cx);
+            assert!(
+                root.launches.len() == 1,
+                "cluster prefixes resolve while the missing local launch remains queued"
+            );
+        });
+    }
+    #[gpui::test]
+    fn pending_launches_preserve_startup_and_each_other(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                Some(format!("{:032x}", 1)),
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            root.request_open(OpenTarget::Local(format!("{:032x}", 2)), cx);
+            root.request_open(OpenTarget::Local(format!("{:032x}", 3)), cx);
+            root.take_listing(
+                Ok(super::super::fixture::listing(
+                    (1..=3).map(super::super::fixture::session),
+                )),
+                cx,
+            );
+            for id in 1..=3 {
+                assert!(
+                    root.tabs.contains(&("mac".into(), format!("{id:032x}"))),
+                    "accepted target {id} must open"
+                );
+            }
+        });
+    }
+    #[gpui::test]
+    fn pending_launches_are_bounded_and_overflow_is_visible(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            Root::with_feed(
+                None,
+                rx,
+                super::super::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        root.update(cx, |root, cx| {
+            for id in 0..33 {
+                root.request_open(OpenTarget::Local(format!("{id:032x}")), cx);
+            }
+            assert_eq!(root.launches.len(), 32);
+            assert_eq!(root.launches[0].prefix, format!("{:032x}", 0));
+            assert!(
+                root.inbox
+                    .read(cx)
+                    .all()
+                    .any(|(_, notice)| notice.title == "Cannot open session")
+            );
         });
     }
 }

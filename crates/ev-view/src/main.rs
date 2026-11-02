@@ -32,6 +32,7 @@ mod goal;
 use ev_view_document::images;
 use ev_view_ui::icons;
 mod inspector;
+mod instance;
 mod jev;
 mod layout;
 mod machine;
@@ -236,56 +237,107 @@ fn full_session_id(id: &str) -> bool {
 }
 
 fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
-    // the first listing is on its way while the app starts.
-    let mut feed = (!settings_only).then(feed::machines);
-    Application::new()
-        .with_assets(icons::Assets)
-        .run(move |cx: &mut App| {
-            setup(cx);
-            // with another window in front, Quit still keeps file drafts.
-            cx.on_action(|_: &Quit, cx| settings::quit(cx));
-            cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
-            layout::init(cx);
-            shortcuts::init(cx);
-            if settings_only {
-                cx.set_menus(menus());
-                settings::open(cx);
-                cx.activate(true);
-                return;
+    let request = if settings_only {
+        instance::Request::Settings
+    } else {
+        match open {
+            Some(root::OpenTarget::Cluster(id)) => instance::Request::Cluster(id),
+            Some(root::OpenTarget::Local(id)) => instance::Request::Local(id),
+            None => instance::Request::Activate,
+        }
+    };
+    let owner = match instance::Scope::local()
+        .and_then(|scope| instance::launch(&scope, request.clone()))
+    {
+        Ok(instance::Launch::Forwarded) => return,
+        Ok(instance::Launch::Owner(owner)) => owner,
+        Err(error) => {
+            exit_on_error(Err(error.to_string()));
+            return;
+        }
+    };
+    let requests = owner.requests.clone();
+    let application = Application::new().with_assets(icons::Assets);
+    application.on_reopen(|cx| handle_launch(instance::Request::Activate, cx));
+    application.run(move |cx: &mut App| {
+        setup(cx);
+        cx.on_action(|_: &Quit, cx| settings::quit(cx));
+        cx.on_action(|_: &settings::OpenSettings, cx| settings::open(cx));
+        layout::init(cx);
+        shortcuts::init(cx);
+        sound::init(cx);
+        handle_launch(request, cx);
+        cx.set_menus(menus());
+        cx.spawn(async move |cx| {
+            while let Ok(request) = requests.recv().await {
+                if cx.update(|cx| handle_launch(request, cx)).is_err() {
+                    break;
+                }
             }
-            sound::init(cx);
-            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("ev-view".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(16.))),
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    theme::set_appearance(window.appearance());
-                    window
-                        .observe_window_appearance(|window, _| {
-                            theme::set_appearance(window.appearance());
-                            window.refresh();
-                        })
-                        .detach();
-                    let root =
-                        cx.new(|cx| root::Root::new(open, feed.take().expect("one window"), cx));
-                    root.update(cx, |root, cx| root.watch_window(window, cx));
-                    window.focus(&root.read(cx).focus);
-                    root
-                },
-            )
-            .expect("open the window");
-            perf::startup("window");
-            // the menus cost a frame's time, so they come after the first.
-            cx.set_menus(menus());
-            cx.activate(true);
+        })
+        .detach();
+    });
+    // stop the listener and remove its endpoint before releasing the lease.
+    drop(owner);
+}
+
+fn handle_launch(request: instance::Request, cx: &mut App) {
+    if request == instance::Request::Settings {
+        settings::open(cx);
+        cx.activate(true);
+        return;
+    }
+    let target = match request {
+        instance::Request::Cluster(id) => Some(root::OpenTarget::Cluster(id)),
+        instance::Request::Local(id) => Some(root::OpenTarget::Local(id)),
+        _ => None,
+    };
+    if let Some(window) = cx
+        .windows()
+        .iter()
+        .find_map(gpui::AnyWindowHandle::downcast::<root::Root>)
+    {
+        let _ = window.update(cx, |root, window, cx| {
+            if let Some(target) = target {
+                root.request_open(target, cx);
+            }
+            window.activate_window();
         });
+    } else {
+        open_main_window(target, cx);
+    }
+    cx.activate(true);
+}
+
+fn open_main_window(open: Option<root::OpenTarget>, cx: &mut App) {
+    let feed = feed::machines();
+    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("ev-view".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(16.))),
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            theme::set_appearance(window.appearance());
+            window
+                .observe_window_appearance(|window, _| {
+                    theme::set_appearance(window.appearance());
+                    window.refresh();
+                })
+                .detach();
+            let root = cx.new(|cx| root::Root::new(open, feed, cx));
+            root.update(cx, |root, cx| root.watch_window(window, cx));
+            window.focus(&root.read(cx).focus);
+            root
+        },
+    )
+    .expect("open the window");
+    perf::startup("window");
 }
 
 /// The menu bar.
