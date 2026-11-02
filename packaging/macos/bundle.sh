@@ -1,7 +1,10 @@
 #!/bin/sh
 # local, ad-hoc signed archive; not notarized or ready for public distribution.
 set -eu
-fail() { echo "bundle: $*" >&2; exit 1; }
+fail() {
+    echo "bundle: $*" >&2
+    exit 1
+}
 version=${MACOS_VERSION-0.1.0}
 build=${MACOS_BUILD-1}
 case "$version" in *[!0-9.]*) fail 'MACOS_VERSION must contain only digits and dots' ;; esac
@@ -10,7 +13,7 @@ printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'MACOS_VE
 printf '%s\n' "$build" | grep -Eq '^[1-9][0-9]*$' || fail 'MACOS_BUILD must be a positive integer'
 [ "$(uname -s)" = Darwin ] || fail 'run on macOS'
 arch=$(uname -m)
-case "$arch" in arm64|x86_64) ;; *) fail "unsupported native architecture: $arch" ;; esac
+case "$arch" in arm64 | x86_64) ;; *) fail "unsupported native architecture: $arch" ;; esac
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 cd "$root"
 viewer=${VIEW_BIN-target/dist/ev-view}
@@ -28,7 +31,7 @@ for binary in "$cli" "$validator" "$viewer"; do
     minimum=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/ { build=1 } build && /minos/ { print $2; exit } /LC_VERSION_MIN_MACOSX/ { legacy=1 } legacy && /version/ { print $2; exit }')
     [ -n "$minimum" ] || fail "cannot read $binary deployment target"
     awk -v version="$minimum" 'BEGIN { split(version, v, "."); exit !(v[1] < 13 || (v[1] == 13 && v[2] == 0 && v[3] == 0)) }' || fail "$binary requires macOS $minimum; update the plist, cask, and release checks"
-    if otool -L "$binary" | sed '1d' | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' ; then
+    if otool -L "$binary" | sed '1d' | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
         fail "$binary links a non-system library; bundle dependencies explicitly before shipping"
     fi
 done

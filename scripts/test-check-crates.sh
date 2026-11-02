@@ -8,7 +8,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$work/bin"
-cat > "$work/bin/cargo" <<'EOF'
+cat >"$work/bin/cargo" <<'EOF'
 #!/bin/sh
 set -eu
 [ "$#" = 8 ] && [ "$1" = tree ] && [ "$2" = -p ] &&
@@ -46,16 +46,16 @@ run_case() {
     CHECK_TEST_DEP=$4
     expected=$5
     export CHECK_TEST_TARGET CHECK_TEST_MODE CHECK_TEST_DEP
-    : > "$CHECK_TEST_LOG"
+    : >"$CHECK_TEST_LOG"
     status=0
-    sh "$root/scripts/check-crates.sh" > "$work/output" 2>&1 || status=$?
+    sh "$root/scripts/check-crates.sh" >"$work/output" 2>&1 || status=$?
     if [ "$status" -ne "$expected" ]; then
         printf 'FAIL %s: expected status %s, got %s\n' "$name" "$expected" "$status"
         cat "$work/output"
         exit 1
     fi
     if [ "$CHECK_TEST_MODE" = forbidden ]; then
-        grep -F "depends on $CHECK_TEST_DEP" "$work/output" > /dev/null || {
+        grep -F "depends on $CHECK_TEST_DEP" "$work/output" >/dev/null || {
             printf 'FAIL %s: missing dependency diagnostic\n' "$name"
             cat "$work/output"
             exit 1
@@ -64,7 +64,7 @@ run_case() {
     printf 'PASS %s\n' "$name"
 }
 run_case allowed-graphs '' allowed '' 0
-[ "$(wc -l < "$CHECK_TEST_LOG" | tr -d ' ')" = 6 ] || {
+[ "$(wc -l <"$CHECK_TEST_LOG" | tr -d ' ')" = 6 ] || {
     echo 'FAIL allowed-graphs: not all six crates checked'
     exit 1
 }

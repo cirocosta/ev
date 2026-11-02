@@ -1,13 +1,16 @@
 #!/bin/sh
 # generates local release preparation only; no artifacts or tap are published.
 set -eu
-fail() { echo "cask: $*" >&2; exit 1; }
+fail() {
+    echo "cask: $*" >&2
+    exit 1
+}
 [ "$#" -eq 4 ] || fail 'usage: cask.sh ZIP VERSION ARCH HTTPS_URL'
 zip=$1 version=$2 arch=$3 url=$4
 case "$version" in *[!0-9.]*) fail 'version must contain only digits and dots' ;; esac
 [ "$(printf '%s' "$url" | tr -d '\r\n')" = "$url" ] || fail 'URL must be a single line'
 printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail 'version must be three numeric components'
-case "$arch" in arm64|x86_64) ;; *) fail 'architecture must be arm64 or x86_64' ;; esac
+case "$arch" in arm64 | x86_64) ;; *) fail 'architecture must be arm64 or x86_64' ;; esac
 [ "${zip##*/}" = "ev-$version-macos-$arch.zip" ] || fail 'ZIP filename must match version and architecture'
 [ -f "$zip" ] || fail 'ZIP does not exist'
 printf '%s\n' "$url" | grep -Eq '^https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]+)?/[A-Za-z0-9._~/%?=&+:#@-]+$' || fail 'provide an HTTPS artifact URL without whitespace or Ruby escapes'
@@ -15,7 +18,7 @@ unzip -tq "$zip" >/dev/null || fail 'ZIP is not a valid archive'
 unzip -Z1 "$zip" | grep -Fxq 'ev.app/Contents/Info.plist' || fail 'ZIP must contain ev.app'
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
-unzip -p "$zip" ev.app/Contents/Info.plist > "$work/Info.plist"
+unzip -p "$zip" ev.app/Contents/Info.plist >"$work/Info.plist"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$work/Info.plist")" = "$version" ] || fail 'bundle version does not match the cask version'
 [ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$work/Info.plist")" = 13.0 ] || fail 'bundle minimum macOS does not match the cask'
 sha=$(shasum -a 256 "$zip" | awk '{print $1}')

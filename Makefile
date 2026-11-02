@@ -49,6 +49,16 @@ workers:
 fmt:
 	cargo fmt --all
 
+SHFMT ?= shfmt
+SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch
+
+.PHONY: shell-fmt shell-check
+shell-fmt:
+	"$(SHFMT)" -i 4 -w $(SHELL_SCRIPTS)
+
+shell-check:
+	"$(SHFMT)" -i 4 -d $(SHELL_SCRIPTS)
+
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
 COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift

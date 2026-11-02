@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
-command -v rsvg-convert >/dev/null 2>&1 || { echo 'install librsvg (brew install librsvg) to regenerate the icon' >&2; exit 1; }
+command -v rsvg-convert >/dev/null 2>&1 || {
+    echo 'install librsvg (brew install librsvg) to regenerate the icon' >&2
+    exit 1
+}
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM

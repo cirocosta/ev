@@ -20,17 +20,20 @@ fixture="$work/source checkout"
 mkdir -p "$fixture/scripts" "$work/commands"
 cp "$root/Makefile" "$fixture/Makefile"
 cp "$root/scripts/install.sh" "$fixture/scripts/install.sh"
-cat > "$work/commands/cargo" <<'EOF'
+cat >"$work/commands/cargo" <<'EOF'
 #!/bin/sh
 set -eu
 printf '%s | bundle=%s | debug=%s incremental=%s\n' "$*" "${EV_WORKER_BUNDLE_ID-}" "${CARGO_PROFILE_RELEASE_DEBUG-}" "${CARGO_INCREMENTAL-}" >> "$INSTALL_TEST_ROOT/cargo.log"
 case "$1" in
     run) printf '%s\n' fixture-bundle ;;
     build)
+        profile=release
+        if [ "${2-}" = --profile ]; then profile=$3; fi
+        case "$profile" in dev|test) profile=debug ;; esac
         case " $* " in
-            *' -p ev-view '*) output="$CARGO_TARGET_DIR/release/ev-view" ;;
-            *' -p ev-validate '*) output="$CARGO_TARGET_DIR/release/ev-validate" ;;
-            *' -p ev-cli '*) output="$CARGO_TARGET_DIR/release/ev" ;;
+            *' -p ev-view '*) output="$CARGO_TARGET_DIR/$profile/ev-view" ;;
+            *' -p ev-validate '*) output="$CARGO_TARGET_DIR/$profile/ev-validate" ;;
+            *' -p ev-cli '*) output="$CARGO_TARGET_DIR/$profile/ev" ;;
             *) echo 'unexpected fixture Cargo package' >&2; exit 91 ;;
         esac
         mkdir -p "$(dirname -- "$output")"
@@ -38,12 +41,12 @@ case "$1" in
     *) echo 'unexpected fixture Cargo command' >&2; exit 92 ;;
 esac
 EOF
-cat > "$work/commands/docker" <<'EOF'
+cat >"$work/commands/docker" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$INSTALL_TEST_ROOT/docker.log"
 [ "${INSTALL_TEST_DOCKER_READY-}" = 1 ]
 EOF
-cat > "$work/commands/install" <<'EOF'
+cat >"$work/commands/install" <<'EOF'
 #!/bin/sh
 set -eu
 if [ "${INSTALL_TEST_FAIL_VIEW_COPY-}" = 1 ] && [ "$#" = 4 ]; then
@@ -53,7 +56,7 @@ if [ "${INSTALL_TEST_FAIL_VIEW_COPY-}" = 1 ] && [ "$#" = 4 ]; then
 fi
 exec "$INSTALL_TEST_REAL_INSTALL" "$@"
 EOF
-cat > "$fixture/scripts/build-workers.sh" <<'EOF'
+cat >"$fixture/scripts/build-workers.sh" <<'EOF'
 #!/bin/sh
 set -eu
 printf '%s\n' called >> "$INSTALL_TEST_ROOT/producer.log"
@@ -73,8 +76,12 @@ export CARGO_TARGET_DIR="$work/build target"
 unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_VIEW INSTALL_VALIDATE INSTALL_TEST_DOCKER_READY INSTALL_TEST_FAIL_VIEW_COPY
 # the viewer installs by default on macOS only; these cases ask for it.
 export INSTALL_VIEW=view-install
-run_make() { (cd "$fixture" && make -s "$@") > "$work/stdout" 2> "$work/stderr"; }
-fail() { echo "FAIL $*" >&2; cat "$work/stdout" "$work/stderr" >&2; exit 1; }
+run_make() { (cd "$fixture" && make -s "$@") >"$work/stdout" 2>"$work/stderr"; }
+fail() {
+    echo "FAIL $*" >&2
+    cat "$work/stdout" "$work/stderr" >&2
+    exit 1
+}
 reset() { rm -rf "$BINDIR" "$CARGO_TARGET_DIR" "$work/cargo.log" "$work/docker.log" "$work/producer.log"; }
 native_pair() {
     [ -x "$BINDIR/ev" ] && [ -x "$BINDIR/ev-view" ] || fail 'native executables missing'
@@ -105,7 +112,7 @@ echo 'PASS plain make install installs only ev and ev-view without Docker'
 reset
 mkdir -p "$BINDIR"
 # use a native fixture without relocating a platform-signed system binary.
-cat > "$work/viewer.c" <<'EOF'
+cat >"$work/viewer.c" <<'EOF'
 #include <unistd.h>
 int main(void) {
     char byte;
@@ -114,9 +121,9 @@ int main(void) {
 EOF
 "${CC:-cc}" "$work/viewer.c" -o "$BINDIR/ev-view"
 mkfifo "$work/viewer-input"
-"$BINDIR/ev-view" < "$work/viewer-input" &
+"$BINDIR/ev-view" <"$work/viewer-input" &
 viewer_pid=$!
-exec 3> "$work/viewer-input"
+exec 3>"$work/viewer-input"
 sleep 0.05
 kill -0 "$viewer_pid" || fail 'running executable fixture exited early'
 previous=$(ls -di "$BINDIR/ev-view")
@@ -135,8 +142,8 @@ echo 'PASS viewer replacement is atomic while its previous executable is running
 
 reset
 mkdir -p "$BINDIR"
-printf '%s\n' old-cli > "$BINDIR/ev"
-printf '%s\n' old-viewer > "$BINDIR/ev-view"
+printf '%s\n' old-cli >"$BINDIR/ev"
+printf '%s\n' old-viewer >"$BINDIR/ev-view"
 export INSTALL_TEST_FAIL_VIEW_COPY=1
 if run_make install; then fail 'injected viewer copy failure succeeded'; fi
 unset INSTALL_TEST_FAIL_VIEW_COPY
@@ -157,7 +164,7 @@ echo 'PASS explicit CLI-only install omits viewer'
 echo 'PASS headless opt-out installs only ev'
 
 reset
-(cd "$fixture" && scripts/install.sh) > "$work/stdout" 2> "$work/stderr" || fail 'direct native installer'
+(cd "$fixture" && scripts/install.sh) >"$work/stdout" 2>"$work/stderr" || fail 'direct native installer'
 [ -x "$BINDIR/ev" ] && [ ! -e "$work/docker.log" ] || fail 'direct installer default requires Docker'
 echo 'PASS direct installer defaults to the native executable'
 
@@ -165,7 +172,7 @@ reset
 artifacts="$work/prebuilt workers"
 for platform in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
     mkdir -p "$artifacts/$platform"
-    printf '%s\n' "$platform" > "$artifacts/$platform/ev"
+    printf '%s\n' "$platform" >"$artifacts/$platform/ev"
 done
 run_make install "WORKER_ARTIFACTS=$artifacts" || fail 'prebuilt worker convenience'
 native_pair
@@ -179,8 +186,8 @@ echo 'PASS prebuilt workers enable the bundle without a second flag or Docker'
 
 reset
 mkdir -p "$BINDIR"
-printf '%s\n' old-cli > "$BINDIR/ev"
-printf '%s\n' old-viewer > "$BINDIR/ev-view"
+printf '%s\n' old-cli >"$BINDIR/ev"
+printf '%s\n' old-viewer >"$BINDIR/ev-view"
 if run_make install INSTALL_WORKERS=1; then fail 'explicit worker build accepted unavailable Docker'; fi
 [ "$(cat "$BINDIR/ev")" = old-cli ] && [ "$(cat "$BINDIR/ev-view")" = old-viewer ] || fail 'preflight replaced installed executables'
 [ ! -e "$work/cargo.log" ] || fail 'preflight built before checking Docker'
@@ -199,3 +206,10 @@ native_pair
 grep -F 'bundle=fixture-bundle' "$work/cargo.log" >/dev/null || fail 'local CLI did not bind produced bundle'
 [ ! -e "$work/produced" ] || fail 'installer retained its temporary producer artifacts'
 echo 'PASS explicit worker production remains available and cleans owned artifacts'
+
+for profile in dev test dist; do
+    reset
+    run_make install INSTALL_VIEW= "CLI_PROFILE=$profile" || fail "CLI profile $profile"
+    [ -x "$BINDIR/ev" ] || fail "CLI profile $profile did not install an executable"
+    echo "PASS CLI profile $profile installs from Cargo's output directory"
+done

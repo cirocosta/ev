@@ -13,7 +13,10 @@ clean_workspace() {
     set --
     for worker_manifest in crates/*/Cargo.toml; do
         worker_package_name=$(awk -F '"' '/^name[[:space:]]*=/ { print $2; exit }' "$worker_manifest")
-        [ -n "$worker_package_name" ] || { echo "missing package name: $worker_manifest" >&2; exit 1; }
+        [ -n "$worker_package_name" ] || {
+            echo "missing package name: $worker_manifest" >&2
+            exit 1
+        }
         set -- "$@" -p "$worker_package_name"
     done
     if [ -n "$worker_clean_target" ]; then set -- "$@" --target "$worker_clean_target"; fi
@@ -22,7 +25,10 @@ clean_workspace() {
 # a worker must never inherit CPU tuning or a parent installation's bundle ID.
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET CFLAGS CXXFLAGS LDFLAGS
 channel=$(awk -F '"' '/^[[:space:]]*channel[[:space:]]*=/ { print $2; exit }' rust-toolchain.toml)
-[ -n "$channel" ] || { echo 'rust-toolchain.toml has no channel' >&2; exit 1; }
+[ -n "$channel" ] || {
+    echo 'rust-toolchain.toml has no channel' >&2
+    exit 1
+}
 rustup toolchain install "$channel" --profile minimal --no-self-update
 rustup target add --toolchain "$channel" x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin
 clean_workspace
@@ -32,8 +38,7 @@ for binding in \
     linux-amd64:x86_64-unknown-linux-musl:x86-64 \
     linux-arm64:aarch64-unknown-linux-musl:generic \
     darwin-amd64:x86_64-apple-darwin:x86-64 \
-    darwin-arm64:aarch64-apple-darwin:apple-m1
-do
+    darwin-arm64:aarch64-apple-darwin:apple-m1; do
     name=${binding%%:*}
     rest=${binding#*:}
     target=${rest%%:*}
@@ -47,5 +52,5 @@ do
     install -m 0555 "$executable" "/output/$name/ev"
 done
 cd /output
-sha256sum linux-amd64/ev linux-arm64/ev darwin-amd64/ev darwin-arm64/ev > SHA256SUMS
-printf '{"source_sha256":"%s","rust":"%s","cross_base":"sha256:d8313491ec5798de0633fdc1c5753761bff79967bea69076020dc78121b2cca8","macos_minimum":"13.0","linux_libc":"static musl"}\n' "$EV_WORKER_SOURCE" "$channel" > build.json
+sha256sum linux-amd64/ev linux-arm64/ev darwin-amd64/ev darwin-arm64/ev >SHA256SUMS
+printf '{"source_sha256":"%s","rust":"%s","cross_base":"sha256:d8313491ec5798de0633fdc1c5753761bff79967bea69076020dc78121b2cca8","macos_minimum":"13.0","linux_libc":"static musl"}\n' "$EV_WORKER_SOURCE" "$channel" >build.json

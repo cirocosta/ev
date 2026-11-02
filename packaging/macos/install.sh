@@ -1,21 +1,31 @@
 #!/bin/sh
 # local installation uses the normal build cache, not release archives.
 set -eu
-[ "$(uname -s)" = Darwin ] || { echo 'local app install requires macOS' >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || {
+    echo 'local app install requires macOS' >&2
+    exit 1
+}
 root=$(CDPATH= cd -- "${0%/*}/../.." && pwd)
 bin=${BINDIR:-"$HOME/.cargo/bin"}
 apps=${APPDIR:-"$HOME/Applications"}
 mkdir -p "$bin" "$apps"
 bin=$(CDPATH= cd -- "$bin" && pwd)
 apps=$(CDPATH= cd -- "$apps" && pwd)
-[ -x "$bin/ev" ] || { echo 'install the standalone ev first' >&2; exit 1; }
+[ -x "$bin/ev" ] || {
+    echo 'install the standalone ev first' >&2
+    exit 1
+}
 stage=$(mktemp -d "$apps/.ev-install.XXXXXX")
-wrapper=$(mktemp "$bin/.ev-view-install.XXXXXX")
-cleanup() { rm -rf "$stage"; rm -f "$wrapper"; }
+wrapper=
+cleanup() {
+    rm -rf "$stage"
+    if [ -n "$wrapper" ]; then rm -f "$wrapper"; fi
+}
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+wrapper=$(mktemp "$bin/.ev-view-install.XXXXXX")
 app=$stage/ev.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "${VIEW_BIN:-$root/target/release/ev-view}" "$app/Contents/MacOS/ev-view"
@@ -28,7 +38,7 @@ quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
     printf 'PATH=${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$HOME/.local/bin\nexport PATH\nexec '
     quote "$bin/ev"
     printf ' view --exec "$@"\n'
-} > "$app/Contents/MacOS/ev-launch"
+} >"$app/Contents/MacOS/ev-launch"
 chmod 755 "$app/Contents/MacOS/ev-launch"
 {
     printf '#!/bin/sh\nset -eu\napp='
@@ -49,7 +59,7 @@ case "$EV_HOME" in /*) ;; *) EV_HOME=$PWD/$EV_HOME ;; esac
 case "$CODEX_HOME" in /*) ;; *) CODEX_HOME=$PWD/$CODEX_HOME ;; esac
 exec /usr/bin/open -n -a "$app" --env "HOME=$HOME" --env "EV_STATE=$EV_STATE" --env "EV_HOME=$EV_HOME" --env "CODEX_HOME=$CODEX_HOME" --env "PATH=${PATH-}" --args "$@"
 WRAPPER
-} > "$wrapper"
+} >"$wrapper"
 chmod 755 "$wrapper"
 codesign --force --sign - "$app/Contents/MacOS/ev-view"
 codesign --force --sign - "$app"

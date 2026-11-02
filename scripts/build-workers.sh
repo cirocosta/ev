@@ -6,9 +6,19 @@ cd "$root"
 cache=${EV_WORKER_CACHE:-"$root/.agi.local/workers"}
 output=${WORKER_OUTPUT:-"${CARGO_TARGET_DIR:-target}/worker-artifacts"}
 jobs=${WORKER_JOBS:-4}
-case "$jobs" in ''|*[!0-9]*|0) echo 'WORKER_JOBS must be a positive integer' >&2; exit 2;; esac
-command -v docker >/dev/null || { echo 'portable workers require Docker; install it or use INSTALL_WORKERS= for a native-only install' >&2; exit 1; }
-docker info >/dev/null 2>&1 || { echo 'Docker is unavailable; start it or use INSTALL_WORKERS= for a native-only install' >&2; exit 1; }
+case "$jobs" in '' | *[!0-9]* | 0)
+    echo 'WORKER_JOBS must be a positive integer' >&2
+    exit 2
+    ;;
+esac
+command -v docker >/dev/null || {
+    echo 'portable workers require Docker; install it or use INSTALL_WORKERS= for a native-only install' >&2
+    exit 1
+}
+docker info >/dev/null 2>&1 || {
+    echo 'Docker is unavailable; start it or use INSTALL_WORKERS= for a native-only install' >&2
+    exit 1
+}
 mkdir -p "$cache" "$output"
 cache=$(CDPATH= cd -- "$cache" && pwd)
 output=$(CDPATH= cd -- "$output" && pwd)
@@ -29,11 +39,12 @@ mkdir -p "$source_stage/source" "$cache/cargo" "$cache/rustup" "$cache/home" "$c
 # include tracked and new Rust inputs, omit ignored scratch state and deleted files.
 # one snapshot prevents concurrent edits from producing workers with mixed sources.
 git ls-files --cached --others --exclude-standard -z |
-while IFS= read -r -d '' path; do
-    case "$path" in Cargo.toml|Cargo.lock|rust-toolchain.toml|.cargo/*|crates/*)
-        if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi;;
-    esac
-done > "$source_stage/files"
+    while IFS= read -r -d '' path; do
+        case "$path" in Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | crates/*)
+            if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
+            ;;
+        esac
+    done >"$source_stage/files"
 tar --null -T "$source_stage/files" -cf "$source_stage/source.tar"
 tar -xf "$source_stage/source.tar" -C "$source_stage/source"
 if command -v sha256sum >/dev/null 2>&1; then
