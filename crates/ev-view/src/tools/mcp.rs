@@ -72,17 +72,58 @@ pub(crate) fn preview(call: &ToolCall, result: Option<&ToolResult>) -> Option<Pr
     Some(first)
 }
 
-fn issue(call: &ToolCall, value: &Value) -> Option<Preview> {
-    let key = value.get("key")?.as_str()?;
-    let (project, number) = key.split_once('-')?;
-    if key.len() > 96
-        || project.is_empty()
-        || number.is_empty()
-        || !project
+fn issue_key(key: &str) -> bool {
+    let Some((project, number)) = key.split_once('-') else {
+        return false;
+    };
+    key.len() <= 96
+        && !project.is_empty()
+        && !number.is_empty()
+        && project
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        || !number.bytes().all(|b| b.is_ascii_digit())
-    {
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// known Jira operations can name their target even without a semantic result.
+pub(crate) fn issue_label(call: &ToolCall, preview: Option<&Preview>) -> Option<String> {
+    let verb = match call.name.as_str() {
+        "mcp__atlassian__getJiraIssue" => "Read",
+        "mcp__atlassian__editJiraIssue" => "Update",
+        _ => return None,
+    };
+    let mut target = None;
+    for argument in ["issueIdOrKey", "key"] {
+        if let Some(value) = call.arguments.get(argument) {
+            let value = value.as_str()?;
+            if !(issue_key(value)
+                || (value.len() <= 96
+                    && !value.is_empty()
+                    && value.bytes().all(|b| b.is_ascii_digit())))
+            {
+                return None;
+            }
+            if target.is_some_and(|target| target != value) {
+                return None;
+            }
+            target = Some(value);
+        }
+    }
+    let target = match preview {
+        Some(Preview::Issue { key, .. }) if issue_key(key) => {
+            if target.is_some_and(|target| issue_key(target) && target != key) {
+                return None;
+            }
+            key.as_str()
+        }
+        _ => target?,
+    };
+    Some(format!("{verb} issue {target} · atlassian"))
+}
+
+fn issue(call: &ToolCall, value: &Value) -> Option<Preview> {
+    let key = value.get("key")?.as_str()?;
+    if !issue_key(key) {
         return None;
     }
     for argument in ["issueIdOrKey", "key"] {
@@ -164,6 +205,74 @@ mod tests {
         };
         preview(&call, Some(&result))
     }
+    #[test]
+    fn jira_labels_are_known_operations_with_valid_targets_only() {
+        for (method, verb) in [("getJiraIssue", "Read"), ("editJiraIssue", "Update")] {
+            for field in ["issueIdOrKey", "key"] {
+                for target in ["TEST-12", "12345"] {
+                    let call = ToolCall {
+                        id: "synthetic".into(),
+                        name: format!("mcp__atlassian__{method}"),
+                        arguments: json!({field:target}),
+                    };
+                    assert_eq!(
+                        issue_label(&call, None),
+                        Some(format!("{verb} issue {target} · atlassian"))
+                    );
+                }
+            }
+        }
+        for (name, args) in [
+            ("mcp__other__getJiraIssue", json!({"key":"TEST-1"})),
+            ("mcp__atlassian__deleteJiraIssue", json!({"key":"TEST-1"})),
+            ("mcp__atlassian__getJiraIssue", json!({})),
+            ("mcp__atlassian__getJiraIssue", json!({"key":123})),
+            (
+                "mcp__atlassian__getJiraIssue",
+                json!({"key":"TEST-1", "issueIdOrKey":"OTHER-2"}),
+            ),
+        ] {
+            let call = ToolCall {
+                id: "s".into(),
+                name: name.into(),
+                arguments: args,
+            };
+            assert_eq!(issue_label(&call, None), None);
+        }
+        for target in [
+            "",
+            "test-1",
+            "TEST-1\n",
+            "TEST-１",
+            "TEST-1\u{202e}",
+            "TEST-1 extra",
+            "-1",
+            "TEST-",
+        ] {
+            let call = ToolCall {
+                id: "s".into(),
+                name: "mcp__atlassian__getJiraIssue".into(),
+                arguments: json!({"key":target}),
+            };
+            assert_eq!(issue_label(&call, None), None, "{target:?}");
+        }
+        let call = ToolCall {
+            id: "s".into(),
+            name: "mcp__atlassian__getJiraIssue".into(),
+            arguments: json!({"issueIdOrKey":"123"}),
+        };
+        let preview = Preview::Issue {
+            key: "TEST-1".into(),
+            title: "synthetic".into(),
+            metadata: vec![],
+            description: None,
+        };
+        assert_eq!(
+            issue_label(&call, Some(&preview)),
+            Some("Read issue TEST-1 · atlassian".into())
+        );
+    }
+
     #[test]
     fn mcp_synthetic_issue_and_duplicate_documents() {
         let text = json!({"key":"MPE-1583","fields":{"summary":"Synthetic title","assignee":null,"description":"Actual synthetic description"}}).to_string();

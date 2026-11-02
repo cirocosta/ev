@@ -84,7 +84,7 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
     });
     let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: session.clone(),
-        only: Some(Row::Item(0, 1)),
+        only: Some(Row::Nested(0, 1)),
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let name = cx.debug_bounds("activity-child-name").unwrap();
@@ -139,12 +139,17 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
             !session
                 .rows
                 .iter()
-                .any(|(row, _)| matches!(row, Row::Run(..) | Row::Nested(..)))
+                .any(|(row, _)| matches!(row, Row::Run(..)))
         );
-        assert!(session.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
+        assert!(
+            session
+                .rows
+                .iter()
+                .any(|(row, _)| *row == Row::Nested(0, 1))
+        );
     });
     host.update(cx, |host, cx| {
-        host.only = Some(Row::Item(0, 1));
+        host.only = Some(Row::Nested(0, 1));
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear());
@@ -155,7 +160,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     assert_eq!(expanded.left(), gutter.left());
     assert_eq!(expanded.right(), gutter.right());
     let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-    assert_eq!(disclosure.left() - expanded.left(), px(20.));
+    assert_eq!(disclosure.left() - expanded.left(), px(40.));
     // the file rail's hover target extends four pixels past its content.
     assert_eq!(header.right(), expanded.right() + px(4.));
 }
@@ -185,7 +190,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
         assert!(rows.len() > 1, "fixture must exercise continuation rows");
         let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
             session: session.clone(),
-            only: Some(Row::Item(0, 0)),
+            only: None,
         });
         cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
         cx.update(|window, cx| window.draw(cx).clear());
@@ -219,6 +224,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
                 ),
                 _ => unreachable!(),
             };
+            assert!(nested, "continuations follow their grouped owner: {row:?}");
             let content = cx.debug_bounds(selector).unwrap();
             if let Row::Diff(row) = row {
                 assert_eq!(
@@ -412,7 +418,7 @@ fn mixed_tool_and_collapsed_terminal_headers_keep_a_24px_rhythm(cx: &mut TestApp
     // inspect each ordinary title independently: its selector is shared.
     for item in [0, 2] {
         host.update(cx, |host, cx| {
-            host.only = Some(Row::Item(0, item));
+            host.only = Some(Row::Nested(0, item));
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -620,6 +626,58 @@ fn mcp_events(result: Option<(&str, bool)>) -> Vec<Event> {
 const MCP_ISSUE: &str = r#"{"key":"TEST-1","fields":{"summary":"Synthetic issue title","status":{"name":"Open"},"description":"Actual synthetic description\nwith a second line"}}"#;
 
 #[gpui::test]
+fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
+    cx: &mut TestAppContext,
+) {
+    for method in ["getJiraIssue", "editJiraIssue"] {
+        for result in [
+            None,
+            Some(("Updated successfully", false)),
+            Some(("Failure details", true)),
+        ] {
+            let mut events = mcp_events(result);
+            events[2].message.as_mut().unwrap().tool_calls[0].name =
+                format!("mcp__atlassian__{method}");
+            let view = session(&events, cx);
+            let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+                session: view.clone(),
+                only: Some(Row::Nested(0, 0)),
+            });
+            cx.simulate_resize(gpui::size(px(460.), px(900.)));
+            cards::capture_jira_label_colors();
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert!(cx.debug_bounds("jira-activity-label").is_some());
+            assert_eq!(
+                cards::take_jira_label_colors(),
+                vec![gpui::Hsla::from(
+                    if result.is_some_and(|(_, failed)| failed) {
+                        theme::danger()
+                    } else {
+                        theme::muted()
+                    }
+                )]
+            );
+            let header = cx.debug_bounds("activity-tool-0-0").unwrap();
+            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert!(cx.debug_bounds("jira-activity-label").is_some());
+            assert!(
+                cx.debug_bounds("mcp-section-1").is_none(),
+                "labels do not invent a semantic result"
+            );
+            assert!(
+                cx.debug_bounds("readability-selected-row")
+                    .unwrap()
+                    .size
+                    .height
+                    > header.size.height,
+                "original inspection stays available"
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppContext) {
     let mut pending_height = px(0.);
     for result in [
@@ -630,7 +688,7 @@ fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppConte
         let view = session(&mcp_events(result), cx);
         let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
             session: view.clone(),
-            only: Some(Row::Item(0, 0)),
+            only: Some(Row::Nested(0, 0)),
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let header = cx.debug_bounds("activity-tool-0-0").unwrap();
@@ -684,7 +742,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
     let view = session(&mcp_events(Some((MCP_ISSUE, false))), cx);
     let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: view.clone(),
-        only: Some(Row::Item(0, 0)),
+        only: Some(Row::Nested(0, 0)),
     });
     cx.simulate_resize(gpui::size(px(320.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -823,46 +881,86 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                         only: None,
                     });
                     cx.simulate_resize(gpui::size(px(width), px(1800.)));
+                    let plan = session.read_with(cx, |v, _| {
+                        v.rows
+                            .iter()
+                            .find_map(|(row, _)| matches!(row, Row::Plan(..)).then_some(*row))
+                            .unwrap()
+                    });
+                    host.update(cx, |host, cx| {
+                        host.only = Some(plan);
+                        cx.notify();
+                    });
+                    cards::capture_rendered_marks();
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    assert!(
+                        cards::take_rendered_marks()
+                            .iter()
+                            .any(|(requested, actual, _)| *requested
+                                == crate::icons::Icon::ListChecks
+                                && *actual == crate::icons::Icon::ListChecks)
+                    );
+                    let plan_level = cx.debug_bounds("plan-step-text").unwrap().left()
+                        - cx.debug_bounds("activity-title").unwrap().left();
+                    assert_eq!(plan_level, px(cards::MARK_WIDTH));
                     for (row, _e, _i, nested) in rows {
                         host.update(cx, |host, cx| {
                             host.only = Some(row);
                             cx.notify();
                         });
+                        cards::capture_rendered_marks();
                         cx.update(|window, cx| window.draw(cx).clear());
-                        let gutter = cx.debug_bounds("activity-gutter").unwrap();
-                        let inset = px(20. + if nested { 20. } else { 0. });
-                        let terminal = cx.debug_bounds("process-terminal");
-                        if let Some(terminal) = terminal {
-                            assert_eq!(terminal.left() - gutter.left(), inset, "{row:?}");
-                            let title = cx.debug_bounds("terminal-title").unwrap();
-                            assert_eq!(
-                                title.left() - gutter.left(),
-                                inset + px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
-                            );
-                        } else {
-                            let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-                            assert_eq!(
-                                disclosure.left() - gutter.left(),
-                                inset,
-                                "{row:?}, width={width}, grouped={grouped}, expanded={expanded}, {appearance:?}"
-                            );
-                            let title = cx
-                                .debug_bounds("activity-title")
-                                .expect("shared content column");
-                            assert_eq!(
-                                title.left() - disclosure.left(),
-                                px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH),
-                                "{row:?}"
-                            );
-                            assert!(title.size.width > px(0.));
-                            assert_thought_output_rail(cx, expanded);
-                        }
+                        assert_mixed_header(cx, row, nested, plan_level, expanded);
                     }
                 }
             }
         }
     }
     theme::set_appearance(gpui::WindowAppearance::Light);
+}
+
+fn assert_mixed_header(
+    cx: &mut gpui::VisualTestContext,
+    row: Row,
+    nested: bool,
+    plan_level: Pixels,
+    expanded: bool,
+) {
+    let marks = cards::take_rendered_marks();
+    if cx.debug_bounds("thinking-toggle").is_some() {
+        assert!(marks.iter().any(|(requested, actual, color)| *requested
+            == crate::icons::Icon::CircleDot
+            && *actual == crate::icons::Icon::CircleDot
+            && *color == gpui::Hsla::from(theme::faint())));
+    }
+    let gutter = cx.debug_bounds("activity-gutter").unwrap();
+    assert!(
+        nested,
+        "an activity child must be one level below its group: {row:?}"
+    );
+    let inset = px(20.) + plan_level;
+    let terminal = cx.debug_bounds("process-terminal");
+    if let Some(terminal) = terminal {
+        assert_eq!(terminal.left() - gutter.left(), inset, "{row:?}");
+        let title = cx.debug_bounds("terminal-title").unwrap();
+        assert_eq!(
+            title.left() - gutter.left(),
+            inset + px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+        );
+    } else {
+        let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+        assert_eq!(disclosure.left() - gutter.left(), inset, "{row:?}");
+        let title = cx
+            .debug_bounds("activity-title")
+            .expect("shared content column");
+        assert_eq!(
+            title.left() - disclosure.left(),
+            px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH),
+            "{row:?}"
+        );
+        assert!(title.size.width > px(0.));
+        assert_thought_output_rail(cx, expanded);
+    }
 }
 
 fn assert_thought_output_rail(cx: &mut gpui::VisualTestContext, expanded: bool) {
@@ -882,12 +980,89 @@ fn assert_thought_output_rail(cx: &mut gpui::VisualTestContext, expanded: bool) 
 }
 
 #[gpui::test]
+fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner(
+    cx: &mut TestAppContext,
+) {
+    let events = crate::terminal_demo::activity::headers(false, true);
+    let session = session(&events, cx);
+    let call = (0, 4);
+    session.update(cx, |v, _| {
+        let mut child = Child::new("offline-study".into(), "synthetic-child".into());
+        child.transcript = Transcript::from_events(&events);
+        v.children.insert(call, child);
+        v.folds.calls.insert(Key::top(call.0, call.1));
+        v.folds.calls.insert(Key::child(call, 0, 1));
+        v.folds.calls.insert(Key::child(call, 0, 3));
+        v.relayout(true);
+    });
+    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+        session: session.clone(),
+        only: Some(Row::Child(call, Step::Activity(0, 0))),
+    });
+    for width in [460., 1120.] {
+        cx.simulate_resize(gpui::size(px(width), px(1800.)));
+        host.update(cx, |host, cx| {
+            host.only = Some(Row::Child(call, Step::Activity(0, 0)));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        let group = cx.debug_bounds("activity-disclosure").unwrap();
+        let child_rail = cx.debug_bounds("child-activity").unwrap();
+        for item in [1, 3] {
+            host.update(cx, |host, cx| {
+                host.only = Some(Row::Child(call, Step::Nested(0, item)));
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert_eq!(
+                cx.debug_bounds("child-activity").unwrap().left(),
+                child_rail.left(),
+                "group ownership does not indent the child session rail twice"
+            );
+            if item == 1 {
+                let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
+                assert_eq!(disclosure.left() - group.left(), px(cards::MARK_WIDTH));
+                let frame = cx.debug_bounds("diff-frame").unwrap();
+                assert_eq!(
+                    frame.left() - disclosure.left(),
+                    px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+                );
+            } else {
+                let terminal = cx.debug_bounds("process-terminal").unwrap();
+                assert_eq!(terminal.left() - group.left(), px(cards::MARK_WIDTH));
+                if cx.debug_bounds("terminal-output").is_none() {
+                    let header = cx.debug_bounds("terminal-header").unwrap();
+                    cx.simulate_click(header.center(), gpui::Modifiers::default());
+                    cx.update(|window, cx| window.draw(cx).clear());
+                }
+                let output = cx.debug_bounds("terminal-output").unwrap();
+                let terminal = cx.debug_bounds("process-terminal").unwrap();
+                assert!(output.left() > terminal.left());
+                assert!(output.right() <= terminal.right());
+                assert!(
+                    output.left() - group.left() > px(cards::MARK_WIDTH),
+                    "the terminal's own output rail stays inside its single nesting level"
+                );
+                assert!(
+                    cx.debug_bounds("readability-selected-row")
+                        .unwrap()
+                        .size
+                        .height
+                        > px(24.),
+                    "child terminal output is expanded"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn mixed_file_paths_use_quiet_normal_mono_in_both_palettes(cx: &mut TestAppContext) {
     for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
         theme::set_appearance(appearance);
         let session = session(&crate::terminal_demo::activity::headers(true, false), cx);
         let rows = session.read_with(cx, |v, _| v.rows.iter().filter_map(|(row, _)| {
-            let Row::Item(e, i) = *row else { return None };
+            let Row::Nested(e, i) = *row else { return None };
             let Entry::Turn(turn) = &v.transcript.entries[e] else { return None };
             matches!(&turn.items[i], Item::Tool(tool) if matches!(tool.call.name.as_str(), "read_file" | "edit_file" | "write_file"))
                 .then_some(*row)
@@ -938,18 +1113,23 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
                         .count(),
                     1
                 );
-                assert!(
-                    !v.rows
-                        .iter()
-                        .any(|(row, _)| matches!(row, Row::Item(..) | Row::Diff(..)))
-                );
+                assert!(!v.rows.iter().any(|(row, _)| matches!(
+                    row,
+                    Row::Item(..) | Row::Nested(..) | Row::Diff(..)
+                )));
             });
             let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
                 session: session.clone(),
                 only: None,
             });
             cx.simulate_resize(gpui::size(px(width), px(1800.)));
+            cards::capture_rendered_marks();
             cx.update(|window, cx| window.draw(cx).clear());
+            assert!(cards::take_rendered_marks().iter().any(
+                |(requested, actual, color)| *requested == crate::icons::Icon::ChartGantt
+                    && *actual == crate::icons::Icon::Loader
+                    && *color == gpui::Hsla::from(theme::accent())
+            ));
             let closed = cx.debug_bounds("activity-group-toggle").unwrap();
             let gutter = cx.debug_bounds("activity-gutter").unwrap();
             let title = cx.debug_bounds("activity-title").unwrap();
@@ -968,6 +1148,11 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
             let read = cx.debug_bounds("activity-tool-0-0").unwrap();
             let edit = cx.debug_bounds("activity-tool-0-1").unwrap();
             let thought = cx.debug_bounds("thinking-toggle").unwrap();
+            assert_eq!(
+                read.left() - closed.left(),
+                px(cards::MARK_WIDTH),
+                "activity disclosure is one level below the group disclosure"
+            );
             assert_eq!(read.left(), edit.left());
             assert_eq!(read.left(), thought.left());
         }

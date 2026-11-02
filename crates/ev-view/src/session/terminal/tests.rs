@@ -152,7 +152,7 @@ fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_ca
         let before = view
             .rows
             .iter()
-            .find(|(row, _)| *row == Row::Item(origin.0, origin.1))
+            .find(|(row, _)| *row == Row::Nested(origin.0, origin.1))
             .unwrap()
             .1;
         (origin, before)
@@ -170,7 +170,7 @@ fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_ca
         let after = view
             .rows
             .iter()
-            .find(|(row, _)| *row == Row::Item(origin.0, origin.1))
+            .find(|(row, _)| *row == Row::Nested(origin.0, origin.1))
             .unwrap()
             .1;
         assert_ne!(
@@ -187,7 +187,7 @@ fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_ca
         assert!(
             view.rows
                 .iter()
-                .any(|(row, _)| *row == Row::Item(empty.0, empty.1))
+                .any(|(row, _)| *row == Row::Nested(empty.0, empty.1))
         );
         view.folds.shells.clear();
         view.relayout(false);
@@ -197,7 +197,7 @@ fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_ca
         assert!(
             view.rows
                 .iter()
-                .any(|(row, _)| *row == Row::Item(poll.0, poll.1))
+                .any(|(row, _)| *row == Row::Nested(poll.0, poll.1))
         );
         view.folds.shells.clear();
         view.relayout(false);
@@ -213,7 +213,7 @@ fn assert_search_exposes_originals(view: &Entity<SessionView>, cx: &mut VisualTe
         assert!(
             view.rows
                 .iter()
-                .any(|(row, _)| *row == Row::Item(poll.0, poll.1))
+                .any(|(row, _)| *row == Row::Nested(poll.0, poll.1))
         );
     });
     view.update(cx, SessionView::leave_feed_search);
@@ -223,7 +223,7 @@ fn assert_search_exposes_originals(view: &Entity<SessionView>, cx: &mut VisualTe
             !view
                 .rows
                 .iter()
-                .any(|(row, _)| *row == Row::Item(poll.0, poll.1))
+                .any(|(row, _)| *row == Row::Nested(poll.0, poll.1))
         );
     });
 }
@@ -270,7 +270,7 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
             .map(|e| Followed::Signal(Signal::Event(Box::new(e)))).collect();
         view.apply(batch(history), cx);
         let origin = location(&view.transcript, "build");
-        let origin_row = Row::Item(origin.0, origin.1);
+        let origin_row = Row::Nested(origin.0, origin.1);
         let activity_row = Row::Activity(origin.0, origin.1);
         assert!(view.rows.iter().any(|(row, _)| *row == activity_row));
         let origin_ix = view.rows.iter().position(|(row, _)| *row == origin_row).unwrap();

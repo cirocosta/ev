@@ -473,14 +473,57 @@ fn tool_icon(name: &str) -> Icon {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, gpui::Hsla)>>> = const { std::cell::RefCell::new(None) };
+    static JIRA_LABEL_COLORS: std::cell::RefCell<Option<Vec<gpui::Hsla>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_rendered_marks() {
+    RENDERED_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+}
+
+#[cfg(test)]
+pub(crate) fn take_rendered_marks() -> Vec<(Icon, Icon, gpui::Hsla)> {
+    RENDERED_MARKS.with(|marks| marks.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+pub(crate) fn capture_jira_label_colors() {
+    JIRA_LABEL_COLORS.with(|colors| *colors.borrow_mut() = Some(Vec::new()));
+}
+
+#[cfg(test)]
+pub(crate) fn take_jira_label_colors() -> Vec<gpui::Hsla> {
+    JIRA_LABEL_COLORS.with(|colors| colors.borrow_mut().take().unwrap_or_default())
+}
+
+#[cfg(test)]
+fn record_jira_label_color(color: gpui::Rgba) {
+    JIRA_LABEL_COLORS.with(|colors| {
+        if let Some(colors) = colors.borrow_mut().as_mut() {
+            colors.push(color.into());
+        }
+    });
+}
+
 /// A call's icon before its text: faint once it ran, a spinner while it
 /// runs, red when it failed.
 fn mark(status: &Status, icon: Icon) -> Svg {
+    #[cfg(test)]
+    let requested = icon;
     let (icon, color) = match status {
         Status::Done | Status::Background(_) | Status::Skipped => (icon, theme::faint()),
         Status::Running => (Icon::Loader, theme::accent()),
         Status::Failed(_) => (icon, theme::danger()),
     };
+    #[cfg(test)]
+    RENDERED_MARKS.with(|marks| {
+        if let Some(marks) = marks.borrow_mut().as_mut() {
+            marks.push((requested, icon, color.into()));
+        }
+    });
     // the icon fills the mark's column itself: a wrapper would cost a
     // layout node on every call line.
     icons::icon(icon, MARK_ICON, color).mr(px(MARK_WIDTH - MARK_ICON))
@@ -963,12 +1006,16 @@ pub fn tool(
             line.child(div().w(px(MARK_WIDTH)).flex_none())
         })
         .child(
-            if let Some(tools::mcp::Preview::Issue { key, .. }) = mcp_preview {
+            if let Some(label) = tools::mcp::issue_label(&tool.call, mcp_preview) {
+                #[cfg(test)]
+                record_jira_label_color(color);
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(format!("Read issue {key} · atlassian"))
+                    .text_color(color)
+                    .debug_selector(|| "jira-activity-label".into())
+                    .child(label)
                     .into_any_element()
             } else {
                 activity_label(key, tool, cwd, (color, expanded), machine, view)
@@ -1663,7 +1710,7 @@ fn run_group(
         });
     })
     .child(chevron(open))
-    .child(mark(&status, Icon::ListChecks))
+    .child(mark(&status, Icon::ChartGantt))
     .child(
         div()
             .flex_none()
@@ -2444,7 +2491,7 @@ pub fn thinking(
         .debug_selector(|| "thinking-toggle".into())
         .on_click(move |_, _, cx| on_toggle(cx))
         .child(chevron(open))
-        .child(div().w(px(MARK_WIDTH)).flex_none())
+        .child(mark(&Status::Done, Icon::CircleDot))
         .child(
             div()
                 .debug_selector(|| "activity-title".into())

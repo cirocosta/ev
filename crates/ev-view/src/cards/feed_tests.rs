@@ -51,6 +51,29 @@ fn plan_steps_use_one_nested_level_below_the_title(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn mark_capture_does_not_retain_unobserved_renders() {
+    take_rendered_marks();
+    mark(&Status::Done, Icon::CircleDot);
+    assert_eq!(take_rendered_marks(), []);
+    capture_rendered_marks();
+    mark(&Status::Done, Icon::CircleDot);
+    assert_eq!(
+        take_rendered_marks(),
+        vec![(Icon::CircleDot, Icon::CircleDot, theme::faint().into())]
+    );
+    mark(&Status::Done, Icon::ChartGantt);
+    assert_eq!(take_rendered_marks(), []);
+    take_jira_label_colors();
+    record_jira_label_color(theme::muted());
+    assert_eq!(take_jira_label_colors(), []);
+    capture_jira_label_colors();
+    record_jira_label_color(theme::danger());
+    assert_eq!(take_jira_label_colors(), vec![theme::danger().into()]);
+    record_jira_label_color(theme::muted());
+    assert_eq!(take_jira_label_colors(), []);
+}
+
+#[test]
 fn shared_tool_marks_keep_semantic_status_colors() {
     for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
         theme::set_appearance(appearance);
@@ -63,6 +86,18 @@ fn shared_tool_marks_keep_semantic_status_colors() {
                 let mut icon = mark(&status, tool_icon(name));
                 assert_eq!(
                     icon.style().text.as_ref().unwrap().color,
+                    Some(color.into())
+                );
+            }
+        }
+        for icon in [Icon::ChartGantt, Icon::CircleDot] {
+            for (status, color) in [
+                (Status::Done, theme::faint()),
+                (Status::Running, theme::accent()),
+                (Status::Failed("synthetic failure".into()), theme::danger()),
+            ] {
+                assert_eq!(
+                    mark(&status, icon).style().text.as_ref().unwrap().color,
                     Some(color.into())
                 );
             }

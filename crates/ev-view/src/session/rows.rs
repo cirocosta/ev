@@ -24,6 +24,7 @@ pub(super) enum Step {
     Item(usize, usize),
     Activity(usize, usize),
     Run(usize, usize),
+    /// An activity item inside an open group or tool run.
     Nested(usize, usize),
     /// The turn's plan, where its first plan call is.
     Plan(usize, usize),
@@ -42,7 +43,7 @@ pub(super) enum Row {
     Activity(usize, usize),
     /// A run of tool calls that starts at an item, shown as one line.
     Run(usize, usize),
-    /// A tool call inside an open run.
+    /// An activity item inside an open group or tool run.
     Nested(usize, usize),
     /// The turn's plan, at its first plan call.
     Plan(usize, usize),
@@ -1502,6 +1503,24 @@ fn activity_rows(
             }
         }
         if !hidden {
+            // group containment uses the same single level as an open tool run.
+            let row = if own.is_some() {
+                match row {
+                    Row::Item(e, i) => Row::Nested(e, i),
+                    Row::Child(call, Step::Item(e, i)) => Row::Child(call, Step::Nested(e, i)),
+                    Row::Diff(row) => Row::Diff(DiffRow {
+                        nested: true,
+                        ..row
+                    }),
+                    Row::Test(row) => Row::Test(TestRow {
+                        nested: true,
+                        ..row
+                    }),
+                    row => row,
+                }
+            } else {
+                row
+            };
             out.push((row, shape));
         }
     }
@@ -1929,7 +1948,84 @@ mod tests {
     }
 
     #[test]
-    fn unified_activity_has_direct_calls_without_inner_run() {
+    fn activity_nesting_preserves_child_scope_details_and_search_originals() {
+        let t = Transcript::from_events(&crate::terminal_demo::activity::headers(false, true));
+        let Entry::Turn(turn) = &t.entries[0] else {
+            panic!("turn")
+        };
+        let call = (
+            0,
+            turn.items
+                .iter()
+                .position(|item| matches!(item, Item::Tool(tool) if tool.call.name == "subagent"))
+                .unwrap(),
+        );
+        let mut child = Child::new("offline-study".into(), "synthetic-child".into());
+        child.transcript =
+            Transcript::from_events(&crate::terminal_demo::activity::headers(false, false));
+        let children = HashMap::from([(call, child)]);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        folds.calls.insert(Key::top(call.0, call.1));
+        let project = |folds: &Folds, originals| {
+            shaped_rows_with_originals(&t, folds, &children, &ToolCache::default(), 0, originals)
+                .into_iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>()
+        };
+        let opened = project(&folds, false);
+        assert!(opened.contains(&Row::Nested(call.0, call.1)));
+        assert!(opened.contains(&Row::Child(call, Step::Activity(0, 1))));
+        assert!(opened.contains(&Row::Child(call, Step::Nested(0, 1))));
+        assert!(
+            opened.contains(&Row::Child(call, Step::Item(0, 0))),
+            "child prose is not nested again just because its parent owns an activity group"
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|row| matches!(row, Row::Child(c, Step::Plan(..)) if *c == call))
+        );
+        assert!(
+            !opened
+                .iter()
+                .any(|row| matches!(row, Row::Run(..) | Row::Child(_, Step::Run(..))))
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|row| matches!(row, Row::Diff(DiffRow { nested: true, .. })))
+        );
+        assert!(
+            opened
+                .iter()
+                .any(|row| matches!(row, Row::Test(TestRow { nested: true, .. })))
+        );
+        let child_key = Key::child(call, 0, 1);
+        folds.activities.insert(child_key);
+        let closed_child = project(&folds, false);
+        assert!(closed_child.contains(&Row::Child(call, Step::Activity(0, 1))));
+        assert!(!closed_child.contains(&Row::Child(call, Step::Nested(0, 1))));
+        assert!(closed_child.contains(&Row::Nested(call.0, call.1)));
+        assert_eq!(
+            project(&folds, true),
+            opened,
+            "search originals reveal folds without changing containment or source identity"
+        );
+        folds.activities.remove(&child_key);
+        assert_eq!(project(&folds, false), opened);
+        folds.activities.insert(Key::top(0, 0));
+        assert!(
+            !project(&folds, false)
+                .iter()
+                .any(|row| matches!(row, Row::Child(..)))
+        );
+        assert_eq!(project(&folds, true), opened);
+        assert!(folds.runs.is_empty());
+    }
+
+    #[test]
+    fn unified_activity_has_nested_calls_without_inner_run() {
         let mut t = foreground_shells(4);
         let Entry::Turn(turn) = &mut t.entries[0] else {
             panic!("turn")
@@ -1949,14 +2045,10 @@ mod tests {
             0,
             false,
         );
-        assert!(
-            !rows
-                .iter()
-                .any(|(row, _)| matches!(row, Row::Run(..) | Row::Nested(..)))
-        );
+        assert!(!rows.iter().any(|(row, _)| matches!(row, Row::Run(..))));
         assert_eq!(
             rows.iter()
-                .filter(|(row, _)| matches!(row, Row::Item(..)))
+                .filter(|(row, _)| matches!(row, Row::Nested(..)))
                 .count(),
             4
         );
@@ -1998,10 +2090,10 @@ mod tests {
             Row::Turn(0),
             Row::Plan(0, 0),
             Row::Activity(0, 1),
-            Row::Item(0, 1),
-            Row::Item(0, 2),
-            Row::Item(0, 4),
-            Row::Item(0, 5),
+            Row::Nested(0, 1),
+            Row::Nested(0, 2),
+            Row::Nested(0, 4),
+            Row::Nested(0, 5),
         ];
         assert_eq!(project(&folds), direct);
         folds.runs.insert(Key::top(0, 1));
@@ -2104,17 +2196,17 @@ mod tests {
             vec![
                 Row::Turn(0),
                 Row::Activity(0, 0),
-                Row::Item(0, 0),
-                Row::Item(0, 1),
+                Row::Nested(0, 0),
+                Row::Nested(0, 1),
                 Row::Item(0, 2),
                 Row::Activity(0, 3),
-                Row::Item(0, 3),
-                Row::Item(0, 4)
+                Row::Nested(0, 3),
+                Row::Nested(0, 4)
             ]
         );
         folds.activities.insert(Key::top(0, 0));
         let collapsed = project(&t, &folds);
-        assert!(!collapsed.contains(&Row::Item(0, 1)));
+        assert!(!collapsed.contains(&Row::Nested(0, 1)));
         assert!(collapsed.contains(&Row::Item(0, 2)));
         let Entry::Turn(turn) = &mut t.entries[0] else {
             unreachable!()
@@ -2134,7 +2226,7 @@ mod tests {
             collapsed
                 .iter()
                 .copied()
-                .chain([Row::Item(0, 5)])
+                .chain([Row::Nested(0, 5)])
                 .collect::<Vec<_>>()
         );
         let mut legacy = serde_json::to_value(&folds).unwrap();

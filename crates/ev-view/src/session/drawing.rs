@@ -169,7 +169,7 @@ impl SessionView {
             _ => false,
         };
         if let Row::Nested(..) = row {
-            return pad_activity(nest(body, 2.), top, framed);
+            return pad_activity(nest(body, 0.), top, framed);
         }
         if self.activity_row(row) {
             pad_activity(body, top, framed)
@@ -834,7 +834,7 @@ impl SessionView {
                         view,
                         cx,
                     ),
-                    2.,
+                    0.,
                 )
             }),
             Step::Plan(entry, item) => turn(entry).map_or_else(empty, |t| {
@@ -1667,7 +1667,9 @@ mod diff_preview_tests {
                         view.rows
                             .iter()
                             .enumerate()
-                            .filter(|(_, (row, _))| matches!(row, Row::Child(_, Step::Item(_, 1))))
+                            .filter(|(_, (row, _))| {
+                                matches!(row, Row::Child(_, Step::Nested(_, 1)))
+                            })
                             .map(|(ix, _)| view.render_row(ix, &self.0, cx)),
                     )
             })
@@ -1722,7 +1724,7 @@ mod diff_preview_tests {
                     assert!(
                         view.rows
                             .iter()
-                            .any(|(row, _)| *row == Row::Child(call, Step::Item(0, 2)))
+                            .any(|(row, _)| *row == Row::Child(call, Step::Nested(0, 2)))
                     );
                     assert!(!view.folds.calls.contains(&run));
                     assert!(!view.folds.calls.contains(&sibling));
@@ -1773,7 +1775,7 @@ mod diff_preview_tests {
                         !view
                             .rows
                             .iter()
-                            .any(|(row, _)| matches!(row, Row::Child(_, Step::Item(_, 1..=4))))
+                            .any(|(row, _)| matches!(row, Row::Child(_, Step::Nested(_, 1..=4))))
                     );
                     view.toggle_activity(run, cx);
                     assert!(view.folds.calls.contains(&run));
@@ -1819,7 +1821,7 @@ mod diff_preview_tests {
                     assert_eq!(
                         view.rows
                             .iter()
-                            .filter(|(row, _)| *row == Row::Item(0, item))
+                            .filter(|(row, _)| *row == Row::Nested(0, item))
                             .count(),
                         1,
                     );
@@ -1869,7 +1871,7 @@ mod diff_preview_tests {
                 .count()
         };
         view.update(cx, |view, _| {
-            assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 1)));
             assert_eq!(diff_rows(view), 0);
         });
         let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));

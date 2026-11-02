@@ -99,7 +99,46 @@ pub(crate) fn headers(long: bool, grouped: bool) -> Vec<Event> {
     ] {
         events.push(event(value, events.len() + 1));
     }
+    let plan = json!({"title":"Inspect shared nesting", "goal":"Group children share one semantic level.", "steps":[{"text":"Compare activity children and plan steps", "status":"in_progress"}]});
+    call(
+        &mut events,
+        "header-plan",
+        "plan",
+        plan.clone(),
+        "Plan recorded".into(),
+        1,
+        json!({"plan":plan}),
+    );
     events
+}
+
+fn jira_events(events: &mut Vec<Event>) {
+    prose(
+        events,
+        "Known Jira read and edit operations retain friendly targets even with different response formats.",
+    );
+    for (id, name, text) in [
+        (
+            "jira-read",
+            "mcp__atlassian__getJiraIssue",
+            r#"{"key":"DEMO-42","fields":{"summary":"Synthetic Jira issue","description":"Offline read preview"}}"#,
+        ),
+        (
+            "jira-edit",
+            "mcp__atlassian__editJiraIssue",
+            "Synthetic update completed",
+        ),
+    ] {
+        call(
+            events,
+            id,
+            name,
+            json!({"issueIdOrKey":"DEMO-42"}),
+            text.into(),
+            24,
+            Value::Null,
+        );
+    }
 }
 
 pub(super) fn events() -> Vec<Event> {
@@ -144,6 +183,7 @@ pub(super) fn events() -> Vec<Event> {
     call(&mut events,"background","shell",json!({"command":"cargo watch -x check"}),
         json!({"id":"background","running":true,"exit_code":null,"output":"Synthetic watcher is waiting for a change.\n"}).to_string(),10,
         json!({"shell":{"id":"background","background":true}}));
+    jira_events(&mut events);
     prose(
         &mut events,
         "Session tools expose readable facts, with the exact response behind Raw output.",
