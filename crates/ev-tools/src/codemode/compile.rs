@@ -314,7 +314,10 @@ impl Reader<'_> {
                 Some(_) if object => {
                     let key_at = to_u32(self.at);
                     if self.bytes.get(self.at) != Some(&b'"') {
-                        return Err(("object literal keys must be strings".into(), key_at));
+                        return Err((
+                            "object literal keys must be strings; use (object key value ...) for computed keys".into(),
+                            key_at,
+                        ));
                     }
                     let key = self.string()?;
                     self.space();
