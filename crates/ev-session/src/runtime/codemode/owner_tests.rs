@@ -404,3 +404,138 @@ fn real_host_result_append_failure_drains_then_retains_explicit_recovery_work() 
     );
     fixture.finish();
 }
+
+#[test]
+fn mixed_deferred_results_do_not_claim_all_calls_succeeded() {
+    let fixture = Fixture::new();
+    let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
+    let offered = tools.specs();
+    let settings = Settings::default();
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let requests = ["missing", "read-0"]
+        .into_iter()
+        .enumerate()
+        .map(|(recipe, path)| {
+            let call = ToolCall {
+                id: format!("mixed-{recipe}"),
+                name: "read_file".into(),
+                arguments: json!({"path":path}),
+            };
+            let prepared = tools.prepare_read(&call).unwrap();
+            let barrier = barrier.clone();
+            coordinator::Request {
+                recipe: u32::try_from(recipe).unwrap(),
+                call,
+                work: Box::new(move |cancel| {
+                    // both reads must start before either outcome can stop admission.
+                    let observation = prepared.execute(cancel);
+                    barrier.wait();
+                    observation
+                }),
+            }
+        })
+        .collect();
+    let mut host = Host {
+        session: &fixture.session,
+        tools: &tools,
+        parent: "outer",
+        offered: &offered,
+        settings: &settings,
+        cancel: &fixture.cancel,
+        started: 0,
+        completed: 0,
+        stopped: None,
+        fatal: None,
+        attachments: Attachments::default(),
+        stage: 0,
+    };
+    assert!(
+        host.resolve_prepared(requests, coordinator::Demand::new(1, usize::MAX))
+            .is_err()
+    );
+    assert_eq!((host.started, host.completed), (2, 1));
+    assert!(host.stopped.is_none());
+    assert!(
+        !host
+            .status()
+            .contains("all started nested tool calls have recorded successful results")
+    );
+    let results: Vec<_> = fixture
+        .session
+        .events()
+        .into_iter()
+        .filter(|event| event["type"] == "codemode.result")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|event| event["codemode_result"]["failed"] == true)
+            .count(),
+        1
+    );
+    drop(host);
+    fixture.finish();
+}
+
+#[test]
+fn status_requires_all_started_results_and_no_stopped_tool() {
+    let fixture = Fixture::new();
+    let tools = ToolSet::new(fixture.root.clone(), std::collections::BTreeMap::default());
+    let offered = tools.specs();
+    let settings = Settings::default();
+    let mut host = Host {
+        session: &fixture.session,
+        tools: &tools,
+        parent: "outer",
+        offered: &offered,
+        settings: &settings,
+        cancel: &fixture.cancel,
+        started: 0,
+        completed: 0,
+        stopped: None,
+        fatal: None,
+        attachments: Attachments::default(),
+        stage: 0,
+    };
+    for (started, completed, stopped, success) in [
+        (0, 0, None, false),
+        (1, 0, Some("read_file"), false),
+        (2, 1, None, false), // deferred completion can clear stopped after a failed observation.
+        (1, 1, Some("session_list"), false),
+        (2, 2, None, true),
+    ] {
+        host.started = started;
+        host.completed = completed;
+        host.stopped = stopped.map(str::to_owned);
+        let status = host.status();
+        assert!(status.contains(&format!("started={started} completed={completed}")));
+        assert_eq!(
+            status.contains("all started nested tool calls have recorded successful results"),
+            success,
+            "{status}"
+        );
+        assert_eq!(status.contains("earlier effects remain"), started > 0);
+    }
+    host.started = 0;
+    host.completed = 0;
+    host.stopped = None;
+    let limits = Limits {
+        output: 1,
+        ..Limits::default()
+    };
+    let program = Program::compile(
+        r#"(do (call "read_file" {"path":"read-0"}) "too large")"#,
+        &limits,
+    )
+    .unwrap();
+    let failure = program.run(&mut host, &fixture.cancel).unwrap_err();
+    assert!(failure.message.contains("smaller summary"), "{failure}");
+    assert_eq!((host.started, host.completed), (1, 1));
+    assert!(
+        host.status()
+            .contains("all started nested tool calls have recorded successful results")
+    );
+    drop(host);
+    fixture.finish();
+}

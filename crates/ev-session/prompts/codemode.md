@@ -43,3 +43,16 @@ For JSON aggregation, first inspect the shape with an ordinary read_file call. A
 Before submitting codemode, check: one enclosing let; flat name/value pairs; exactly one final body inside it; no guessed functions; get has a container followed by keys; str takes one value; concat joins strings. After a syntax error, simplify the program rather than repeating the same shape. After a nested tool runs, inspect started/completed counts before retrying; never blindly repeat effects.
 
 Express independent small read_file/grep_files/glob_files operations as separate tool calls in the same response. For reducing large intermediate results, code mode can construct local read recipes with `(defer "read_file" {"path":path})`, then demand a container with `(resolve recipes)`. Resolution preserves shape and order and overlaps at most four eligible local reads. Eager `call` remains serial. Only read_file, glob_files and grep_files can be deferred; Runner-backed sessions reject them. Arguments must be concrete. Resolve the first stage before constructing dependent reads. Reuse one recipe to execute once; undemanded recipes start nothing. Resolve before inspecting or returning recipe contents. Do not invent ref, agent or a parallel form. Keep output small and preserve ordering for writes, shell input and other effects. Failed resolution drains started reads without returning a partial aggregate; inspect started/completed counts before retrying.
+
+A call returns {text,data}, not a guaranteed domain object. Text-derived data
+can be null or another JSON envelope; MCP tools have no universal payload path.
+Inspect an unfamiliar read reply directly before writing extraction. `=` accepts
+scalars only: arrays/objects, even compared to null, error. Select known scalar
+fields instead of using equality to probe unknown types. `get-or` handles one
+key/index, not a null-safe path: present null stays null; missing keys or invalid
+array indices use the default; null/wrongly typed containers still error.
+Prepare and inspect input before a write. If its reply shape is unproven, issue
+the write separately, then verify with a read. Preserve request identities where
+supported. Never repeat a mutation merely to inspect its response shape. A local
+failure after calls started does not roll back effects; inspect recorded results
+and read current state before deciding whether any retry is safe.
