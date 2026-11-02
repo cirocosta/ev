@@ -44,6 +44,19 @@ fn literals_and_collections_encode_compact_sorted_json() {
 }
 
 #[test]
+fn computed_literal_keys_point_to_object_constructor() {
+    let error = eval(r#"(let key "北" {key:3})"#).unwrap_err();
+    assert_eq!(error.at, Some((1, 17)));
+    assert!(
+        error
+            .message
+            .contains("use (object key value ...) for computed keys"),
+        "{error}"
+    );
+    assert_eq!(ok(r#"(let key "北" (object key 3))"#), r#"{"北":3}"#);
+}
+
+#[test]
 fn premature_let_close_explains_body_placement() {
     let error = err("(let x 1 y 2) (+ x y)");
     assert!(error.contains("keep the body inside let"), "{error}");
