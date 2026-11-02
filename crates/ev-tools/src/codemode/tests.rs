@@ -116,6 +116,19 @@ fn iteration_forms_preserve_order() {
 }
 
 #[test]
+fn object_iteration_distinguishes_nested_arrays_from_keys() {
+    let source = r#"(let document {"items":[2 4 8]} (sum item document item))"#;
+    let error = err(source);
+    assert!(error.contains("select its array field with get"), "{error}");
+    assert!(error.contains("(keys object)"), "{error}");
+    assert_eq!(
+        ok(r#"(let document {"items":[2 4 8]} (sum item (get document "items") item))"#),
+        "14"
+    );
+    assert_eq!(ok(r#"(map key (keys {"a":1}) key)"#), r#"["a"]"#);
+}
+
+#[test]
 fn data_builtins() {
     let row = r#"(object "a" (list 1 (object "b" "deep")))"#;
     assert_eq!(ok(&format!("(get {row} \"a\" 1 \"b\")")), "\"deep\"");

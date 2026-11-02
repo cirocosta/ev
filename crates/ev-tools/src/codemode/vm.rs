@@ -487,7 +487,7 @@ impl Vm<'_> {
                     Value::Arr(items) => items,
                     Value::Obj(_) => {
                         return Err(
-                            "iteration needs an array; for an object, iterate its (keys object)"
+                            "iteration needs an array, not object; select its array field with get, or iterate its (keys object) if you need field names"
                                 .into(),
                         );
                     }
