@@ -34,6 +34,7 @@ pub(super) const META: f32 = 12.;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Act {
     Open,
+    CopyId,
     Approve(String),
     Deny(String),
     /// A question and the option chosen.
@@ -53,6 +54,7 @@ impl Act {
     fn name(&self) -> String {
         match self {
             Act::Open => "open".into(),
+            Act::CopyId => "copy-id".into(),
             Act::Approve(_) => "approve".into(),
             Act::Deny(_) => "deny".into(),
             Act::Answer(_, i) => format!("answer-{i}"),
@@ -68,7 +70,10 @@ impl Act {
     /// Whether the server refuses the action from a client without
     /// control.
     fn needs_control(&self) -> bool {
-        !matches!(self, Act::Open | Act::Rename | Act::Read | Act::Unread)
+        !matches!(
+            self,
+            Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread
+        )
     }
 }
 
@@ -190,6 +195,14 @@ impl Root {
     /// Runs `act` on session `key`. An action that takes control from
     /// another client waits for a second click, as the composer does.
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
+        if act == Act::CopyId {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.1));
+            self.menu = None;
+            self.armed = None;
+            self.hide_card(cx);
+            cx.notify();
+            return;
+        }
         if act == Act::Archive {
             self.begin_archive(&key, cx);
             return;
@@ -721,11 +734,12 @@ impl Root {
     /// The context menu, where the pointer opened it.
     pub(super) fn menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (key, at) = self.menu.clone()?;
-        let s = self.listed(&key)?;
-        if matches!(self.menu_mode, MenuMode::Projects) {
+        let s = self.listed(&key);
+        if s.is_some() && matches!(self.menu_mode, MenuMode::Projects) {
             return Some(self.project_picker_menu(&key, at, cx));
         }
         let items = self.menu_actions(&key, s);
+        let can_move = s.is_some() && self.can_move_project(&key);
         let (beside, merge, swap) = (key.clone(), key.clone(), key.clone());
         let mounted = self.workbench.columns.iter().any(|c| c.tabs.contains(&key));
         let menu = div()
@@ -757,10 +771,7 @@ impl Root {
                     }
                 }
             }))
-            .children(
-                self.can_move_project(&key)
-                    .then(|| Self::move_project_item(cx)),
-            )
+            .children(can_move.then(|| Self::move_project_item(cx)))
             .child(div().my_1().h(px(1.)).bg(theme::border()))
             .child(
                 menu_row("open-beside".into())
@@ -808,7 +819,10 @@ impl Root {
                 )
             })
             .child(Self::menu_next(cx))
-            .children((s.status == SESSION_CLOSED).then(|| Self::menu_delete(&key, cx)));
+            .children(
+                s.is_some_and(|s| s.status == SESSION_CLOSED)
+                    .then(|| Self::menu_delete(&key, cx)),
+            );
         Some(
             deferred(
                 anchored()
@@ -955,11 +969,14 @@ impl Root {
     fn menu_actions(
         &self,
         key: &Key,
-        s: &SessionInfo,
+        s: Option<&SessionInfo>,
     ) -> Vec<Option<(Act, Icon, String, &'static str)>> {
+        let copy = Some((Act::CopyId, Icon::Copy, "Copy Session ID".into(), ""));
+        let Some(s) = s else { return vec![copy] };
         let mut items: Vec<Option<(Act, Icon, String, &'static str)>> = vec![
             Some((Act::Open, Icon::ArrowUpRight, "Open".into(), "")),
             Some((Act::Rename, Icon::Pencil, "Rename".into(), "")),
+            copy,
         ];
         if let Some(a) = &s.approval {
             items.push(None);
@@ -1428,7 +1445,7 @@ fn verb(act: &Act) -> &'static str {
         Act::Stop(_) => "stop the turn",
         Act::Archive => "archive the session",
         Act::DiscardWorkspace => "discard the workspace",
-        Act::Open | Act::Rename | Act::Read | Act::Unread => "do that",
+        Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread => "do that",
     }
 }
 
@@ -1462,7 +1479,7 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
                 ..ev_client::Close::default()
             },
         ),
-        Act::Open | Act::Rename | Act::Read | Act::Unread => Ok(()),
+        Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
 }
 
@@ -1473,6 +1490,39 @@ mod tests {
 
     use crate::root::Seen;
     use crate::root::fixture::{at, listing, session};
+
+    #[gpui::test]
+    fn copy_session_id_is_local_and_targets_the_clicked_inactive_session(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        root.update(cx, |root, cx| {
+            let key = ("offline".into(), "0123456789abcdef0123456789abcdef".into());
+            root.selected = Some(("other".into(), "ffffffffffffffffffffffffffffffff".into()));
+            root.menu = Some((key.clone(), gpui::point(px(0.), px(0.))));
+            assert!(
+                root.menu(cx).is_some(),
+                "an unlisted tab still has a local menu"
+            );
+            let action = root
+                .menu_actions(&key, None)
+                .into_iter()
+                .flatten()
+                .find(|(_, _, label, _)| label == "Copy Session ID")
+                .expect("session menu offers a local copy action")
+                .0;
+            assert!(!action.needs_control());
+            root.sending.insert((key.clone(), Act::Archive));
+            root.act(key.clone(), action, cx);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(key.1.as_str())
+            );
+            assert!(root.menu.is_none());
+            assert_eq!(root.selected.as_ref().unwrap().0, "other");
+            assert_eq!(root.sending.len(), 1, "copy sends no RPC");
+            assert!(root.armed.is_none());
+        });
+    }
 
     #[gpui::test]
     fn archived_managed_session_can_retry_or_choose_workspace_disposition(cx: &mut TestAppContext) {
@@ -1493,7 +1543,7 @@ mod tests {
                 "archived roots remain retryable"
             );
             let actions: Vec<_> = root
-                .menu_actions(&key, root.listed(&key).unwrap())
+                .menu_actions(&key, root.listed(&key))
                 .into_iter()
                 .flatten()
                 .map(|(act, _, _, _)| act)
@@ -1569,7 +1619,7 @@ mod tests {
                         complete,
                     });
                     let actions: Vec<_> = root
-                        .menu_actions(&key, &s)
+                        .menu_actions(&key, Some(&s))
                         .into_iter()
                         .flatten()
                         .map(|(act, _, _, _)| act)
@@ -2006,7 +2056,7 @@ mod tests {
         let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(0)), cx));
         let reads = |s: &SessionInfo, cx: &mut TestAppContext| {
             root.update(cx, |root, _| {
-                root.menu_actions(&("mac".into(), s.id.clone()), s)
+                root.menu_actions(&("mac".into(), s.id.clone()), Some(s))
                     .into_iter()
                     .flatten()
                     .filter(|(act, ..)| matches!(act, Act::Read | Act::Unread))
