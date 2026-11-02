@@ -150,13 +150,9 @@ run_make install INSTALL_VIEW= || fail 'headless make install'
 [ -x "$BINDIR/ev" ] && [ ! -e "$BINDIR/ev-view" ] && [ ! -e "$BINDIR/ev-validate" ] || fail 'headless artifact set'
 
 reset
-(unset INSTALL_VIEW; run_make install) || fail 'default make install'
-if [ "$(uname -s)" = Darwin ]; then
-    [ -x "$BINDIR/ev-view" ] || fail 'default install on macOS left out the viewer'
-else
-    [ ! -e "$BINDIR/ev-view" ] || fail 'default install outside macOS installed the viewer'
-fi
-echo 'PASS default make install installs the viewer on macOS only'
+(run_make install INSTALL_VIEW=) || fail 'default make install'
+[ ! -e "$BINDIR/ev-view" ] || fail 'explicit CLI-only install added viewer'
+echo 'PASS explicit CLI-only install omits viewer'
 [ ! -e "$work/docker.log" ] || fail 'headless install accessed Docker'
 echo 'PASS headless opt-out installs only ev'
 

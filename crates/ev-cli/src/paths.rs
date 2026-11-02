@@ -287,6 +287,40 @@ mod tests {
     }
 
     #[test]
+    fn viewer_connection_keeps_a_compatible_different_build() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            state: root.path().into(),
+            config: root.path().join("home"),
+            codex: root.path().join("codex"),
+        };
+        let listener = UnixListener::bind(root.path().join("ev.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let fixture = std::thread::spawn(move || {
+            let body = format!(
+                r#"{{"api":{},"build":"different-build"}}"#,
+                ev_protocol::API
+            );
+            accept(&listener, "GET /v1/info")
+                .get_mut()
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+            );
+        });
+        paths.local("viewer-test", false).unwrap();
+        fixture.join().unwrap();
+    }
+
+    #[test]
     fn shutdown_not_connected_is_not_initial_absence() {
         for error in [
             io::Error::from(io::ErrorKind::NotConnected),

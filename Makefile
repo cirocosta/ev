@@ -2,10 +2,11 @@
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
+APPDIR ?= $(HOME)/Applications
 CARGO_TARGET_DIR ?= target
 # the viewer runs on macOS only; Linux is the server.
 ifeq ($(shell uname -s),Darwin)
-INSTALL_VIEW ?= view-install
+INSTALL_VIEW ?= local-app-install
 else
 INSTALL_VIEW ?=
 endif
@@ -34,10 +35,13 @@ dev-install:
 # native install needs no cross toolchain; portable workers are explicit.
 install:
 	WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh --check
-ifneq ($(strip $(INSTALL_VIEW) $(INSTALL_VALIDATE)),)
-	$(MAKE) $(INSTALL_VIEW) $(INSTALL_VALIDATE)
+ifneq ($(strip $(filter-out local-app-install,$(INSTALL_VIEW)) $(INSTALL_VALIDATE)),)
+	$(MAKE) $(filter-out local-app-install,$(INSTALL_VIEW)) $(INSTALL_VALIDATE)
 endif
 	BINDIR="$(BINDIR)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" CLI_PROFILE="$(CLI_PROFILE)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh
+ifneq ($(filter local-app-install,$(INSTALL_VIEW)),)
+	$(MAKE) local-app-install
+endif
 
 workers:
 	scripts/build-workers.sh
@@ -81,6 +85,7 @@ test-short: test-install
 
 test-install:
 	sh scripts/test-install.sh
+	sh scripts/test-local-app-install.sh
 
 validate:
 	cargo build --release -p ev-validate
@@ -94,6 +99,13 @@ view:
 
 view-run:
 	cargo run --release -p ev-view
+
+.PHONY: local-app-install
+local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
+local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),$(value APPDIR),$(APPDIR))
+local-app-install: export VIEW_BIN := $(VIEW_BIN)
+local-app-install: view
+	packaging/macos/install.sh
 
 view-install: view
 	install -d "$(BINDIR)"

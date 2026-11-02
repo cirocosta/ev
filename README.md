@@ -41,7 +41,18 @@ make install
 ```
 
 `make install` builds `ev` into `~/.cargo/bin` (set `BINDIR` to change it). On
-macOS it also builds and installs `ev-view`.
+macOS it also installs an ad-hoc signed `~/Applications/ev.app` (set `APPDIR`
+to change the application directory). Open **ev** from Spotlight, or use `ev view`.
+The `ev-view` launcher beside `ev` opens that exact app. `make install INSTALL_VIEW=`
+installs only the CLI. Local installs use the existing release build cache; they
+do not build release archives or require notarization.
+
+The app uses the standalone CLI to connect to the daemon or start it on demand.
+Opening a window does not upgrade a running daemon, and quitting the app leaves
+sessions running. Use `ev restart` explicitly when needed. Installation never
+restarts the daemon or quits the viewer; quit and reopen to use an updated app.
+App staging/signing failures preserve the previous app and launcher, but the CLI
+may already have updated: installation is not a transaction across all artifacts.
 
 ## First session
 

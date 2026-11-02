@@ -31,7 +31,7 @@ server to the screen.
 ## Platform support
 
 The viewer runs on macOS only; Linux is the server. The
-[Makefile](../../Makefile) installs `ev-view` only when `uname -s` is
+[Makefile](../../Makefile) installs `ev.app` and an `ev-view` launcher only when `uname -s` is
 `Darwin`, and `ev-gui` is cut down to a macOS backend (Metal, CoreText,
 AppKit) plus a headless test platform. Viewer unit tests use that headless
 platform; CONTRIBUTING notes that headless runs, including on Linux, do not
@@ -42,7 +42,8 @@ session (see [Development](development.md)).
 
 You usually start the viewer through the `ev` command, which
 [`ev-cli`](../../crates/ev-cli/src/app.rs) forwards to the `ev-view` binary
-installed beside it:
+launcher installed beside it. On macOS the launcher opens the exact app in
+`APPDIR` (default `~/Applications`), also available through Spotlight:
 
 ```sh
 ev view                    # open the window
@@ -52,6 +53,7 @@ ev view DIR --resume ID    # open an existing local session in DIR
 ```
 
 `ev view` connects to the local server first and starts one if none answers
+without opportunistically upgrading a running daemon
 (see `Paths::local` in [paths.rs](../../crates/ev-cli/src/paths.rs)). It then
 runs `ev-view` with `EV_STATE`, `EV_HOME`, `CODEX_HOME`, and `EV_BIN` set. For
 commands that open a window, `ev` spawns the viewer detached in its own
@@ -61,7 +63,24 @@ and hands the viewer `open --local ID`
 ([view.rs](../../crates/ev-cli/src/view.rs)). `perf` and a
 non-live `dump` do not need a server, so `ev view` does not start one for them.
 
-`ev-view` itself never starts a server. Without one, the sidebar shows the
+Normal launches (`ev-view`, `open`, and `settings`) reuse the running viewer
+for the same local state and configuration paths. They activate its window and
+open the requested session without replacing its tabs. A settings-only instance
+can open the main window on a later launch. Dock reopens also activate or restore
+the main window. Demo and performance windows remain independent processes.
+
+The viewer coordinates launches through a private lease and authenticated
+loopback endpoint under `EV_STATE/viewer-instances`. Configuration identity
+includes the local socket, settings path, `CODEX_HOME`, and `HOME`. A successful
+handoff means the existing viewer accepted the request, not that session discovery
+has completed. Up to 32 unresolved forwarded session launches wait for discovery;
+further requests show a failure notification instead of discarding older targets.
+A failed or uncertain handoff does not start a duplicate viewer.
+
+The installed app launcher uses the standalone CLI to start an absent server.
+Terminal launches preserve their PATH; Spotlight launches append conventional
+Homebrew and user tool directories after the inherited PATH, without running
+shell profiles. The raw bundled `ev-view` itself never starts a server. Without one, the sidebar shows the
 discovery error and suggests running `ev` or `ev serve`
 ([feed.rs](../../crates/ev-view/src/feed.rs)).
 

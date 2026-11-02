@@ -45,6 +45,12 @@ pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     }))
 }
 
+pub fn window(input: &[String]) -> bool {
+    input
+        .first()
+        .is_none_or(|word| !["sessions", "dump", "perf"].contains(&word.as_str()))
+}
+
 pub fn needs_server(input: &[String]) -> bool {
     match input.first().map(String::as_str) {
         Some("perf") => false,
@@ -130,6 +136,15 @@ mod tests {
     use super::*;
     fn strings(input: &[&str]) -> Vec<String> {
         input.iter().map(|word| (*word).to_owned()).collect()
+    }
+    #[test]
+    fn only_window_launches_disable_opportunistic_upgrade() {
+        for input in [vec![], vec!["open", "abc"], vec!["settings"], vec!["/tmp"]] {
+            assert!(window(&strings(&input)));
+        }
+        for command in ["sessions", "dump", "perf"] {
+            assert!(!window(&strings(&[command])));
+        }
     }
     #[test]
     fn reserved_viewer_commands_are_not_directory_paths() {

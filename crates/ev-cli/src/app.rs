@@ -649,7 +649,9 @@ impl App {
         let launch = crate::view::directory(input)?;
         let mut forwarded = input.to_vec();
         if crate::view::needs_server(input) {
-            let client = self.paths.local(&self.id, !replace)?;
+            let client = self
+                .paths
+                .local(&self.id, !replace && !crate::view::window(input))?;
             if let Some(directory) = launch {
                 let session = crate::view::session(&client, &directory, self.environment(&client))?;
                 writeln!(
@@ -682,13 +684,16 @@ impl App {
             .env("EV_HOME", &self.paths.config)
             .env("CODEX_HOME", &self.paths.codex)
             .env("EV_BIN", &executable);
+        if name == "ev-view" {
+            command.env_remove("EV_VIEW_EXEC");
+        }
         if replace {
+            if name == "ev-view" {
+                command.env("EV_VIEW_EXEC", "1");
+            }
             return Err(command.exec().into());
         }
-        let window = name == "ev-view"
-            && args
-                .first()
-                .is_none_or(|word| !["sessions", "dump", "perf"].contains(&word.as_str()));
+        let window = name == "ev-view" && crate::view::window(args);
         if window {
             command
                 .stdin(Stdio::null())
