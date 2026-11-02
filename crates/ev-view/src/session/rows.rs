@@ -1350,6 +1350,15 @@ pub(super) fn activity_summary<'a>(
     }
 }
 
+pub(super) fn activity_group(
+    turn: &Turn,
+    context: RunContext<'_>,
+    views: Option<&ToolCache>,
+) -> bool {
+    let summary = activity_summary(turn, context.key.item, Some(context), views);
+    summary.calls.len() + summary.thinking >= 2
+}
+
 pub(super) struct ActivitySummary<'a> {
     pub calls: Vec<&'a ev_protocol::ToolCallItem>,
     pub thinking: usize,
@@ -1461,19 +1470,17 @@ fn activity_rows(
                     entry,
                     item: start,
                 };
-                shapes.insert(
+                let context = RunContext {
+                    transcript: source,
+                    folds,
                     key,
-                    activity_shape(
-                        turn,
-                        RunContext {
-                            transcript: source,
-                            folds,
-                            key,
-                            originals,
-                        },
-                        views,
-                    ),
-                );
+                    originals,
+                };
+                // details and attached children do not make a primary item a group.
+                if !activity_group(turn, context, views) {
+                    continue;
+                }
+                shapes.insert(key, activity_shape(turn, context, views));
                 for item in start..end {
                     owners.insert(Key { item, ..key }, key);
                 }
@@ -1841,6 +1848,110 @@ mod tests {
     use ev_protocol::Event;
 
     #[test]
+    fn singleton_primary_items_are_direct_despite_activity_fold() {
+        for name in ["skill", "read_file", "edit_file", "shell", "subagent"] {
+            let mut t = foreground_shells(1);
+            let Entry::Turn(turn) = &mut t.entries[0] else {
+                panic!("turn")
+            };
+            let Item::Tool(tool) = &mut turn.items[0] else {
+                panic!("tool")
+            };
+            tool.call.name = name.into();
+            let mut folds = Folds::default();
+            folds.open.insert(0);
+            folds.activities.insert(Key::top(0, 0));
+            let rows = shaped_rows_with_originals(
+                &t,
+                &folds,
+                &HashMap::new(),
+                &ToolCache::default(),
+                0,
+                false,
+            );
+            assert!(
+                rows.iter().any(|r| r.0 == Row::Item(0, 0)),
+                "{name}: {rows:?}"
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| matches!(r.0, Row::Activity(..) | Row::Nested(..))),
+                "{name}: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn thinking_singleton_promotes_and_demotes_without_changing_source_key() {
+        let mut t = foreground_shells(1);
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            panic!("turn")
+        };
+        let tool = turn.items[0].clone();
+        turn.items = vec![Item::Thinking {
+            segment: "reason".into(),
+            text: "considering".into(),
+            duration_ms: None,
+            ended: true,
+            truncated: false,
+            interrupted: false,
+        }];
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let project = |t: &Transcript, folds: &Folds| {
+            shaped_rows_with_originals(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+                .into_iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>()
+        };
+        assert!(project(&t, &folds).contains(&Row::Item(0, 0)));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        turn.items.push(tool);
+        assert!(project(&t, &folds).contains(&Row::Activity(0, 0)));
+        assert!(project(&t, &folds).contains(&Row::Nested(0, 0)));
+        folds.activities.insert(Key::top(0, 0));
+        assert!(!project(&t, &folds).contains(&Row::Nested(0, 0)));
+        let Entry::Turn(turn) = &mut t.entries[0] else {
+            unreachable!()
+        };
+        turn.items.pop();
+        assert_eq!(activity_ranges(turn), [(0, 1)]);
+        assert!(project(&t, &folds).contains(&Row::Item(0, 0)));
+        assert!(folds.activities.contains(&Key::top(0, 0)));
+    }
+
+    #[test]
+    fn merged_shell_poll_singleton_uses_visible_count_and_search_originals() {
+        let events: Vec<Event> =
+            include_str!("../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let t = Transcript::from_events(&events);
+        let mut folds = Folds::default();
+        folds.open.insert(0);
+        let project = |originals| {
+            shaped_rows_with_originals(
+                &t,
+                &folds,
+                &HashMap::new(),
+                &ToolCache::default(),
+                0,
+                originals,
+            )
+            .into_iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+        };
+        assert!(!project(false).contains(&Row::Activity(0, 2)));
+        assert!(project(false).contains(&Row::Item(0, 2)));
+        assert!(project(true).contains(&Row::Activity(0, 2)));
+    }
+
+    #[test]
     fn fork_receipts_follow_their_message_or_containing_run() {
         let mut t = separated_tool_groups(1);
         let Entry::Turn(turn) = &mut t.entries[0] else {
@@ -1963,6 +2074,11 @@ mod tests {
         let mut child = Child::new("offline-study".into(), "synthetic-child".into());
         child.transcript =
             Transcript::from_events(&crate::terminal_demo::activity::headers(false, false));
+        let Entry::Turn(turn) = &mut child.transcript.entries[0] else {
+            panic!("child turn")
+        };
+        // keep this fixture's child section a real multi-item group.
+        turn.items.insert(2, turn.items[1].clone());
         let children = HashMap::from([(call, child)]);
         let mut folds = Folds::default();
         folds.open.insert(0);

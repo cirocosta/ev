@@ -1871,7 +1871,7 @@ mod diff_preview_tests {
                 .count()
         };
         view.update(cx, |view, _| {
-            assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 1)));
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
             assert_eq!(diff_rows(view), 0);
         });
         let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));

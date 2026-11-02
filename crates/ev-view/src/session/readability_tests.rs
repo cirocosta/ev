@@ -84,7 +84,7 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
     });
     let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: session.clone(),
-        only: Some(Row::Nested(0, 1)),
+        only: Some(Row::Item(0, 1)),
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let name = cx.debug_bounds("activity-child-name").unwrap();
@@ -224,7 +224,16 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
                 ),
                 _ => unreachable!(),
             };
-            assert!(nested, "continuations follow their grouped owner: {row:?}");
+            let owner_nested = session.read_with(cx, |v, _| {
+                let key = super::super::rows::activity_key(row).unwrap();
+                v.rows
+                    .iter()
+                    .any(|r| r.0 == Row::Nested(key.entry, key.item))
+            });
+            assert_eq!(
+                nested, owner_nested,
+                "continuations follow their owner: {row:?}"
+            );
             let content = cx.debug_bounds(selector).unwrap();
             if let Row::Diff(row) = row {
                 assert_eq!(
@@ -641,7 +650,7 @@ fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
             let view = session(&events, cx);
             let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
                 session: view.clone(),
-                only: Some(Row::Nested(0, 0)),
+                only: Some(Row::Item(0, 0)),
             });
             cx.simulate_resize(gpui::size(px(460.), px(900.)));
             cards::capture_jira_label_colors();
@@ -688,7 +697,7 @@ fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppConte
         let view = session(&mcp_events(result), cx);
         let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
             session: view.clone(),
-            only: Some(Row::Nested(0, 0)),
+            only: Some(Row::Item(0, 0)),
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let header = cx.debug_bounds("activity-tool-0-0").unwrap();
@@ -742,7 +751,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
     let view = session(&mcp_events(Some((MCP_ISSUE, false))), cx);
     let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: view.clone(),
-        only: Some(Row::Nested(0, 0)),
+        only: Some(Row::Item(0, 0)),
     });
     cx.simulate_resize(gpui::size(px(320.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -873,7 +882,7 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                                 .iter()
                                 .filter(|(row, _)| matches!(row, Row::Activity(..)))
                                 .count(),
-                            if grouped { 1 } else { 8 }
+                            1
                         );
                     });
                     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
@@ -934,11 +943,7 @@ fn assert_mixed_header(
             && *color == gpui::Hsla::from(theme::faint())));
     }
     let gutter = cx.debug_bounds("activity-gutter").unwrap();
-    assert!(
-        nested,
-        "an activity child must be one level below its group: {row:?}"
-    );
-    let inset = px(20.) + plan_level;
+    let inset = px(if nested { 20. } else { 0. }) + plan_level;
     let terminal = cx.debug_bounds("process-terminal");
     if let Some(terminal) = terminal {
         assert_eq!(terminal.left() - gutter.left(), inset, "{row:?}");
@@ -1062,7 +1067,7 @@ fn mixed_file_paths_use_quiet_normal_mono_in_both_palettes(cx: &mut TestAppConte
         theme::set_appearance(appearance);
         let session = session(&crate::terminal_demo::activity::headers(true, false), cx);
         let rows = session.read_with(cx, |v, _| v.rows.iter().filter_map(|(row, _)| {
-            let Row::Nested(e, i) = *row else { return None };
+            let (Row::Nested(e, i) | Row::Item(e, i)) = *row else { return None };
             let Entry::Turn(turn) = &v.transcript.entries[e] else { return None };
             matches!(&turn.items[i], Item::Tool(tool) if matches!(tool.call.name.as_str(), "read_file" | "edit_file" | "write_file"))
                 .then_some(*row)

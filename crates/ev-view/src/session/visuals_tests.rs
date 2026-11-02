@@ -1868,7 +1868,7 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
         let ix = view
             .rows
             .iter()
-            .position(|row| row.0 == Row::Child(call, rows::Step::Nested(0, 0)))
+            .position(|row| row.0 == Row::Child(call, rows::Step::Item(0, 0)))
             .unwrap();
         view.list.scroll_to(gpui::ListOffset {
             item_ix: ix,
