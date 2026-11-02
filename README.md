@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/macos/ev.svg" width="128" height="128" alt="ev app icon: paper layered into amber and ink by a wave">
+</p>
+
 # ev
 
 ev is a coding agent whose sessions live on a server. You talk to a session
