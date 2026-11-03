@@ -216,14 +216,8 @@ impl Session {
                 return;
             }
         };
-        let factory = &self.config.provider;
         if self.config.auditor.is_none() {
-            let policy = ev_provider::config::Store::new(
-                factory.home.clone(),
-                factory.codex_home.clone(),
-                factory.environment.clone(),
-            )
-            .resolve("decisions");
+            let policy = self.config.provider.store().resolve("decisions");
             let available = policy
                 .is_ok_and(|(_, assignment)| self.config.audit_budget.claim(assignment.budget));
             if !available {

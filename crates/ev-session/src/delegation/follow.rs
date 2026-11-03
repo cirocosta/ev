@@ -582,14 +582,12 @@ fn launch_child(
                 .collect::<Vec<_>>(),
         )
     };
-    let factory = &session.config.provider;
-    let mut settings = ev_provider::config::Store::new(
-        factory.home.clone(),
-        factory.codex_home.clone(),
-        factory.environment.clone(),
-    )
-    .defaults()
-    .unwrap_or_default();
+    let mut settings = session
+        .config
+        .provider
+        .store()
+        .defaults()
+        .unwrap_or_default();
     for key in ["provider", "model", "effort"] {
         let value = text(intent, key);
         if !value.is_empty() {

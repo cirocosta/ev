@@ -1,5 +1,5 @@
 //! Independent completion audits through the bounded `TypeSafe` decision API.
-use crate::{Error, Factory, config::Store};
+use crate::{Error, Factory};
 use ev_protocol::{Goal, Verdict, VerdictEvidence, VerdictUsage};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt::Write, sync::atomic::AtomicBool, time::Duration};
@@ -16,11 +16,7 @@ const GAPS: [&str; 6] = [
 ];
 
 pub fn availability(factory: &Factory) -> bool {
-    let store = Store::new(
-        factory.home.clone(),
-        factory.codex_home.clone(),
-        factory.environment.clone(),
-    );
+    let store = factory.store();
     store
         .resolve("decisions")
         .is_ok_and(|(connection, _)| store.key_for(&connection).is_ok())
@@ -48,11 +44,7 @@ pub fn decide(
     questions: &Value,
     cancel: &AtomicBool,
 ) -> Result<Value, Error> {
-    let store = Store::new(
-        factory.home.clone(),
-        factory.codex_home.clone(),
-        factory.environment.clone(),
-    );
+    let store = factory.store();
     let (connection, assignment) = store.resolve("decisions")?;
     if connection.adapter != "typesafe" || !assignment.model.is_empty() && assignment.model != MODEL
     {

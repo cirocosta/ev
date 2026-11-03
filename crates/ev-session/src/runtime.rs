@@ -268,11 +268,7 @@ impl Session {
                 let budget = self.config.audit_budget.clone();
                 let credentials = factory.clone();
                 let decide: ev_tools::decisions::Decider = Arc::new(move |request, cancel| {
-                    let store = ev_provider::config::Store::new(
-                        factory.home.clone(),
-                        factory.codex_home.clone(),
-                        factory.environment.clone(),
-                    );
+                    let store = factory.store();
                     let (_, assignment) = store
                         .resolve("decisions")
                         .map_err(|e| ev_tools::ToolError(e.to_string()))?;
@@ -448,12 +444,7 @@ impl Session {
             return (Usage::default(), Some(error.to_string()));
         }
         if self.config.runtime.is_none() {
-            let factory = &self.config.provider;
-            let store = ev_provider::config::Store::new(
-                factory.home.clone(),
-                factory.codex_home.clone(),
-                factory.environment.clone(),
-            );
+            let store = self.config.provider.store();
             if let Ok(connection) = store.connection(if settings.provider.is_empty() {
                 "codex"
             } else {
@@ -495,17 +486,14 @@ impl Session {
         tools.begin_turn();
         let _resources = ToolTurn(tools.clone());
         let factory = &self.config.provider;
-        let adapter = ev_provider::config::Store::new(
-            factory.home.clone(),
-            factory.codex_home.clone(),
-            factory.environment.clone(),
-        )
-        .connection(if settings.provider.is_empty() {
-            "codex"
-        } else {
-            &settings.provider
-        })
-        .map_or_else(|_| settings.provider.clone(), |c| c.adapter);
+        let adapter = factory
+            .store()
+            .connection(if settings.provider.is_empty() {
+                "codex"
+            } else {
+                &settings.provider
+            })
+            .map_or_else(|_| settings.provider.clone(), |c| c.adapter);
         let (window, requested_threshold) = provider.context_budget().unwrap_or_else(|| {
             ev_provider::catalog::budget(
                 &factory.home,

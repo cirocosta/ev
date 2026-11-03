@@ -250,12 +250,7 @@ impl Background {
         }
     }
     fn provider_store(&self) -> ev_provider::config::Store {
-        let factory = &self.manager.config.provider;
-        ev_provider::config::Store::new(
-            factory.home.clone(),
-            factory.codex_home.clone(),
-            factory.environment.clone(),
-        )
+        self.manager.config.provider.store()
     }
     fn policy(&self, role: &str) -> Result<(bool, usize)> {
         if let Some(policy) = &self.config.policy {

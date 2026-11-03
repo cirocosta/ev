@@ -242,6 +242,15 @@ pub struct Factory {
     pub environment: std::collections::BTreeMap<String, String>,
 }
 impl Factory {
+    /// The provider settings store for this factory's directories.
+    #[must_use]
+    pub fn store(&self) -> config::Store {
+        config::Store::new(
+            self.home.clone(),
+            self.codex_home.clone(),
+            self.environment.clone(),
+        )
+    }
     pub fn provider(
         &self,
         name: &str,
@@ -258,11 +267,7 @@ impl Factory {
         cancel: &AtomicBool,
     ) -> Result<Box<dyn Provider>, Error> {
         check_cancel(cancel)?;
-        let store = config::Store::new(
-            self.home.clone(),
-            self.codex_home.clone(),
-            self.environment.clone(),
-        );
+        let store = self.store();
         let captured = store.connection(if name.is_empty() { "codex" } else { name })?;
         store.session_enabled(&captured)?;
         if captured.adapter == "codex" {

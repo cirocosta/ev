@@ -172,14 +172,12 @@ impl Session {
                         .models(text(request, "machine"), cancel)
                         .map(|value| ev_tools::ToolResult::text(value.to_string()));
                 }
-                let factory = &self.config.provider;
-                let catalog = ev_provider::config::Store::new(
-                    factory.home.clone(),
-                    factory.codex_home.clone(),
-                    factory.environment.clone(),
-                )
-                .catalog()
-                .map_err(|e| SessionError::unavailable(e.to_string()))?;
+                let catalog = self
+                    .config
+                    .provider
+                    .store()
+                    .catalog()
+                    .map_err(|e| SessionError::unavailable(e.to_string()))?;
                 return Ok(ev_tools::ToolResult::text(catalog.to_string()));
             }
             if !task.is_empty() && !child.is_empty() {
