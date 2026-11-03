@@ -3,14 +3,14 @@
 //! is the session's side, which sends each call and waits for its result.
 //! Calls run concurrently; a call ends with exactly one result, even when the
 //! connection is lost.
-use crate::{Result, ToolError, ToolResult, ToolSet, codemode, shell};
+use crate::{Result, ToolError, ToolResult, ToolSet, codemode, lock, shell};
 use ev_protocol::Facts;
 use ev_protocol::model::ToolCall;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, Read as _, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 /// The tools a [`Runner`] executes; the rest stay with the session.
@@ -177,7 +177,7 @@ fn serve_connection(
         move |reply: &Reply| {
             let mut line = serde_json::to_vec(reply).unwrap_or_default();
             line.push(b'\n');
-            let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut output = lock(&output);
             let _ = output.write_all(&line).and_then(|()| output.flush());
         }
     };
@@ -687,10 +687,6 @@ fn write_line(writer: &mut (impl Write + ?Sized), request: &Request) -> std::io:
     line.push(b'\n');
     writer.write_all(&line)?;
     writer.flush()
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

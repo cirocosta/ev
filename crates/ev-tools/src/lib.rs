@@ -798,6 +798,12 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
         parameters,
     }
 }
+/// Observation and cleanup still run after a panic elsewhere.
+pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
     Ok(serde_json::from_value(value.clone())?)
 }

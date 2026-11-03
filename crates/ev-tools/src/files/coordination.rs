@@ -1,5 +1,5 @@
 //! In-process coordination for native file operations, not external writers.
-use crate::{Result, ToolError};
+use crate::{Result, ToolError, lock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
@@ -41,12 +41,6 @@ pub(crate) fn observations() -> Arc<Mutex<Observations>> {
     registry.contexts.retain(|entry| entry.strong_count() != 0);
     registry.contexts.push(Arc::downgrade(&context));
     context
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Orders native mutations and their journal publication. Acquire only after

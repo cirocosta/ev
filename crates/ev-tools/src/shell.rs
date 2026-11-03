@@ -1,5 +1,5 @@
 //! Session-owned process groups. Observations consume buffered output.
-use crate::{Result, ToolError};
+use crate::{Result, ToolError, lock};
 use ev_protocol::{ShellFacts, ShellLifecycle, ShellPhase};
 
 use nix::poll::{PollFd, PollFlags, poll};
@@ -27,20 +27,14 @@ struct Publication {
 }
 impl Publication {
     fn release(&self, publish: bool) {
-        let mut decision = self
-            .decision
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut decision = lock(&self.decision);
         if decision.is_none() {
             *decision = Some(publish);
         }
         self.changed.notify_all();
     }
     fn wait(&self) -> bool {
-        let mut decision = self
-            .decision
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut decision = lock(&self.decision);
         while decision.is_none() {
             decision = self
                 .changed
@@ -174,10 +168,7 @@ impl Manager {
     }
     pub fn reserve_id(&self, id: &str) {
         if let Some(id) = id.strip_prefix("sh").and_then(|s| s.parse::<u64>().ok()) {
-            let mut registry = self
-                .registry
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut registry = lock(&self.registry);
             registry.next = registry.next.max(id);
         }
     }
@@ -276,9 +267,7 @@ impl Manager {
         Ok(process.observe(Duration::ZERO, cancelled))
     }
     pub fn list(&self) -> Vec<Info> {
-        self.registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.registry)
             .processes
             .iter()
             .map(|p| Info {
@@ -288,11 +277,7 @@ impl Manager {
                 running: p.running(),
                 pid: u32::try_from(p.pid.as_raw()).expect("positive Unix pid"),
                 started: Some(p.started_wall),
-                exit_code: p
-                    .state
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                exit_code: lock(&p.state.0)
                     .exit_code
                     .and_then(|code| i32::try_from(code).ok()),
             })
@@ -301,50 +286,25 @@ impl Manager {
     /// Whether no shell runs and every shell's output was read: dropping
     /// the shells then loses nothing a later poll would show.
     pub fn settled(&self) -> bool {
-        self.registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .processes
-            .iter()
-            .all(|process| {
-                let state = process
-                    .state
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.ended.is_some() && state.written == 0
-            })
+        lock(&self.registry).processes.iter().all(|process| {
+            let state = lock(&process.state.0);
+            state.ended.is_some() && state.written == 0
+        })
     }
     /// Wake every observation so it sees a cancel flag set since it began
     /// waiting; set the flag first.
     pub fn wake(&self) {
-        let processes: Vec<_> = self
-            .registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .processes
-            .iter()
-            .cloned()
-            .collect();
+        let processes: Vec<_> = lock(&self.registry).processes.iter().cloned().collect();
         for process in processes {
             // an observation between its flag check and its wait holds the
             // state lock, so taking it first loses no wakeup.
-            drop(
-                process
-                    .state
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            drop(lock(&process.state.0));
             process.state.1.notify_all();
         }
     }
     pub fn close(&self) {
         let processes = {
-            let mut registry = self
-                .registry
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut registry = lock(&self.registry);
             if registry.closed {
                 return;
             }
@@ -405,21 +365,12 @@ impl Drop for SpawnGuard {
         // keep the unreaped child until the final group signal, including
         // failure to create the waiter that normally owns that responsibility.
         let _ = killpg(self.pid, Signal::SIGKILL);
-        self.state
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop_reader = Some(Instant::now());
+        lock(&self.state.0).stop_reader = Some(Instant::now());
         self.state.1.notify_all();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
-        if let Some(mut child) = self
-            .child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(mut child) = lock(&self.child).take() {
             let _ = child.wait();
         }
     }
@@ -557,10 +508,7 @@ impl Process {
                     phase,
                 });
             }
-            let mut state = exit_state
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = lock(&exit_state.0);
             state.exit_code = exit.ok();
             state.ended = Some(ended);
             changes.fetch_add(1, Ordering::Release);
@@ -584,24 +532,12 @@ impl Process {
         })
     }
     fn running(&self) -> bool {
-        self.state
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .ended
-            .is_none()
+        lock(&self.state.0).ended.is_none()
     }
     fn observe(&self, wait: Duration, cancelled: &AtomicBool) -> Observation {
-        let _observation = self
-            .observation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _observation = lock(&self.observation);
         let deadline = Instant::now() + wait;
-        let mut state = self
-            .state
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock(&self.state.0);
         while state.ended.is_none()
             && Instant::now() < deadline
             && !cancelled.load(Ordering::Acquire)
@@ -653,20 +589,13 @@ impl Process {
         }
     }
     fn stop(&self, force: bool) {
-        let mut stopped = self
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stopped = lock(&self.stopped);
         if *stopped {
             return;
         }
         if !force {
             let _ = killpg(self.pid, Signal::SIGTERM);
-            let state = self
-                .state
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = lock(&self.state.0);
             drop(
                 self.state
                     .1
@@ -677,27 +606,13 @@ impl Process {
         // descendants can survive the group leader; always signal the entire group.
         let _ = killpg(self.pid, Signal::SIGKILL);
         // an escaped descendant can retain the pipe; shutdown closes our reader.
-        self.state
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop_reader = Some(Instant::now());
+        lock(&self.state.0).stop_reader = Some(Instant::now());
         self.state.1.notify_all();
-        let threads = std::mem::take(
-            &mut *self
-                .threads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let threads = std::mem::take(&mut *lock(&self.threads));
         for thread in threads {
             let _ = thread.join();
         }
-        if let Some(mut child) = self
-            .child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+        if let Some(mut child) = lock(&self.child).take() {
             let _ = child.wait();
         }
         *stopped = true;
@@ -714,10 +629,7 @@ impl Drop for Process {
 fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Condvar)) {
     let mut buffer = vec![0; 32 << 10];
     loop {
-        if output_state
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        if lock(&output_state.0)
             .stop_reader
             .is_some_and(|stopped| stopped.elapsed() >= Duration::from_millis(100))
         {
@@ -735,10 +647,7 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => {
-                let mut state = output_state
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut state = lock(&output_state.0);
                 let chunk = &buffer[..n];
                 state.written += n as u64;
                 state.newlines += memchr::memchr_iter(b'\n', chunk).count() as u64;
@@ -756,11 +665,7 @@ fn read_output(mut reader: std::io::PipeReader, output_state: &(Mutex<State>, Co
             Err(_) => break,
         }
     }
-    output_state
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drained = true;
+    lock(&output_state.0).drained = true;
     output_state.1.notify_all();
 }
 
