@@ -883,9 +883,9 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            let before = root.side_rows(None).0;
+            let before = root.session_list_rows(None).0;
             root.next_needing_you(cx);
-            assert_eq!(root.side_rows(None).0, before);
+            assert_eq!(root.session_list_rows(None).0, before);
             let (_, n) = root
                 .inbox
                 .read(cx)

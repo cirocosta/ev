@@ -1210,7 +1210,7 @@ mod attention_tests {
                 machine_count, 0,
                 "reviewing the parent clears the blue count"
             );
-            let (rows, _) = root.side_rows(None);
+            let (rows, _) = root.session_list_rows(None);
             assert_eq!(rows.len(), 1, "the reviewed branch is listed once");
             assert!(matches!(
                 rows[0].side,

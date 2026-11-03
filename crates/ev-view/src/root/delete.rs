@@ -847,7 +847,7 @@ mod tests {
             root
         });
         root.update(cx, |root, cx| {
-            let before = root.side_rows(None).0;
+            let before = root.session_list_rows(None).0;
             root.prepare_delete(vec![("mac".into(), "child".into())], cx);
             assert!(root.deletion.is_none());
             let inbox = root.inbox.read(cx);
@@ -856,7 +856,7 @@ mod tests {
             assert!(notice.important());
             assert_eq!(inbox.unread(), 1);
             assert_eq!(
-                root.side_rows(None).0,
+                root.session_list_rows(None).0,
                 before,
                 "feedback must not add a sidebar row"
             );

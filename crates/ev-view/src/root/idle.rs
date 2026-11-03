@@ -1836,7 +1836,7 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
     root.update(cx, |root, cx| {
         root.replace();
         root.show_directory(cx);
-        root.side_rows(None);
+        root.session_list_rows(None);
         assert!(root.facts.borrow().as_ref().unwrap().1.start.is_some());
         let mut machines = listing(std::iter::once(session(5)));
         machines[0].stale = Some("offline".into());

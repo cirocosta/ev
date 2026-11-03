@@ -219,7 +219,7 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
         root
     });
     root.update(cx, |root, _| {
-        root.side_rows(None);
+        root.session_list_rows(None);
         assert_eq!(root.forests.borrow().0.len(), 2);
         let mut machines = root.machines.clone().unwrap();
         machines[0].sessions_mut().unwrap().reverse();
@@ -229,7 +229,7 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
             2,
             "the filtered scope is global, not a removed machine"
         );
-        let (rows, _) = root.side_rows(None);
+        let (rows, _) = root.session_list_rows(None);
         assert_eq!(rows.len(), 3);
         assert_eq!(root.forests.borrow().0.len(), 2);
     });
@@ -446,7 +446,7 @@ fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entit
 /// The single feed's conversations, with their ancestry depth.
 fn feed_sessions(root: &Root) -> Vec<(String, u8)> {
     let machines = root.machines.as_ref().unwrap();
-    root.side_rows(None)
+    root.session_list_rows(None)
         .0
         .into_iter()
         .filter_map(|row| match row.side {
@@ -672,7 +672,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
                 ("fork".into(), 0),
             ]
         );
-        let rows = root.side_rows(None).0;
+        let rows = root.session_list_rows(None).0;
         let counts: Vec<_> = rows
             .iter()
             .filter_map(|row| match &row.side {
@@ -769,7 +769,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         root.reveal("mac", "deep");
         root
     });
-    let rows = |root: &Root| root.side_rows(None).0;
+    let rows = |root: &Root| root.session_list_rows(None).0;
     // a change shows at once, as rows built without a kept forest show it.
     let changes = |root: &mut Root, change: &dyn Fn(&mut Root)| {
         let before = rows(root);

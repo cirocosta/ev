@@ -136,7 +136,7 @@ impl Root {
             }
             _ => {
                 self.sync_session_filters(cx);
-                let (rows, at) = self.side_rows(scroll_to);
+                let (rows, at) = self.session_list_rows(scroll_to);
                 self.splice_side(rows);
                 self.side_built = Some((built, self.frames.get()));
                 at
@@ -195,9 +195,9 @@ impl Root {
             .into_any_element()
     }
 
-    /// A hash of everything [`Self::side_rows`] reads: the listing, by its
-    /// changes and where its sessions live, and the reader's folds, which
-    /// stay few, so hashing them each frame costs little.
+    /// A hash of everything [`Self::session_list_rows`] reads: the listing,
+    /// by its changes and where its sessions live, and the reader's folds,
+    /// which stay few, so hashing them each frame costs little.
     pub(super) fn side_inputs(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         // sets hash in no order: each member mixes alone, then they add.
@@ -373,11 +373,6 @@ impl Root {
             }
         }
         self.side = rows;
-    }
-
-    /// One session feed; provenance shapes branches, not duplicate sections.
-    pub(super) fn side_rows(&self, place: Option<&Reveal>) -> (Vec<SideRow>, Option<usize>) {
-        self.session_list_rows(place)
     }
 
     /// A session's row, followed by the rows of the conversations it

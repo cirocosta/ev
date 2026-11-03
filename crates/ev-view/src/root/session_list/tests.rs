@@ -20,7 +20,7 @@ fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> gpui:
 }
 fn keys(root: &Root) -> Vec<super::super::Key> {
     let machines = root.machines.as_ref().unwrap();
-    root.side_rows(None)
+    root.session_list_rows(None)
         .0
         .into_iter()
         .filter_map(|row| {
@@ -55,7 +55,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
     root.update(&mut cx, |root, _| {
         let key = ("mac".into(), "parent".into());
         root.unfolded.insert(key.clone());
-        let rows = root.side_rows(None).0;
+        let rows = root.session_list_rows(None).0;
         assert_eq!(ids(root).len(), 4);
         assert!(matches!(
             rows.last().unwrap().side,
@@ -70,7 +70,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
         assert_ne!(root.side_inputs(), before);
         assert_eq!(ids(root).len(), 7);
         assert!(matches!(
-            root.side_rows(None).0.last().unwrap().side,
+            root.session_list_rows(None).0.last().unwrap().side,
             Side::ChildrenMore { expanded: true, .. }
         ));
         root.expanded_children.remove(&key);
@@ -78,7 +78,7 @@ fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child
         assert_eq!(ids(root).len(), 6);
         assert!(
             !root
-                .side_rows(None)
+                .session_list_rows(None)
                 .0
                 .iter()
                 .any(|row| matches!(row.side, Side::ChildrenMore { .. }))
@@ -151,7 +151,7 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
             keys(root),
             [] as [(std::string::String, std::string::String); 0]
         );
-        assert!(root.side_rows(None).0.iter().any(
+        assert!(root.session_list_rows(None).0.iter().any(
             |row| matches!(&row.side, Side::Message(text, false) if text == "No matching sessions")
         ));
         root.session_filter_event(&Event::Query(String::new()), cx);
@@ -585,7 +585,7 @@ fn anchor_follows_identity_when_another_session_is_promoted() {
         ],
     );
     root.update(&mut cx, |root, _| {
-        let rows = root.side_rows(None).0;
+        let rows = root.session_list_rows(None).0;
         root.splice_side(rows);
         root.sidebar_list.scroll_to(ListOffset {
             item_ix: 1,
@@ -596,7 +596,7 @@ fn anchor_follows_identity_when_another_session_is_promoted() {
         sessions.iter_mut().find(|s| s.id == "c").unwrap().status = "running".into();
         sessions.reverse();
         root.replace_listing(replacement);
-        let rows = root.side_rows(None).0;
+        let rows = root.session_list_rows(None).0;
         root.splice_side(rows);
         let top = root.sidebar_list.logical_scroll_top();
         assert_eq!(ids(root)[top.item_ix], "b");

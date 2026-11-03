@@ -145,6 +145,7 @@ impl Root {
         });
     }
 
+    /// One session feed; provenance shapes branches, not duplicate sections.
     pub(super) fn session_list_rows(
         &self,
         place: Option<&Reveal>,

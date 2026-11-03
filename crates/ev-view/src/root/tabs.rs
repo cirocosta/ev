@@ -624,12 +624,6 @@ impl Root {
         self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
     }
 
-    /// Starts a session where the open one works, or where the empty pane
-    /// would; with neither, opens the directory form.
-    pub(super) fn new_session_here(&mut self, cx: &mut Context<Self>) {
-        self.show_new_session(cx);
-    }
-
     /// Closes the top page or overlay: Settings, a page such as the
     /// directory form or a machine, then the session's timeline, Changes or
     /// file pane; the box takes the keys.
@@ -748,7 +742,7 @@ pub(super) fn window_keys(
             r.focus_composer(cx);
         }
     });
-    on::<NewSession>(root, cx, Root::new_session_here);
+    on::<NewSession>(root, cx, Root::show_new_session);
     on::<NewDirectorySession>(root, cx, Root::show_directory);
     on::<CloseTab>(root, cx, Root::close_selected_tab);
     on::<ReopenClosedTab>(root, cx, Root::reopen_closed_tab);
@@ -1306,7 +1300,7 @@ mod tests {
         root.update(&mut cx, |root, cx| {
             let key: Key = ("mac".into(), format!("{:032x}", 6));
             root.select_tab(&key, cx);
-            root.new_session_here(cx);
+            root.show_new_session(cx);
             assert!(root.setups.is_empty());
             assert!(matches!(root.page, Some(super::super::Page::NewSession(_))));
             assert!(root.new_session.is_some());
