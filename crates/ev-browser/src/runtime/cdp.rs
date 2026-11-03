@@ -1,9 +1,9 @@
 //! The debugger pipe: NUL-framed messages over nonblocking descriptors.
-use crate::{Result, check_cancel, err, transport};
+use super::Interrupt;
+use crate::{Result, err, transport};
 use std::{
     fs::File,
     io::{BufRead, BufReader, Write},
-    sync::atomic::AtomicBool,
     time::Instant,
 };
 
@@ -38,14 +38,13 @@ impl Cdp {
         &mut self,
         text: &str,
         deadline: Instant,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<()> {
         let mut data = text.as_bytes().to_vec();
         data.push(0);
         let mut remaining = data.as_slice();
         while !remaining.is_empty() {
-            check_cancel(cancel, closed)?;
+            halt.check()?;
             if Instant::now() >= deadline {
                 return Err(transport("browser debugger write timed out"));
             }
@@ -65,14 +64,9 @@ impl Cdp {
         }
         Ok(())
     }
-    pub(super) fn read(
-        &mut self,
-        deadline: Instant,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<Vec<u8>> {
+    pub(super) fn read(&mut self, deadline: Instant, halt: Interrupt<'_>) -> Result<Vec<u8>> {
         loop {
-            check_cancel(cancel, closed)?;
+            halt.check()?;
             if Instant::now() >= deadline {
                 return Err(crate::deadline("browser debugger request timed out"));
             }

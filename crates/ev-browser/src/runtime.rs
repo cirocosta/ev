@@ -84,6 +84,18 @@ struct Tab {
     loading: bool,
     within: u64,
 }
+/// What ends a blocking browser call: the caller's cancel, or the browser
+/// being closed.
+#[derive(Clone, Copy)]
+pub(crate) struct Interrupt<'a> {
+    pub cancel: &'a AtomicBool,
+    pub closed: &'a AtomicBool,
+}
+impl Interrupt<'_> {
+    fn check(self) -> Result<()> {
+        check_cancel(self.cancel, self.closed)
+    }
+}
 pub(crate) struct StartupFailure {
     pub error: crate::Error,
     pub owner: Option<Box<Runtime>>,
@@ -125,10 +137,9 @@ pub(crate) struct Runtime {
 impl Runtime {
     pub fn start(
         config: &Config,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> std::result::Result<Self, StartupFailure> {
-        check_cancel(cancel, closed)?;
+        halt.check()?;
         let binary = chrome_binary(&config.environment)?;
         sweep_profiles();
         let (profile, profile_lock) = private_profile()?;
@@ -206,7 +217,7 @@ impl Runtime {
             runtime.diagnostics = Some(Diagnostics::new(
                 runtime.child.stderr.take().expect("piped Chrome stderr"),
             )?);
-            runtime.initialize(cancel, closed)
+            runtime.initialize(halt)
         })();
         if let Err(mut error) = initialized {
             if let Err(cleanup) = runtime.stop() {
@@ -237,20 +248,19 @@ impl Runtime {
         )?;
         Ok(())
     }
-    fn initialize(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn initialize(&mut self, halt: Interrupt<'_>) -> Result<()> {
         self.call(
             None,
             "Browser.setDownloadBehavior",
             json!({"behavior":"deny"}),
-            cancel,
-            closed,
+            halt,
         )?;
-        self.call(None,"Target.setAutoAttach",json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"page"}]}),cancel,closed)?;
-        self.sync_tabs(cancel, closed)?;
+        self.call(None,"Target.setAutoAttach",json!({"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true,"filter":[{"type":"page"}]}),halt)?;
+        self.sync_tabs(halt)?;
         if self.tabs.is_empty() {
-            self.new_tab("about:blank", cancel, closed)?;
+            self.new_tab("about:blank", halt)?;
         }
-        self.attach(0, cancel, closed)?;
+        self.attach(0, halt)?;
         Ok(())
     }
     fn call(
@@ -258,16 +268,14 @@ impl Runtime {
         session: Option<&str>,
         method: &str,
         params: Value,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<Value> {
         self.call_deadline(
             session,
             method,
             params,
             Instant::now() + Duration::from_secs(30),
-            cancel,
-            closed,
+            halt,
         )
     }
     fn call_deadline(
@@ -276,14 +284,13 @@ impl Runtime {
         method: &str,
         params: Value,
         deadline: Instant,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<Value> {
         let deadline = deadline.min(self.deadline);
         let abandonable = method == "Runtime.evaluate"
             && params["throwOnSideEffect"].as_bool() == Some(true)
             && deadline < self.deadline;
-        check_cancel(cancel, closed)?;
+        halt.check()?;
         self.next += 1;
         let id = self.next;
         let mut request = json!({"id":id,"method":method});
@@ -298,13 +305,13 @@ impl Runtime {
         self.socket
             .as_mut()
             .ok_or_else(|| transport("browser connection closed"))?
-            .send(&text, deadline, cancel, closed)?;
+            .send(&text, deadline, halt)?;
         loop {
             let frame = self
                 .socket
                 .as_mut()
                 .ok_or_else(|| transport("browser connection closed"))?
-                .read(deadline, cancel, closed)
+                .read(deadline, halt)
                 .map_err(|mut error| {
                     if abandonable && error.kind == crate::FailureKind::Deadline {
                         error.kind = crate::FailureKind::Local;
@@ -338,8 +345,10 @@ impl Runtime {
             .send(
                 &message.to_string(),
                 Instant::now() + Duration::from_secs(2),
-                &cancel,
-                &cancel,
+                Interrupt {
+                    cancel: &cancel,
+                    closed: &cancel,
+                },
             )
     }
     fn guard_event(&mut self, event: &Value) -> Result<bool> {
@@ -458,8 +467,8 @@ impl Runtime {
         }
         Ok(())
     }
-    fn sync_tabs(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
-        let result = self.call(None, "Target.getTargets", json!({}), cancel, closed)?;
+    fn sync_tabs(&mut self, halt: Interrupt<'_>) -> Result<()> {
+        let result = self.call(None, "Target.getTargets", json!({}), halt)?;
         let targets = result["targetInfos"]
             .as_array()
             .ok_or_else(|| err("Chrome omitted target list"))?;
@@ -515,7 +524,7 @@ impl Runtime {
             .unwrap_or(self.tabs.len());
         Ok(())
     }
-    fn attach(&mut self, index: usize, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn attach(&mut self, index: usize, halt: Interrupt<'_>) -> Result<()> {
         if self.tabs[index].session.is_empty() {
             let session = if let Some(session) = self.guarded.get(&self.tabs[index].target) {
                 session.clone()
@@ -524,8 +533,7 @@ impl Runtime {
                     None,
                     "Target.attachToTarget",
                     json!({"targetId":self.tabs[index].target,"flatten":true}),
-                    cancel,
-                    closed,
+                    halt,
                 )?;
                 result["sessionId"]
                     .as_str()
@@ -540,23 +548,16 @@ impl Runtime {
                     "DOM.enable",
                     "Accessibility.enable",
                 ] {
-                    self.call(Some(&session), method, json!({}), cancel, closed)?;
+                    self.call(Some(&session), method, json!({}), halt)?;
                 }
                 self.call(
                     Some(&session),
                     "Page.setLifecycleEventsEnabled",
                     json!({"enabled":true}),
-                    cancel,
-                    closed,
+                    halt,
                 )?;
-                self.call(Some(&session),"Emulation.setDeviceMetricsOverride",json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}),cancel,closed)?;
-                let tree = self.call(
-                    Some(&session),
-                    "Page.getFrameTree",
-                    json!({}),
-                    cancel,
-                    closed,
-                )?;
+                self.call(Some(&session),"Emulation.setDeviceMetricsOverride",json!({"width":self.width,"height":self.height,"deviceScaleFactor":1,"mobile":false}),halt)?;
+                let tree = self.call(Some(&session), "Page.getFrameTree", json!({}), halt)?;
                 let frame = &tree["frameTree"]["frame"];
                 let tab = &mut self.tabs[index];
                 tab.frame = frame["id"].as_str().unwrap_or("").into();
@@ -590,8 +591,10 @@ impl Runtime {
             None,
             "Target.detachFromTarget",
             json!({"sessionId":session}),
-            &off,
-            &off,
+            Interrupt {
+                cancel: &off,
+                closed: &off,
+            },
         );
         self.deadline = deadline;
         if let Err(cleanup) = cleanup {
@@ -608,8 +611,8 @@ impl Runtime {
             .map(|t| t.session.clone())
             .ok_or_else(|| err("no tab is active; use tabs and tab_switch or tab_new"))
     }
-    fn new_tab(&mut self, url: &str, cancel: &AtomicBool, closed: &AtomicBool) -> Result<String> {
-        self.sync_tabs(cancel, closed)?;
+    fn new_tab(&mut self, url: &str, halt: Interrupt<'_>) -> Result<String> {
+        self.sync_tabs(halt)?;
         if self.tabs.len() >= 32 {
             return Err(err("browser has too many tabs; close unused tabs first"));
         }
@@ -618,34 +621,27 @@ impl Runtime {
             None,
             "Target.createTarget",
             json!({"url":"about:blank"}),
-            cancel,
-            closed,
+            halt,
         )?["targetId"]
             .as_str()
             .ok_or_else(|| err("Chrome omitted new tab"))?
             .to_string();
-        self.sync_tabs(cancel, closed)?;
+        self.sync_tabs(halt)?;
         let index = self
             .tabs
             .iter()
             .position(|t| t.target == target)
             .ok_or_else(|| err("new tab disappeared"))?;
-        self.attach(index, cancel, closed)?;
+        self.attach(index, halt)?;
         if url != "about:blank" {
-            self.navigate(url, cancel, closed)?;
+            self.navigate(url, halt)?;
         }
         Ok(self.tabs[index].id.clone())
     }
-    fn navigate(&mut self, url: &str, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn navigate(&mut self, url: &str, halt: Interrupt<'_>) -> Result<()> {
         let session = self.session()?;
         self.tabs[self.active].refs.clear();
-        let response = self.call(
-            Some(&session),
-            "Page.navigate",
-            json!({"url":url}),
-            cancel,
-            closed,
-        )?;
+        let response = self.call(Some(&session), "Page.navigate", json!({"url":url}), halt)?;
         if let Some(error) = response
             .get("errorText")
             .and_then(Value::as_str)
@@ -659,17 +655,12 @@ impl Runtime {
             ));
         }
         if let Some(loader) = response["loaderId"].as_str().filter(|s| !s.is_empty()) {
-            self.wait_navigation(loader, cancel, closed)
+            self.wait_navigation(loader, halt)
                 .map_err(crate::completed)?;
         }
         Ok(())
     }
-    fn wait_navigation(
-        &mut self,
-        loader: &str,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<()> {
+    fn wait_navigation(&mut self, loader: &str, halt: Interrupt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if self.tabs[self.active].loaded.contains(loader) {
@@ -678,7 +669,7 @@ impl Runtime {
             if Instant::now() >= deadline {
                 return Err(err("navigation acknowledged; page readiness timed out"));
             }
-            if let Err(error) = self.evaluate("0", true, deadline, cancel, closed)
+            if let Err(error) = self.evaluate("0", true, deadline, halt)
                 && error.is_transport()
             {
                 return Err(error);
@@ -689,10 +680,10 @@ impl Runtime {
             thread::sleep(Duration::from_millis(50));
         }
     }
-    fn wait_ready(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn wait_ready(&mut self, halt: Interrupt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            match self.evaluate("document.readyState", true, deadline, cancel, closed) {
+            match self.evaluate("document.readyState", true, deadline, halt) {
                 Ok(v)
                     if matches!(v.as_str(), Some("interactive" | "complete"))
                         && !self.tabs[self.active].loading =>
@@ -713,25 +704,18 @@ impl Runtime {
         expression: &str,
         read_only: bool,
         deadline: Instant,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<Value> {
         let session = self.session()?;
         let mut params = json!({"expression":expression,"returnByValue":true,"awaitPromise":false,"timeout":deadline.saturating_duration_since(Instant::now()).as_millis().max(1)});
         if read_only {
             params["throwOnSideEffect"] = true.into();
         }
-        let result = self.call_deadline(
-            Some(&session),
-            "Runtime.evaluate",
-            params,
-            deadline,
-            cancel,
-            closed,
-        )?;
+        let result =
+            self.call_deadline(Some(&session), "Runtime.evaluate", params, deadline, halt)?;
         js_value(result)
     }
-    fn backend(&mut self, selector: &str, cancel: &AtomicBool, closed: &AtomicBool) -> Result<u64> {
+    fn backend(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<u64> {
         if let Some(reference) = selector.strip_prefix('@') {
             return self.tabs[self.active]
                 .refs
@@ -742,21 +726,15 @@ impl Runtime {
                 });
         }
         let session = self.session()?;
-        let root = self.call(
-            Some(&session),
-            "DOM.getDocument",
-            json!({"depth":0}),
-            cancel,
-            closed,
-        )?["root"]["nodeId"]
+        let root = self.call(Some(&session), "DOM.getDocument", json!({"depth":0}), halt)?["root"]
+            ["nodeId"]
             .as_u64()
             .ok_or_else(|| err("page document unavailable"))?;
         let node = self.call(
             Some(&session),
             "DOM.querySelector",
             json!({"nodeId":root,"selector":selector}),
-            cancel,
-            closed,
+            halt,
         )?["nodeId"]
             .as_u64()
             .filter(|n| *n != 0)
@@ -769,8 +747,7 @@ impl Runtime {
             Some(&session),
             "DOM.describeNode",
             json!({"nodeId":node}),
-            cancel,
-            closed,
+            halt,
         )?["node"]["backendNodeId"]
             .as_u64()
             .ok_or_else(|| err("element has no backend identity"))
@@ -780,18 +757,16 @@ impl Runtime {
         selector: &str,
         function: &str,
         args: Vec<Value>,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<Value> {
         let epoch = self.tabs[self.active].epoch;
-        let backend = self.backend(selector, cancel, closed)?;
+        let backend = self.backend(selector, halt)?;
         let session = self.session()?;
         let object = self.call(
             Some(&session),
             "DOM.resolveNode",
             json!({"backendNodeId":backend,"objectGroup":"ev-browser"}),
-            cancel,
-            closed,
+            halt,
         )?["object"]["objectId"]
             .as_str()
             .ok_or_else(|| err("element detached; request a new snapshot"))?
@@ -801,13 +776,12 @@ impl Runtime {
                 "document changed; request a new snapshot before acting",
             ));
         }
-        let result=self.call(Some(&session),"Runtime.callFunctionOn",json!({"objectId":object,"functionDeclaration":function,"arguments":args.into_iter().map(|value|json!({"value":value})).collect::<Vec<_>>(),"returnByValue":true,"awaitPromise":true,"objectGroup":"ev-browser"}),cancel,closed);
+        let result=self.call(Some(&session),"Runtime.callFunctionOn",json!({"objectId":object,"functionDeclaration":function,"arguments":args.into_iter().map(|value|json!({"value":value})).collect::<Vec<_>>(),"returnByValue":true,"awaitPromise":true,"objectGroup":"ev-browser"}),halt);
         let _ = self.call(
             Some(&session),
             "Runtime.releaseObjectGroup",
             json!({"objectGroup":"ev-browser"}),
-            cancel,
-            closed,
+            halt,
         );
         js_value(result?)
     }
@@ -816,8 +790,7 @@ impl Runtime {
         selector: &str,
         interactive: bool,
         next_ref: &mut u64,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<String> {
         let session = self.session()?;
         let epoch = self.tabs[self.active].epoch;
@@ -825,10 +798,10 @@ impl Runtime {
         let method = if selector.is_empty() {
             "Accessibility.getFullAXTree"
         } else {
-            params["backendNodeId"] = self.backend(selector, cancel, closed)?.into();
+            params["backendNodeId"] = self.backend(selector, halt)?.into();
             "Accessibility.queryAXTree"
         };
-        let result = self.call(Some(&session), method, params, cancel, closed)?;
+        let result = self.call(Some(&session), method, params, halt)?;
         if self.tabs[self.active].epoch != epoch {
             return Err(err(
                 "page navigated during snapshot; request a fresh snapshot",
@@ -843,33 +816,22 @@ impl Runtime {
         &mut self,
         request: &Request,
         next_ref: &mut u64,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
+        halt: Interrupt<'_>,
     ) -> Result<Observation> {
         self.deadline = Instant::now() + Duration::from_secs(45);
         let text = match request.action.as_str() {
             "open" => {
-                self.navigate(&request.url, cancel, closed)?;
+                self.navigate(&request.url, halt)?;
                 format!("Opened {}", request.url)
             }
-            "tab_new" | "tabs" | "tab_switch" | "tab_close" => {
-                self.tab_action(request, cancel, closed)?
-            }
-            "snapshot" => self.snapshot(
-                &request.selector,
-                request.interactive,
-                next_ref,
-                cancel,
-                closed,
-            )?,
-            "read" => self.read_text(&request.selector, cancel, closed)?,
-            "console" | "errors" => self.logs(request.action == "errors", cancel, closed)?,
-            "screenshot" => return self.screenshot(cancel, closed),
-            "viewport" => self.viewport(request, cancel, closed)?,
-            "reload" | "back" | "forward" => {
-                self.history_action(&request.action, cancel, closed)?
-            }
-            "click" => self.click(&request.selector, cancel, closed)?,
+            "tab_new" | "tabs" | "tab_switch" | "tab_close" => self.tab_action(request, halt)?,
+            "snapshot" => self.snapshot(&request.selector, request.interactive, next_ref, halt)?,
+            "read" => self.read_text(&request.selector, halt)?,
+            "console" | "errors" => self.logs(request.action == "errors", halt)?,
+            "screenshot" => return self.screenshot(halt),
+            "viewport" => self.viewport(request, halt)?,
+            "reload" | "back" | "forward" => self.history_action(&request.action, halt)?,
+            "click" => self.click(&request.selector, halt)?,
             "fill" | "select" => {
                 let function = if request.action == "fill" {
                     INPUT_FILL_JS
@@ -880,20 +842,19 @@ impl Runtime {
                     &request.selector,
                     function,
                     vec![json!(request.text.as_deref().unwrap_or(""))],
-                    cancel,
-                    closed,
+                    halt,
                 )?;
-                self.wait_ready(cancel, closed).map_err(crate::completed)?;
+                self.wait_ready(halt).map_err(crate::completed)?;
                 format!("Completed {}", request.action)
             }
-            "scroll" => self.scroll(request, cancel, closed)?,
+            "scroll" => self.scroll(request, halt)?,
             "press" => {
-                self.press(request.text.as_deref().unwrap_or(""), cancel, closed)?;
-                self.settle(cancel, closed).map_err(crate::completed)?;
+                self.press(request.text.as_deref().unwrap_or(""), halt)?;
+                self.settle(halt).map_err(crate::completed)?;
                 "Pressed".into()
             }
             "wait" => {
-                self.wait(request, cancel, closed)?;
+                self.wait(request, halt)?;
                 "Condition matched".into()
             }
             _ => return Err(err("unknown browser action")),
@@ -903,21 +864,16 @@ impl Runtime {
             ..Observation::default()
         })
     }
-    fn read_text(
-        &mut self,
-        selector: &str,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn read_text(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<String> {
         let epoch = self
             .tabs
             .get(self.active)
             .ok_or_else(|| err("no active tab"))?
             .epoch;
         let value = if selector.is_empty() {
-            self.evaluate("String(document.body?.innerText??document.documentElement?.textContent??'').slice(0,32768)",true,Instant::now()+Duration::from_secs(10),cancel,closed)?
+            self.evaluate("String(document.body?.innerText??document.documentElement?.textContent??'').slice(0,32768)",true,Instant::now()+Duration::from_secs(10),halt)?
         } else {
-            self.on_node(selector,"function(limit){if(!this.isConnected)throw new Error('element detached');return String(this.innerText??this.textContent??'').slice(0,limit);}",vec![json!(32<<10)],cancel,closed)?
+            self.on_node(selector,"function(limit){if(!this.isConnected)throw new Error('element detached');return String(this.innerText??this.textContent??'').slice(0,limit);}",vec![json!(32<<10)],halt)?
         };
         if self.tabs[self.active].epoch != epoch {
             return Err(err("page navigated during read; request a fresh read"));
@@ -927,19 +883,14 @@ impl Runtime {
             .map(str::to_string)
             .ok_or_else(|| err("page text unavailable"))
     }
-    fn tab_action(
-        &mut self,
-        request: &Request,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn tab_action(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
         match request.action.as_str() {
             "tab_new" => {
-                let id = self.new_tab(&request.url, cancel, closed)?;
+                let id = self.new_tab(&request.url, halt)?;
                 Ok(format!("Opened {id}: {}", request.url))
             }
             "tabs" => {
-                self.sync_tabs(cancel, closed)?;
+                self.sync_tabs(halt)?;
                 Ok(self
                     .tabs
                     .iter()
@@ -957,24 +908,23 @@ impl Runtime {
                     .join("\n"))
             }
             "tab_switch" => {
-                self.sync_tabs(cancel, closed)?;
+                self.sync_tabs(halt)?;
                 let index = self
                     .tabs
                     .iter()
                     .position(|t| t.id == request.tab)
                     .ok_or_else(|| err("unknown tab id; use tabs"))?;
-                self.attach(index, cancel, closed)?;
+                self.attach(index, halt)?;
                 self.call(
                     None,
                     "Target.activateTarget",
                     json!({"targetId": self.tabs[index].target}),
-                    cancel,
-                    closed,
+                    halt,
                 )?;
                 Ok(format!("Switched to {}", request.tab))
             }
             "tab_close" => {
-                self.sync_tabs(cancel, closed)?;
+                self.sync_tabs(halt)?;
                 if self.tabs.len() == 1 {
                     return Err(err(
                         "cannot close the last tab; use close to stop the browser",
@@ -990,8 +940,7 @@ impl Runtime {
                     None,
                     "Target.closeTarget",
                     json!({"targetId": self.tabs[index].target}),
-                    cancel,
-                    closed,
+                    halt,
                 )?;
                 if result["success"].as_bool() != Some(true) {
                     return Err(err("Chrome refused to close tab"));
@@ -1002,22 +951,20 @@ impl Runtime {
                     .and_then(|target| self.tabs.iter().position(|tab| tab.target == target))
                     .unwrap_or(0);
                 if !self.tabs.is_empty() {
-                    self.attach(self.active, cancel, closed)
-                        .map_err(crate::completed)?;
+                    self.attach(self.active, halt).map_err(crate::completed)?;
                 }
                 Ok(format!("Closed {}", request.tab))
             }
             _ => Err(err("unknown tab action")),
         }
     }
-    fn screenshot(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<Observation> {
+    fn screenshot(&mut self, halt: Interrupt<'_>) -> Result<Observation> {
         let session = self.session()?;
         let result = self.call(
             Some(&session),
             "Page.captureScreenshot",
             json!({"format": "png", "captureBeyondViewport": false}),
-            cancel,
-            closed,
+            halt,
         )?;
         let encoded = result["data"]
             .as_str()
@@ -1040,14 +987,8 @@ impl Runtime {
             mime: "image/png".into(),
         })
     }
-    fn logs(&mut self, errors: bool, cancel: &AtomicBool, closed: &AtomicBool) -> Result<String> {
-        self.evaluate(
-            "0",
-            true,
-            Instant::now() + Duration::from_secs(5),
-            cancel,
-            closed,
-        )?;
+    fn logs(&mut self, errors: bool, halt: Interrupt<'_>) -> Result<String> {
+        self.evaluate("0", true, Instant::now() + Duration::from_secs(5), halt)?;
         let tab = self
             .tabs
             .get(self.active)
@@ -1062,45 +1003,30 @@ impl Runtime {
             )
         })
     }
-    fn viewport(
-        &mut self,
-        request: &Request,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn viewport(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
         let width = request.width.expect("validated width");
         let height = request.height.expect("validated height");
         for index in 0..self.tabs.len() {
             if !self.tabs[index].session.is_empty() {
                 let session = self.tabs[index].session.clone();
                 self.call(Some(&session), "Emulation.setDeviceMetricsOverride",
-                    json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}), cancel, closed)?;
+                    json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}), halt)?;
             }
         }
         self.width = width;
         self.height = height;
         Ok(format!("Viewport {width} x {height}"))
     }
-    fn history_action(
-        &mut self,
-        action: &str,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn history_action(&mut self, action: &str, halt: Interrupt<'_>) -> Result<String> {
         let session = self.session()?;
         let epoch = self.tabs[self.active].epoch;
         let within = self.tabs[self.active].within;
         self.tabs[self.active].refs.clear();
         if action == "reload" {
-            self.call(Some(&session), "Page.reload", json!({}), cancel, closed)?;
+            self.call(Some(&session), "Page.reload", json!({}), halt)?;
         } else {
-            let history = self.call(
-                Some(&session),
-                "Page.getNavigationHistory",
-                json!({}),
-                cancel,
-                closed,
-            )?;
+            let history =
+                self.call(Some(&session), "Page.getNavigationHistory", json!({}), halt)?;
             let current = history["currentIndex"].as_i64().unwrap_or(0);
             let index = current + if action == "back" { -1 } else { 1 };
             let entry = history["entries"]
@@ -1111,21 +1037,14 @@ impl Runtime {
                 Some(&session),
                 "Page.navigateToHistoryEntry",
                 json!({"entryId": entry["id"]}),
-                cancel,
-                closed,
+                halt,
             )?;
         }
-        self.wait_history(epoch, within, cancel, closed)
+        self.wait_history(epoch, within, halt)
             .map_err(crate::completed)?;
         Ok(format!("Navigated {action}"))
     }
-    fn wait_history(
-        &mut self,
-        epoch: u64,
-        within: u64,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<()> {
+    fn wait_history(&mut self, epoch: u64, within: u64, halt: Interrupt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let tab = &self.tabs[self.active];
@@ -1135,7 +1054,7 @@ impl Runtime {
             if Instant::now() >= deadline {
                 return Err(err("history action acknowledged; page readiness timed out"));
             }
-            if let Err(error) = self.evaluate("0", true, deadline, cancel, closed)
+            if let Err(error) = self.evaluate("0", true, deadline, halt)
                 && error.is_transport()
             {
                 return Err(error);
@@ -1143,14 +1062,9 @@ impl Runtime {
             thread::sleep(Duration::from_millis(50));
         }
     }
-    fn click(
-        &mut self,
-        selector: &str,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn click(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<String> {
         let epoch = self.tabs[self.active].epoch;
-        let point = self.on_node(selector, INPUT_POINT_JS, vec![], cancel, closed)?;
+        let point = self.on_node(selector, INPUT_POINT_JS, vec![], halt)?;
         if self.tabs[self.active].epoch != epoch {
             return Err(err("document changed before click; take a new snapshot"));
         }
@@ -1161,36 +1075,19 @@ impl Runtime {
             .as_f64()
             .ok_or_else(|| err("element has no clickable point"))?;
         let session = self.session()?;
-        self.call(
-            Some(&session),
-            "Page.bringToFront",
-            json!({}),
-            cancel,
-            closed,
-        )?;
+        self.call(Some(&session), "Page.bringToFront", json!({}), halt)?;
         for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
             let mut params = json!({"type": kind, "x": x, "y": y});
             if kind != "mouseMoved" {
                 params["button"] = "left".into();
                 params["clickCount"] = 1.into();
             }
-            self.call(
-                Some(&session),
-                "Input.dispatchMouseEvent",
-                params,
-                cancel,
-                closed,
-            )?;
+            self.call(Some(&session), "Input.dispatchMouseEvent", params, halt)?;
         }
-        self.settle(cancel, closed).map_err(crate::completed)?;
+        self.settle(halt).map_err(crate::completed)?;
         Ok("Clicked".into())
     }
-    fn scroll(
-        &mut self,
-        request: &Request,
-        cancel: &AtomicBool,
-        closed: &AtomicBool,
-    ) -> Result<String> {
+    fn scroll(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
         let amount = f64::from(request.amount.unwrap_or(600));
         let (dx, dy) = match request.direction.as_str() {
             "left" => (-amount, 0.0),
@@ -1203,31 +1100,29 @@ impl Runtime {
                 &format!("window.scrollBy({dx},{dy});true"),
                 false,
                 Instant::now() + Duration::from_secs(10),
-                cancel,
-                closed,
+                halt,
             )?;
         } else {
             self.on_node(
                 &request.selector,
                 "function(x,y){this.scrollBy(x,y);return true;}",
                 vec![json!(dx), json!(dy)],
-                cancel,
-                closed,
+                halt,
             )?;
         }
         Ok("Scrolled".into())
     }
-    fn settle(&mut self, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn settle(&mut self, halt: Interrupt<'_>) -> Result<()> {
         let session = self.session()?;
-        let result=self.call(Some(&session),"Runtime.evaluate",json!({"expression":"new Promise(done=>{requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)));setTimeout(()=>done(true),200);})","returnByValue":true,"awaitPromise":true}),cancel,closed);
+        let result=self.call(Some(&session),"Runtime.evaluate",json!({"expression":"new Promise(done=>{requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)));setTimeout(()=>done(true),200);})","returnByValue":true,"awaitPromise":true}),halt);
         if let Err(error) = result
             && error.is_transport()
         {
             return Err(error);
         }
-        self.wait_ready(cancel, closed)
+        self.wait_ready(halt)
     }
-    fn press(&mut self, text: &str, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn press(&mut self, text: &str, halt: Interrupt<'_>) -> Result<()> {
         let key = parse_key(text)?;
         let session = self.session()?;
         for kind in ["keyDown", "keyUp"] {
@@ -1235,17 +1130,11 @@ impl Runtime {
             if kind == "keyDown" && !key.text.is_empty() {
                 params["text"] = key.text.clone().into();
             }
-            self.call(
-                Some(&session),
-                "Input.dispatchKeyEvent",
-                params,
-                cancel,
-                closed,
-            )?;
+            self.call(Some(&session), "Input.dispatchKeyEvent", params, halt)?;
         }
         Ok(())
     }
-    fn wait(&mut self, request: &Request, cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
+    fn wait(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms.unwrap_or(10_000));
         let expression = if !request.selector.is_empty() {
             format!(
@@ -1261,11 +1150,11 @@ impl Runtime {
             "location.href".to_string()
         };
         loop {
-            check_cancel(cancel, closed)?;
+            halt.check()?;
             if Instant::now() >= deadline {
                 return Err(err("browser wait condition timed out"));
             }
-            match self.evaluate(&expression, true, deadline, cancel, closed) {
+            match self.evaluate(&expression, true, deadline, halt) {
                 Ok(value)
                     if value.as_bool() == Some(true)
                         || !request.url.is_empty()

@@ -1,5 +1,11 @@
 use super::*;
 use std::sync::{Arc, Mutex, atomic::Ordering};
+fn running(off: &AtomicBool) -> Interrupt<'_> {
+    Interrupt {
+        cancel: off,
+        closed: off,
+    }
+}
 fn pipes() -> (Cdp, Cdp) {
     let (a, b) = channel().unwrap();
     let (c, d) = channel().unwrap();
@@ -54,12 +60,12 @@ fn runtime(cdp: Cdp) -> Runtime {
 fn respond(peer: &mut Cdp, result: &Value) -> Value {
     let off = AtomicBool::new(false);
     let deadline = Instant::now() + Duration::from_secs(2);
-    let request: Value = serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+    let request: Value =
+        serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
     peer.send(
         &json!({"id":request["id"],"result":result}).to_string(),
         deadline,
-        &off,
-        &off,
+        running(&off),
     )
     .unwrap();
     request
@@ -73,7 +79,7 @@ fn malformed_debugger_frame_preserves_the_next_buffered_reply() {
             let off = AtomicBool::new(false);
             let until = Instant::now() + Duration::from_secs(2);
             let first =
-                serde_json::from_slice::<Value>(&peer.read(until, &off, &off).unwrap()).unwrap();
+                serde_json::from_slice::<Value>(&peer.read(until, running(&off)).unwrap()).unwrap();
             assert_eq!(first["id"], 1);
             assert_eq!(first["method"], "Test.invalid");
             // runtime(parent) starts next=0. emit both frames before another
@@ -87,14 +93,14 @@ fn malformed_debugger_frame_preserves_the_next_buffered_reply() {
             peer.output.write_all(&replies).unwrap();
             // keep the writer alive and validate the second request; do not reply.
             let second =
-                serde_json::from_slice::<Value>(&peer.read(until, &off, &off).unwrap()).unwrap();
+                serde_json::from_slice::<Value>(&peer.read(until, running(&off)).unwrap()).unwrap();
             assert_eq!(second["id"], 2);
             assert_eq!(second["method"], "Test.after");
         });
         let mut runtime = runtime(parent);
         let off = AtomicBool::new(false);
         let error = runtime
-            .call(None, "Test.invalid", json!({}), &off, &off)
+            .call(None, "Test.invalid", json!({}), running(&off))
             .unwrap_err();
         assert_eq!(error.kind, crate::FailureKind::Transport);
         assert_eq!(error.outcome, crate::ActionOutcome::Unknown);
@@ -103,7 +109,7 @@ fn malformed_debugger_frame_preserves_the_next_buffered_reply() {
         // a runtime after a transport failure and must retain that policy.
         assert_eq!(
             runtime
-                .call(None, "Test.after", json!({}), &off, &off)
+                .call(None, "Test.after", json!({}), running(&off))
                 .unwrap()["marker"],
             "next-frame"
         );
@@ -127,21 +133,21 @@ fn opaque_snapshot_references_stay_stable_and_are_invalid_after_navigation() {
     let mut next = 0;
     assert!(
         runtime
-            .snapshot("", true, &mut next, &off, &off)
+            .snapshot("", true, &mut next, running(&off))
             .unwrap()
             .contains("ref=e1")
     );
     assert!(
         runtime
-            .snapshot("", true, &mut next, &off, &off)
+            .snapshot("", true, &mut next, running(&off))
             .unwrap()
             .contains("ref=e1")
     );
     runtime.event(&json!({"sessionId":"s1","method":"Page.frameNavigated","params":{"frame":{"url":"http://localhost/two"}}})).unwrap();
-    assert!(runtime.backend("@e1", &off, &off).is_err());
+    assert!(runtime.backend("@e1", running(&off)).is_err());
     assert!(
         runtime
-            .snapshot("", true, &mut next, &off, &off)
+            .snapshot("", true, &mut next, running(&off))
             .unwrap()
             .contains("ref=e2")
     );
@@ -154,31 +160,30 @@ fn popup_is_resumed_and_dialog_is_dismissed_before_main_reply() {
         let off = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(2);
         let request: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
-        peer.send(&json!({"method":"Target.attachedToTarget","params":{"sessionId":"popup","targetInfo":{"targetId":"t2"},"waitingForDebugger":true}}).to_string(),deadline,&off,&off).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
+        peer.send(&json!({"method":"Target.attachedToTarget","params":{"sessionId":"popup","targetInfo":{"targetId":"t2"},"waitingForDebugger":true}}).to_string(),deadline,running(&off)).unwrap();
         let enable: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         assert_eq!(enable["method"], "Page.enable");
         let resume: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         assert_eq!(resume["method"], "Runtime.runIfWaitingForDebugger");
-        peer.send(&json!({"sessionId":"popup","method":"Page.javascriptDialogOpening","params":{"type":"alert"}}).to_string(),deadline,&off,&off).unwrap();
+        peer.send(&json!({"sessionId":"popup","method":"Page.javascriptDialogOpening","params":{"type":"alert"}}).to_string(),deadline,running(&off)).unwrap();
         let dismiss: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         assert_eq!(dismiss["method"], "Page.handleJavaScriptDialog");
         assert_eq!(dismiss["params"]["accept"], false);
         peer.send(
             &json!({"id":request["id"],"result":{}}).to_string(),
             deadline,
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap();
     });
     let mut runtime = runtime(parent);
     let off = AtomicBool::new(false);
     runtime
-        .call(None, "Target.getTargets", json!({}), &off, &off)
+        .call(None, "Target.getTargets", json!({}), running(&off))
         .unwrap();
     assert_eq!(runtime.guarded["t2"], "popup");
     fixture.join().unwrap();
@@ -200,8 +205,10 @@ fn cancellation_interrupts_a_pending_pipe_read() {
                 None,
                 "Target.getTargets",
                 json!({}),
-                &cancel,
-                &AtomicBool::new(false)
+                Interrupt {
+                    cancel: &cancel,
+                    closed: &AtomicBool::new(false),
+                },
             )
             .unwrap_err()
             .is_transport()
@@ -215,19 +222,19 @@ fn oversized_frames_are_bounded_and_drained_before_next_reply() {
     let fixture = thread::spawn(move || {
         let off = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(5);
-        peer.send(&"x".repeat((16 << 20) + 1), deadline, &off, &off)
+        peer.send(&"x".repeat((16 << 20) + 1), deadline, running(&off))
             .unwrap();
-        peer.send("{}", deadline, &off, &off).unwrap();
+        peer.send("{}", deadline, running(&off)).unwrap();
     });
     let off = AtomicBool::new(false);
     let deadline = Instant::now() + Duration::from_secs(5);
     assert!(
         !parent
-            .read(deadline, &off, &off)
+            .read(deadline, running(&off))
             .unwrap_err()
             .is_transport()
     );
-    assert_eq!(parent.read(deadline, &off, &off).unwrap(), b"{}");
+    assert_eq!(parent.read(deadline, running(&off)).unwrap(), b"{}");
     fixture.join().unwrap();
 }
 #[test]
@@ -237,33 +244,31 @@ fn navigation_waits_for_the_acknowledged_loader_not_old_page_readiness() {
         let off = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(2);
         let navigation: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         assert_eq!(navigation["method"], "Page.navigate");
         peer.send(
             &json!({"id":navigation["id"],"result":{"loaderId":"new-loader"}}).to_string(),
             deadline,
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap();
         // the previous page can remain complete until the new navigation commits.
         respond(&mut peer, &json!({"result":{"value":0}}));
         let poll: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
-        peer.send(&json!({"sessionId":"s1","method":"Page.frameNavigated","params":{"frame":{"id":"main","loaderId":"new-loader","url":"http://localhost/two"}}}).to_string(),deadline,&off,&off).unwrap();
-        peer.send(&json!({"sessionId":"s1","method":"Page.lifecycleEvent","params":{"frameId":"main","loaderId":"new-loader","name":"DOMContentLoaded"}}).to_string(),deadline,&off,&off).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
+        peer.send(&json!({"sessionId":"s1","method":"Page.frameNavigated","params":{"frame":{"id":"main","loaderId":"new-loader","url":"http://localhost/two"}}}).to_string(),deadline,running(&off)).unwrap();
+        peer.send(&json!({"sessionId":"s1","method":"Page.lifecycleEvent","params":{"frameId":"main","loaderId":"new-loader","name":"DOMContentLoaded"}}).to_string(),deadline,running(&off)).unwrap();
         peer.send(
             &json!({"id":poll["id"],"result":{"result":{"value":0}}}).to_string(),
             deadline,
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap();
     });
     let mut runtime = runtime(parent);
     let off = AtomicBool::new(false);
     runtime
-        .navigate("http://localhost/two", &off, &off)
+        .navigate("http://localhost/two", running(&off))
         .unwrap();
     assert_eq!(runtime.tabs[0].url, "http://localhost/two");
     assert!(runtime.tabs[0].loaded.contains("new-loader"));
@@ -276,7 +281,7 @@ fn local_predicate_timeout_keeps_partial_framing_and_late_replies_safe() {
         let off = AtomicBool::new(false);
         let deadline = Instant::now() + Duration::from_secs(2);
         let predicate: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         assert_eq!(predicate["params"]["throwOnSideEffect"], true);
         let response = json!({"id":predicate["id"],"result":{"result":{"value":true}}}).to_string();
         let split = response.len() / 2;
@@ -294,14 +299,14 @@ fn local_predicate_timeout_keeps_partial_framing_and_late_replies_safe() {
     let off = AtomicBool::new(false);
     let request =
         Request::parse(&json!({"action":"wait","selector":"#absent","timeout_ms":30})).unwrap();
-    let error = runtime.wait(&request, &off, &off).unwrap_err();
+    let error = runtime.wait(&request, running(&off)).unwrap_err();
     assert!(
         !error.is_transport(),
         "a local read-only timeout must preserve the page: {error}"
     );
     assert_eq!(
         runtime
-            .call(None, "Test.after", json!({}), &off, &off)
+            .call(None, "Test.after", json!({}), running(&off))
             .unwrap()["marker"],
         "after"
     );
@@ -318,13 +323,12 @@ fn tab_setup_subscribes_to_lifecycle_and_rolls_back_before_retry() {
             "Target.attachToTarget"
         );
         let enable: Value =
-            serde_json::from_slice(&peer.read(deadline, &off, &off).unwrap()).unwrap();
+            serde_json::from_slice(&peer.read(deadline, running(&off)).unwrap()).unwrap();
         peer.send(
             &json!({"id":enable["id"],"error":{"code":-32000,"message":"setup failed"}})
                 .to_string(),
             deadline,
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap();
         assert_eq!(
@@ -360,9 +364,9 @@ fn tab_setup_subscribes_to_lifecycle_and_rolls_back_before_retry() {
     let mut runtime = runtime(parent);
     runtime.tabs[0].session.clear();
     let off = AtomicBool::new(false);
-    assert!(runtime.attach(0, &off, &off).is_err());
+    assert!(runtime.attach(0, running(&off)).is_err());
     assert_eq!(runtime.tabs[0].session, "");
-    runtime.attach(0, &off, &off).unwrap();
+    runtime.attach(0, running(&off)).unwrap();
     assert_eq!(runtime.tabs[0].session, "ready");
     assert_eq!(runtime.tabs[0].frame, "main");
     fixture.join().unwrap();
@@ -424,7 +428,7 @@ fn chrome_launch_uses_private_cwd_environment_and_key_storage_and_reaps_failure(
         ]),
     };
     let off = AtomicBool::new(false);
-    let Err(failure) = Runtime::start(&config, &off, &off) else {
+    let Err(failure) = Runtime::start(&config, running(&off)) else {
         panic!("fixture must fail");
     };
     let error = failure.error;
@@ -565,23 +569,21 @@ fn acknowledged_closed_targets_are_not_rediscovered_while_chrome_still_lists_the
     });
     let mut runtime = runtime(parent);
     let off = AtomicBool::new(false);
-    runtime.sync_tabs(&off, &off).unwrap();
+    runtime.sync_tabs(running(&off)).unwrap();
     assert_eq!(runtime.tabs.len(), 2);
     runtime
         .tab_action(
             &Request::parse(&json!({"action":"tab_close","tab":"tab2"})).unwrap(),
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap();
-    runtime.sync_tabs(&off, &off).unwrap();
+    runtime.sync_tabs(running(&off)).unwrap();
     assert_eq!(runtime.tabs.len(), 1);
     assert_eq!(runtime.tabs[0].id, "tab1");
     let error = runtime
         .tab_action(
             &Request::parse(&json!({"action":"tab_close","tab":"tab1"})).unwrap(),
-            &off,
-            &off,
+            running(&off),
         )
         .unwrap_err();
     assert!(error.message.contains("cannot close the last tab"));
@@ -603,7 +605,7 @@ fn default_page_read_supports_documents_without_html_body() {
     let mut runtime = runtime(parent);
     let off = AtomicBool::new(false);
     assert_eq!(
-        runtime.read_text("", &off, &off).unwrap(),
+        runtime.read_text("", running(&off)).unwrap(),
         "SVG diagram text"
     );
     fixture.join().unwrap();

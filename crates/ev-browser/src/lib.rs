@@ -153,11 +153,15 @@ impl Browser {
         }
         self.ensure_runtime(&mut owner, &request.action, cancel)?;
         let mut runtime = owner.runtime.take().expect("started runtime");
-        let result = runtime.execute(&request, &mut owner.next_ref, cancel, &self.closed);
+        let halt = runtime::Interrupt {
+            cancel,
+            closed: &self.closed,
+        };
+        let result = runtime.execute(&request, &mut owner.next_ref, halt);
         match result {
             Ok(mut observation) => {
                 if request.observe() {
-                    match runtime.snapshot("", false, &mut owner.next_ref, cancel, &self.closed) {
+                    match runtime.snapshot("", false, &mut owner.next_ref, halt) {
                         Ok(snapshot) => {
                             observation.text.push('\n');
                             observation.text.push_str(&snapshot);
@@ -218,7 +222,13 @@ impl Browser {
             if !matches!(action, "open" | "tab_new") {
                 return Err(err("no browser is open; use browser action=open first"));
             }
-            match runtime::Runtime::start(&self.config, cancel, &self.closed) {
+            match runtime::Runtime::start(
+                &self.config,
+                runtime::Interrupt {
+                    cancel,
+                    closed: &self.closed,
+                },
+            ) {
                 Ok(runtime) => owner.runtime = Some(runtime),
                 Err(failure) => {
                     let runtime::StartupFailure {
