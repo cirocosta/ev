@@ -629,12 +629,6 @@ struct Scratch {
     runs: Vec<(usize, usize)>,
 }
 
-// the index is in emitted rows or steps, after child filtering.
-struct RunEnd {
-    index: usize,
-    end: usize,
-}
-
 /// The steps of one turn into `scratch.steps`: its items, with runs of
 /// calls as one step and, when `open` says a run is open, its calls
 /// under it.
@@ -721,18 +715,17 @@ fn steps_with(
 /// the task it was given, which the call already shows.
 #[cfg(test)]
 fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
-    child_steps_with_ranges::<false>(t, folds, call, originals, false).0
+    child_steps_with_ranges(t, folds, call, originals, false)
 }
 
-fn child_steps_with_ranges<const RECORD: bool>(
+fn child_steps_with_ranges(
     t: &Transcript,
     folds: &Folds,
     call: (usize, usize),
     originals: bool,
     unified: bool,
-) -> (Vec<Step>, Vec<RunEnd>) {
+) -> Vec<Step> {
     let mut all = Vec::new();
-    let mut run_ends = Vec::new();
     let mut scratch = Scratch::default();
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
@@ -750,23 +743,11 @@ fn child_steps_with_ranges<const RECORD: bool>(
             }),
             unified,
         );
-        if RECORD {
-            run_ends.reserve(scratch.runs.len());
-        }
-        let mut ranges = scratch.runs.iter();
         for &step in &scratch.steps {
             if matches!(step, Step::Item(_, i) if matches!(turn.items[i], Item::User { .. })
                 || super::terminal::consumed(t, folds, Key::child(call, entry, i), originals))
             {
                 continue;
-            }
-            if RECORD && let Step::Run(_, start) = step {
-                let &(range_start, end) = ranges.next().expect("a range for each run step");
-                debug_assert_eq!(range_start, start);
-                run_ends.push(RunEnd {
-                    index: all.len(),
-                    end,
-                });
             }
             all.push(step);
         }
@@ -774,7 +755,7 @@ fn child_steps_with_ranges<const RECORD: bool>(
     if all.is_empty() {
         all.push(Step::Empty);
     }
-    (all, run_ends)
+    all
 }
 
 /// What an explicitly inspected test card shows, from the cache or built once.
@@ -840,10 +821,10 @@ pub(super) fn rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<Row> {
-    rows_with_ranges::<false>(t, folds, children, views, from, originals, false).0
+    rows_with_ranges(t, folds, children, views, from, originals, false)
 }
 
-fn rows_with_ranges<const RECORD: bool>(
+fn rows_with_ranges(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
@@ -851,9 +832,8 @@ fn rows_with_ranges<const RECORD: bool>(
     from: usize,
     originals: bool,
     unified: bool,
-) -> (Vec<Row>, Vec<RunEnd>) {
+) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut run_ends = Vec::new();
     let mut scratch = Scratch::default();
     let cwd = &t.state.session.cwd;
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
@@ -896,24 +876,10 @@ fn rows_with_ranges<const RECORD: bool>(
             }),
             unified,
         );
-        if RECORD {
-            run_ends.reserve(scratch.runs.len());
-        }
-        let mut ranges = scratch.runs.iter();
         for &step in &scratch.steps {
             match step {
                 Step::Activity(e, i) => rows.push(Row::Activity(e, i)),
-                Step::Run(e, i) => {
-                    if RECORD {
-                        let &(start, end) = ranges.next().expect("a range for each run step");
-                        debug_assert_eq!(start, i);
-                        run_ends.push(RunEnd {
-                            index: rows.len(),
-                            end,
-                        });
-                    }
-                    rows.push(Row::Run(e, i));
-                }
+                Step::Run(e, i) => rows.push(Row::Run(e, i)),
                 Step::Nested(e, i) => {
                     rows.push(Row::Nested(e, i));
                     tool_detail_rows(turn, folds, views, (e, i), cwd, true, &mut rows);
@@ -927,18 +893,13 @@ fn rows_with_ranges<const RECORD: bool>(
                     tool_detail_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let (steps, child_runs) = child_steps_with_ranges::<RECORD>(
+                        let steps = child_steps_with_ranges(
                             &child.transcript,
                             folds,
                             (e, i),
                             originals,
                             unified,
                         );
-                        let offset = rows.len();
-                        run_ends.extend(child_runs.into_iter().map(|run| RunEnd {
-                            index: offset + run.index,
-                            end: run.end,
-                        }));
                         rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
                     }
                 }
@@ -949,7 +910,7 @@ fn rows_with_ranges<const RECORD: bool>(
             rows.push(Row::TurnEnd(entry));
         }
     }
-    (rows, run_ends)
+    rows
 }
 
 /// The tests a finished shell call reported, when the call has them.
@@ -1151,39 +1112,10 @@ pub(super) fn shaped_rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<(Row, u64)> {
-    let (rows, run_ends) =
-        rows_with_ranges::<true>(t, folds, children, views, from, originals, true);
-    let mut run_ends = run_ends.into_iter();
-    let shaped = rows
+    let shaped = rows_with_ranges(t, folds, children, views, from, originals, true)
         .into_iter()
-        .enumerate()
-        .map(|(index, row)| {
-            let shape = match row {
-                Row::Run(entry, item) | Row::Child(_, Step::Run(entry, item)) => {
-                    let run = run_ends.next().expect("an end for every projected run");
-                    debug_assert_eq!(run.index, index);
-                    let (source, key) = match row {
-                        Row::Child(call, _) => {
-                            (&children[&call].transcript, Key::child(call, entry, item))
-                        }
-                        _ => (t, Key::top(entry, item)),
-                    };
-                    let Entry::Turn(turn) = &source.entries[entry] else {
-                        unreachable!("projected runs belong to turns")
-                    };
-                    run_shape_with_end(
-                        turn,
-                        RunContext {
-                            transcript: source,
-                            folds,
-                            key,
-                            originals,
-                        },
-                        run.end,
-                    )
-                }
-                _ => shape_with_originals(t, folds, children, row, Some(views), originals),
-            };
+        .map(|row| {
+            let shape = shape_with_originals(t, folds, children, row, Some(views), originals);
             (row, shape)
         })
         .collect();
@@ -1691,11 +1623,6 @@ fn run_shape(t: &Transcript, turn: &Turn, folds: &Folds, key: Key, originals: bo
         originals,
     };
     let end = run_end_with(context, turn);
-    run_shape_with_end(turn, context, end)
-}
-
-fn run_shape_with_end(turn: &Turn, context: RunContext<'_>, end: usize) -> u64 {
-    let key = context.key;
     let done = turn.items[key.item..end]
         .iter()
         .enumerate()
@@ -1704,7 +1631,7 @@ fn run_shape_with_end(turn: &Turn, context: RunContext<'_>, end: usize) -> u64 {
                 && matches!(i, Item::Tool(tool) if !tool.is_plan() && tool.result.is_some())
         })
         .count();
-    let open = context.folds.runs.contains(&key);
+    let open = folds.runs.contains(&key);
     (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
 }
 
@@ -2366,8 +2293,7 @@ mod tests {
     ) {
         let expected_views = ToolCache::default();
         let expected: Vec<_> =
-            rows_with_ranges::<false>(t, folds, children, &expected_views, 0, originals, true)
-                .0
+            rows_with_ranges(t, folds, children, &expected_views, 0, originals, true)
                 .into_iter()
                 .map(|row| {
                     (
@@ -2431,8 +2357,7 @@ mod tests {
         for from in 0..=t.entries.len() {
             let views = ToolCache::default();
             let expected: Vec<_> =
-                rows_with_ranges::<false>(&t, &folds, &children, &views, from, false, true)
-                    .0
+                rows_with_ranges(&t, &folds, &children, &views, from, false, true)
                     .into_iter()
                     .map(|row| {
                         (
