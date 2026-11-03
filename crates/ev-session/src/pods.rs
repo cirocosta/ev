@@ -612,11 +612,7 @@ impl Manager {
             return Ok(());
         };
         let pods = self.config.pods.clone();
-        let complete = lock(&session.inner)
-            .state
-            .archive
-            .as_ref()
-            .is_some_and(|archive| archive["complete"].as_bool() == Some(true));
+        let complete = lock(&session.inner).state.archive_complete();
         if complete {
             // the workspace already came back; closing again changes nothing.
             return Ok(());
@@ -905,11 +901,7 @@ impl Manager {
             Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
             Err(error) => return Err(error),
         };
-        Ok(!state.session["pod"].is_object()
-            || state
-                .archive
-                .as_ref()
-                .is_some_and(|archive| archive["complete"].as_bool() == Some(true)))
+        Ok(!state.has_pod() || state.archive_complete())
     }
 
     /// Core tools for a pod session, reaching its worker through the pod's
@@ -1198,12 +1190,7 @@ pub(crate) fn refuse_open_fork(
     header: &Value,
     state: &ev_protocol::AuthoritativeState,
 ) -> Result<()> {
-    if header["pod"].is_object()
-        && state
-            .archive
-            .as_ref()
-            .is_none_or(|archive| archive["complete"].as_bool() != Some(true))
-    {
+    if header["pod"].is_object() && !state.archive_complete() {
         return Err(SessionError::conflict(
             "a pod session's files live in its pod; close it, then fork it",
         ));

@@ -159,11 +159,8 @@ pub(crate) fn settled(state: &AuthoritativeState) -> bool {
             .as_ref()
             .is_none_or(|goal| goal.status != "working")
         && state.bug_reports.iter().all(crate::bugs::finished)
-        && state
-            .workspace
-            .as_ref()
-            .is_none_or(|workspace| workspace["ready"] == true)
-        && !state.session["pod"].is_object()
+        && !state.workspace_pending()
+        && !state.has_pod()
 }
 /// The session's lock if it is free, and whether it was poisoned.
 fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {

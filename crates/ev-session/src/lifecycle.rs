@@ -515,14 +515,7 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         let owner = lock(&session.inner);
-        if owner.unloaded
-            || !owner.state.closed
-            || owner
-                .state
-                .archive
-                .as_ref()
-                .is_none_or(|a| a["complete"].as_bool() != Some(true))
-        {
+        if owner.unloaded || !owner.state.closed || !owner.state.archive_complete() {
             return Err(SessionError::conflict(
                 "resource cleanup confirmation requires a completed archive",
             ));
@@ -571,7 +564,7 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         session.approve_archive_review(client, review, keep)?;
-        if lock(&session.inner).state.session["pod"].is_object() {
+        if lock(&session.inner).state.has_pod() {
             if keep {
                 return Err(SessionError::invalid(
                     "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
@@ -593,12 +586,7 @@ impl Manager {
                         serde_json::from_value::<WorkspaceIntent>(
                             owner.state.session["workspace"].clone(),
                         )?,
-                        owner
-                            .state
-                            .workspace
-                            .as_ref()
-                            .map_or("", |workspace| text(workspace, "recipe_key"))
-                            .to_owned(),
+                        owner.state.recipe_key().to_owned(),
                     )
                 };
                 if run_project(self.provisioner()?.removal_started(
@@ -620,11 +608,7 @@ impl Manager {
             (
                 owner.state.session.clone(),
                 owner.state.workspace.clone(),
-                owner
-                    .state
-                    .archive
-                    .as_ref()
-                    .is_some_and(|archive| archive["complete"].as_bool() == Some(true)),
+                owner.state.archive_complete(),
             )
         };
         if complete {
@@ -850,23 +834,14 @@ impl Manager {
             let root = text(discovery, "root");
             if intent.path != root
                 || intent.repository != text(discovery, "repository")
-                || owner
-                    .workspace
-                    .as_ref()
-                    .is_none_or(|workspace| workspace["ready"].as_bool() != Some(true))
+                || !owner.workspace_ready()
             {
                 return Err(SessionError::invalid(
                     "managed discovery does not match its recorded owner",
                 ));
             }
             self.verifier()?
-                .verify(
-                    &intent,
-                    owner
-                        .workspace
-                        .as_ref()
-                        .map_or("", |workspace| text(workspace, "recipe_key")),
-                )
+                .verify(&intent, owner.recipe_key())
                 .map_err(store_error_dirty_conflict)?;
             let cwd = fs::canonicalize(text(description, "cwd"))?;
             let root = fs::canonicalize(root)?;

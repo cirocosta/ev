@@ -138,7 +138,7 @@ impl Session {
                 owner.recovery_usage = usage;
             }
         }
-        owner.state.session["pod"].is_object()
+        owner.state.has_pod()
     }
     /// Copy a pod's files back after a turn.
     fn checkpoint_after_turn(self: &Arc<Self>) {
@@ -455,7 +455,7 @@ impl Session {
                 &settings.provider
             }) && connection.adapter == "claude"
             {
-                if lock(&self.inner).state.session["pod"].is_object() {
+                if lock(&self.inner).state.has_pod() {
                     // the Claude CLI runs its own tools where it runs, which is
                     // the server, not the session's pod.
                     return (

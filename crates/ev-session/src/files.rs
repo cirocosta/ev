@@ -205,7 +205,7 @@ impl Session {
             let owner = lock(&self.inner);
             (
                 text(&owner.state.session, "cwd").to_owned(),
-                owner.state.session["pod"].is_object(),
+                owner.state.has_pod(),
             )
         };
         if pod {
@@ -447,8 +447,9 @@ impl Session {
         // a pod reports its own edits; never read a server file it names.
         let confined = {
             let owner = lock(&self.inner);
-            owner.state.session["pod"]
-                .is_object()
+            owner
+                .state
+                .has_pod()
                 .then(|| crate::PathBuf::from(text(&owner.state.session, "cwd")))
         };
         let mut edits: BTreeMap<String, (Value, usize, usize, String, bool)> = BTreeMap::new();

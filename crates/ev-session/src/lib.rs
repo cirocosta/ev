@@ -1666,13 +1666,7 @@ impl Session {
         }
         // a volume session's input waits for readiness in the authority;
         // closing an unready one must stay possible.
-        if owner.state.session["workspace"].is_object()
-            && owner
-                .state
-                .workspace
-                .as_ref()
-                .is_none_or(|w| !w["ready"].as_bool().unwrap_or(false))
-        {
+        if owner.state.session["workspace"].is_object() && !owner.state.workspace_ready() {
             return Err(SessionError::unavailable(
                 "the managed workspace is not ready",
             ));
@@ -2128,12 +2122,8 @@ fn claimable(owner: &Inner) -> bool {
     // stopping, so that alone does not refuse.
     let unfinished = owner.state.closed
         && owner.state.delete.is_none()
-        && owner.state.session["pod"].is_object()
-        && owner
-            .state
-            .archive
-            .as_ref()
-            .is_none_or(|archive| archive["complete"].as_bool() != Some(true));
+        && owner.state.has_pod()
+        && !owner.state.archive_complete();
     !owner.unloaded && (unfinished || !(owner.stopping || owner.state.closed))
 }
 
@@ -2351,7 +2341,7 @@ fn summarize(
     }
     let status = if state.closed {
         "closed"
-    } else if state.workspace.as_ref().is_some_and(|w| w["ready"] != true) {
+    } else if state.workspace_pending() {
         // preparing, or failed to prepare: provisioning.error says which.
         "provisioning"
     } else if state.approval.is_some() {

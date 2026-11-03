@@ -54,7 +54,7 @@ pub struct AuthoritativeState {
     pub memory_order: Vec<String>,
     pub touched: BTreeSet<String>,
     pub voice_live: Option<Value>,
-    pub voice_pending: String,
+    pub(crate) voice_pending: String,
     /// Received peer mail in arrival order; delivery follows its message.
     pub inbox: Vec<Inbound>,
     /// Recorded sends in order; a retry key keeps its first content.
@@ -540,6 +540,35 @@ impl AuthoritativeState {
                 )
             })
             .collect()
+    }
+
+    /// Whether the archive record says its cleanup finished.
+    #[must_use]
+    pub fn archive_complete(&self) -> bool {
+        self.archive.as_ref().is_some_and(|a| flag(a, "complete"))
+    }
+    /// Whether a managed workspace exists and has been prepared.
+    #[must_use]
+    pub fn workspace_ready(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|w| flag(w, "ready"))
+    }
+    /// Whether a managed workspace exists but is not prepared. This is not
+    /// `!workspace_ready()`: a session with no workspace is neither.
+    #[must_use]
+    pub fn workspace_pending(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|w| !flag(w, "ready"))
+    }
+    /// The managed workspace's recipe, or empty before one is recorded.
+    #[must_use]
+    pub fn recipe_key(&self) -> &str {
+        self.workspace
+            .as_ref()
+            .map_or("", |w| text(w, "recipe_key"))
+    }
+    /// Whether the session runs in a pod.
+    #[must_use]
+    pub fn has_pod(&self) -> bool {
+        self.session["pod"].is_object()
     }
 
     pub fn session_facts(&self) -> Vec<Value> {
@@ -3984,6 +4013,34 @@ mod admission_tests {
             assert!(state.validate_event(&raw).is_err());
             assert!(state.apply(&raw).is_err());
             assert_eq!(state, before);
+        }
+    }
+
+    #[test]
+    fn workspace_and_archive_probes_treat_only_json_true_as_set() {
+        let mut state = AuthoritativeState::default();
+        assert!(!state.workspace_ready() && !state.workspace_pending());
+        assert!(!state.archive_complete());
+        for (workspace, ready) in [
+            (json!({"ready":true}), true),
+            (json!({"ready":false}), false),
+            (json!({}), false),
+            (json!({"ready":null}), false),
+            (json!({"ready":"true"}), false),
+            (json!({"ready":1}), false),
+        ] {
+            state.workspace = Some(workspace);
+            assert_eq!(state.workspace_ready(), ready);
+            assert_eq!(state.workspace_pending(), !ready);
+        }
+        for (archive, complete) in [
+            (json!({"complete":true}), true),
+            (json!({"complete":false}), false),
+            (json!({}), false),
+            (json!({"complete":"true"}), false),
+        ] {
+            state.archive = Some(archive);
+            assert_eq!(state.archive_complete(), complete);
         }
     }
 }

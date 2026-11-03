@@ -384,14 +384,7 @@ impl Manager {
     ) -> Result<()> {
         let (description, ready) = {
             let owner = lock(&session.inner);
-            (
-                owner.state.session.clone(),
-                owner
-                    .state
-                    .workspace
-                    .as_ref()
-                    .is_some_and(|w| w["ready"].as_bool() == Some(true)),
-            )
+            (owner.state.session.clone(), owner.state.workspace_ready())
         };
         if ready {
             return self.verify_volume(&description);
