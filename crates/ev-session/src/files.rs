@@ -31,22 +31,56 @@ struct OpenFile {
 impl OpenFile {
     fn open(root: &str, path: &str) -> Result<Self> {
         let parts = components(path)?;
-        // the session directory itself may be a link, as listing allows;
-        // only components under it must not follow links.
-        let mut parent = open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io_error)?;
+        Self::open_parts(root, path, &parts, false)
+    }
+    fn captured(target: &Path, requested: &str) -> Result<Self> {
+        let target = target
+            .to_str()
+            .ok_or_else(|| SessionError::invalid("file target must be UTF-8"))?;
+        let parts: Vec<_> = target.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() {
+            return Err(SessionError::invalid("file must have a name"));
+        }
+        Self::open_parts("/", requested, &parts, true)
+    }
+    fn open_parts(root: &str, path: &str, parts: &[&str], accessible: bool) -> Result<Self> {
+        // native known-file access needs search, not directory-list permission.
+        let directory = if accessible {
+            #[cfg(target_os = "macos")]
+            let flags = OFlags::from_bits_retain(libc::O_SEARCH as _);
+            #[cfg(target_os = "linux")]
+            let flags = OFlags::PATH | OFlags::DIRECTORY;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+            flags
+        } else {
+            OFlags::RDONLY | OFlags::DIRECTORY
+        };
+        // scoped roots may themselves be links; captured paths start at /.
+        // components beneath either root must not follow newly introduced links.
+        let mut parent =
+            open(root, directory | OFlags::CLOEXEC, Mode::empty()).map_err(io_error)?;
         for part in &parts[..parts.len() - 1] {
             parent = openat(
                 &parent,
                 *part,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                directory | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )
             .map_err(io_error)?;
+        }
+        // Linux O_PATH permits replacement but cannot sync the directory. Prefer
+        // a readable final parent; if unavailable, keep truthful save uncertainty.
+        #[cfg(target_os = "linux")]
+        if accessible
+            && let Ok(readable) = openat(
+                &parent,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        {
+            parent = readable;
         }
         let name = parts[parts.len() - 1].to_owned();
         let file: File = openat(
@@ -146,7 +180,40 @@ pub fn read_file(root: &str, path: &str) -> Result<Value> {
     OpenFile::open(root, path)?.read()
 }
 
+fn accessible_target(cwd: &str, path: &str) -> Result<crate::PathBuf> {
+    if path.is_empty() {
+        return Err(SessionError::invalid("file path must not be empty"));
+    }
+    let target = fs::canonicalize(Path::new(cwd).join(path)).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            SessionError::new(ErrorCode::NotFound, "no such file or directory")
+        } else {
+            error.into()
+        }
+    })?;
+    if target.to_str().is_none() {
+        return Err(SessionError::invalid("file target must be UTF-8"));
+    }
+    Ok(target)
+}
+
 impl Session {
+    /// Native text files use server-account access; pod snapshots stay confined.
+    pub fn read_file(&self, path: &str) -> Result<(Value, crate::PathBuf)> {
+        self.verify_workspace()?;
+        let (cwd, pod) = {
+            let owner = lock(&self.inner);
+            (
+                text(&owner.state.session, "cwd").to_owned(),
+                owner.state.session["pod"].is_object(),
+            )
+        };
+        if pod {
+            return Ok((read_file(&cwd, path)?, Path::new(&cwd).join(path)));
+        }
+        let target = accessible_target(&cwd, path)?;
+        Ok((OpenFile::captured(&target, path)?.read()?, target))
+    }
     pub fn skill_root(&self, location: &str) -> Result<String> {
         self.verify_workspace()?;
         let catalog = {
@@ -204,7 +271,9 @@ impl Session {
                 "file content must be UTF-8 text of at most 1 MB",
             ));
         }
-        components(&path)?;
+        if root.is_some() {
+            components(&path)?;
+        }
         let cwd = {
             let mut owner = lock(&self.inner);
             self.action(&owner, client)?;
@@ -214,10 +283,16 @@ impl Session {
             owner.saving = true;
             text(&owner.state.session, "cwd").to_owned()
         };
+        let scoped = root.is_some();
         let cwd = root.unwrap_or(cwd);
         let outcome = (|| {
             let _publication = ev_tools::files::coordination::publication();
-            let absolute = Path::new(&cwd).join(&path);
+            // capture the alias once; coordination and replacement use only this target.
+            let absolute = if scoped {
+                Path::new(&cwd).join(&path)
+            } else {
+                accessible_target(&cwd, &path)?
+            };
             ev_tools::files::coordination::coordinate(&absolute, |key| {
                 self.replace_file_at(
                     client,
@@ -228,6 +303,7 @@ impl Session {
                         version,
                     },
                     key,
+                    scoped,
                 )
             })
             .map_err(|error| SessionError::unavailable(error.to_string()))?
@@ -250,13 +326,18 @@ impl Session {
         cwd: &str,
         request: SaveRequest,
         key: &Path,
+        scoped: bool,
     ) -> Result<Value> {
         let SaveRequest {
             path,
             content,
             version,
         } = request;
-        let mut opened = OpenFile::open(cwd, &path)?;
+        let mut opened = if scoped {
+            OpenFile::open(cwd, &path)?
+        } else {
+            OpenFile::captured(key, &path)?
+        };
         let before = opened.read()?;
         if version.is_empty() || text(&before, "version") != version {
             return Err(SessionError::conflict(
@@ -468,6 +549,77 @@ fn resolves_within(root: &Path, path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accessible_reader_keeps_text_bounds_and_scoped_reader_policy() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let dir = std::env::temp_dir().join(format!("ev-accessible-{}", new_id()));
+        fs::create_dir_all(dir.join("work/.git")).unwrap();
+        fs::write(dir.join("work/.git/config"), "fixture").unwrap();
+        fs::write(dir.join("outside"), "text").unwrap();
+        symlink(&dir, dir.join("work/link")).unwrap();
+        symlink(dir.join("outside"), dir.join("work/alias")).unwrap();
+        let cwd = dir.join("work");
+        let cwd = cwd.to_str().unwrap();
+        for path in ["../outside", "link/outside", "alias", ".git/config"] {
+            let target = accessible_target(cwd, path).unwrap();
+            let file = OpenFile::captured(&target, path).unwrap().read().unwrap();
+            assert_eq!(file["path"], path);
+            assert!(read_file(cwd, path).is_err(), "scoped {path}");
+        }
+        // filesystem parent semantics apply after following the link.
+        fs::create_dir(dir.join("sub")).unwrap();
+        symlink(dir.join("sub"), dir.join("work/sub-link")).unwrap();
+        assert_eq!(
+            accessible_target(cwd, "sub-link/../outside").unwrap(),
+            fs::canonicalize(dir.join("outside")).unwrap()
+        );
+        fs::write(dir.join("binary"), [0, 1]).unwrap();
+        fs::write(dir.join("invalid"), [255]).unwrap();
+        fs::write(dir.join("oversize"), vec![b'a'; MAX_FILE + 1]).unwrap();
+        fs::write(dir.join("special"), "text").unwrap();
+        fs::set_permissions(dir.join("special"), fs::Permissions::from_mode(0o4600)).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(dir.join("fifo"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        for name in ["binary", "invalid", "oversize", "special", "fifo", "work"] {
+            let target = accessible_target(dir.to_str().unwrap(), name).unwrap();
+            assert!(
+                OpenFile::captured(&target, name)
+                    .and_then(|mut f| f.read())
+                    .is_err(),
+                "{name}"
+            );
+        }
+        assert!(accessible_target(cwd, "missing").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn accessible_open_uses_captured_target_after_alias_changes() {
+        let dir = std::env::temp_dir().join(format!("ev-captured-{}", new_id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("first"), "first").unwrap();
+        fs::write(dir.join("second"), "second").unwrap();
+        std::os::unix::fs::symlink(dir.join("first"), dir.join("alias")).unwrap();
+        let target = accessible_target(dir.to_str().unwrap(), "alias").unwrap();
+        fs::remove_file(dir.join("alias")).unwrap();
+        std::os::unix::fs::symlink(dir.join("second"), dir.join("alias")).unwrap();
+        let file = OpenFile::captured(&target, "alias")
+            .unwrap()
+            .read()
+            .unwrap();
+        assert_eq!(file["content"], "first");
+        assert_eq!(file["path"], "alias");
+        fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(dir.join("second"), &target).unwrap();
+        assert!(OpenFile::captured(&target, "alias").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn pod_paths_are_judged_after_following_links() {

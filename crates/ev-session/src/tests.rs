@@ -2281,3 +2281,125 @@ fn computer_sized_png_roundtrips_through_session_storage() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn native_accessible_save_preserves_symlink_and_invalidates_alias_tools() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("editable"), "before").unwrap();
+    std::os::unix::fs::symlink(root.join("editable"), root.join("alias")).unwrap();
+    let tools = session.toolset();
+    let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
+    let original = save.clone();
+    save["path"] = json!(root.join("alias"));
+    save["content"] = json!("human");
+    let saved = session.save_file("editor", save).unwrap();
+    assert_eq!(saved["path"], json!(root.join("alias")));
+    assert!(
+        fs::symlink_metadata(root.join("alias"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        saved["version"],
+        read_file(root.to_str().unwrap(), "editable").unwrap()["version"]
+    );
+    assert_eq!(
+        session.save_file("editor", original).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let event = session
+        .events()
+        .into_iter()
+        .find(|e| text(e, "type") == "file.edit")
+        .unwrap();
+    assert_eq!(
+        event["file_edit"]["edit"]["path"],
+        json!(fs::canonicalize(root.join("editable")).unwrap())
+    );
+    let result = tools.execute(
+        &ToolCall {
+            id: "stale".into(),
+            name: "write_file".into(),
+            arguments: json!({"path":"editable","content":"stale"}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("native human editor"));
+    let result = tools.execute(
+        &ToolCall {
+            id: "stale-alias".into(),
+            name: "edit_file".into(),
+            arguments: json!({"path":"alias","old_string":"human","new_string":"stale"}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("native human editor"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn native_reads_keep_pod_snapshots_confined() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    fs::create_dir(root.join("snapshot")).unwrap();
+    fs::write(root.join("snapshot/note"), "snapshot").unwrap();
+    fs::write(root.join("outside"), "host fixture").unwrap();
+    {
+        let mut owner = lock(&session.inner);
+        owner.state.session["pod"] = json!({});
+        owner.state.session["cwd"] = json!(root.join("snapshot"));
+    }
+    assert_eq!(session.read_file("note").unwrap().0["content"], "snapshot");
+    for path in [
+        "../outside".to_owned(),
+        root.join("outside").to_string_lossy().into_owned(),
+    ] {
+        assert!(session.read_file(&path).is_err());
+    }
+    let save = json!({"path":"note","version":"x","content":"x"});
+    assert!(session.save_file("editor", save).is_err());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn skill_save_stays_catalog_scoped_and_rejects_aliases_and_escapes() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    fs::create_dir(root.join("skill")).unwrap();
+    fs::write(root.join("skill/SKILL.md"), "skill").unwrap();
+    fs::write(root.join("outside"), "outside").unwrap();
+    std::os::unix::fs::symlink(root.join("outside"), root.join("skill/link")).unwrap();
+    let location = root.join("skill/SKILL.md").to_string_lossy().into_owned();
+    lock(&session.inner).state.session["skills"] = json!([{"path":location}]);
+    for path in [
+        "../outside".to_owned(),
+        "link".into(),
+        root.join("outside").to_string_lossy().into_owned(),
+    ] {
+        assert!(
+            session
+                .save_skill_file(
+                    "editor",
+                    &location,
+                    json!({"path":path,"content":"changed","version":"v"})
+                )
+                .is_err()
+        );
+    }
+    assert!(session.skill_root("/not-in-catalog/SKILL.md").is_err());
+    let mut save = read_file(root.join("skill").to_str().unwrap(), "SKILL.md").unwrap();
+    save["content"] = json!("updated skill");
+    assert_eq!(
+        session.save_skill_file("editor", &location, save).unwrap()["content"],
+        "updated skill"
+    );
+    assert_eq!(fs::read_to_string(root.join("outside")).unwrap(), "outside");
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
