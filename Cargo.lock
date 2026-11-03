@@ -2101,7 +2101,6 @@ dependencies = [
  "ctor",
  "log",
  "rand 0.9.5",
- "rayon",
 ]
 
 [[package]]

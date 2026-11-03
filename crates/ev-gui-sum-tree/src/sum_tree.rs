@@ -1,13 +1,10 @@
 mod cursor;
-mod tree_map;
 
 use arrayvec::ArrayVec;
 pub use cursor::{Cursor, FilterCursor, Iter};
-use rayon::prelude::*;
 use std::marker::PhantomData;
 use std::mem;
 use std::{cmp::Ordering, fmt, iter::FromIterator, sync::Arc};
-pub use tree_map::{MapSeekTarget, TreeMap, TreeSet};
 
 #[cfg(test)]
 pub const TREE_BASE: usize = 2;
@@ -298,68 +295,6 @@ impl<T: Item> SumTree<T> {
         }
     }
 
-    pub fn from_par_iter<I, Iter>(iter: I, cx: <T::Summary as Summary>::Context<'_>) -> Self
-    where
-        I: IntoParallelIterator<Iter = Iter>,
-        Iter: IndexedParallelIterator<Item = T>,
-        T: Send + Sync,
-        T::Summary: Send + Sync,
-        for<'a> <T::Summary as Summary>::Context<'a>: Sync,
-    {
-        let mut nodes = iter
-            .into_par_iter()
-            .chunks(2 * TREE_BASE)
-            .map(|items| {
-                let items: ArrayVec<T, { 2 * TREE_BASE }> = items.into_iter().collect();
-                let item_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }> =
-                    items.iter().map(|item| item.summary(cx)).collect();
-                let mut summary = item_summaries[0].clone();
-                for item_summary in &item_summaries[1..] {
-                    <T::Summary as Summary>::add_summary(&mut summary, item_summary, cx);
-                }
-                SumTree(Arc::new(Node::Leaf {
-                    summary,
-                    items,
-                    item_summaries,
-                }))
-            })
-            .collect::<Vec<_>>();
-
-        let mut height = 0;
-        while nodes.len() > 1 {
-            height += 1;
-            nodes = nodes
-                .into_par_iter()
-                .chunks(2 * TREE_BASE)
-                .map(|child_nodes| {
-                    let child_trees: ArrayVec<SumTree<T>, { 2 * TREE_BASE }> =
-                        child_nodes.into_iter().collect();
-                    let child_summaries: ArrayVec<T::Summary, { 2 * TREE_BASE }> = child_trees
-                        .iter()
-                        .map(|child_tree| child_tree.summary().clone())
-                        .collect();
-                    let mut summary = child_summaries[0].clone();
-                    for child_summary in &child_summaries[1..] {
-                        <T::Summary as Summary>::add_summary(&mut summary, child_summary, cx);
-                    }
-                    SumTree(Arc::new(Node::Internal {
-                        height,
-                        summary,
-                        child_summaries,
-                        child_trees,
-                    }))
-                })
-                .collect::<Vec<_>>();
-        }
-
-        if nodes.is_empty() {
-            Self::new(cx)
-        } else {
-            debug_assert_eq!(nodes.len(), 1);
-            nodes.pop().unwrap()
-        }
-    }
-
     #[allow(unused)]
     pub fn items<'a>(&'a self, cx: <T::Summary as Summary>::Context<'a>) -> Vec<T> {
         let mut items = Vec::new();
@@ -595,17 +530,6 @@ impl<T: Item> SumTree<T> {
         I: IntoIterator<Item = T>,
     {
         self.append(Self::from_iter(iter, cx), cx);
-    }
-
-    pub fn par_extend<I, Iter>(&mut self, iter: I, cx: <T::Summary as Summary>::Context<'_>)
-    where
-        I: IntoParallelIterator<Iter = Iter>,
-        Iter: IndexedParallelIterator<Item = T>,
-        T: Send + Sync,
-        T::Summary: Send + Sync,
-        for<'a> <T::Summary as Summary>::Context<'a>: Sync,
-    {
-        self.append(Self::from_par_iter(iter, cx), cx);
     }
 
     pub fn push(&mut self, item: T, cx: <T::Summary as Summary>::Context<'_>) {
@@ -1086,15 +1010,7 @@ mod tests {
             let rng = &mut rng;
             let mut tree = SumTree::<u8>::default();
             let count = rng.random_range(0..10);
-            if rng.random() {
-                tree.extend(rng.sample_iter(StandardUniform).take(count), ());
-            } else {
-                let items = rng
-                    .sample_iter(StandardUniform)
-                    .take(count)
-                    .collect::<Vec<_>>();
-                tree.par_extend(items, ());
-            }
+            tree.extend(rng.sample_iter(StandardUniform).take(count), ());
 
             for _ in 0..num_operations {
                 let splice_end = rng.random_range(0..tree.extent::<Count>(()).0 + 1);
@@ -1112,11 +1028,7 @@ mod tests {
                 tree = {
                     let mut cursor = tree.cursor::<Count>(());
                     let mut new_tree = cursor.slice(&Count(splice_start), Bias::Right);
-                    if rng.random() {
-                        new_tree.extend(new_items, ());
-                    } else {
-                        new_tree.par_extend(new_items, ());
-                    }
+                    new_tree.extend(new_items, ());
                     cursor.seek(&Count(splice_end), Bias::Right);
                     new_tree.append(cursor.slice(&tree_end, Bias::Right), ());
                     new_tree
