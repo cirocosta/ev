@@ -348,10 +348,6 @@ impl<'a> Ui<'a> {
         }
     }
 
-    fn color(&self) -> bool {
-        self.color
-    }
-
     fn print(&self, text: &str) -> Result<()> {
         self.print_block(&feed::Block::new(
             feed::Kind::Detail,
@@ -360,7 +356,7 @@ impl<'a> Ui<'a> {
     }
 
     fn print_block(&self, block: &feed::Block) -> Result<()> {
-        let text = self.grouping.borrow_mut().append(block, self.color());
+        let text = self.grouping.borrow_mut().append(block, self.color);
         let mut out = self.output.lock();
         if self.tty {
             self.erase_composer(&mut out)?;
@@ -606,42 +602,28 @@ impl<'a> Ui<'a> {
                 .apply(event)
                 .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
         }
-        if event.kind == "input"
-            && event.input.as_ref().is_some_and(|input| {
-                self.retry_input
-                    .as_ref()
-                    .is_some_and(|retry| retry.id == input.id)
-            })
-        {
-            if self
-                .retry_input
-                .as_ref()
-                .is_some_and(|input| input.text == *self.draft)
-            {
-                self.draft.clear();
-            }
-            self.retry_input = None;
-        }
-        if event.kind == "decision"
-            && event.decision.as_ref().is_some_and(|decision| {
-                self.retry_decision
-                    .as_ref()
-                    .is_some_and(|retry| retry.target == decision.approval)
-            })
-            && let Some(retry) = self.retry_decision.take()
-            && retry.draft == *self.draft
-        {
-            self.draft.clear();
-        }
-        if event.kind == "answer"
-            && event.answer.as_ref().is_some_and(|answer| {
-                self.retry_reply
-                    .as_ref()
-                    .is_some_and(|retry| retry.target == answer.question)
-            })
-            && let Some(retry) = self.retry_reply.take()
-            && retry.draft == *self.draft
-        {
+        // an acknowledged retry is done; its text leaves an unchanged draft.
+        let acknowledged = match event.kind.as_str() {
+            "input" => event.input.as_ref().and_then(|input| {
+                Some(self.retry_input.take_if(|retry| retry.id == input.id)?.text)
+            }),
+            "decision" => event.decision.as_ref().and_then(|decision| {
+                Some(
+                    self.retry_decision
+                        .take_if(|retry| retry.target == decision.approval)?
+                        .draft,
+                )
+            }),
+            "answer" => event.answer.as_ref().and_then(|answer| {
+                Some(
+                    self.retry_reply
+                        .take_if(|retry| retry.target == answer.question)?
+                        .draft,
+                )
+            }),
+            _ => None,
+        };
+        if acknowledged.is_some_and(|text| text == *self.draft) {
             self.draft.clear();
         }
         self.streamed.apply(event);
@@ -1021,7 +1003,6 @@ fn display_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_control() && !matches!(character, '\n' | '\t') {
-            use std::fmt::Write as _;
             let _ = write!(out, "\\u{{{:x}}}", u32::from(character));
         } else {
             out.push(character);

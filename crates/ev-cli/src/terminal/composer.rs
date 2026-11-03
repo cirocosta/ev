@@ -146,13 +146,13 @@ impl Ui<'_> {
             write!(
                 out,
                 "\r\n{}\r\n",
-                feed::paint(&layout.status, "90", self.color()),
+                feed::paint(&layout.status, "90", self.color),
             )?;
         }
         write!(
             out,
             "\r\n{}{}",
-            feed::paint(&layout.prompt, "36", self.color()),
+            feed::paint(&layout.prompt, "36", self.color),
             layout.draft,
         )?;
         if layout.after > 0 {
