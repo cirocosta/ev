@@ -166,11 +166,6 @@ impl<'de> Deserialize<'de> for Str {
 #[derive(Debug, Default)]
 pub struct Any;
 
-/// Whether `text` is exactly one JSON value, as `serde_json::Value`
-/// decodes it, without building the value.
-pub fn valid_json(text: &str) -> bool {
-    serde_json::from_str::<Any>(text).is_ok()
-}
 const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 const RAW_TOKEN: &str = "$serde_json::private::RawValue";
 impl<'de> Deserialize<'de> for Any {
@@ -331,6 +326,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Each<T> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    fn valid_json(text: &str) -> bool {
+        serde_json::from_str::<Any>(text).is_ok()
+    }
 
     /// The old check's verdict and the shape's, error text included.
     fn verdicts(message: &Value) -> (Result<(), String>, Result<(), String>) {
