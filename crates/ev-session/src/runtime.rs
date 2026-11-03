@@ -72,18 +72,18 @@ impl Session {
             }
             return;
         }
-        let _ = self.run_turn(&mut owner, id);
+        self.run_turn(&mut owner, id);
     }
     /// Start the worker of turn `id`, whose opening records are durable,
-    /// under the owner's lock; whether it started. The worker takes the
-    /// lock once the caller releases it.
-    pub(crate) fn run_turn(self: &Arc<Self>, owner: &mut Inner, id: String) -> bool {
+    /// under the owner's lock. The worker takes the lock once the caller
+    /// releases it.
+    pub(crate) fn run_turn(self: &Arc<Self>, owner: &mut Inner, id: String) {
         let settings: Settings =
             match serde_json::from_value(owner.state.session["settings"].clone()) {
                 Ok(settings) => settings,
                 Err(error) => {
                     let _ = self.end_turn(owner, Usage::default(), Some(&error.to_string()), false);
-                    return false;
+                    return;
                 }
             };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -95,44 +95,15 @@ impl Session {
                 cancel: cancel.clone(),
             };
             let outcome = catch_unwind(AssertUnwindSafe(|| session.run_loop(&settings, &cancel)));
-            let (mut usage, error) = match outcome {
+            let (usage, error) = match outcome {
                 Ok(result) => result,
                 Err(_) => (
                     Usage::default(),
                     Some("internal error: session runtime panicked".into()),
                 ),
             };
-            let mut owner = lock(&session.inner);
-            usage.add(std::mem::take(&mut owner.recovery_usage));
-            if owner.broken.is_some() {
-                owner.recovery_usage = usage;
-            }
-            if owner.state.turn.as_deref() == Some(id.as_str()) && owner.broken.is_none() {
-                let interrupted = cancel.load(Ordering::Acquire);
-                let _ = session.end_turn(&mut owner, usage, error.as_deref(), interrupted);
-                if owner.broken.is_some() {
-                    owner.recovery_usage = usage;
-                }
-            }
-            let pod = owner.state.session["pod"].is_object();
-            drop(owner);
-            if pod {
-                let session = session.clone();
-                // the copy takes seconds; the next turn need not wait for it.
-                thread::spawn(move || {
-                    if let Err(error) = session
-                        .manager()
-                        .and_then(|manager| manager.checkpoint_pod(&session))
-                    {
-                        // the pod holds the turn's only copy; keep it.
-                        eprintln!("ev pod checkpoint: {error}");
-                    } else if let Err(error) = session
-                        .manager()
-                        .and_then(|manager| manager.hibernate_when_idle(&session))
-                    {
-                        eprintln!("ev pod idle: {error}");
-                    }
-                });
+            if session.finish_worker(&id, &cancel, usage, error.as_deref()) {
+                session.checkpoint_after_turn();
             }
             if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
                 let mut owner = lock(&session.inner);
@@ -146,7 +117,47 @@ impl Session {
             drop(owner);
             session.start_turn();
         });
-        true
+    }
+    /// Reconcile usage and end turn `id`; whether the session runs in a pod.
+    fn finish_worker(
+        &self,
+        id: &str,
+        cancel: &AtomicBool,
+        mut usage: Usage,
+        error: Option<&str>,
+    ) -> bool {
+        let mut owner = lock(&self.inner);
+        usage.add(std::mem::take(&mut owner.recovery_usage));
+        if owner.broken.is_some() {
+            owner.recovery_usage = usage;
+        }
+        if owner.state.turn.as_deref() == Some(id) && owner.broken.is_none() {
+            let interrupted = cancel.load(Ordering::Acquire);
+            let _ = self.end_turn(&mut owner, usage, error, interrupted);
+            if owner.broken.is_some() {
+                owner.recovery_usage = usage;
+            }
+        }
+        owner.state.session["pod"].is_object()
+    }
+    /// Copy a pod's files back after a turn.
+    fn checkpoint_after_turn(self: &Arc<Self>) {
+        let session = self.clone();
+        // the copy takes seconds; the next turn need not wait for it.
+        thread::spawn(move || {
+            if let Err(error) = session
+                .manager()
+                .and_then(|manager| manager.checkpoint_pod(&session))
+            {
+                // the pod holds the turn's only copy; keep it.
+                eprintln!("ev pod checkpoint: {error}");
+            } else if let Err(error) = session
+                .manager()
+                .and_then(|manager| manager.hibernate_when_idle(&session))
+            {
+                eprintln!("ev pod idle: {error}");
+            }
+        });
     }
     fn deliver(&self, owner: &mut Inner, input: &Input) -> Result<()> {
         self.append(
@@ -1312,11 +1323,7 @@ impl Session {
         self.finish_thinking_locked(owner, interrupted || error.is_some())?;
         // a nested call closes before the code-mode call that made it.
         for (call, parent) in owner.state.open_nested_calls() {
-            let text = if interrupted {
-                "the turn was interrupted before a result was recorded; the outcome is unknown, check the state"
-            } else {
-                "the turn ended before a result was recorded; the outcome is unknown, check the state"
-            };
+            let text = unknown_outcome(interrupted);
             self.append(
                 owner,
                 "codemode.result",
@@ -1326,11 +1333,7 @@ impl Session {
             )?;
         }
         for call in owner.state.open_calls() {
-            let mut result_text: String = if interrupted {
-                "the turn was interrupted before a result was recorded; the outcome is unknown, check the state".into()
-            } else {
-                "the turn ended before a result was recorded; the outcome is unknown, check the state".into()
-            };
+            let mut result_text: String = unknown_outcome(interrupted).into();
             if call.name == "subagent" {
                 result_text = format!(
                     "the turn was interrupted before a result was recorded; subagent {} may still run; call subagent with the same session to wait for it",
@@ -1426,6 +1429,14 @@ fn memory_spec() -> ToolSpec {
     ToolSpec {name:"memory".into(),description:"Keep short durable facts at session, project, or machine scope. Level defaults to session; update/forget must match the fact's level and current scope. Text has at most 300 characters after whitespace normalization; use at most 5 tags, each one word of at most 32 characters after trimming and lowercasing. Search existing facts first; update duplicates, forget disproven facts. Search returns up to 20 facts with limited/limit metadata. This tool is direct-only: call it normally, never inside codemode. Never store secrets or temporary task progress.".into(),parameters:json!({"type":"object","properties":{"action":{"type":"string","enum":["add","update","forget","search"]},"level":{"type":"string","enum":["session","project","machine"],"default":"session"},"id":{"type":"string"},"text":{"type":"string","description":"At most 300 characters after whitespace normalization."},"query":{"type":"string"},"tags":{"type":"array","maxItems":5,"items":{"type":"string","description":"Trimmed and lowercased before validation; each normalized tag is one word of at most 32 characters."}}},"required":["action"]})}
 }
 
+/// The result recorded for a call a turn left open.
+fn unknown_outcome(interrupted: bool) -> &'static str {
+    if interrupted {
+        "the turn was interrupted before a result was recorded; the outcome is unknown, check the state"
+    } else {
+        "the turn ended before a result was recorded; the outcome is unknown, check the state"
+    }
+}
 struct ToolTurn(Arc<ev_tools::ToolSet>);
 impl Drop for ToolTurn {
     fn drop(&mut self) {
