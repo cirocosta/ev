@@ -169,7 +169,6 @@ impl SessionView {
                     originals: true,
                 },
                 turn,
-                &self.tool_views,
                 |range| range.0 <= key.item && key.item < range.1,
             ) {
                 self.folds.runs.insert(Key::top(key.entry, start));

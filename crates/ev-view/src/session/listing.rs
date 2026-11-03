@@ -815,7 +815,6 @@ impl SessionView {
                         originals: self.feed_search.is_some(),
                     },
                     turn,
-                    &self.tool_views,
                     |(item, _)| {
                         keys.borrow_mut().push(Key { item, ..key });
                         false
@@ -852,7 +851,6 @@ impl SessionView {
                 originals: self.feed_search.is_some(),
             },
             turn,
-            &self.tool_views,
             |(start, end)| start <= key.item && key.item < end,
         )?;
         Some(match key.call {
@@ -900,7 +898,6 @@ impl SessionView {
                     originals: self.feed_search.is_some(),
                 },
                 turn,
-                &self.tool_views,
                 |r| r.0 <= key.1 && key.1 < r.1,
             )
         {
@@ -1114,7 +1111,6 @@ fn protect_regrouping(
                 originals,
             },
             turn,
-            views,
             |(start, end)| {
                 if collapsed
                     .iter()

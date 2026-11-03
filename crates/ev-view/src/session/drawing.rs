@@ -254,7 +254,7 @@ impl SessionView {
             key,
             originals: self.feed_search.is_some(),
         };
-        let end = run_end_with(context, turn, &self.tool_views);
+        let end = run_end_with(context, turn);
         let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()

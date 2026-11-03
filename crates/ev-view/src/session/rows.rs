@@ -348,7 +348,6 @@ impl ToolCache {
                     key,
                     originals,
                 }),
-                |item, tool| self.failed(Key { item, ..key }, tool),
                 |run| {
                     runs.push(run);
                     ControlFlow::Continue(())
@@ -432,11 +431,7 @@ const TIMELINE_CHILDREN: usize = 32;
 /// Whether an item joins runs: a subagent call with a child stands on
 /// its own line, so that it can open in place, an ask call shows as its
 /// questions, and a test run that failed shows its failures.
-fn joins_runs(
-    item: &Item,
-    shell_safe: bool,
-    _failed: impl FnOnce(&ev_protocol::ToolCallItem) -> bool,
-) -> bool {
+fn joins_runs(item: &Item, shell_safe: bool) -> bool {
     matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
         && tool.call.name != "codemode"
         && !tools::is_mcp(&tool.call)
@@ -527,12 +522,7 @@ fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
 /// apart, and later ones neither join nor end a run.
 #[cfg(test)]
 fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
-    each_run_with(
-        turn,
-        None,
-        |_, tool| tools::failed(&tool.call, tool.result.as_ref()),
-        &mut f,
-    );
+    each_run_with(turn, None, &mut f);
 }
 
 /// all consumers use the same visible item sequence, including child turns.
@@ -562,7 +552,6 @@ impl RunContext<'_> {
 fn each_run_with(
     turn: &Turn,
     source: Option<RunContext<'_>>,
-    failed: impl Fn(usize, &ev_protocol::ToolCallItem) -> bool,
     mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
 ) {
     let plan = first_plan(turn);
@@ -597,7 +586,7 @@ fn each_run_with(
         if hidden(index) || (is_plan(item) && Some(index) != plan) {
             continue;
         }
-        if joins_runs(item, command(index, item), |tool| failed(index, tool)) && !is_plan(item) {
+        if joins_runs(item, command(index, item)) && !is_plan(item) {
             let (first, calls) = open.unwrap_or((index, 0));
             open = Some((first, calls + 1));
         } else if let Some((first, calls)) = open.take()
@@ -611,41 +600,26 @@ fn each_run_with(
     }
 }
 
-/// Cache-aware lookup for rendering and reveal paths; `key` scopes the turn.
+/// The lookup for rendering and reveal paths; `key` scopes the turn.
 pub(super) fn find_run_with(
     context: RunContext<'_>,
     turn: &Turn,
-    views: &ToolCache,
     pick: impl Fn((usize, usize)) -> bool,
 ) -> Option<(usize, usize)> {
     let mut found = None;
-    each_run_with(
-        turn,
-        Some(context),
-        |item, tool| {
-            views.failed(
-                Key {
-                    item,
-                    ..context.key
-                },
-                tool,
-            )
-        },
-        |run| {
-            if pick(run) {
-                found = Some(run);
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        },
-    );
+    each_run_with(turn, Some(context), |run| {
+        if pick(run) {
+            found = Some(run);
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
     found
 }
 
-pub(super) fn run_end_with(context: RunContext<'_>, turn: &Turn, views: &ToolCache) -> usize {
-    find_run_with(context, turn, views, |r| r.0 == context.key.item)
-        .map_or(context.key.item, |r| r.1)
+pub(super) fn run_end_with(context: RunContext<'_>, turn: &Turn) -> usize {
+    find_run_with(context, turn, |r| r.0 == context.key.item).map_or(context.key.item, |r| r.1)
 }
 
 /// Buffers that the steps of one turn after another reuse.
@@ -666,7 +640,7 @@ struct RunEnd {
 /// under it.
 #[cfg(test)]
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
-    steps_with(turn, entry, open, scratch, None, None, false);
+    steps_with(turn, entry, open, scratch, None, false);
 }
 
 fn steps_with(
@@ -674,27 +648,16 @@ fn steps_with(
     entry: usize,
     open: impl Fn(usize) -> bool,
     scratch: &mut Scratch,
-    cache: Option<(&ToolCache, Key)>,
     source: Option<RunContext<'_>>,
     unified: bool,
 ) {
     let Scratch { steps, runs } = scratch;
     runs.clear();
     if !unified {
-        each_run_with(
-            turn,
-            source,
-            |item, tool| {
-                cache.map_or_else(
-                    || tools::failed(&tool.call, tool.result.as_ref()),
-                    |(views, key)| views.failed(Key { item, ..key }, tool),
-                )
-            },
-            |run| {
-                runs.push(run);
-                ControlFlow::Continue(())
-            },
-        );
+        each_run_with(turn, source, |run| {
+            runs.push(run);
+            ControlFlow::Continue(())
+        });
     }
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
@@ -758,25 +721,13 @@ fn steps_with(
 /// the task it was given, which the call already shows.
 #[cfg(test)]
 fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
-    child_steps_with(t, folds, call, None, originals)
-}
-
-#[cfg(test)]
-fn child_steps_with(
-    t: &Transcript,
-    folds: &Folds,
-    call: (usize, usize),
-    views: Option<&ToolCache>,
-    originals: bool,
-) -> Vec<Step> {
-    child_steps_with_ranges::<false>(t, folds, call, views, originals, false).0
+    child_steps_with_ranges::<false>(t, folds, call, originals, false).0
 }
 
 fn child_steps_with_ranges<const RECORD: bool>(
     t: &Transcript,
     folds: &Folds,
     call: (usize, usize),
-    views: Option<&ToolCache>,
     originals: bool,
     unified: bool,
 ) -> (Vec<Step>, Vec<RunEnd>) {
@@ -791,7 +742,6 @@ fn child_steps_with_ranges<const RECORD: bool>(
             entry,
             open,
             &mut scratch,
-            views.map(|v| (v, Key::child(call, entry, 0))),
             Some(RunContext {
                 transcript: t,
                 folds,
@@ -938,7 +888,6 @@ fn rows_with_ranges<const RECORD: bool>(
             entry,
             open,
             &mut scratch,
-            Some((views, Key::top(entry, 0))),
             Some(RunContext {
                 transcript: t,
                 folds,
@@ -982,7 +931,6 @@ fn rows_with_ranges<const RECORD: bool>(
                             &child.transcript,
                             folds,
                             (e, i),
-                            Some(views),
                             originals,
                             unified,
                         );
@@ -1577,9 +1525,7 @@ pub(super) fn shape_with_originals(
             },
             views,
         ),
-        Row::Run(entry, start) => {
-            run_shape(t, turn, folds, Key::top(entry, start), views, originals)
-        }
+        Row::Run(entry, start) => run_shape(t, turn, folds, Key::top(entry, start), originals),
         Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
@@ -1722,7 +1668,7 @@ fn step_shape(
             },
             views,
         ),
-        Step::Run(..) => run_shape(t, turn, folds, key, views, originals),
+        Step::Run(..) => run_shape(t, turn, folds, key, originals),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
@@ -1737,22 +1683,14 @@ fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     hasher.finish()
 }
 
-fn run_shape(
-    t: &Transcript,
-    turn: &Turn,
-    folds: &Folds,
-    key: Key,
-    views: Option<&ToolCache>,
-    originals: bool,
-) -> u64 {
-    let fallback = ToolCache::default();
+fn run_shape(t: &Transcript, turn: &Turn, folds: &Folds, key: Key, originals: bool) -> u64 {
     let context = RunContext {
         transcript: t,
         folds,
         key,
         originals,
     };
-    let end = run_end_with(context, turn, views.unwrap_or(&fallback));
+    let end = run_end_with(context, turn);
     run_shape_with_end(turn, context, end)
 }
 
@@ -2866,10 +2804,10 @@ mod tests {
             key,
             originals: false,
         };
-        assert_eq!(find_run_with(context, turn, &cache, |_| true), Some((0, 7)));
-        assert_eq!(run_end_with(context, turn, &cache), 7);
+        assert_eq!(find_run_with(context, turn, |_| true), Some((0, 7)));
+        assert_eq!(run_end_with(context, turn), 7);
         assert_eq!(
-            run_shape(&t, turn, &folds, key, Some(&cache), false),
+            run_shape(&t, turn, &folds, key, false),
             (7 << 32) | (6 << 1) | 1
         );
         assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
@@ -2882,7 +2820,6 @@ mod tests {
                     ..context
                 },
                 turn,
-                &cache,
                 |_| true
             ),
             Some((0, 3))
@@ -2960,7 +2897,6 @@ mod tests {
                         originals: false
                     },
                     turn,
-                    &views,
                     |_| true
                 ),
                 None
@@ -2973,8 +2909,7 @@ mod tests {
                         key,
                         originals: false
                     },
-                    turn,
-                    &views
+                    turn
                 ),
                 0
             );
@@ -2987,7 +2922,7 @@ mod tests {
                     .any(|r| matches!(r, Row::Run(..)))
             );
             assert!(
-                child_steps_with(&t, &folds, (2, 3), Some(&views), false)
+                child_steps(&t, &folds, (2, 3), false)
                     .iter()
                     .all(|s| !matches!(s, Step::Run(..)))
             );
