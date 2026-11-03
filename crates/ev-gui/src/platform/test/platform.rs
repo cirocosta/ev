@@ -1,8 +1,7 @@
 use crate::{
-    AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, DummyKeyboardMapper,
-    ForegroundExecutor, Keymap, NoopTextSystem, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PromptButton, Task, TestDisplay, TestWindow,
-    WindowAppearance, WindowParams,
+    AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor, Keymap,
+    NoopTextSystem, Platform, PlatformDisplay, PlatformTextSystem, PromptButton, Task, TestDisplay,
+    TestWindow, WindowAppearance, WindowParams,
 };
 use anyhow::Result;
 use collections::VecDeque;
@@ -171,16 +170,6 @@ impl Platform for TestPlatform {
         self.text_system.clone()
     }
 
-    fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
-        Box::new(TestKeyboardLayout)
-    }
-
-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(DummyKeyboardMapper)
-    }
-
-    fn on_keyboard_layout_change(&self, _: Box<dyn FnMut()>) {}
-
     fn run(&self, _on_finish_launching: Box<dyn FnOnce()>) {
         unimplemented!()
     }
@@ -338,17 +327,5 @@ impl Platform for TestPlatform {
 
     fn open_with_system(&self, _path: &Path) {
         unimplemented!()
-    }
-}
-
-struct TestKeyboardLayout;
-
-impl PlatformKeyboardLayout for TestKeyboardLayout {
-    fn id(&self) -> &str {
-        "zed.keyboard.example"
-    }
-
-    fn name(&self) -> &str {
-        "zed.keyboard.example"
     }
 }

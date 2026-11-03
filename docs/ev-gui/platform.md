@@ -72,7 +72,6 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | URLs and files | `open_url`, `on_open_urls`, `register_url_scheme`, `prompt_for_paths`, `prompt_for_new_path`, `can_select_mixed_files_and_dirs`, `reveal_path`, `open_with_system` |
 | Menus | `set_menus`, `get_menus`, `set_dock_menu`, `add_recent_document`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
 | System services | `set_cursor_style`, `should_auto_hide_scrollbars`, clipboard read/write, credentials read/write/delete, `app_path`, `path_for_auxiliary_executable` |
-| Keyboard | `keyboard_layout`, `keyboard_mapper`, `on_keyboard_layout_change` |
 
 A few methods have defaults (`window_stack`, `get_menus`,
 `perform_dock_menu_action`, `add_recent_document`, `update_jump_list`,
@@ -124,7 +123,6 @@ See [async.md](async.md), [text.md](text.md) and
 | `PlatformTextSystem` | `MacTextSystem` (CoreText, font-kit) | `NoopTextSystem` |
 | `PlatformAtlas` | `MetalAtlas`, shared by all windows | `TestAtlas` |
 | `PlatformDisplay` | `MacDisplay`, a `CGDirectDisplayID` | `TestDisplay`, 1920x1080 |
-| `PlatformKeyboardLayout`, `PlatformKeyboardMapper` | `MacKeyboardLayout`, `MacKeyboardMapper` | `TestKeyboardLayout`, `DummyKeyboardMapper` |
 
 ## The macOS backend
 
@@ -138,8 +136,8 @@ time (`ClassDecl` in `#[ctor]` functions); their methods are
 [mac/platform.rs](../../crates/ev-gui/src/platform/mac/platform.rs)
 registers `GPUIApplication` (an `NSApplication` subclass) and
 `GPUIApplicationDelegate`, whose methods handle launch, reopen,
-termination, open URLs, menu items, menu validation, the dock menu and
-keyboard layout changes. `MacPlatformState` (behind a `Mutex`) holds
+termination, open URLs, menu items, menu validation and the dock menu.
+`MacPlatformState` (behind a `Mutex`) holds
 the executors, text system, pasteboard, callbacks and the renderer
 `Context` shared by every window.
 
@@ -240,11 +238,6 @@ turns control-click into a right click. Key events have a careful path
 in `dispatch_key_event`: macOS sends a key equivalent and then the same
 key down, so the second is dropped; while IME text is being composed
 the key goes to the input context first. See [input.md](input.md).
-
-[keyboard.rs](../../crates/ev-gui/src/platform/mac/keyboard.rs) names
-the layout via Text Input Sources and holds key equivalent tables for
-layouts where some ASCII keys need Option, so shortcuts stay reachable.
-The mapper is rebuilt when the layout changes.
 
 ### Displays and appearance
 
