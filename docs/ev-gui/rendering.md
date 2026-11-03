@@ -255,15 +255,13 @@ Text inside SVGs resolves against a system font database loaded once.
 
 Images go through the `img` element
 ([elements/img.rs](../../crates/ev-gui/src/elements/img.rs)). Its
-`ImageSource` is loaded either through the app's asset cache
-(`Window::use_asset`, one shared task per source) or through an
-`ImageCache` entity such as `RetainAllImageCache`
-([image_cache.rs](../../crates/ev-gui/src/elements/image_cache.rs)).
+`ImageSource` is loaded through the app's asset cache
+(`Window::use_asset`, one shared task per source).
 Loading decodes in the background into a `RenderImage`: BGRA frames,
 several for animated GIF and WebP, and SVG bytes rasterized at twice
 their size. `paint_image` keys the tile by image id and frame index and
 inserts a `PolychromeSprite`. `App::drop_image` removes an image's
-tiles; an `ImageCache` should call it when it evicts.
+tiles.
 
 ## Pitfalls and invariants
 

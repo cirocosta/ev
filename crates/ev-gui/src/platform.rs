@@ -1542,7 +1542,7 @@ impl Image {
         cx: &mut App,
     ) -> Option<Arc<RenderImage>> {
         ImageSource::Image(self)
-            .use_data(None, window, cx)
+            .use_data(window, cx)
             .and_then(|result| result.ok())
     }
 
@@ -1553,7 +1553,7 @@ impl Image {
         cx: &mut App,
     ) -> Option<Arc<RenderImage>> {
         ImageSource::Image(self)
-            .get_data(None, window, cx)
+            .get_data(window, cx)
             .and_then(|result| result.ok())
     }
 
