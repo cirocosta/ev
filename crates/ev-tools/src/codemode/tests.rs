@@ -78,6 +78,23 @@ fn instruction_examples_match_the_language() {
 }
 
 #[test]
+fn advertised_nested_array_example_executes() {
+    let source = r#"(let doc {"rows":[{"n":2},{"n":5}]} rows (get doc "rows") (map row rows (get row "n")))"#;
+    assert!(DESCRIPTION.contains(source));
+    assert_eq!(ok(source), "[2,5]");
+}
+
+#[test]
+fn advertised_nullable_sum_example_executes() {
+    let source =
+        r#"(sum row rows (let value (get-or row "amount" 0) (if (= value null) 0 value)))"#;
+    assert!(DESCRIPTION.contains(source));
+    let rows = r#"[{} {"amount":null} {"amount":-2} {"amount":5}]"#;
+    assert!(DESCRIPTION.contains(rows));
+    assert_eq!(ok(&format!("(let rows {rows} {source})")), "3");
+}
+
+#[test]
 fn bindings_are_lexical_and_scoped() {
     assert_eq!(ok("(let x 1 (let y (+ x 1) (let x 10 (+ x y))))"), "12");
     assert_eq!(ok("(let x 1 (do (let x 2 x) x))"), "1");
@@ -1322,10 +1339,9 @@ fn scalar_equality_and_get_or_keep_their_semantics() {
 }
 
 #[test]
-fn advertised_synthetic_response_example_executes() {
+fn synthetic_response_extracts_nested_fields() {
     let source =
         r#"(let reply (call "lookup" {}) (get reply "data" "issue" "fields" "description"))"#;
-    assert!(DESCRIPTION.contains(source));
     for data in [
         Data::FromText,
         Data::Value(json!({"issue":{"fields":{"description":"example"}}})),
