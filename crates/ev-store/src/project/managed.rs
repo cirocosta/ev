@@ -481,25 +481,6 @@ impl Provisioner {
         match_owner(&owner, workspace, recipe)
     }
 
-    pub fn boundary(&self, cwd: &Path) -> Result<Option<(String, PathBuf)>> {
-        let resolved = stdfs::canonicalize(cwd)?;
-        let root = self.root.join("workspaces");
-        let Ok(relative) = resolved.strip_prefix(&root) else {
-            if cwd.starts_with(&root) {
-                return Err(invalid("cwd escapes managed boundary"));
-            }
-            return Ok(None);
-        };
-        let id = relative
-            .components()
-            .next()
-            .and_then(|part| part.as_os_str().to_str())
-            .ok_or_else(|| invalid("cwd has an ambiguous managed association"))?;
-        let path = self.path(id)?;
-        plain_directory(&path)?;
-        Ok(Some((id.into(), path)))
-    }
-
     pub async fn removal_started(
         &self,
         workspace: &WorkspaceIntent,

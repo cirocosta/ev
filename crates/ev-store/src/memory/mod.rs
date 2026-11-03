@@ -6,7 +6,7 @@ mod recall;
 mod text;
 pub use ev_protocol::{Fact, FactSource, Recall, Time, Version};
 pub use proposals::Proposal;
-pub use recall::{CHILD_BUDGET, FIRST_BUDGET, LATER_BUDGET, Pool, recall, recall_text, search};
+pub use recall::{CHILD_BUDGET, FIRST_BUDGET, Pool, recall, recall_text, search};
 pub use text::{check_text, normalize_tags, secret, similar, words};
 
 use crate::{Error, Result, fs, hex, invalid, random_id, valid_hex};
