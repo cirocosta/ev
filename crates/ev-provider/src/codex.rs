@@ -539,7 +539,7 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
-        let value: Value = serde_json::from_slice(data)?;
+        let mut value: Value = serde_json::from_slice(data)?;
         let kind = value["type"]
             .as_str()
             .ok_or_else(|| Error::Protocol("missing Codex event type".into()))?;
@@ -582,28 +582,25 @@ impl<'a> Stream<'a> {
                 if kind == "response.output_item.added" && value["item"]["type"] == "reasoning" {
                     self.thinking();
                 }
-                self.item(
-                    index,
-                    value["item"].clone(),
-                    kind == "response.output_item.done",
-                )?;
+                let complete = kind == "response.output_item.done";
+                self.item(index, value["item"].take(), complete)?;
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 self.record_arguments(&value, kind)?;
             }
             "response.completed" => {
                 self.usage = usage(&value["response"]["usage"]);
-                if let Some(output) = value["response"].get("output") {
+                if let Some(output) = value["response"].get_mut("output") {
                     self.items.clear();
                     self.text.clear();
                     if !output.is_null() {
                         for (index, item) in output
-                            .as_array()
+                            .as_array_mut()
                             .ok_or_else(|| Error::Protocol("invalid Codex terminal output".into()))?
-                            .iter()
+                            .iter_mut()
                             .enumerate()
                         {
-                            self.item(index, item.clone(), true)?;
+                            self.item(index, item.take(), true)?;
                         }
                     }
                 }

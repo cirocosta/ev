@@ -20,8 +20,8 @@ pub(super) struct Protocol<'a> {
     pub approved: HashMap<String, ToolCall>,
     pub proposed: HashMap<String, ToolCall>,
     pub denied: HashMap<String, ToolCall>,
-    pub streamed: HashMap<(String, u64), String>,
-    pub message_id: String,
+    pub streamed: HashMap<(Arc<str>, u64), String>,
+    pub message_id: Arc<str>,
     pub blocks: HashMap<String, u64>,
 }
 impl Protocol<'_> {
@@ -442,7 +442,7 @@ mod tests {
             proposed: HashMap::new(),
             denied: HashMap::new(),
             streamed: HashMap::new(),
-            message_id: String::new(),
+            message_id: "".into(),
             blocks: HashMap::new(),
         };
         let result = frames

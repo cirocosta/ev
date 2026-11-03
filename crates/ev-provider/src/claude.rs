@@ -195,7 +195,7 @@ impl Claude {
                     proposed: HashMap::new(),
                     denied: HashMap::new(),
                     streamed: HashMap::new(),
-                    message_id: String::new(),
+                    message_id: "".into(),
                     blocks: HashMap::new(),
                 };
                 // one registration for the run, so no signal is lost
