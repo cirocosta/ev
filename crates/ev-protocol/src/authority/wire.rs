@@ -142,3 +142,168 @@ struct BugEvidence {
     seq: u64,
     quote: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Admission refuses a record with these messages.
+    const PAYLOAD_ERRORS: &[(&str, &str, &str)] = &[
+        (
+            "archive",
+            r#"{"keep_workspace":"yes"}"#,
+            "invalid payload: invalid type: string \"yes\", expected a boolean",
+        ),
+        (
+            "archive",
+            r#"{"keep_workspace":true,"unknown":1}"#,
+            "admitted",
+        ),
+        (
+            "archive",
+            r#""a""#,
+            "invalid payload: invalid type: string \"a\", expected struct Archive",
+        ),
+        (
+            "archive",
+            "null",
+            "invalid payload: invalid type: null, expected struct Archive",
+        ),
+        ("archive", "[]", "admitted"),
+        (
+            "archive",
+            "[true,false,true]",
+            "invalid payload: invalid length 3, expected fewer elements in array",
+        ),
+        (
+            "archive.review",
+            r#"{"summary":1}"#,
+            "invalid payload: invalid type: number, expected a string",
+        ),
+        (
+            "archive.review",
+            r#"{"labels":"a"}"#,
+            "invalid payload: invalid type: string \"a\", expected a sequence",
+        ),
+        (
+            "archive.review",
+            r#"{"labels":[1]}"#,
+            "invalid payload: invalid type: number, expected a string",
+        ),
+        (
+            "archive.review",
+            r#"{"time":"soon"}"#,
+            "invalid payload: input contains invalid characters",
+        ),
+        (
+            "archive.review",
+            r#"{"time":7}"#,
+            "invalid payload: invalid type: number, expected an RFC 3339 formatted date and time string",
+        ),
+        (
+            "delete",
+            r#"{"workspace":1}"#,
+            "invalid payload: invalid type: number, expected a boolean",
+        ),
+        (
+            "compact.attempt",
+            r#"{"attempt":"1"}"#,
+            "invalid payload: invalid type: string \"1\", expected i64",
+        ),
+        (
+            "compact.attempt",
+            r#"{"attempt":1.5}"#,
+            "invalid payload: invalid number",
+        ),
+        (
+            "compact.attempt",
+            r#"{"attempt":2.0}"#,
+            "invalid payload: invalid number",
+        ),
+        (
+            "compact.attempt",
+            r#"{"attempt":1e3}"#,
+            "invalid payload: invalid number",
+        ),
+        (
+            "compact.attempt",
+            r#"{"attempt":9223372036854775808}"#,
+            "invalid payload: invalid number",
+        ),
+        (
+            "compact.attempt",
+            r#"{"call":{"usage":{"input_tokens":"x"}}}"#,
+            "invalid payload: invalid type: string \"x\", expected i64",
+        ),
+        (
+            "compact.attempt",
+            r#"{"call":{"usage":{"cost_usd":"x"}}}"#,
+            "invalid payload: invalid type: string \"x\", expected f64",
+        ),
+        ("compact.attempt", r#"{"started":null}"#, "admitted"),
+        (
+            "companion.boundary",
+            r#"{"grounding":[]}"#,
+            "invalid payload: invalid type: sequence, expected a string",
+        ),
+        (
+            "companion.exchange",
+            r#"{"reply":{"role":1}}"#,
+            "invalid payload: invalid type: number, expected a string",
+        ),
+        (
+            "companion.exchange",
+            r#"{"reply":"text"}"#,
+            "invalid payload: invalid type: string \"text\", expected struct Message",
+        ),
+        (
+            "companion.exchange",
+            r#"{"observation":{"label":1}}"#,
+            "invalid payload: invalid type: number, expected struct Label",
+        ),
+        (
+            "companion.exchange",
+            r#"{"observation":{"label":"unknown"}}"#,
+            "invalid payload: invalid type: string \"unknown\", expected struct Label",
+        ),
+        (
+            "companion.exchange",
+            r#"{"observation":{"base":-1}}"#,
+            "invalid payload: invalid number",
+        ),
+        (
+            "companion.exchange",
+            r#"{"observation":{"milestones":[{"seq":"1"}]}}"#,
+            "invalid payload: invalid type: string \"1\", expected u64",
+        ),
+        (
+            "bug.report",
+            r#"{"request":{"summary":1}}"#,
+            "invalid payload: invalid type: number, expected a string",
+        ),
+        (
+            "bug.report",
+            r#"{"settings":1}"#,
+            "invalid payload: invalid type: number, expected struct Settings",
+        ),
+        (
+            "bug.report",
+            r#"{"settings":{"model":1}}"#,
+            "invalid payload: invalid type: number, expected a string",
+        ),
+        (
+            "bug.report",
+            r#"{"finding":{"evidence":[{"seq":-1}]}}"#,
+            "invalid payload: invalid number",
+        ),
+        ("not.checked", r#"{"anything":1}"#, "admitted"),
+    ];
+    #[test]
+    fn payload_errors_read_the_same() {
+        for (kind, payload, expected) in PAYLOAD_ERRORS {
+            let value = serde_json::from_str(payload).unwrap();
+            let got = check(kind, &value).map_or_else(|error| error, |()| "admitted".into());
+            assert_eq!(got, *expected, "{kind} {payload}");
+        }
+    }
+}
