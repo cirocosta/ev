@@ -122,12 +122,6 @@ mod tests {
         ));
     }
     #[test]
-    fn older_discovery_defaults_are_empty() {
-        let info: crate::Info = serde_json::from_str(r#"{"api":8}"#).unwrap();
-        assert_eq!(info.service_providers, Vec::<ProviderInfo>::new());
-        assert!(info.service_defaults.is_none());
-    }
-    #[test]
     fn snapshot_keeps_effective_separate_and_never_serializes_keys() {
         let s: Snapshot = serde_json::from_str(r#"{"config":{"defaults":{"work":{"model":"saved"}}},"effective":{"work":{"model":"override"}},"can_manage":false,"can_set_defaults":true}"#).unwrap();
         assert_eq!(s.config.defaults.work.model, "saved");

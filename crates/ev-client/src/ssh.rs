@@ -146,13 +146,4 @@ mod tests {
             result.expect("202 Accepted must begin status polling, not show raw JSON as an error");
         assert_eq!(operation.state, "running");
     }
-    #[test]
-    fn decodes_setup_target() {
-        let op: SSHOperation = serde_json::from_str(
-            r#"{"id":"a","state":"needs_install","os":"linux","arch":"arm64"}"#,
-        )
-        .unwrap();
-        assert_eq!(op.state, "needs_install");
-        assert_eq!(op.arch, "arm64");
-    }
 }

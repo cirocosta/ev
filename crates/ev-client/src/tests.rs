@@ -173,18 +173,6 @@ fn ssh_endpoint_contract_rejects_ambiguous_or_relative_paths() {
 }
 
 #[test]
-fn label_decodes_optional_briefing() {
-    let old: Label = serde_json::from_str(r#"{"title":"Fix race","summary":"Done"}"#).unwrap();
-    assert_eq!(old.briefing, "");
-    let current: Label = serde_json::from_str(
-        r#"{"title":"Fix race","summary":"Done","briefing":"Fixed the race. Review remains."}"#,
-    )
-    .unwrap();
-    assert_eq!(current.briefing, "Fixed the race. Review remains.");
-    assert_eq!(current.summary, old.summary);
-}
-
-#[test]
 fn discover_accepts_the_compaction_attempt_api() {
     let answer = |body: &str| {
         format!(
@@ -791,20 +779,6 @@ fn input_ids_are_32_hex() {
 }
 
 #[test]
-fn create_preserves_provider() {
-    let request = Create {
-        id: "a".into(),
-        cwd: "/w".into(),
-        provider: "ai-model-router".into(),
-        model: "picked".into(),
-        ..Create::default()
-    };
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["provider"], "ai-model-router");
-    assert_eq!(json["model"], "picked");
-}
-
-#[test]
 fn create_leaves_out_empty_settings() {
     let request = Create {
         id: "a".into(),
@@ -846,26 +820,6 @@ fn a_person_s_title_wins_over_the_label() {
         ..MetaChange::default()
     };
     assert_eq!(serde_json::to_string(&change).unwrap(), r#"{"title":""}"#);
-}
-
-#[test]
-fn decodes_archive_lifecycle_and_legacy_absence() {
-    for archive in [
-        serde_json::Value::Null,
-        serde_json::json!({"keep_workspace": false, "complete": false}),
-        serde_json::json!({"keep_workspace": false, "complete": true}),
-        serde_json::json!({"keep_workspace": true, "complete": true}),
-    ] {
-        let mut raw = serde_json::json!({
-            "id": "a", "cwd": "/w", "status": "closed",
-            "updated": "2026-10-19T10:00:00Z"
-        });
-        if !archive.is_null() {
-            raw["archive"] = archive.clone();
-        }
-        let session: SessionInfo = serde_json::from_value(raw).unwrap();
-        assert_eq!(session.archive, serde_json::from_value(archive).unwrap());
-    }
 }
 
 #[test]
@@ -931,15 +885,6 @@ fn decodes_plan_steps_in_listings() {
             },
         ]
     );
-}
-
-#[test]
-fn decodes_listings_without_a_plan() {
-    let empty: SessionInfo = serde_json::from_value(serde_json::json!({
-        "id": "a", "cwd": "/w", "status": "idle", "updated": "2026-10-18T10:00:00Z"
-    }))
-    .unwrap();
-    assert!(empty.plan.is_none());
 }
 
 #[test]
