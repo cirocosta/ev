@@ -31,15 +31,15 @@ pub struct Verdicts {
 impl Verdicts {
     /// Keeps a verdict; true when that changed what shows. A verdict that
     /// says Jev is checking never replaces one Jev gave.
-    pub fn put(&mut self, v: Verdict) -> bool {
+    pub fn put(&mut self, v: &Verdict) -> bool {
         if v.turn.is_empty() {
             return false;
         }
         match self.by_turn.get(&v.turn) {
-            Some(old) if *old == v => false,
-            Some(old) if !judged(&v) && judged(old) => false,
+            Some(old) if old == v => false,
+            Some(old) if !judged(v) && judged(old) => false,
             _ => {
-                self.by_turn.insert(v.turn.clone(), v);
+                self.by_turn.insert(v.turn.clone(), v.clone());
                 true
             }
         }
@@ -406,11 +406,11 @@ mod tests {
     #[test]
     fn checking_never_hides_a_verdict() {
         let mut v = Verdicts::default();
-        assert!(v.put(verdict("t1", "checking")));
-        assert!(v.put(verdict("t1", "not_done")));
-        assert!(!v.put(verdict("t1", "checking")), "a late listing");
+        assert!(v.put(&verdict("t1", "checking")));
+        assert!(v.put(&verdict("t1", "not_done")));
+        assert!(!v.put(&verdict("t1", "checking")), "a late listing");
         assert_eq!(v.get("t1").unwrap().verdict, "not_done");
-        assert!(!v.put(verdict("", "verified")));
+        assert!(!v.put(&verdict("", "verified")));
         let before = v.shape("t1", true);
         v.toggle("t1");
         assert_ne!(v.shape("t1", true), before, "opening Why measures again");

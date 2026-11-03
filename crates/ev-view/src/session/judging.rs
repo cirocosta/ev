@@ -25,7 +25,7 @@ impl SessionView {
     /// Shows the goal's verdicts under the turns they judged.
     pub(super) fn sync_goal_verdicts(&mut self) {
         if let Some(goal) = &self.transcript.state.goal {
-            for v in goal.audits.clone() {
+            for v in &goal.audits {
                 self.jev.put(v);
             }
         }
@@ -115,7 +115,7 @@ impl SessionView {
             let _ = this.update(cx, |view, cx| {
                 let mut changed = false;
                 for v in verdicts {
-                    changed |= view.jev.put(v);
+                    changed |= view.jev.put(&v);
                 }
                 if changed {
                     view.relayout(false);
@@ -129,7 +129,7 @@ impl SessionView {
     /// Shows the verdict a listing carries on the last turn.
     pub fn set_verdict(&mut self, verdict: Option<ev_client::Verdict>, cx: &mut Context<Self>) {
         if let Some(v) = verdict
-            && self.jev.put(v)
+            && self.jev.put(&v)
         {
             self.relayout(false);
             cx.notify();
@@ -144,7 +144,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let (verdict, continues) = notification.unwrap_or((None, false));
-        let mut changed = verdict.is_some_and(|v| self.jev.put(v));
+        let mut changed = verdict.is_some_and(|v| self.jev.put(&v));
         if self.jev.can_continue != continues {
             self.jev.can_continue = continues;
             changed = true;
