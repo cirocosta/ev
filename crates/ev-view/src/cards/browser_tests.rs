@@ -248,7 +248,6 @@ fn browser_conversation(cx: &mut TestAppContext) -> (Entity<SessionView>, String
     view.update(cx, |v, cx| {
         v.toggle_turn(0, cx);
         v.toggle_turn(0, cx);
-        v.toggle_run(key(), cx);
         v.toggle(key(), cx);
     });
     (view, raw)

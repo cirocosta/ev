@@ -1630,7 +1630,7 @@ pub fn plan_step(step: &Step) -> Div {
         )
 }
 
-/// activity and legacy run consumers share the same summary presentation.
+/// A section of thinking and tool calls, shown as one line until opened.
 #[allow(clippy::too_many_arguments)]
 pub fn activity(
     row: usize,
@@ -1638,82 +1638,44 @@ pub fn activity(
     calls: &[&ToolCallItem],
     cwd: &str,
     open: bool,
-    status: (bool, usize),
-    thinking: usize,
-    view: &Entity<SessionView>,
-) -> AnyElement {
-    run_group(row, key, calls, cwd, open, status, Some(thinking), view)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_group(
-    row: usize,
-    key: Key,
-    calls: &[&ToolCallItem],
-    cwd: &str,
-    open: bool,
     (running, failed): (bool, usize),
-    thinking: Option<usize>,
+    thinking: usize,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let view = view.clone();
     let status = if running {
         Status::Running
-    } else if thinking.is_some() && failed > 0 {
+    } else if failed > 0 {
         Status::Failed(String::new())
     } else {
         run_status(calls, false)
     };
     // aggregate activity can stay live for thinking or an earlier process.
-    let last = calls
-        .last()
-        .filter(|call| running && (thinking.is_none() || call.result.is_none()));
-    let line = call_line(ElementId::NamedInteger(
-        if thinking.is_some() {
-            "activity"
-        } else {
-            "run"
-        }
-        .into(),
-        row as u64,
-    ))
-    .when(thinking.is_some(), |line| {
-        line.debug_selector(|| "activity-group-toggle".into())
-    })
-    .when(thinking.is_none(), |line| {
-        line.debug_selector(|| "run-group-toggle".into())
-    })
-    .on_click(move |_, _, cx| {
-        view.update(cx, |v, cx| {
-            if thinking.is_some() {
-                v.toggle_activity(key, cx);
-            } else {
-                v.toggle_run(key, cx);
-            }
-        });
-    })
-    .child(chevron(open))
-    .child(mark(&status, Icon::ChartGantt))
-    .child(
-        div()
-            .flex_none()
-            .text_color(theme::muted())
-            .debug_selector(|| "activity-title".into())
-            .child(run_summary::group_label(calls, thinking)),
-    );
-    let line = line.when(
-        !calls.is_empty() && thinking.is_some_and(|n| n > 0),
-        |line| {
-            line.child(
-                div()
-                    .ml_2()
-                    .text_color(theme::faint())
-                    .text_xs()
-                    .debug_selector(|| "activity-thinking-count".into())
-                    .child(tools::plural(thinking.unwrap(), "thought", "thoughts")),
-            )
-        },
-    );
+    let last = calls.last().filter(|call| running && call.result.is_none());
+    let line = call_line(ElementId::NamedInteger("activity".into(), row as u64))
+        .debug_selector(|| "activity-group-toggle".into())
+        .on_click(move |_, _, cx| {
+            view.update(cx, |v, cx| v.toggle_activity(key, cx));
+        })
+        .child(chevron(open))
+        .child(mark(&status, Icon::ChartGantt))
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme::muted())
+                .debug_selector(|| "activity-title".into())
+                .child(run_summary::group_label(calls, thinking)),
+        );
+    let line = line.when(!calls.is_empty() && thinking > 0, |line| {
+        line.child(
+            div()
+                .ml_2()
+                .text_color(theme::faint())
+                .text_xs()
+                .debug_selector(|| "activity-thinking-count".into())
+                .child(tools::plural(thinking, "thought", "thoughts")),
+        )
+    });
     let line = if let Some(call) = last {
         line.child(
             div()

@@ -712,13 +712,6 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Opens a run of tool calls into one line per call, or closes it.
-    pub fn toggle_run(&mut self, key: Key, cx: &mut Context<Self>) {
-        flip(&mut self.folds.runs, key);
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
-    }
-
     /// Folds a turn into its header, or unfolds it.
     pub fn toggle_turn(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.open, entry);
@@ -2011,7 +2004,7 @@ mod tests {
                     cx,
                 );
                 view.folds.open.insert(0);
-                view.toggle_run(Key::top(0, 1), cx);
+                view.relayout(false);
                 assert_eq!(view.rows, streamed_rows);
                 assert_eq!(lines(view), streamed_lines);
             });

@@ -313,7 +313,6 @@ fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Tool,
-    Run,
     Unified,
     ToolsOnly,
     Thinking,
@@ -365,8 +364,7 @@ impl Render for Activity {
                 &self.view,
             ),
             Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
-            Kind::Run
-            | Kind::Unified
+            Kind::Unified
             | Kind::ToolsOnly
             | Kind::ThinkingAfterTools
             | Kind::BackgroundBeforeCompletedTool
@@ -380,13 +378,12 @@ impl Render for Activity {
                     tool.result = None;
                 }
                 let (open, status, thinking) = match self.kind {
-                    Kind::Run => (false, (false, 2), None),
-                    Kind::Unified => (false, (false, 2), Some(1)),
-                    Kind::ToolsOnly => (true, (false, 0), Some(0)),
-                    Kind::ThinkingAfterTools => (true, (true, 0), Some(1)),
-                    _ => (true, (true, 0), Some(0)),
+                    Kind::Unified => (false, (false, 2), 1),
+                    Kind::ToolsOnly => (true, (false, 0), 0),
+                    Kind::ThinkingAfterTools => (true, (true, 0), 1),
+                    _ => (true, (true, 0), 0),
                 };
-                super::run_group(
+                activity(
                     0,
                     key(0),
                     &[&first, &tool],
@@ -466,7 +463,6 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
         let mut title_left = None;
         for kind in [
             Kind::Tool,
-            Kind::Run,
             Kind::Unified,
             Kind::ToolsOnly,
             Kind::Thinking,
@@ -481,7 +477,6 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
             draw(cx);
             if matches!(kind, Kind::Unified | Kind::ToolsOnly | Kind::Thinking) {
                 assert!(cx.debug_bounds("activity-group-toggle").is_some());
-                assert!(cx.debug_bounds("run-group-toggle").is_none());
                 assert_eq!(
                     cx.debug_bounds("activity-thinking-count").is_some(),
                     matches!(kind, Kind::Unified)
@@ -497,7 +492,7 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
                 left,
                 "{kind:?}: shared title column"
             );
-            if matches!(kind, Kind::Tool | Kind::Run | Kind::Unified) {
+            if matches!(kind, Kind::Tool | Kind::Unified) {
                 let timing = cx.debug_bounds("activity-timing").unwrap();
                 assert!(
                     timing.left() >= title.right(),
@@ -641,7 +636,6 @@ fn activity_machine_raw_clicks_are_independent_per_call(cx: &mut TestAppContext)
         // retain the open turn but turn off tail anchoring before measuring growth.
         v.toggle_turn(0, cx);
         v.toggle_turn(0, cx);
-        v.toggle_run(key(0), cx);
         v.toggle(key(0), cx);
     });
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view.clone()));
