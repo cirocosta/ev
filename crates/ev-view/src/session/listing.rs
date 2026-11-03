@@ -11,7 +11,7 @@ use super::rows::{
     Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, shaped_rows_with_originals,
     stream_rows, voice_rows,
 };
-use super::{Connection, Key, SessionView, flip};
+use super::{Connection, Key, SessionView, common_ends, flip};
 use crate::tools;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -183,12 +183,7 @@ impl SessionView {
         )
         .into_iter()
         .map(|(row, shape)| {
-            let shape = shape
-                ^ self.comment_shape(row)
-                ^ self.verdict_shape(row)
-                ^ self.voice_shape(row)
-                ^ self.search_row_shape(row)
-                ^ self.terminal_shape(row);
+            let shape = shape ^ self.overlay_shape(row);
             (row, shape)
         })
         .collect();
@@ -210,16 +205,7 @@ impl SessionView {
             self.list.reset(rows.len());
         } else {
             let old = &self.rows[kept..];
-            let same = |(a, b): (&(Row, u64), &(Row, u64))| a == b;
-            let prefix = old.iter().zip(&rows).take_while(|p| same(*p)).count();
-            let room = old.len().min(rows.len()) - prefix;
-            let suffix = old
-                .iter()
-                .rev()
-                .zip(rows.iter().rev())
-                .take(room)
-                .take_while(|p| same(*p))
-                .count();
+            let (prefix, suffix) = common_ends(old, &rows);
             if prefix + suffix != old.len() || old.len() != rows.len() {
                 let count = rows.len() - prefix - suffix;
                 let range = kept + prefix..kept + old.len() - suffix;
@@ -375,11 +361,7 @@ impl SessionView {
                 row,
                 Some(&self.tool_views),
                 self.feed_search.is_some(),
-            ) ^ self.comment_shape(row)
-                ^ self.verdict_shape(row)
-                ^ self.voice_shape(row)
-                ^ self.search_row_shape(row)
-                ^ self.terminal_shape(row);
+            ) ^ self.overlay_shape(row);
             let mut updated = [(row, shape)];
             self.layout_shapes(&mut updated, ix.checked_sub(1).map(|i| self.rows[i].0));
             if updated[0].1 != old {
@@ -387,6 +369,16 @@ impl SessionView {
                 self.rows[ix] = updated[0];
             }
         }
+    }
+
+    /// What the view draws over `row` beyond the transcript; a change must
+    /// expire the row's cached height.
+    fn overlay_shape(&self, row: Row) -> u64 {
+        self.comment_shape(row)
+            ^ self.verdict_shape(row)
+            ^ self.voice_shape(row)
+            ^ self.search_row_shape(row)
+            ^ self.terminal_shape(row)
     }
 
     /// Measures the streaming rows again as the text grows: the rows of

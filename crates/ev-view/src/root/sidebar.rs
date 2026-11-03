@@ -2,9 +2,7 @@
 //! that its list draws only while in view, in an order that background
 //! activity cannot change.
 
-use std::collections::HashSet;
 use std::fmt;
-use std::hash::Hash;
 
 use ev_client::SessionInfo;
 use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
@@ -342,15 +340,7 @@ impl Root {
     pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
         let anchor = self.side_anchor.take();
         let old = &self.side;
-        let prefix = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
-        let room = old.len().min(rows.len()) - prefix;
-        let suffix = old
-            .iter()
-            .rev()
-            .zip(rows.iter().rev())
-            .take(room)
-            .take_while(|(a, b)| a == b)
-            .count();
+        let (prefix, suffix) = crate::session::common_ends(old, &rows);
         if prefix + suffix != old.len() || old.len() != rows.len() {
             let range = prefix..old.len() - suffix;
             let new = &rows[prefix..rows.len() - suffix];
@@ -606,10 +596,4 @@ pub(super) fn locate(machines: &[MachineSessions]) -> Located {
             })
             .collect(),
     )
-}
-
-pub(super) fn toggle<T: Eq + Hash>(set: &mut HashSet<T>, key: T) {
-    if !set.remove(&key) {
-        set.insert(key);
-    }
 }

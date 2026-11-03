@@ -8,12 +8,13 @@ use gpui::{
 use super::ancestry::STEP;
 use super::card::{self, Hover};
 use super::listing::{Entry, archived};
-use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side, SideRow, toggle};
+use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side, SideRow};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
+use crate::session::flip;
 use crate::theme;
 
 impl Root {
@@ -139,7 +140,7 @@ impl Root {
                     .focus(|row| row.bg(theme::selected()))
                     .on_click(cx.listener(move |root, _, _, cx| {
                         cx.stop_propagation();
-                        toggle(&mut root.expanded_children, key.clone());
+                        flip(&mut root.expanded_children, key.clone());
                         cx.notify();
                     }))
                     .child(if *expanded {
@@ -200,7 +201,7 @@ impl Root {
         .hover(|b| b.bg(theme::hover()).text_color(theme::muted()))
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
-            toggle(&mut root.unfolded, key.clone());
+            flip(&mut root.unfolded, key.clone());
             cx.notify();
         }))
         .child(icons::icon(icon, 11., theme::faint()))
