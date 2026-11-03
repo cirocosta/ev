@@ -4,7 +4,7 @@ use ev_client::{Client, Endpoint};
 use ev_remote::discovery::{Discovery, Server};
 use ev_remote::ssh::WorkerPool;
 
-use crate::{Config, api::ServerError};
+use crate::{Config, error::ServerError};
 
 /// Resolve only saved profiles and host-discovered machines. Model arguments
 /// never become arbitrary network endpoints or SSH command fragments.

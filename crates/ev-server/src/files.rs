@@ -7,7 +7,7 @@ use std::time::Duration;
 use rustix::fs::{Dir, FileType, Mode, OFlags};
 use serde_json::{Value, json};
 
-use crate::api::ServerError;
+use crate::error::ServerError;
 
 const MAX_ENTRIES: usize = 2000;
 const MAX_PATHS: usize = 50_000;

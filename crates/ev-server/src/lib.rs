@@ -2,6 +2,7 @@
 
 mod activity;
 mod api;
+mod error;
 mod files;
 mod gzip;
 mod host;
@@ -38,7 +39,7 @@ use fs2::FileExt;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-pub use api::ServerError;
+pub use error::ServerError;
 
 /// Explicit process paths and listeners. A session never changes these.
 #[derive(Clone, Debug)]

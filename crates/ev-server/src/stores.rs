@@ -3,7 +3,8 @@ use ev_store::memory::{Draft, Edit};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{ServerError, json_response};
+use crate::api::json_response;
+use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
 
 /// Who changes memory: the calling client on this machine.

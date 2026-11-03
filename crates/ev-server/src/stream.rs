@@ -1,4 +1,4 @@
-use crate::{App, api::ServerError};
+use crate::{App, error::ServerError};
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};

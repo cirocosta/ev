@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::App;
-use crate::api::{ServerError, done, json_response};
+use crate::api::{done, json_response};
+use crate::error::ServerError;
 use crate::routes::{Call, Reply};
 
 /// The MCP configuration of the workspace `cwd` names, or of the server's.

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::{App, api::ServerError};
+use crate::{App, error::ServerError};
 
 #[derive(Default)]
 pub(crate) struct Cache(Mutex<Option<(Instant, Value)>>);

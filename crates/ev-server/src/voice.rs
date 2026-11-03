@@ -23,7 +23,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::routes::{Call, Pending};
-use crate::{App, api::ServerError, api::json_response};
+use crate::{App, api::json_response, error::ServerError};
 
 pub(crate) struct Service {
     providers: Arc<ev_provider::config::Store>,

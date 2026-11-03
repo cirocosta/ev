@@ -1,5 +1,5 @@
 //! Derived audit decoration; session journals remain the source of session state.
-use crate::{App, api::ServerError};
+use crate::{App, error::ServerError};
 use axum::body::Bytes;
 use ev_protocol::{Goal, Time};
 use ev_store::routine::RunResult;

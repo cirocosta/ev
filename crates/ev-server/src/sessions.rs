@@ -7,9 +7,8 @@ use ev_session::Session;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{
-    ServerError, bytes_response, done, expand_home, json_response, select_model, tagged_response,
-};
+use crate::api::{bytes_response, done, expand_home, json_response, select_model, tagged_response};
+use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
 
 /// The session a route names, loaded. Handlers that act through the

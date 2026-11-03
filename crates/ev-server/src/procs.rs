@@ -6,7 +6,7 @@ use std::time::Duration;
 #[cfg(any(target_os = "linux", test))]
 use std::time::Instant;
 
-use crate::api::ServerError;
+use crate::error::ServerError;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

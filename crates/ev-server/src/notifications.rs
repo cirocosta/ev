@@ -9,7 +9,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::api::{ServerError, done, json_response};
+use crate::api::{done, json_response};
+use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
 
 pub(crate) struct Queue {

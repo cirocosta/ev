@@ -15,7 +15,7 @@ use ev_protocol::Time;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
-use crate::api::ServerError;
+use crate::error::ServerError;
 
 /// A larger journal is not tracked.
 const MAX_JOURNAL: u64 = 66 << 20;
