@@ -343,7 +343,7 @@ impl Editor {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    /// The current draft revision, without copying its text.
     pub fn text_revision(&self) -> u64 {
         self.revision
     }
