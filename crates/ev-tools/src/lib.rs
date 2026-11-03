@@ -328,15 +328,14 @@ impl ToolSet {
         match call.name.as_str() {
             "shell" => {
                 let a = shell_args(&call.arguments)?;
-                validate_shell(&a)?;
-                Ok(match a.action.as_str() {
-                    "run" => Some(format!(
+                Ok(match validate_shell(&a)? {
+                    ShellAction::Run => Some(format!(
                         "run {} in {}",
                         a.command,
                         resolve(&self.directory, &a.cwd).display()
                     )),
-                    "stop" => Some(format!("stop {}", a.id)),
-                    _ => None,
+                    ShellAction::Stop => Some(format!("stop {}", a.id)),
+                    ShellAction::Poll | ShellAction::List => None,
                 })
             }
             "experiment" => {
@@ -394,15 +393,16 @@ impl ToolSet {
         match call.name.as_str() {
             name if ev_protocol::CODEMODE_READ_TOOLS.contains(&name) => ReadPolicy::Independent,
             "skill" if !self.skills.is_empty() => ReadPolicy::Independent,
-            "shell" => match shell_args(&call.arguments) {
-                Ok(a) if validate_shell(&a).is_ok() && a.action == "list" => {
-                    ReadPolicy::Independent
+            "shell" => {
+                let Ok(a) = shell_args(&call.arguments) else {
+                    return ReadPolicy::Serial;
+                };
+                match validate_shell(&a) {
+                    Ok(ShellAction::List) => ReadPolicy::Independent,
+                    Ok(ShellAction::Poll) => ReadPolicy::Resource(format!("shell/{}", a.id)),
+                    _ => ReadPolicy::Serial,
                 }
-                Ok(a) if validate_shell(&a).is_ok() && a.action == "poll" => {
-                    ReadPolicy::Resource(format!("shell/{}", a.id))
-                }
-                _ => ReadPolicy::Serial,
-            },
+            }
             _ => self
                 .extensions
                 .iter()
@@ -571,18 +571,22 @@ impl ToolSet {
                     &args.resource,
                 )?))
             }
-            "shell" => self.run_shell(&shell_args(&call.arguments)?, cancelled, &call.id),
+            "shell" => {
+                let a = shell_args(&call.arguments)?;
+                let action = validate_shell(&a)?;
+                self.run_shell(&a, action, cancelled, &call.id)
+            }
             "experiment" => {
                 let a: ExperimentArgs = decode(&call.arguments)?;
                 a.validate()?;
                 self.run_shell(
                     &ShellArgs {
-                        action: "run".into(),
                         command: a.command,
                         cwd: a.cwd,
                         yield_ms: a.yield_ms,
                         ..ShellArgs::default()
                     },
+                    ShellAction::Run,
                     cancelled,
                     &call.id,
                 )
@@ -600,36 +604,36 @@ impl ToolSet {
     fn run_shell(
         &self,
         a: &ShellArgs,
+        action: ShellAction,
         cancelled: &AtomicBool,
         call_id: &str,
     ) -> Result<ToolResult> {
-        validate_shell(a)?;
         let wait = std::time::Duration::from_millis(a.yield_ms.unwrap_or(10000).min(30000));
-        if a.action == "list" {
-            return Ok(ToolResult::text(serde_json::to_string(
-                &self.shells.list(),
-            )?));
-        }
-        let observation = match a.action.as_str() {
-            "run" => self.shells.run_with_call(
+        let observation = match action {
+            ShellAction::List => {
+                return Ok(ToolResult::text(serde_json::to_string(
+                    &self.shells.list(),
+                )?));
+            }
+            ShellAction::Run => self.shells.run_with_call(
                 &a.command,
                 &resolve(&self.directory, &a.cwd),
                 wait,
                 cancelled,
                 call_id,
             )?,
-            "poll" => self.shells.poll(&a.id, wait, cancelled)?,
-            "stop" => self.shells.stop(&a.id, a.force, cancelled)?,
-            _ => unreachable!("validated action"),
+            ShellAction::Poll => self.shells.poll(&a.id, wait, cancelled)?,
+            ShellAction::Stop => self.shells.stop(&a.id, a.force, cancelled)?,
         };
         let facts = observation.facts();
-        let tests = if a.action == "run" && !observation.running && !observation.truncated {
+        let tests = if action == ShellAction::Run && !observation.running && !observation.truncated
+        {
             test_runs::parse(&a.command, &observation.output)
         } else {
             None
         };
         let mut value = serde_json::to_value(&observation)?;
-        if a.action == "poll" && observation.running && observation.output.is_empty() {
+        if action == ShellAction::Poll && observation.running && observation.output.is_empty() {
             value["suggested_yield_ms"] = json!((wait.as_millis() * 2).clamp(10000, 30000));
         }
         Ok(ToolResult {
@@ -673,14 +677,24 @@ fn shell_args(arguments: &Value) -> Result<ShellArgs> {
     }
     Ok(a)
 }
-fn validate_shell(a: &ShellArgs) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellAction {
+    Run,
+    Poll,
+    Stop,
+    List,
+}
+fn validate_shell(a: &ShellArgs) -> Result<ShellAction> {
     match a.action.as_str() {
         "" => Err(ToolError(
             "shell needs a command to run, or an action: poll, stop, or list".into(),
         )),
         "run" if a.command.is_empty() => Err(ToolError("run needs a command".into())),
         "poll" | "stop" if a.id.is_empty() => Err(ToolError(format!("{} needs an id", a.action))),
-        "run" | "poll" | "stop" | "list" => Ok(()),
+        "run" => Ok(ShellAction::Run),
+        "poll" => Ok(ShellAction::Poll),
+        "stop" => Ok(ShellAction::Stop),
+        "list" => Ok(ShellAction::List),
         _ => Err(ToolError(format!("unknown action {:?}", a.action))),
     }
 }
