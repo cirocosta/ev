@@ -9,7 +9,7 @@ mod stream;
 mod voice;
 use editor::Draft;
 pub(crate) use replay::{child_activity, unmark};
-use requests::{Completion, Failure, Requests};
+use requests::{Completion, Failure, Lane, Requests};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -532,14 +532,14 @@ impl<'a> Ui<'a> {
 
     fn schedule(
         &self,
-        urgent: bool,
+        lane: Lane,
         failure: Failure,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) -> std::result::Result<(), Failure> {
         let client = self.client.clone();
         let id = self.session.id.clone();
         self.requests
-            .enqueue(self.generation, urgent, failure, move || {
+            .enqueue(self.generation, lane, failure, move || {
                 let session = action(client.clone(), id)?;
                 if let Some(session) = &session {
                     client.claim(&session.id)?;
@@ -551,7 +551,10 @@ impl<'a> Ui<'a> {
         &self,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) {
-        if self.schedule(false, Failure::Report, action).is_err() {
+        if self
+            .schedule(Lane::Normal, Failure::Report, action)
+            .is_err()
+        {
             let _ = self.print("ev: request queue is full; wait for pending work");
         }
     }
@@ -559,7 +562,10 @@ impl<'a> Ui<'a> {
         &self,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) {
-        if self.schedule(true, Failure::Report, action).is_err() {
+        if self
+            .schedule(Lane::Urgent, Failure::Report, action)
+            .is_err()
+        {
             let _ = self.print("ev: control queue is full; wait for pending work");
         }
     }
@@ -1259,7 +1265,7 @@ impl<'a> Ui<'a> {
         };
         let request = input.clone();
         let failure = Failure::Input(Box::new(input));
-        match self.schedule(false, failure, move |client, id| {
+        match self.schedule(Lane::Normal, failure, move |client, id| {
             client.submit(&id, &request)?;
             Ok(None)
         }) {
@@ -1317,7 +1323,7 @@ impl<'a> Ui<'a> {
                 approval: decision.approval.clone(),
                 draft: text,
             };
-            match self.schedule(true, failure, move |client, id| {
+            match self.schedule(Lane::Urgent, failure, move |client, id| {
                 client.decide(&id, &decision)?;
                 Ok(None)
             }) {
@@ -1350,7 +1356,7 @@ impl<'a> Ui<'a> {
                 ..Answer::default()
             };
             if let Err(failure) = self.schedule(
-                true,
+                Lane::Urgent,
                 Failure::Reply {
                     question: id,
                     draft: text,
@@ -1518,7 +1524,7 @@ impl<'a> Ui<'a> {
         &mut self,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) -> Result<()> {
-        match self.schedule(false, Failure::Transition, action) {
+        match self.schedule(Lane::Normal, Failure::Transition, action) {
             Ok(()) => {
                 self.transition = true;
                 Ok(())
@@ -1562,7 +1568,7 @@ impl<'a> Ui<'a> {
         let refused = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = refused.clone();
         if self
-            .schedule(false, Failure::Fork(refused), move |client, _| {
+            .schedule(Lane::Normal, Failure::Fork(refused), move |client, _| {
                 let fork = client
                     .fork(&attempt.source, &attempt.target, attempt.seq)
                     .inspect_err(|error| {

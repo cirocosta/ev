@@ -31,6 +31,13 @@ pub(super) struct Completion {
     pub result: Result<Option<Box<SessionInfo>>>,
     pub failure: Failure,
 }
+/// Which queue a request waits in.
+#[derive(Clone, Copy)]
+pub(super) enum Lane {
+    Normal,
+    /// Interruptions and answers, which a slow ordinary request must not hold up.
+    Urgent,
+}
 struct Job {
     generation: u64,
     action: Box<dyn FnOnce() -> Result<Option<SessionInfo>> + Send>,
@@ -55,7 +62,7 @@ impl Requests {
     pub fn enqueue(
         &self,
         generation: u64,
-        urgent: bool,
+        lane: Lane,
         failure: Failure,
         action: impl FnOnce() -> Result<Option<SessionInfo>> + Send + 'static,
     ) -> std::result::Result<(), Failure> {
@@ -64,13 +71,14 @@ impl Requests {
             action: Box::new(action),
             failure,
         };
-        (if urgent { &self.urgent } else { &self.normal })
-            .try_send(job)
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => {
-                    job.failure
-                }
-            })
+        match lane {
+            Lane::Normal => &self.normal,
+            Lane::Urgent => &self.urgent,
+        }
+        .try_send(job)
+        .map_err(|error| match error {
+            mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job.failure,
+        })
     }
 }
 impl Drop for Requests {
@@ -125,7 +133,7 @@ mod tests {
         let (release, blocked) = mpsc::channel();
         assert!(
             requests
-                .enqueue(0, false, Failure::Report, move || {
+                .enqueue(0, Lane::Normal, Failure::Report, move || {
                     started.send(()).unwrap();
                     blocked.recv().unwrap();
                     Ok(None)
@@ -137,7 +145,7 @@ mod tests {
         let queued = executed.clone();
         assert!(
             requests
-                .enqueue(0, false, Failure::Report, move || {
+                .enqueue(0, Lane::Normal, Failure::Report, move || {
                     queued.store(true, Ordering::Release);
                     Ok(None)
                 })
@@ -146,7 +154,7 @@ mod tests {
         generation.store(1, Ordering::Release);
         assert!(
             requests
-                .enqueue(1, true, Failure::Report, || Ok(None))
+                .enqueue(1, Lane::Urgent, Failure::Report, || Ok(None))
                 .is_ok()
         );
         let urgent = receive.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -162,7 +170,7 @@ mod tests {
         let (barrier, barrier_wait) = mpsc::channel();
         assert!(
             requests
-                .enqueue(1, false, Failure::Report, move || {
+                .enqueue(1, Lane::Normal, Failure::Report, move || {
                     barrier.send(()).unwrap();
                     Ok(None)
                 })
@@ -180,7 +188,7 @@ mod tests {
         let (release, blocked) = mpsc::channel();
         assert!(
             requests
-                .enqueue(0, false, Failure::Report, move || {
+                .enqueue(0, Lane::Normal, Failure::Report, move || {
                     started.send(()).unwrap();
                     blocked.recv().unwrap();
                     Ok(None)
@@ -191,7 +199,7 @@ mod tests {
         for _ in 0..32 {
             assert!(
                 requests
-                    .enqueue(0, false, Failure::Report, || Ok(None))
+                    .enqueue(0, Lane::Normal, Failure::Report, || Ok(None))
                     .is_ok()
             );
         }
@@ -200,7 +208,9 @@ mod tests {
             text: "draft".into(),
             ..Input::default()
         };
-        let failure = requests.enqueue(0, false, Failure::Input(Box::new(input)), || Ok(None));
+        let failure = requests.enqueue(0, Lane::Normal, Failure::Input(Box::new(input)), || {
+            Ok(None)
+        });
         assert!(
             matches!(failure, Err(Failure::Input(input)) if input.id == "stable" && input.text == "draft")
         );
