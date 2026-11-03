@@ -73,7 +73,7 @@ impl PreparedRead {
             Read::File(args) => files::read_window(
                 &self.directory,
                 args,
-                crate::Detail::Structured,
+                crate::Output::Structured,
                 &self.observations,
             ),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),
@@ -182,7 +182,7 @@ mod tests {
             &self,
             _: &ToolCall,
             _: &AtomicBool,
-            _: crate::Detail,
+            _: crate::Output,
         ) -> Result<(ToolResult, codemode::Data)> {
             panic!("preparation must not run or bypass a runner")
         }

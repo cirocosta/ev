@@ -1,6 +1,6 @@
 pub mod coordination;
 
-use crate::{Detail, Result, ToolError, ToolResult, cut, resolve};
+use crate::{Output, Result, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -70,20 +70,20 @@ pub(crate) fn read(
     a: ReadArgs,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
-    read_window(directory, a, Detail::Text, observations).map(|(result, _)| result)
+    read_window(directory, a, Output::Text, observations).map(|(result, _)| result)
 }
 
 /// Also returns the exact, unnumbered window for code mode, when structured.
 pub(crate) fn read_window(
     directory: &Path,
     a: ReadArgs,
-    detail: Detail,
+    returns: Output,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, &a.path);
     let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
     coordination::coordinate(&target, |key| {
-        let result = read_window_inner(directory, key, a, detail)?;
+        let result = read_window_inner(directory, key, a, returns)?;
         // a failed/oversized deferred delivery is not a fresh observation.
         let has_content = result
             .0
@@ -106,7 +106,7 @@ fn read_window_inner(
     directory: &Path,
     target: &Path,
     a: ReadArgs,
-    detail: Detail,
+    returns: Output,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, a.path);
     let text = read_text(target).map_err(|original| {
@@ -120,11 +120,11 @@ fn read_window_inner(
     let start = a.start_line.max(1);
     // a program's data never reaches the model: it reads to the end by
     // default and past the page size, bounded by the data limit.
-    let count = match (a.line_count, detail) {
-        (0, Detail::Structured) => u64::MAX,
-        (n, Detail::Structured) => n,
-        (0, Detail::Text) => 200,
-        (n, Detail::Text) => n.min(2000),
+    let count = match (a.line_count, returns) {
+        (0, Output::Structured) => u64::MAX,
+        (n, Output::Structured) => n,
+        (0, Output::Text) => 200,
+        (n, Output::Text) => n.min(2000),
     };
     let total = line_count(&text) as u64;
     let mut facts = ReadFacts {
@@ -143,7 +143,7 @@ fn read_window_inner(
         let skip = usize::try_from(start - 1).expect("bounded file line index");
         let count = usize::try_from(end - start + 1).expect("bounded page length");
         let from = skip_lines(&text, 0, skip);
-        if detail == Detail::Structured {
+        if returns == Output::Structured {
             window = &text[from..skip_lines(&text, from, count)];
         }
         // presentation keeps the ordinary page size even when data does not.
@@ -162,7 +162,7 @@ fn read_window_inner(
             );
         }
     }
-    let data = (detail == Detail::Structured).then(|| {
+    let data = (returns == Output::Structured).then(|| {
         serde_json::json!({
             "path": facts.path,
             "content": window,

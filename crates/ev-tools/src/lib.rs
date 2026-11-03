@@ -57,7 +57,7 @@ pub type Result<T> = std::result::Result<T, ToolError>;
 
 /// What a tool call returns besides its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Detail {
+pub enum Output {
     Text,
     /// Also the data a code-mode program reads.
     Structured,
@@ -405,14 +405,14 @@ impl ToolSet {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
-            return match runner.run(call, cancelled, Detail::Structured) {
+            return match runner.run(call, cancelled, Output::Structured) {
                 Ok((result, data)) => (cap(result), data.bounded()),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
         let (mut result, data) = match call.name.as_str() {
             "read_file" => match decode(&call.arguments).and_then(|a| {
-                files::read_window(&self.directory, a, Detail::Structured, &self.observations)
+                files::read_window(&self.directory, a, Output::Structured, &self.observations)
             }) {
                 Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
                 Ok((result, None)) => (result, codemode::Data::FromText),
@@ -421,11 +421,11 @@ impl ToolSet {
             "glob_files" | "grep_files" => {
                 let found = if call.name == "glob_files" {
                     decode(&call.arguments).and_then(|a| {
-                        search::glob(&self.directory, &a, cancelled, Detail::Structured)
+                        search::glob(&self.directory, &a, cancelled, Output::Structured)
                     })
                 } else {
                     decode(&call.arguments).and_then(|a| {
-                        search::grep(&self.directory, &a, cancelled, Detail::Structured)
+                        search::grep(&self.directory, &a, cancelled, Output::Structured)
                     })
                 };
                 match found {
@@ -466,7 +466,7 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return runner
-                .run(call, cancelled, Detail::Text)
+                .run(call, cancelled, Output::Text)
                 .map(|(result, _)| result);
         }
         match call.name.as_str() {
@@ -489,14 +489,14 @@ impl ToolSet {
                 &self.directory,
                 &decode(&call.arguments)?,
                 cancelled,
-                Detail::Text,
+                Output::Text,
             )
             .map(|(result, _)| result),
             "grep_files" => search::grep(
                 &self.directory,
                 &decode(&call.arguments)?,
                 cancelled,
-                Detail::Text,
+                Output::Text,
             )
             .map(|(result, _)| result),
             "plan" => plan(decode(&call.arguments)?),

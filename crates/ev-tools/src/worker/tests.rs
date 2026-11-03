@@ -101,7 +101,7 @@ fn concurrent_calls_get_their_own_results_and_cancellation_reaches_the_worker() 
                         json!({"action":"run","command":"sleep 20","yield_ms":20000}),
                     ),
                     &cancelled,
-                    Detail::Text,
+                    Output::Text,
                 )
                 .unwrap()
                 .0;
@@ -117,7 +117,7 @@ fn concurrent_calls_get_their_own_results_and_cancellation_reaches_the_worker() 
                     json!({"action":"run","command":format!("echo {n}")}),
                 ),
                 &never,
-                Detail::Text,
+                Output::Text,
             )
             .unwrap()
             .0;
@@ -155,7 +155,7 @@ fn a_lost_worker_fails_its_calls_and_the_next_call_reconnects() {
         .run(
             &call("shell", json!({"action":"run","command":"true"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap_err();
     assert!(lost.0.contains("lost"), "{}", lost.0);
@@ -163,7 +163,7 @@ fn a_lost_worker_fails_its_calls_and_the_next_call_reconnects() {
         .run(
             &call("shell", json!({"action":"run","command":"echo back"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -181,7 +181,7 @@ fn reserved_shell_ids_reach_every_new_worker() {
         .run(
             &call("shell", json!({"action":"run","command":"true"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -224,7 +224,7 @@ fn a_socket_worker_keeps_shells_across_connections() {
                 json!({"action":"run","command":"sleep 2; echo survived","yield_ms":0}),
             ),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -237,7 +237,7 @@ fn a_socket_worker_keeps_shells_across_connections() {
         .run(
             &call("shell", json!({"action":"poll","id":id,"yield_ms":5000})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -328,7 +328,7 @@ fn stopping_a_socket_worker_ends_its_shells() {
                 json!({"action":"run","command":"sleep 60","yield_ms":0}),
             ),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap();
     assert!(remote.shells().iter().any(|shell| shell.running));
@@ -337,7 +337,7 @@ fn stopping_a_socket_worker_ends_its_shells() {
         .run(
             &call("shell", json!({"action":"list"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -357,7 +357,7 @@ fn facts_outside_the_root_or_about_the_session_are_dropped() {
         .run(
             &call("write_file", json!({"path":"a.txt","content":"x"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -367,7 +367,7 @@ fn facts_outside_the_root_or_about_the_session_are_dropped() {
         .run(
             &call("write_file", json!({"path":elsewhere,"content":"x"})),
             &never,
-            Detail::Text,
+            Output::Text,
         )
         .unwrap()
         .0;
@@ -386,7 +386,7 @@ fn mapped_facts_name_server_paths_and_others_are_dropped() {
         .mapped(&instance, &server);
     let never = AtomicBool::new(false);
     let run = |name: &str, arguments: serde_json::Value| {
-        remote.run(&call(name, arguments), &never, Detail::Text)
+        remote.run(&call(name, arguments), &never, Output::Text)
     };
     let wrote = run("write_file", json!({"path":"src/a.txt","content":"x\n"}))
         .unwrap()
