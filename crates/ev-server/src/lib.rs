@@ -21,6 +21,7 @@ mod providers;
 mod repositories;
 mod routes;
 mod sessions;
+mod ssh;
 mod stores;
 mod stream;
 mod targets;
