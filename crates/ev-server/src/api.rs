@@ -5,7 +5,6 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ev_protocol::Settings;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -98,56 +97,6 @@ pub(crate) fn info(call: &Call) -> Reply {
 pub(crate) fn shutdown(call: &Call) -> Reply {
     call.app.shutdown.send_replace(true);
     Ok(done())
-}
-pub(crate) fn models(call: &Call) -> Reply {
-    Ok(json_response(call.app.providers.catalog()?))
-}
-pub(crate) fn provider_metrics(call: &Call) -> Reply {
-    let window = match call.query.get("window").map_or("15m", String::as_str) {
-        "15m" => 900,
-        "1h" => 3600,
-        _ => {
-            return Err(ServerError::invalid(
-                "provider metrics window must be 15m or 1h",
-            ));
-        }
-    };
-    Ok(json_response(json!(ev_provider::metrics::snapshot(window))))
-}
-pub(crate) fn provider_settings(call: &Call) -> Reply {
-    let app = &call.app;
-    Ok(json_response(provider_snapshot(app, app.providers.read()?)))
-}
-pub(crate) fn save_provider_settings(call: &Call) -> Reply {
-    let app = &call.app;
-    let request: ProviderSave<ev_provider::config::Config> = decode_secret(&call.body)?;
-    Ok(json_response(provider_snapshot(
-        app,
-        app.providers.save(&request.revision, request.config)?,
-    )))
-}
-pub(crate) fn save_provider_defaults(call: &Call) -> Reply {
-    let app = &call.app;
-    let request: DefaultsSave = decode_secret(&call.body)?;
-    Ok(json_response(provider_snapshot(
-        app,
-        app.providers
-            .save_defaults(&request.revision, request.defaults)?,
-    )))
-}
-pub(crate) fn set_provider_key(call: &Call) -> Reply {
-    let request: KeySave = decode_secret(&call.body)?;
-    provider_auth(call, &request, &request.source)
-}
-pub(crate) fn log_out_provider(call: &Call) -> Reply {
-    let request: KeySave = decode_secret(&call.body)?;
-    provider_auth(call, &request, "logged-out")
-}
-fn provider_auth(call: &Call, request: &KeySave, source: &str) -> Reply {
-    let app = &call.app;
-    app.providers
-        .set_auth(&request.revision, call.param(0), source, &request.key)?;
-    Ok(json_response(provider_snapshot(app, app.providers.read()?)))
 }
 fn refresh(call: &Call) -> bool {
     matches!(call.query("refresh"), "true" | "1")
@@ -270,20 +219,11 @@ pub(crate) fn decode<T: DeserializeOwned>(body: &[u8], fields: &[&str]) -> Resul
     }
     serde_json::from_value(value).map_err(|e| ServerError::invalid(format!("invalid request: {e}")))
 }
-fn decode_secret<T: DeserializeOwned>(body: &[u8]) -> Result<T, ServerError> {
-    serde_json::from_slice(body)
-        .map_err(|_| ServerError::invalid("invalid provider settings request"))
-}
 pub(crate) fn json_response(value: Value) -> Response {
     axum::Json(value).into_response()
 }
 pub(crate) fn done() -> Response {
     json_response(json!({}))
-}
-fn provider_snapshot(app: &App, mut snapshot: Value) -> Value {
-    snapshot["can_manage"] = json!(app.trusted);
-    snapshot["can_set_defaults"] = json!(true);
-    snapshot
 }
 pub(crate) fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
     (
@@ -320,26 +260,6 @@ pub(crate) fn tagged_response(
         HeaderValue::from_str(tag).map_err(|e| ServerError::internal(e.to_string()))?,
     );
     Ok(response)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProviderSave<T> {
-    revision: String,
-    config: T,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DefaultsSave {
-    revision: String,
-    defaults: ev_provider::config::Defaults,
-}
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct KeySave {
-    revision: String,
-    source: String,
-    key: String,
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ mod mcp;
 mod notifications;
 mod peers;
 mod procs;
+mod providers;
 mod repositories;
 mod routes;
 mod sessions;

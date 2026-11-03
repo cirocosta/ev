@@ -143,18 +143,18 @@ fn table() -> Vec<Route> {
     use Handler::{Async, Blocking};
     use Limit::{Empty, Read, Stream};
     use Method as M;
-    use crate::{api, mcp, notifications, peers, sessions, stores, voice, volumes};
+    use crate::{api, mcp, notifications, peers, providers, sessions, stores, voice, volumes};
     let file = Read((6 << 20) + (64 << 10));
     vec![
         route(M::GET, "/v1/info", OPEN, Empty, Blocking(api::info)),
         route(M::POST, "/v1/shutdown", OPEN_LOCAL, JSON, Blocking(api::shutdown)),
-        route(M::GET, "/v1/models", CLIENT, Empty, Blocking(api::models)),
-        route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(api::provider_metrics)),
-        route(M::GET, "/v1/providers/settings", CLIENT, Empty, Blocking(api::provider_settings)),
-        route(M::PUT, "/v1/providers/settings", LOCAL, JSON, Blocking(api::save_provider_settings)),
-        route(M::PUT, "/v1/providers/defaults", CLIENT, JSON, Blocking(api::save_provider_defaults)),
-        route(M::PUT, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(api::set_provider_key)),
-        route(M::DELETE, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(api::log_out_provider)),
+        route(M::GET, "/v1/models", CLIENT, Empty, Blocking(providers::models)),
+        route(M::GET, "/v1/providers/metrics", CLIENT, Empty, Blocking(providers::provider_metrics)),
+        route(M::GET, "/v1/providers/settings", CLIENT, Empty, Blocking(providers::provider_settings)),
+        route(M::PUT, "/v1/providers/settings", LOCAL, JSON, Blocking(providers::save_provider_settings)),
+        route(M::PUT, "/v1/providers/defaults", CLIENT, JSON, Blocking(providers::save_provider_defaults)),
+        route(M::PUT, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(providers::set_provider_key)),
+        route(M::DELETE, "/v1/providers/{}/credentials", LOCAL, JSON, Blocking(providers::log_out_provider)),
         route(M::GET, "/v1/server/machine", CLIENT, Empty, Blocking(api::machine)),
         route(M::GET, "/v1/machines", LOCAL, Empty, Blocking(api::machines)),
         route(M::GET, "/v1/compute-pools", LOCAL, Empty, Blocking(api::compute)),
