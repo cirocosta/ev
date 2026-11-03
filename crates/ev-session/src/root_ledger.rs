@@ -108,9 +108,9 @@ impl Session {
         let ledger = &owner.state.view.subagent_budget;
         let limit = request.max_active_subagents.unwrap_or(ledger.limit);
         let decision = if ledger.active() < limit as usize {
-            "admitted"
+            SubagentReservation::ADMITTED
         } else {
-            "refused"
+            SubagentReservation::REFUSED
         };
         let reservation = reservation(request, decision);
         self.append(
@@ -131,7 +131,7 @@ impl Session {
         &self,
         admitted: &SubagentReservation,
     ) -> Result<SubagentReservation> {
-        if !matches!(admitted.decision.as_str(), "admitted" | "imported") {
+        if !admitted.holds_slot() {
             return Err(SessionError::invalid(
                 "release needs an admitted reservation",
             ));
@@ -146,7 +146,7 @@ impl Session {
             .get(&admitted.child.session)
             .ok_or_else(|| SessionError::invalid("unknown subagent reservation"))?;
         let mut released = admitted.clone();
-        released.decision = "released".into();
+        released.decision = SubagentReservation::RELEASED.into();
         if previous == &released {
             return Ok(released);
         }
@@ -209,7 +209,7 @@ impl Session {
                 },
                 call: binding.call,
                 max_active_subagents: None,
-                decision: "imported".into(),
+                decision: SubagentReservation::IMPORTED.into(),
             };
             self.append(
                 &mut owner,

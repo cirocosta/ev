@@ -346,7 +346,7 @@ impl<'a> Coordinator<'a> {
         for slot in snapshot
             .reservations
             .values()
-            .filter(|slot| matches!(slot.decision.as_str(), "admitted" | "imported"))
+            .filter(|slot| slot.holds_slot())
         {
             if self.check().is_err() {
                 notes.push("reconciliation deadline exceeded; remaining capacity retained".into());
@@ -361,7 +361,7 @@ impl<'a> Coordinator<'a> {
                     call: slot.call.clone(),
                     max_active_subagents: slot.max_active_subagents,
                 };
-                let binding = if slot.decision == "imported" {
+                let binding = if slot.is_imported() {
                     self.binding(&request.parent, &request.child, &request.call, true)?
                 } else {
                     self.validate_intent(&request, true)?
@@ -385,7 +385,7 @@ impl<'a> Coordinator<'a> {
         for slot in snapshot
             .reservations
             .values()
-            .filter(|slot| slot.decision != "refused")
+            .filter(|slot| !slot.is_refused())
         {
             for address in [&slot.parent, &slot.child] {
                 let address = self.normalize(address.clone())?;
@@ -772,7 +772,7 @@ impl Session {
                     slot.parent == parent
                         && slot.child == child
                         && slot.call == binding.call
-                        && slot.decision == "refused"
+                        && slot.is_refused()
                 })
             {
                 continue;
@@ -829,7 +829,7 @@ fn retained_members(state: &ev_protocol::State, machine: &str) -> Result<TreeMem
         .subagent_budget
         .reservations
         .values()
-        .filter(|slot| slot.decision != "refused")
+        .filter(|slot| !slot.is_refused())
         .flat_map(|slot| [slot.parent.clone(), slot.child.clone()])
         .collect();
     candidates.extend(

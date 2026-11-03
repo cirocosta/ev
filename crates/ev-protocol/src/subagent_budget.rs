@@ -15,6 +15,31 @@ pub struct SubagentReservation {
     pub decision: String,
 }
 
+impl SubagentReservation {
+    pub const ADMITTED: &'static str = "admitted";
+    pub const IMPORTED: &'static str = "imported";
+    pub const REFUSED: &'static str = "refused";
+    pub const RELEASED: &'static str = "released";
+
+    /// Whether this reservation counts against the tree's active limit.
+    #[must_use]
+    pub fn holds_slot(&self) -> bool {
+        matches!(self.decision.as_str(), Self::ADMITTED | Self::IMPORTED)
+    }
+    #[must_use]
+    pub fn is_imported(&self) -> bool {
+        self.decision == Self::IMPORTED
+    }
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.decision == Self::REFUSED
+    }
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.decision == Self::RELEASED
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubagentBudget {
     pub limit: u32,
@@ -32,7 +57,7 @@ impl SubagentBudget {
     pub fn active(&self) -> usize {
         self.reservations
             .values()
-            .filter(|slot| matches!(slot.decision.as_str(), "admitted" | "imported"))
+            .filter(|slot| slot.holds_slot())
             .count()
     }
 
@@ -47,14 +72,14 @@ impl SubagentBudget {
         {
             return Err("invalid subagent tree reservation".into());
         }
-        if change.decision == "released" {
+        if change.is_released() {
             let old = self
                 .reservations
                 .get(&change.child.session)
                 .ok_or("unknown subagent reservation")?;
             let mut expected = old.clone();
-            expected.decision = "released".into();
-            if !matches!(old.decision.as_str(), "admitted" | "imported") || expected != *change {
+            expected.decision = SubagentReservation::RELEASED.into();
+            if !old.holds_slot() || expected != *change {
                 return Err("invalid subagent reservation release".into());
             }
             return Ok(());
@@ -64,7 +89,7 @@ impl SubagentBudget {
         }
         // the owning State separately verifies the complete historical root binding.
         // imports count existing work even above the limit, but never change it.
-        if change.decision == "imported" {
+        if change.is_imported() {
             return if change.max_active_subagents.is_none() {
                 Ok(())
             } else {
@@ -73,9 +98,9 @@ impl SubagentBudget {
         }
         let limit = change.max_active_subagents.unwrap_or(self.limit);
         let expected = if self.active() < limit as usize {
-            "admitted"
+            SubagentReservation::ADMITTED
         } else {
-            "refused"
+            SubagentReservation::REFUSED
         };
         if change.decision != expected {
             return Err(
@@ -87,7 +112,7 @@ impl SubagentBudget {
 
     pub fn apply(&mut self, change: &SubagentReservation) -> Result<(), String> {
         self.check(change)?;
-        if change.decision != "released"
+        if !change.is_released()
             && let Some(limit) = change.max_active_subagents
         {
             self.limit = limit;

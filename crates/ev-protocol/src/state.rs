@@ -119,11 +119,11 @@ impl State {
         if !valid_id(&self.session.id)
             || self.session.parent.is_some()
             || self.session.companion.is_some()
-            || (self.closed && !matches!(change.decision.as_str(), "released" | "imported"))
+            || (self.closed && !(change.is_released() || change.is_imported()))
         {
             return Err("only an open root can admit subagents".into());
         }
-        if change.decision == "imported" {
+        if change.is_imported() {
             let binding = self
                 .delegations
                 .iter()

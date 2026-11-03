@@ -479,12 +479,12 @@ impl Session {
                         continue;
                     }
                 };
-                if reservation.decision == "refused" {
+                if reservation.is_refused() {
                     session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
                     return;
                 }
                 drop(session);
-                if reservation.decision == "released" {
+                if reservation.is_released() {
                     // a released retry may observe existing accepted work, but
                     // must never create a child or submit another input.
                     match remote.coordinate(

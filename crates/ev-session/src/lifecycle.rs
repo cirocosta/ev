@@ -975,9 +975,7 @@ impl Session {
             let status = self.reconciled_subagent_budget(&cancel).map_err(|error|
                 SessionError::conflict(format!("owned tree reservations cannot be verified; reconnect before closing or archiving: {error}")))?;
             if status.reservations.iter().any(|slot| {
-                slot.parent.session == id
-                    && slot.parent.machine.is_empty()
-                    && matches!(slot.decision.as_str(), "admitted" | "imported")
+                slot.parent.session == id && slot.parent.machine.is_empty() && slot.holds_slot()
             }) {
                 return Err(SessionError::conflict(
                     "owned tree reservations remain unresolved; wait, stop owned work, or reconnect before closing or archiving",
@@ -1029,11 +1027,9 @@ impl Session {
                 .iter()
                 .find(|slot| slot.child.session == id && slot.child.machine.is_empty());
             let owned_unresolved = status.reservations.iter().any(|slot| {
-                slot.parent.session == id
-                    && slot.parent.machine.is_empty()
-                    && matches!(slot.decision.as_str(), "admitted" | "imported")
+                slot.parent.session == id && slot.parent.machine.is_empty() && slot.holds_slot()
             });
-            if own.is_some_and(|slot| slot.decision == "released") && !owned_unresolved {
+            if own.is_some_and(ev_protocol::SubagentReservation::is_released) && !owned_unresolved {
                 return self.assert_remote_subagent_journals_absent(
                     &status,
                     &crate::AtomicBool::new(false),

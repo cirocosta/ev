@@ -518,16 +518,11 @@ fn start(mut launch: Launch) -> Started {
             return Started::Retry(launch);
         }
     };
-    if reservation.decision == "refused" {
+    if reservation.is_refused() {
         session.update_delegation(&id, "error", "shared tree capacity reached; wait for or stop an owned child, then start a new task or raise max_active_subagents");
         return Started::Over;
     }
-    match launch_child(
-        &session,
-        &manager,
-        intent,
-        reservation.decision == "released",
-    ) {
+    match launch_child(&session, &manager, intent, reservation.is_released()) {
         // the first observation records it running, with other children's
         // updates; until then a restart resumes it from "starting".
         Ok(child) => {
