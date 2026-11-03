@@ -152,10 +152,8 @@ mod tests {
     #[test]
     fn admission_refuses_only_malformed_known_kinds() {
         let check = |kind, payload| check(kind, &serde_json::from_str(payload).unwrap());
-        assert_eq!(
-            check("archive", r#"{"keep_workspace":"yes"}"#).unwrap_err(),
-            "invalid payload: invalid type: string \"yes\", expected a boolean",
-        );
+        let refusal = check("archive", r#"{"keep_workspace":"yes"}"#).unwrap_err();
+        assert!(refusal.starts_with("invalid payload: "), "{refusal}");
         assert!(check("archive", r#"{"keep_workspace":true,"unknown":1}"#).is_ok());
         assert!(check("not.checked", r#"{"anything":1}"#).is_ok());
     }

@@ -1052,29 +1052,32 @@ mod tests {
         assert!(tools.execute(&call, &AtomicBool::new(true)).failed);
         assert!(!directory.path().join("bad").exists());
     }
-    /// These messages reach the model, which corrects its next call by them.
+    /// The model corrects its next call by these. The wording is serde's; each
+    /// decoder branch must keep the prefix and name what to change.
     #[test]
     fn argument_errors_tell_the_model_what_to_fix() {
         fn error<T: DeserializeOwned>(arguments: &str) -> String {
             let value = serde_json::from_str(arguments).unwrap();
             decode::<T>(&value).map_or_else(|error| error.0, |_| "decoded".into())
         }
-        assert_eq!(
-            error::<files::WriteArgs>(r#"{"path":"a","content":"x","unknown":true}"#),
-            "invalid arguments: unknown field `unknown`, expected `path` or `content`",
-        );
-        assert_eq!(
-            error::<files::WriteArgs>(r#"{"path":"a"}"#),
-            "invalid arguments: missing field `content`",
-        );
-        assert_eq!(
-            error::<files::WriteArgs>(r#"{"path":1,"content":"x"}"#),
-            "invalid arguments: invalid type: number, expected a string",
-        );
-        assert_eq!(
-            error::<files::ReadArgs>(r#"{"path":"a","start_line":"2"}"#),
-            "invalid arguments: invalid type: string \"2\", expected u64",
-        );
+        for (message, names) in [
+            (
+                error::<files::WriteArgs>(r#"{"path":"a","content":"x","unknown":true}"#),
+                "unknown",
+            ),
+            (error::<files::WriteArgs>(r#"{"path":"a"}"#), "content"),
+            (
+                error::<files::WriteArgs>(r#"{"path":1,"content":"x"}"#),
+                "string",
+            ),
+            (
+                error::<files::ReadArgs>(r#"{"path":"a","start_line":"2"}"#),
+                "u64",
+            ),
+        ] {
+            assert!(message.starts_with("invalid arguments: "), "{message}");
+            assert!(message.contains(names), "{message}");
+        }
     }
     #[test]
     fn plan_validation_uses_unicode_codepoints() {
