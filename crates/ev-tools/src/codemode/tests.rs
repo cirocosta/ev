@@ -746,21 +746,29 @@ fn advertised_compute_before_write_example_runs() {
         .unwrap();
     assert!(DESCRIPTION.contains("Known numeric-array input [2,4,7] gives"));
     assert!(DESCRIPTION.contains(r#"gives {"count":3,"sum":13}"#));
-    let mut host = Fake {
-        replies: vec![Ok(Reply {
-            text: String::new(),
-            data: Data::Value(json!({"content":"[2,4,7]"})),
-        })],
-        ..Fake::default()
-    };
-    assert_eq!(
-        eval_with(source, &Limits::default(), &mut host).unwrap(),
-        r#"{"count":3,"sum":13}"#
-    );
-    assert_eq!(
-        host.calls,
-        [("read_file".into(), r#"{"path":"rows.json"}"#.into())]
-    );
+    for (content, expected) in [
+        ("[2,4,7]", r#"{"count":3,"sum":13}"#),
+        ("[]", r#"{"count":0,"sum":0}"#),
+        ("[0]", r#"{"count":1,"sum":0}"#),
+        ("[-5,2]", r#"{"count":2,"sum":-3}"#),
+    ] {
+        let mut host = Fake {
+            replies: vec![Ok(Reply {
+                text: String::new(),
+                data: Data::Value(json!({"content":content})),
+            })],
+            ..Fake::default()
+        };
+        assert_eq!(
+            eval_with(source, &Limits::default(), &mut host).unwrap(),
+            expected,
+            "input: {content}"
+        );
+        assert_eq!(
+            host.calls,
+            [("read_file".into(), r#"{"path":"rows.json"}"#.into())]
+        );
+    }
 }
 
 #[test]
