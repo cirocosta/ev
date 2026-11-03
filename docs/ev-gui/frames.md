@@ -139,12 +139,12 @@ sequenceDiagram
    `DispatchTree::view_path` and marks the view and every ancestor view.
 2. Clears the accessed-entity set, `dirty`, and the requested autoscroll.
    Takes the platform's current input handler back into `rendered_frame`.
-3. `draw_roots`, in phase `Prepaint`: prepaints the root view, the
-   inspector (debug builds only), then deferred draws in priority order,
+3. `draw_roots`, in phase `Prepaint`: prepaints the root view, then
+   deferred draws in priority order,
    then the active drag preview if there is one. It
    publishes tooltip owner snapshots, computes `mouse_hit_test` against
    `next_frame`, prepaints the tooltip, and computes the hit test again.
-4. Phase `Paint`: paints the root, inspector, deferred draws, then either
+4. Phase `Paint`: paints the root, deferred draws, then either
    the drag preview or the tooltip.
 5. Hands the last focused input handler to the platform, clears the
    layout engine, finishes the text system frame, and calls
@@ -194,7 +194,6 @@ not cloned, which is why those vectors hold `Option`s.
 
 On a miss, the view renders, lays out as its own root and prepaints with
 `refreshing` set, so cached views nested inside it render fresh too.
-Caching is disabled while the inspector is picking.
 
 ### Cached dependency tracking
 

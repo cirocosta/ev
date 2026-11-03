@@ -31,8 +31,6 @@ use smallvec::SmallVec;
 pub use test_context::*;
 use util::{ResultExt, debug_panic};
 
-#[cfg(debug_assertions)]
-use crate::InspectorElementRegistry;
 use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
@@ -586,10 +584,6 @@ pub struct App {
     pub(crate) window_invalidators_by_entity:
         FxHashMap<EntityId, FxHashMap<WindowId, WindowInvalidator>>,
     pub(crate) tracked_entities: FxHashMap<WindowId, FxHashSet<EntityId>>,
-    #[cfg(debug_assertions)]
-    pub(crate) inspector_renderer: Option<crate::InspectorRenderer>,
-    #[cfg(debug_assertions)]
-    pub(crate) inspector_element_registry: InspectorElementRegistry,
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
     quitting: bool,
@@ -660,10 +654,6 @@ impl App {
                 window_closed_observers: SubscriberSet::new(),
                 layout_id_buffer: Default::default(),
                 propagate_event: true,
-                #[cfg(debug_assertions)]
-                inspector_renderer: None,
-                #[cfg(debug_assertions)]
-                inspector_element_registry: InspectorElementRegistry::default(),
                 quitting: false,
 
                 #[cfg(any(test, feature = "test-support", debug_assertions))]
@@ -2060,21 +2050,6 @@ impl App {
         for view in self.image_views.take(image.id) {
             self.notify(view);
         }
-    }
-
-    /// Sets the renderer for the inspector.
-    #[cfg(debug_assertions)]
-    pub fn set_inspector_renderer(&mut self, f: crate::InspectorRenderer) {
-        self.inspector_renderer = Some(f);
-    }
-
-    /// Registers a renderer specific to an inspector state.
-    #[cfg(debug_assertions)]
-    pub fn register_inspector_element<T: 'static, R: crate::IntoElement>(
-        &mut self,
-        f: impl 'static + Fn(crate::InspectorElementId, &T, &mut Window, &mut App) -> R,
-    ) {
-        self.inspector_element_registry.register(f);
     }
 
     /// Initializes gpui's default colors for the application.

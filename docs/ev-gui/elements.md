@@ -52,8 +52,7 @@ Containers store children as `AnyElement`. `AnyElement::new` bump-allocates a
 function pointer. Its extra feature is caching. `AnyView::cached(style)` makes
 the view replay last frame's prepaint and paint output when the view was not
 notified, its bounds, content mask and text style are unchanged, and the
-window is not refreshing. Caching is off while the debug inspector is
-picking, so the hit test sees every hitbox. ev caches panes this way in
+window is not refreshing. ev caches panes this way in
 [pane.rs](../../crates/ev-view/src/session/pane.rs); [frames.md](frames.md)
 covers the reuse mechanics.
 
@@ -61,9 +60,10 @@ covers the reuse mechanics.
 
 `Element` has two associated types, five required methods and a provided
 `into_any`; the [custom element guide](custom-elements.md) shows full
-signatures. `id()` returns an optional `ElementId`, `source_location()` feeds
-the debug inspector, and the three phases each receive an optional
-`GlobalElementId`, an inspector id, `&mut Window` and `&mut App`:
+signatures. `id()` returns an optional `ElementId`, `source_location()` names
+where the element was built, and the three phases each receive an optional
+`GlobalElementId`, an inspector id that is always `None`, `&mut Window` and
+`&mut App`:
 
 - `request_layout` returns a `LayoutId` and a `RequestLayoutState`.
 - `prepaint` gets `bounds` and that state, and returns a `PrepaintState`.

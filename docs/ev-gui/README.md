@@ -250,7 +250,7 @@ fn counts(cx: &mut gpui::TestAppContext) {
 The entity, context, async context, subscription, global and executor
 files, and both dispatchers, are still identical to gpui 0.2.2.
 `app.rs` differs only in removed screen-capture and Linux-only APIs,
-in gating the inspector on debug builds, and in one change described in
+in removing the inspector, and in one change described in
 [app-and-entities.md](app-and-entities.md#how-windows-learn-what-to-redraw).
 The differences live mostly in the window, scene, text and Metal code.
 A partial list from `git log -- crates/ev-gui`:
@@ -263,7 +263,7 @@ A partial list from `git log -- crates/ev-gui`:
   dirty;
 - glyphs can fade in on the GPU, timed by `animation_clock` and
   `Reveal` in [reveal.rs](../../crates/ev-gui/src/reveal.rs);
-- the inspector exists only in debug builds.
+- the inspector is removed.
 
 [performance.md](performance.md) explains these, and
 [crates/ev-gui/docs/perf-log.md](../../crates/ev-gui/docs/perf-log.md)

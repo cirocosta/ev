@@ -132,8 +132,7 @@ suffixes are pixel widths (`border_1` is 1px); `rounded_md` and friends are
 rem radii. `styled.rs` re-exports the `*_style_methods!` macros, so another
 type can generate those methods with `{visibility: pub}`; `style_helpers!`
 is `#[doc(hidden)]`, ignores its input and always uses inherited
-visibility. In debug builds the trait also carries
-`derive_inspector_reflection`, which lets the inspector list these methods.
+visibility.
 
 `Div`, `Stateful<Div>`, `Img`, `Svg`, `Canvas` and `Surface` all implement
 `Styled` by returning their stored refinement.

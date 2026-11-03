@@ -1931,7 +1931,6 @@ dependencies = [
 name = "ev-gui-macros"
 version = "0.1.0"
 dependencies = [
- "heck 0.5.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",

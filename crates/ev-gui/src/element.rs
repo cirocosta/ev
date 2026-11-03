@@ -64,8 +64,7 @@ pub trait Element: 'static + IntoElement {
     /// frames. This id must be unique among children of the first containing element with an id.
     fn id(&self) -> Option<ElementId>;
 
-    /// Source location where this element was constructed, used to disambiguate elements in the
-    /// inspector and navigate to their source code.
+    /// Source location where this element was constructed.
     fn source_location(&self) -> Option<&'static panic::Location<'static>>;
 
     /// Before an element can be painted, we need to know where it's going to be and how big it is.
@@ -403,21 +402,7 @@ impl<E: Element> Drawable<E> {
                     window.element_id_stack.global_id()
                 });
 
-                let inspector_id;
-                #[cfg(debug_assertions)]
-                {
-                    inspector_id = self.element.source_location().map(|source| {
-                        let path = crate::InspectorElementPath {
-                            global_id: window.element_id_stack.global_id(),
-                            source_location: source,
-                        };
-                        window.build_inspector_element_id(path)
-                    });
-                }
-                #[cfg(not(debug_assertions))]
-                {
-                    inspector_id = None;
-                }
+                let inspector_id = None;
 
                 let (layout_id, request_layout) = self.element.request_layout(
                     global_id.as_ref(),

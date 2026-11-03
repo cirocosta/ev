@@ -165,10 +165,8 @@ impl Element for AnyView {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         window.with_rendered_view(self.entity_id(), |window| {
-            // Disable caching when inspecting so that mouse_hit_test has all hitboxes.
-            let caching_disabled = window.is_inspector_picking(cx);
             match self.cached_style.as_ref() {
-                Some(style) if !caching_disabled => {
+                Some(style) => {
                     let mut root_style = Style::default();
                     root_style.refine(style);
                     let layout_id = window.request_layout(root_style, None, cx);
@@ -263,8 +261,7 @@ impl Element for AnyView {
         cx: &mut App,
     ) {
         window.with_rendered_view(self.entity_id(), |window| {
-            let caching_disabled = window.is_inspector_picking(cx);
-            if self.cached_style.is_some() && !caching_disabled {
+            if self.cached_style.is_some() {
                 window.with_element_state::<AnyViewState, _>(
                     global_id.unwrap(),
                     |element_state, window| {
