@@ -1348,31 +1348,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pending_height_growth_does_not_pull_a_reader_back_across_a_block(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_measured_scroll(cx, 0, 200., 0., 0.);
-    }
-
-    #[gpui::test]
-    fn pending_height_growth_preserves_a_reader_still_below_the_block(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_measured_scroll(cx, 0, 200., 180., 340.);
-    }
-
-    #[gpui::test]
-    fn pending_height_growth_accounts_for_a_block_the_reader_passed_downward(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_measured_scroll(cx, 10, 200., 650., 810.);
-    }
-
-    #[gpui::test]
-    fn pending_height_growth_survives_input_from_the_padded_row_head(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_measured_scroll(cx, 10, 0., 650., 810.);
+    fn pending_height_growth_keeps_the_reader_on_the_same_text(cx: &mut gpui::TestAppContext) {
+        for (changed, start, target, expected) in [
+            // not pulled back across a block.
+            (0, 200., 0., 0.),
+            // still below the block.
+            (0, 200., 180., 340.),
+            // passed a block downward.
+            (10, 200., 650., 810.),
+            // input from the padded row head.
+            (10, 0., 650., 810.),
+        ] {
+            assert_measured_scroll(cx, changed, start, target, expected);
+        }
     }
 
     #[gpui::test]

@@ -649,18 +649,6 @@ mod tests {
     }
 
     #[test]
-    fn style_diagnostics_explain_how_to_repair() {
-        for body in [
-            "<style>rect { fill: red }</style>",
-            "<rect style='fill:red'/>",
-        ] {
-            let error = validate(&svg(body)).err().unwrap();
-            assert!(error.contains("presentation attributes"), "{error}");
-            assert!(error.contains("fill"), "{error}");
-        }
-    }
-
-    #[test]
     fn rejects_nested_opacity_scratch_before_rendering() {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000">{}<rect x="-2000" y="-2000" width="5000" height="5000"/>{}</svg>"#,

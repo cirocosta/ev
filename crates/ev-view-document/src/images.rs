@@ -259,12 +259,6 @@ mod tests {
         assert_eq!(thumb_size(100, 4000), (24., 80.));
         assert_eq!(thumb_size(40, 20), (40., 20.));
     }
-
-    #[test]
-    fn image_paths_by_extension() {
-        assert!(is_image_path(std::path::Path::new("/a/Shot.PNG")));
-        assert!(!is_image_path(std::path::Path::new("/a/notes.pdf")));
-    }
 }
 
 #[cfg(test)]

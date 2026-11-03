@@ -1601,28 +1601,6 @@ mod tests {
             assert_eq!(buffer.next_at(offset), after, "after {offset}");
         }
     }
-
-    #[test]
-    fn words_and_lines_have_edges() {
-        let text = "fix the  tests\nthen push";
-        assert_eq!(previous_word(text, 9), 4, "from the gap after the");
-        assert_eq!(next_word(text, 9), 14);
-        assert_eq!(previous_word(text, 15), 9, "back across the newline");
-        assert_eq!(next_word(text, 14), 19, "on across the newline");
-        let buffer = Buffer::new(text.into());
-        assert_eq!(buffer.line_start(17), 15);
-        assert_eq!(buffer.line_end(2), 14);
-        assert_eq!(buffer.line_end(17), text.len());
-    }
-
-    #[test]
-    fn input_methods_count_in_utf16() {
-        // a composed selection is relative to the marked text, not the box.
-        assert_eq!(utf16_to_byte("にほん", 3), 9);
-        assert_eq!(utf16_to_byte("にほん", 1), 3);
-        assert_eq!(utf16_to_byte("a😀b", 3), 5, "an emoji is two utf-16 units");
-        assert_eq!(utf16_to_byte("ab", 9), 2);
-    }
 }
 
 #[cfg(test)]

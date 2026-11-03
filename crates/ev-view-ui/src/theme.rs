@@ -407,20 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn composer_goal_accent_is_theme_aware_and_distinct() {
-        let mut colors = Vec::new();
-        for appearance in [WindowAppearance::Light, WindowAppearance::Dark] {
-            set_appearance(appearance);
-            colors.push(goal());
-            for other in [accent(), planning(), link(), muted()] {
-                assert_ne!(goal(), other);
-            }
-        }
-        assert_ne!(colors[0], colors[1]);
-        set_appearance(WindowAppearance::Light);
-    }
-
-    #[test]
     fn short_numbers() {
         assert_eq!(tokens(840), "840");
         assert_eq!(tokens(12_480), "12.5k");

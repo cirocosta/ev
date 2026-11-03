@@ -1349,48 +1349,36 @@ fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn metadata_values_stay_plain_and_copy_as_property_rows(cx: &mut TestAppContext) {
-    assert_metadata_copy(
-        cx,
-        "---\nname: 'A **literal** name'\nenabled: false\n---\n",
-        "name\tA **literal** name\nenabled\tfalse",
-    );
-}
-
-#[gpui::test]
-fn metadata_copy_preserves_scalar_whitespace(cx: &mut TestAppContext) {
-    assert_metadata_copy(
-        cx,
-        "---\nspaces: '   '\npadded: 'value  '\nliteral: |+\n  line\n\n---\n",
-        "spaces\t   \npadded\tvalue  \nliteral\tline\n\n",
-    );
-}
-
-#[gpui::test]
-fn metadata_copy_preserves_nested_sequence_depth(cx: &mut TestAppContext) {
-    assert_metadata_copy(
-        cx,
-        "---\ngroups:\n  - [one, two]\n  - [three]\n---\n",
-        "groups\n\n- - one\n  - two\n- - three",
-    );
-}
-
-#[gpui::test]
-fn metadata_copy_preserves_mapping_items(cx: &mut TestAppContext) {
-    assert_metadata_copy(
-        cx,
-        "---\npeople: [{name: Ada, role: author}, {name: Bob, role: reader}]\n---\n",
-        "people\n\n- name: Ada\n  role: author\n- name: Bob\n  role: reader",
-    );
-}
-
-#[gpui::test]
-fn metadata_copy_subordinates_nested_keys(cx: &mut TestAppContext) {
-    assert_metadata_copy(
-        cx,
-        "---\nouter: {inner: value}\nother: text\n---\n",
-        "outer\n  inner\tvalue\nother\ttext",
-    );
+fn metadata_copies_as_property_rows(cx: &mut TestAppContext) {
+    for (source, expected) in [
+        // values stay plain.
+        (
+            "---\nname: 'A **literal** name'\nenabled: false\n---\n",
+            "name\tA **literal** name\nenabled\tfalse",
+        ),
+        // scalar whitespace.
+        (
+            "---\nspaces: '   '\npadded: 'value  '\nliteral: |+\n  line\n\n---\n",
+            "spaces\t   \npadded\tvalue  \nliteral\tline\n\n",
+        ),
+        // nested sequence depth.
+        (
+            "---\ngroups:\n  - [one, two]\n  - [three]\n---\n",
+            "groups\n\n- - one\n  - two\n- - three",
+        ),
+        // mapping items.
+        (
+            "---\npeople: [{name: Ada, role: author}, {name: Bob, role: reader}]\n---\n",
+            "people\n\n- name: Ada\n  role: author\n- name: Bob\n  role: reader",
+        ),
+        // nested keys.
+        (
+            "---\nouter: {inner: value}\nother: text\n---\n",
+            "outer\n  inner\tvalue\nother\ttext",
+        ),
+    ] {
+        assert_metadata_copy(cx, source, expected);
+    }
 }
 
 fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {

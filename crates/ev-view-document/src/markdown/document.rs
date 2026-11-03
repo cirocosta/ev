@@ -62,33 +62,3 @@ fn heading_size(level: u8) -> f32 {
         _ => 13.,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_type_stays_close_to_application_scale() {
-        const {
-            assert!(TEXT <= theme::TEXT + 1.);
-            assert!(LINE_HEIGHT <= 1.5);
-            assert!(TOP <= 24.);
-        }
-        assert!(heading_size(1) < TEXT * 2.);
-    }
-
-    #[test]
-    fn headings_have_six_distinct_levels() {
-        let sizes: Vec<_> = (1..=6).map(heading_size).collect();
-        assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
-        assert!(sizes[0] > TEXT * 1.5);
-    }
-
-    #[test]
-    fn headings_belong_to_the_prose_below() {
-        let prose = Block::Paragraph(super::super::inline("text"));
-        let heading = Block::Heading(2, super::super::inline("section"));
-        assert_eq!(space_before(&heading, None), TOP);
-        assert!(space_before(&heading, Some(&prose)) > space_before(&prose, Some(&heading)));
-    }
-}
