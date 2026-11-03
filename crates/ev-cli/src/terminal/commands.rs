@@ -1,6 +1,6 @@
 //! Submitted lines: approvals, answers, input, and slash commands.
 use ev_client::{Client, Create, SessionInfo};
-use ev_protocol::{Answer, Change, Decision, GoalChange, Input};
+use ev_protocol::{Answer, Change, Decision, GoalChange, Input, Question};
 
 use super::requests::{Failure, Lane};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
@@ -66,68 +66,11 @@ impl Ui<'_> {
             });
             return self.print("ev: taking control; press Enter again to send the draft");
         }
-        if let Some(approval) = &self.approval {
-            let Some(approved) = replies::approval(&text) else {
-                return self.print("ev: answer approval with y or n; your draft is kept");
-            };
-            let decision = Decision {
-                approval: approval.id.clone(),
-                approved,
-                ..Decision::default()
-            };
-            let failure = Failure::Decision {
-                approval: decision.approval.clone(),
-                draft: text,
-            };
-            match self.schedule(Lane::Urgent, failure, move |client, id| {
-                client.decide(&id, &decision)?;
-                Ok(None)
-            }) {
-                Ok(()) => self.draft.clear(),
-                Err(failure) => self.failed(
-                    &Error::Message("control queue is full; decision kept".into()),
-                    failure,
-                )?,
-            }
-            return Ok(());
+        if let Some(approval) = self.approval.as_ref().map(|approval| approval.id.clone()) {
+            return self.decide_line(approval, text);
         }
-        if let Some(question) = &self.question {
-            let Some(query) = question.questions.get(self.replies.len()) else {
-                return self.print("ev: waiting for the answer acknowledgement; draft kept");
-            };
-            let reply = match replies::parse(query, &text) {
-                Ok(reply) => reply,
-                Err(error) => return self.print(&format!("ev: {error}; your draft is kept")),
-            };
-            let id = question.id.clone();
-            let count = question.questions.len();
-            self.replies.push(reply);
-            self.draft.clear();
-            if self.replies.len() < count {
-                return self.print_question();
-            }
-            let answer = Answer {
-                question: id.clone(),
-                answers: self.replies.clone(),
-                ..Answer::default()
-            };
-            if let Err(failure) = self.schedule(
-                Lane::Urgent,
-                Failure::Reply {
-                    question: id,
-                    draft: text,
-                },
-                move |client, id| {
-                    client.answer(&id, &answer)?;
-                    Ok(None)
-                },
-            ) {
-                self.failed(
-                    &Error::Message("control queue is full; reply kept".into()),
-                    failure,
-                )?;
-            }
-            return Ok(());
+        if let Some(question) = self.question.clone() {
+            return self.answer_line(&question, text);
         }
         if text.starts_with('/') {
             self.command(&text)?;
@@ -137,6 +80,74 @@ impl Ui<'_> {
         } else {
             self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
         }
+    }
+
+    /// Takes `text` as the decision on the pending approval.
+    fn decide_line(&mut self, approval: String, text: String) -> Result<()> {
+        let Some(approved) = replies::approval(&text) else {
+            return self.print("ev: answer approval with y or n; your draft is kept");
+        };
+        let decision = Decision {
+            approval,
+            approved,
+            ..Decision::default()
+        };
+        let failure = Failure::Decision {
+            approval: decision.approval.clone(),
+            draft: text,
+        };
+        match self.schedule(Lane::Urgent, failure, move |client, id| {
+            client.decide(&id, &decision)?;
+            Ok(None)
+        }) {
+            Ok(()) => self.draft.clear(),
+            Err(failure) => self.failed(
+                &Error::Message("control queue is full; decision kept".into()),
+                failure,
+            )?,
+        }
+        Ok(())
+    }
+
+    /// Takes `text` as the reply to the pending question's next part, and
+    /// sends the answer once every part has one.
+    fn answer_line(&mut self, question: &Question, text: String) -> Result<()> {
+        let Some(query) = question.questions.get(self.replies.len()) else {
+            return self.print("ev: waiting for the answer acknowledgement; draft kept");
+        };
+        let reply = match replies::parse(query, &text) {
+            Ok(reply) => reply,
+            Err(error) => return self.print(&format!("ev: {error}; your draft is kept")),
+        };
+        let id = question.id.clone();
+        let count = question.questions.len();
+        self.replies.push(reply);
+        self.draft.clear();
+        if self.replies.len() < count {
+            return self.print_question();
+        }
+        let answer = Answer {
+            question: id.clone(),
+            answers: self.replies.clone(),
+            ..Answer::default()
+        };
+        if let Err(failure) = self.schedule(
+            Lane::Urgent,
+            Failure::Reply {
+                question: id,
+                draft: text,
+            },
+            move |client, id| {
+                client.answer(&id, &answer)?;
+                Ok(None)
+            },
+        ) {
+            self.failed(
+                &Error::Message("control queue is full; reply kept".into()),
+                failure,
+            )?;
+        }
+        Ok(())
     }
 
     fn configure(&self, words: &[&str]) -> Result<()> {
