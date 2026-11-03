@@ -151,6 +151,17 @@ mod tests {
         );
     }
     #[test]
+    fn last_without_a_directory_matches_any_directory() {
+        let rows = vec![session(
+            "wanted",
+            "/here",
+            "idle",
+            "2026-10-23T12:00:00Z",
+            &Value::Null,
+        )];
+        assert_eq!(select(rows, "last", None).unwrap().unwrap().id, "wanted");
+    }
+    #[test]
     fn last_keeps_input_order_when_timestamps_tie() {
         let rows = vec![
             session("older", "/a", "idle", "2026-10-23T11:00:00Z", &Value::Null),
