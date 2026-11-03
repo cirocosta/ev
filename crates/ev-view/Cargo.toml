@@ -20,15 +20,12 @@ gpui.workspace = true
 image = "0.25"
 # the global allocator; ev-view perf counts allocations around it.
 mimalloc = { version = "0.1", default-features = false }
-# URL parsing for routine links; document workers own resource requests.
-reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false }
 # gpui already uses this stack; explicit options bound untrusted SVG rendering.
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 # hashes the sidebar's per-session lookups; gpui already depends on it.
 rustc-hash = "2.1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
-unicode-segmentation.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

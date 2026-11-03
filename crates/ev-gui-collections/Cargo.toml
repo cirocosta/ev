@@ -10,9 +10,6 @@ publish = false
 path = "src/collections.rs"
 doctest = false
 
-[features]
-test-support = []
-
 [dependencies]
 indexmap = { version = "2.7.0", features = ["serde"] }
 rustc-hash = { version = "2.1.0" }
