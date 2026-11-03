@@ -109,8 +109,7 @@ may stop its clock when the answer is no; the closure returned by
 [frames.md](frames.md#from-notify-to-a-dirty-window)) calls it when
 something becomes dirty. [frames.md](frames.md) covers the `Window` side.
 
-The trait also has methods with empty defaults: macOS window tabs
-(`tabbed_windows`, `merge_all_windows`, ...) and a block commented
+The trait also has methods with empty defaults, including a block commented
 "Linux specific methods" (`request_decorations`, `start_window_move`,
 ...), left from upstream gpui's Linux backends.
 
