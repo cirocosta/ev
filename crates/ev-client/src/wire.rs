@@ -1,4 +1,4 @@
-//! What the server's JSON answers decode into.
+//! The JSON bodies exchanged with the server: answers and request bodies.
 
 use ev_protocol::machine::Disk;
 use ev_protocol::{Meta, Parent, Question, Time};

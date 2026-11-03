@@ -32,9 +32,14 @@ pub mod provider_metrics;
 pub mod provider_settings;
 pub use provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
 mod raw_follow;
-mod types;
+mod wire;
 pub use raw_follow::ConnectionStatus;
-pub use types::*;
+pub use wire::{
+    Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
+    LABEL_BLOCKED, Label, Machine, MachineReport, Milestone, Models, PendingApproval, PlanProgress,
+    Project, Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION,
+    SESSION_RUNNING, SessionActivity, SessionInfo, SessionShells, Shell, SideAnswer, Span,
+};
 pub mod remotes;
 mod ssh;
 mod voice;
