@@ -399,24 +399,14 @@ impl<'a> Ui<'a> {
     }
     fn action(
         &self,
+        lane: Lane,
         action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
     ) {
-        if self
-            .schedule(Lane::Normal, Failure::Report, action)
-            .is_err()
-        {
-            let _ = self.print("ev: request queue is full; wait for pending work");
-        }
-    }
-    fn control(
-        &self,
-        action: impl FnOnce(Client, String) -> Result<Option<SessionInfo>> + Send + 'static,
-    ) {
-        if self
-            .schedule(Lane::Urgent, Failure::Report, action)
-            .is_err()
-        {
-            let _ = self.print("ev: control queue is full; wait for pending work");
+        if self.schedule(lane, Failure::Report, action).is_err() {
+            let _ = self.print(match lane {
+                Lane::Normal => "ev: request queue is full; wait for pending work",
+                Lane::Urgent => "ev: control queue is full; wait for pending work",
+            });
         }
     }
     fn failed(&mut self, error: &Error, failure: Failure) -> Result<()> {

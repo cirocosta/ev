@@ -22,17 +22,13 @@ impl Ui<'_> {
         let request = input.clone();
         let failure = Failure::Input(Box::new(input));
         match self.schedule(Lane::Normal, failure, move |client, id| {
-            client.submit(&id, &request)?;
-            Ok(None)
+            no_session(client.submit(&id, &request))
         }) {
             Ok(()) => {
                 self.draft.clear();
                 self.remember(text);
             }
-            Err(failure) => self.failed(
-                &Error::Message("request queue is full; draft kept".into()),
-                failure,
-            )?,
+            Err(failure) => self.queue_full("request queue is full; draft kept", failure)?,
         }
         Ok(())
     }
@@ -54,15 +50,11 @@ impl Ui<'_> {
         if command == Some("/fork")
             || local_command && self.approval.is_none() && self.question.is_none()
         {
-            self.command(&text)?;
-            self.draft.clear();
-            self.remember(&text);
-            return Ok(());
+            return self.command(&text);
         }
         if self.controller != self.client.id() {
-            self.control(move |client, id| {
-                client.claim(&id)?;
-                Ok(None)
+            self.action(Lane::Urgent, move |client, id| {
+                no_session(client.claim(&id))
             });
             return self.print("ev: taking control; press Enter again to send the draft");
         }
@@ -73,10 +65,7 @@ impl Ui<'_> {
             return self.answer_line(&question, text);
         }
         if text.starts_with('/') {
-            self.command(&text)?;
-            self.draft.clear();
-            self.remember(&text);
-            Ok(())
+            self.command(&text)
         } else {
             self.submit(&text, if self.turn.is_empty() { "queue" } else { mode })
         }
@@ -97,14 +86,10 @@ impl Ui<'_> {
             draft: text,
         };
         match self.schedule(Lane::Urgent, failure, move |client, id| {
-            client.decide(&id, &decision)?;
-            Ok(None)
+            no_session(client.decide(&id, &decision))
         }) {
             Ok(()) => self.draft.clear(),
-            Err(failure) => self.failed(
-                &Error::Message("control queue is full; decision kept".into()),
-                failure,
-            )?,
+            Err(failure) => self.queue_full("control queue is full; decision kept", failure)?,
         }
         Ok(())
     }
@@ -137,15 +122,9 @@ impl Ui<'_> {
                 question: id,
                 draft: text,
             },
-            move |client, id| {
-                client.answer(&id, &answer)?;
-                Ok(None)
-            },
+            move |client, id| no_session(client.answer(&id, &answer)),
         ) {
-            self.failed(
-                &Error::Message("control queue is full; reply kept".into()),
-                failure,
-            )?;
+            self.queue_full("control queue is full; reply kept", failure)?;
         }
         Ok(())
     }
@@ -180,9 +159,8 @@ impl Ui<'_> {
                     .print("ev: usage: /model [ID], /effort [LEVEL], or /provider [NAME [MODEL]]");
             }
         };
-        self.action(move |client, id| {
-            client.configure(&id, &change)?;
-            Ok(None)
+        self.action(Lane::Normal, move |client, id| {
+            no_session(client.configure(&id, &change))
         });
         Ok(())
     }
@@ -199,9 +177,8 @@ impl Ui<'_> {
         let machine = self.args.get("remote").to_owned();
         let session = self.session.id.clone();
         let action = action.to_owned();
-        let sender = self.sender.clone();
-        let generation = self.generation;
-        self.action(move |_, _| {
+        let report = self.reporter();
+        self.action(Lane::Normal, move |_, _| {
             let local = paths.local(&client_id, true)?;
             let state: ev_client::VoiceState = match action.as_str() {
                 "status" => {
@@ -217,16 +194,10 @@ impl Ui<'_> {
                     return Err(Error::Usage(format!("unknown voice action {other:?}")));
                 }
             };
-            let _ = sender.send(Envelope {
-                generation,
-                update: Update::Voice(Box::new(ev_client::VoiceSignal::Frame(
-                    ev_client::VoiceFrame::State(state),
-                ))),
-            });
-            let _ = sender.send(Envelope {
-                generation,
-                update: Update::WatchVoice(local),
-            });
+            report(Update::Voice(Box::new(ev_client::VoiceSignal::Frame(
+                ev_client::VoiceFrame::State(state),
+            ))));
+            report(Update::WatchVoice(local));
             Ok(None)
         });
     }
@@ -247,9 +218,8 @@ impl Ui<'_> {
                 ..GoalChange::default()
             }
         };
-        self.action(move |client, id| {
-            client.goal(&id, &change)?;
-            Ok(None)
+        self.action(Lane::Normal, move |client, id| {
+            no_session(client.goal(&id, &change))
         });
     }
 
@@ -262,10 +232,7 @@ impl Ui<'_> {
                 self.transition = true;
                 Ok(())
             }
-            Err(failure) => self.failed(
-                &Error::Message("request queue is full; session unchanged".into()),
-                failure,
-            ),
+            Err(failure) => self.queue_full("request queue is full; session unchanged", failure),
         }
     }
 
@@ -329,14 +296,10 @@ impl Ui<'_> {
             ["/help"] => self.print(HELP)?,
             ["/quit" | "/exit"] => self.done = true,
             ["/close"] => {
-                let sender = self.sender.clone();
-                let generation = self.generation;
+                let report = self.reporter();
                 self.navigate(move |client, id| {
                     client.close(&id, &ev_client::Close::default())?;
-                    let _ = sender.send(Envelope {
-                        generation,
-                        update: Update::Closed,
-                    });
+                    report(Update::Closed);
                     Ok(None)
                 })?;
             }
@@ -357,22 +320,17 @@ impl Ui<'_> {
                 let app = self.app.clone();
                 let args = self.args.clone();
                 let prefix = (*prefix).to_owned();
-                let sender = self.sender.clone();
-                let generation = self.generation;
+                let report = self.reporter();
                 self.navigate(move |_, _| {
                     let (client, session, machine) = app.locate(&args, &prefix)?;
                     client.claim(&session.id)?;
-                    let _ = sender.send(Envelope {
-                        generation,
-                        update: Update::Located(Box::new((client, session, machine))),
-                    });
+                    report(Update::Located(Box::new((client, session, machine))));
                     Ok(None)
                 })?;
             }
             ["/resume"] => {
-                let sender = self.sender.clone();
-                let generation = self.generation;
-                self.action(move |client, _| {
+                let report = self.reporter();
+                self.action(Lane::Normal, move |client, _| {
                     let lines = client
                         .list()?
                         .into_iter()
@@ -386,19 +344,15 @@ impl Ui<'_> {
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let _ = sender.send(Envelope {
-                        generation,
-                        update: Update::Print(lines),
-                    });
+                    report(Update::Print(lines));
                     Ok(None)
                 });
             }
             ["/model" | "/effort" | "/provider", ..] => self.configure(&words)?,
             ["/plan"] | ["/plan", "on" | "off"] => {
                 let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");
-                self.action(move |client, id| {
-                    client.set_planning(&id, enabled)?;
-                    Ok(None)
+                self.action(Lane::Normal, move |client, id| {
+                    no_session(client.set_planning(&id, enabled))
                 });
             }
             ["/fork", ..] => self.fork(text)?,
@@ -408,6 +362,30 @@ impl Ui<'_> {
             }
             _ => self.print("ev: invalid command; /help lists commands")?,
         }
+        self.draft.clear();
+        self.remember(text);
         Ok(())
     }
+
+    /// Reports a request refused by a full queue, keeping what it carried.
+    fn queue_full(&mut self, message: &str, failure: Failure) -> Result<()> {
+        self.failed(&Error::Message(message.into()), failure)
+    }
+
+    /// Sends a request's worker's updates to this session's display.
+    fn reporter(&self) -> impl Fn(Update) + Send + use<> {
+        let sender = self.sender.clone();
+        let generation = self.generation;
+        move |update| {
+            let _ = sender.send(Envelope { generation, update });
+        }
+    }
+}
+
+/// The end of a request that switches to no session.
+pub(super) fn no_session<T>(
+    result: std::result::Result<T, ev_client::Error>,
+) -> Result<Option<SessionInfo>> {
+    result?;
+    Ok(None)
 }

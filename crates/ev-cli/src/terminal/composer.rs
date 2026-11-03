@@ -10,6 +10,8 @@ use crossterm::{
 };
 use ev_protocol::Decision;
 
+use super::commands::no_session;
+use super::requests::Lane;
 use super::{Ui, display_text, editor, feed};
 use crate::Result;
 
@@ -246,15 +248,13 @@ impl Ui<'_> {
                 approved: false,
                 ..Decision::default()
             };
-            self.control(move |client, id| {
-                client.decide(&id, &decision)?;
-                Ok(None)
+            self.action(Lane::Urgent, move |client, id| {
+                no_session(client.decide(&id, &decision))
             });
         } else if !self.turn.is_empty() || self.state.can_stop() {
             let turn = self.turn.clone();
-            self.control(move |client, id| {
-                client.interrupt(&id, &turn)?;
-                Ok(None)
+            self.action(Lane::Urgent, move |client, id| {
+                no_session(client.interrupt(&id, &turn))
             });
         }
     }
