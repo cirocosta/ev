@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::super::fixture;
 use super::*;
 use ev_protocol::Event;
