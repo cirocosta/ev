@@ -1,6 +1,7 @@
 //! Pull immutable project history from admitted same-user discovery peers.
 use super::{
-    AtomicBool, Background, ChronoDuration, Result, SessionError, Time, json, lock, store_error,
+    AtomicBool, Background, ChronoDuration, Result, SessionError, Time, json, lock,
+    store_error_unavailable,
 };
 use ev_protocol::Version;
 use ev_store::memory::{Digest, Store};
@@ -82,7 +83,7 @@ impl Background {
                 let previous = self
                     .results
                     .get("memory-sync", &target)
-                    .map_err(store_error)?;
+                    .map_err(store_error_unavailable)?;
                 let result = self
                     .pull_memory(memory, &client, &peer, cancel)
                     .await
@@ -123,7 +124,7 @@ impl Background {
         else {
             return Ok(0);
         };
-        let ours = memory.digests().map_err(store_error)?;
+        let ours = memory.digests().map_err(store_error_unavailable)?;
         let mut merged = 0;
         for (project, digest) in theirs.projects {
             self.check_cancel(cancel)?;
@@ -150,7 +151,7 @@ impl Background {
                 .into_iter()
                 .filter(|version| version.fact.level == "project" && version.fact.scope == project)
                 .collect();
-            merged += memory.merge(versions).map_err(store_error)?;
+            merged += memory.merge(versions).map_err(store_error_unavailable)?;
             lock(&self.memory_sync).fetched.insert(key, digest);
         }
         Ok(merged)

@@ -212,7 +212,7 @@ impl Manager {
         manager
             .volume_store()?
             .recover()
-            .map_err(lifecycle::store_error)?;
+            .map_err(lifecycle::store_error_dirty_conflict)?;
         Ok(manager)
     }
     pub fn create(
@@ -411,7 +411,7 @@ impl Manager {
                 &self.config.user_home,
                 &self.config.config_directory,
             )
-            .map_err(crate::memory::store_error)?;
+            .map_err(crate::memory::store_error_dirty_invalid)?;
             description["instructions"] = json!(discovery.instructions);
             description["instruction_sources"] = json!(discovery.instruction_sources);
             let skills = ev_tools::skills::discover(

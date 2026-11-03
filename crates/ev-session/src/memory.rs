@@ -81,7 +81,7 @@ impl Session {
         draft.level = "session".into();
         draft.scope = text(&owner.state.session, "id").into();
         let version = memory::new_fact(draft, source, chrono::Utc::now().fixed_offset())
-            .map_err(store_error)?;
+            .map_err(store_error_dirty_invalid)?;
         self.append(
             owner,
             "memory",
@@ -175,7 +175,7 @@ impl Session {
             if edit.level == "machine" {
                 edit.scope.clear();
             }
-            memory::apply(&old, edit, source, now).map_err(store_error)?
+            memory::apply(&old, edit, source, now).map_err(store_error_dirty_invalid)?
         };
         if version.fact.level == "session" {
             validate_session_fact(&owner, &version.fact)?;
@@ -197,7 +197,7 @@ impl Session {
                 store.receive_move(version.clone())
             }))
             .map_err(|_| SessionError::unavailable("memory store failed internally"))
-            .and_then(|result| result.map_err(store_error));
+            .and_then(|result| result.map_err(store_error_dirty_invalid));
             owner = lock(&self.inner);
             owner.saving = false;
             self.changed.notify_all();
@@ -306,11 +306,14 @@ impl Session {
             pool.facts.extend(
                 store
                     .facts("project", &pool.project, false)
-                    .map_err(store_error)?,
+                    .map_err(store_error_dirty_invalid)?,
             );
         }
-        pool.facts
-            .extend(store.facts("machine", "", false).map_err(store_error)?);
+        pool.facts.extend(
+            store
+                .facts("machine", "", false)
+                .map_err(store_error_dirty_invalid)?,
+        );
         let recall = memory::recall(&pool, &seen, query, budget, fresh);
         if recall.facts.is_empty() && recall.forgotten.is_empty() {
             return Ok(());
@@ -430,7 +433,7 @@ impl Session {
                     ..Default::default()
                 };
                 let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
-                    .map_err(store_error)?;
+                    .map_err(store_error_dirty_invalid)?;
                 validate_session_fact(&owner, &version.fact)?;
                 self.append(
                     &mut owner,
@@ -463,7 +466,7 @@ impl Session {
             "search" => Ok(json!(
                 store
                     .search(level, scope, text(&call.arguments, "query"), 21)
-                    .map_err(store_error)?
+                    .map_err(store_error_dirty_invalid)?
             )),
             "add" => {
                 let draft = Draft {
@@ -475,14 +478,17 @@ impl Session {
                     pinned: false,
                 };
                 Ok(json!(vec![
-                    store.add(draft, source, false).map_err(store_error)?.fact
+                    store
+                        .add(draft, source, false)
+                        .map_err(store_error_dirty_invalid)?
+                        .fact
                 ]))
             }
             "update" | "forget" => {
                 let id = text(&call.arguments, "id");
                 let fact = store
                     .get(id)
-                    .map_err(store_error)?
+                    .map_err(store_error_dirty_invalid)?
                     .ok_or_else(|| missing_fact(call, scope))?;
                 if fact.level != level || (level == "project" && fact.scope != scope) {
                     return Err(SessionError::invalid(format!(
@@ -501,7 +507,7 @@ impl Session {
                 Ok(json!(
                     store
                         .change(id, edit, source)
-                        .map_err(store_error)?
+                        .map_err(store_error_dirty_invalid)?
                         .into_iter()
                         .map(|v| v.fact)
                         .collect::<Vec<_>>()
@@ -527,7 +533,7 @@ fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionErro
     )
 }
 
-pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
+pub(crate) fn store_error_dirty_invalid(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),

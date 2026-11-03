@@ -228,7 +228,7 @@ impl Background {
         let directory = self.manager.config.directory.join("companions");
         let path = directory.join(format!("{}.jsonl", ev_protocol::companion_id(id)));
         match fs::remove_file(path) {
-            Ok(()) => ev_store::fs::sync(&directory).map_err(store_error),
+            Ok(()) => ev_store::fs::sync(&directory).map_err(store_error_unavailable),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -352,7 +352,10 @@ impl Background {
                     continue;
                 }
                 let id = text(info, "id");
-                let previous = self.results.get("label", id).map_err(store_error)?;
+                let previous = self
+                    .results
+                    .get("label", id)
+                    .map_err(store_error_unavailable)?;
                 // a session not yet due stays as it is: loading it only to
                 // skip it would reload an unloaded one on every tick.
                 let listed = format!(
@@ -419,7 +422,7 @@ impl Background {
                 data,
                 error,
             })
-            .map_err(store_error)?;
+            .map_err(store_error_unavailable)?;
         if routine == "jev"
             && let Some(changed) = &self.manager.config.changed
         {
@@ -451,7 +454,7 @@ impl Background {
                 data: result.clone(),
                 error: String::new(),
             })
-            .map_err(store_error)?;
+            .map_err(store_error_unavailable)?;
         Ok(result)
     }
     /// Continues a root's separate tool-free journal. A recorded reply awaiting
@@ -621,7 +624,7 @@ impl Background {
             return Ok(companion.clone());
         }
         let directory = self.manager.config.directory.join("companions");
-        ev_store::fs::private_dir(&directory).map_err(store_error)?;
+        ev_store::fs::private_dir(&directory).map_err(store_error_unavailable)?;
         let id = ev_protocol::companion_id(root);
         let path = directory.join(format!("{id}.jsonl"));
         let (journal, state) = if path.exists() {
@@ -1007,7 +1010,7 @@ fn provider_error(error: ev_provider::Error) -> SessionError {
     clippy::needless_pass_by_value,
     reason = "adapts owned errors for Result::map_err"
 )]
-fn store_error(error: ev_store::Error) -> SessionError {
+fn store_error_unavailable(error: ev_store::Error) -> SessionError {
     SessionError::unavailable(error.to_string())
 }
 

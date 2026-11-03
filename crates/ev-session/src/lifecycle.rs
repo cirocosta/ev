@@ -51,7 +51,7 @@ impl Manager {
             let _admission = self
                 .work_projects()?
                 .admit_active(&request.project_id)
-                .map_err(store_error)?;
+                .map_err(store_error_dirty_conflict)?;
             if request.expected_revision != owner.state.view.project_revision {
                 return Err(SessionError::conflict(
                     "project association changed; reload before moving",
@@ -132,7 +132,7 @@ impl Manager {
         let _admission = self
             .work_projects()?
             .admit_active(project_id)
-            .map_err(store_error)?;
+            .map_err(store_error_dirty_conflict)?;
         // discovery reads the directory and runs git outside the operation
         // lock, which every other create and load waits for.
         same(self.create_raw(
@@ -165,7 +165,11 @@ impl Manager {
             return Ok(existing);
         }
         if let Some(id) = project_id
-            && self.work_projects()?.get(id).map_err(store_error)?.archived
+            && self
+                .work_projects()?
+                .get(id)
+                .map_err(store_error_dirty_conflict)?
+                .archived
         {
             return Err(SessionError::invalid(
                 "archived projects cannot receive sessions",
@@ -175,7 +179,7 @@ impl Manager {
         let cwd = private_directory(&general, id)?;
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(store_error)?;
+                .map_err(store_error_dirty_conflict)?;
         let skills = ev_tools::skills::discover(
             &cwd,
             &self.config.user_home,
@@ -188,7 +192,11 @@ impl Manager {
         }
         // hold the same lock used by catalog PUT through the first durable header.
         let _admission = project_id
-            .map(|id| self.work_projects()?.admit_active(id).map_err(store_error))
+            .map(|id| {
+                self.work_projects()?
+                    .admit_active(id)
+                    .map_err(store_error_dirty_conflict)
+            })
             .transpose()?;
         self.create_raw_locked(description, environment)
     }
@@ -766,7 +774,7 @@ impl Manager {
         drop(lifecycle);
         self.delete_pod(&description);
         if let Some(retired) = retired {
-            retired.remove().map_err(store_error)?;
+            retired.remove().map_err(store_error_dirty_conflict)?;
         }
         Ok(())
     }
@@ -831,7 +839,7 @@ impl Manager {
             return self
                 .verifier()?
                 .verify(&intent, text(workspace, "recipe_key"))
-                .map_err(store_error);
+                .map_err(store_error_dirty_conflict);
         }
         if description["discovery"].is_object() {
             let discovery = &description["discovery"];
@@ -858,7 +866,7 @@ impl Manager {
                         .as_ref()
                         .map_or("", |workspace| text(workspace, "recipe_key")),
                 )
-                .map_err(store_error)?;
+                .map_err(store_error_dirty_conflict)?;
             let cwd = fs::canonicalize(text(description, "cwd"))?;
             let root = fs::canonicalize(root)?;
             if !cwd.starts_with(root) {
@@ -871,13 +879,15 @@ impl Manager {
     }
 
     pub(crate) fn provisioner(&self) -> Result<Provisioner> {
-        Provisioner::new(self.state_directory()?.join("managed")).map_err(store_error)
+        Provisioner::new(self.state_directory()?.join("managed"))
+            .map_err(store_error_dirty_conflict)
     }
 
     /// The managed root for verification; unlike [`Self::provisioner`] it
     /// creates and syncs nothing, so each tool call can afford it.
     fn verifier(&self) -> Result<Provisioner> {
-        Provisioner::existing(self.state_directory()?.join("managed")).map_err(store_error)
+        Provisioner::existing(self.state_directory()?.join("managed"))
+            .map_err(store_error_dirty_conflict)
     }
 
     pub(crate) fn state_directory(&self) -> Result<&Path> {
@@ -1526,7 +1536,7 @@ fn normalize_review(review: Value) -> Result<Value> {
 fn review_content(review: &Value) -> Value {
     json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"]})
 }
-pub(crate) fn store_error(error: ev_store::Error) -> SessionError {
+pub(crate) fn store_error_dirty_conflict(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
         ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
@@ -1549,7 +1559,7 @@ pub(crate) fn run_project<T>(
         tokio::time::timeout(Duration::from_secs(600), future)
             .await
             .map_err(|_| SessionError::unavailable("managed workspace operation timed out"))?
-            .map_err(store_error)
+            .map_err(store_error_dirty_conflict)
     })
 }
 struct RemoveStage(PathBuf);

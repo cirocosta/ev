@@ -592,7 +592,7 @@ impl Session {
         cancel: &AtomicBool,
     ) -> Result<Finding> {
         let directory = self.config.directory.join("bug-reports");
-        ev_store::fs::private_dir(&directory).map_err(crate::memory::store_error)?;
+        ev_store::fs::private_dir(&directory).map_err(crate::memory::store_error_dirty_invalid)?;
         let path = directory.join(format!("{id}.jsonl"));
         let mut journal = if path.exists() {
             Journal::open(&path)?

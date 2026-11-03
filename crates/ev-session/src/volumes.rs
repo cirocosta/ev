@@ -6,7 +6,9 @@
 //! with the same id and inputs finds the recorded spec and only finishes what
 //! is missing; it never follows a newer commit or resets a ready volume.
 use crate::journal::AppendClass;
-use crate::lifecycle::{RequestSettings, hash_json, run_project, store_error, validate_history};
+use crate::lifecycle::{
+    RequestSettings, hash_json, run_project, store_error_dirty_conflict, validate_history,
+};
 use crate::{
     Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Value, fs,
     json, lock, now, text, valid_id, validate_id,
@@ -56,7 +58,7 @@ impl Request {
 
 impl Manager {
     pub fn volume_store(&self) -> Result<Volumes> {
-        Volumes::open(self.state_directory()?.join("volumes")).map_err(store_error)
+        Volumes::open(self.state_directory()?.join("volumes")).map_err(store_error_dirty_conflict)
     }
 
     /// Create a session from inputs; `progress` hears each slow step. With
@@ -94,7 +96,9 @@ impl Manager {
             // reject placement before input or cluster discovery can have effects.
             if let Some(id) = &request.project_id {
                 let catalog = self.work_projects()?;
-                catalog.admit_active(id).map_err(store_error)?;
+                catalog
+                    .admit_active(id)
+                    .map_err(store_error_dirty_conflict)?;
             }
             let inputs = self.resolve_inputs(&request.inputs, cancellation)?;
             // reach the cluster before anything is copied or recorded, and
@@ -111,7 +115,7 @@ impl Manager {
             if let Some(session) = self.existing_volumes(&request.id, &hash)? {
                 session
             } else {
-                let handle = Volumes::new_handle().map_err(store_error)?;
+                let handle = Volumes::new_handle().map_err(store_error_dirty_conflict)?;
                 let cwd = self.volume_store()?.path(&handle);
                 let settings = self.project_settings(&request.settings)?;
                 // repository metadata does not imply organizational placement.
@@ -147,7 +151,11 @@ impl Manager {
                 let _admission = request
                     .project_id
                     .as_deref()
-                    .map(|id| self.work_projects()?.admit_active(id).map_err(store_error))
+                    .map(|id| {
+                        self.work_projects()?
+                            .admit_active(id)
+                            .map_err(store_error_dirty_conflict)
+                    })
                     .transpose()?;
                 self.create_raw_locked(description, environment)?
             }
@@ -223,7 +231,7 @@ impl Manager {
                     base_branch: request.branch.clone(),
                 }
                 .validate_source()
-                .map_err(store_error)?;
+                .map_err(store_error_dirty_conflict)?;
                 if !request.commit.is_empty()
                     && (request.commit.len() != 40
                         || !request
@@ -275,11 +283,13 @@ impl Manager {
                 continue;
             }
             if request.repository.is_empty() {
-                let reader = volumes.reader(&request.volume).map_err(store_error)?;
+                let reader = volumes
+                    .reader(&request.volume)
+                    .map_err(store_error_dirty_conflict)?;
                 self.check_settled(reader.volume())?;
                 reader
                     .directory(Path::new(&request.path))
-                    .map_err(store_error)?;
+                    .map_err(store_error_dirty_conflict)?;
                 inputs.push(VolumeInput {
                     name: request.name.clone(),
                     volume: request.volume.clone(),
@@ -295,7 +305,7 @@ impl Manager {
             // a pinned commit already pulled needs no fetch.
             let cached = !request.commit.is_empty()
                 && cached_version(&volumes, &definition, &request.commit)
-                    .map_err(store_error)?
+                    .map_err(store_error_dirty_conflict)?
                     .is_some();
             let commit = if cached {
                 request.commit.clone()
@@ -423,7 +433,7 @@ impl Manager {
                 handle: spec.handle.clone(),
                 labels: BTreeMap::from([("session".to_owned(), id.to_owned())]),
             })
-            .map_err(store_error)?;
+            .map_err(store_error_dirty_conflict)?;
         if let Stage::Staged(mut staged) = stage {
             for input in &spec.inputs {
                 let to = Path::new(if input.name == "." { "" } else { &input.name });
@@ -437,15 +447,17 @@ impl Manager {
                     });
                     staged
                         .copy_dir(directory, to, &ignored, &cancelled)
-                        .map_err(store_error)?;
+                        .map_err(store_error_dirty_conflict)?;
                     continue;
                 }
                 if input.repository.is_empty() {
-                    let reader = volumes.reader(&input.volume).map_err(store_error)?;
+                    let reader = volumes
+                        .reader(&input.volume)
+                        .map_err(store_error_dirty_conflict)?;
                     self.check_settled(reader.volume())?;
                     staged
                         .copy_in(&reader, Path::new(&input.path), to, &cancelled)
-                        .map_err(store_error)?;
+                        .map_err(store_error_dirty_conflict)?;
                     continue;
                 }
                 let definition = Definition {
@@ -458,10 +470,12 @@ impl Manager {
                     &input.commit,
                     cancellation,
                 ))?;
-                let reader = volumes.reader(&version.handle).map_err(store_error)?;
+                let reader = volumes
+                    .reader(&version.handle)
+                    .map_err(store_error_dirty_conflict)?;
                 staged
                     .copy_in(&reader, Path::new(""), to, &cancelled)
-                    .map_err(store_error)?;
+                    .map_err(store_error_dirty_conflict)?;
                 run_project(switch_branch(
                     &staged.data().join(to),
                     &format!("ev/task/{id}"),
@@ -472,7 +486,7 @@ impl Manager {
             if cancelled() {
                 return Err(SessionError::unavailable("volume composition cancelled"));
             }
-            staged.publish().map_err(store_error)?;
+            staged.publish().map_err(store_error_dirty_conflict)?;
         }
         let pod_uid = match crate::pods::session_pod(description) {
             Some(pod) => self.start_pod(&pod, &spec.handle, progress, &cancelled)?,
@@ -480,7 +494,7 @@ impl Manager {
         };
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(store_error)?;
+                .map_err(store_error_dirty_conflict)?;
         let skills = ev_tools::skills::discover(
             &cwd,
             &self.config.user_home,
@@ -507,7 +521,10 @@ impl Manager {
     pub(crate) fn verify_volume(&self, description: &Value) -> Result<()> {
         let handle = text(&description["volume"], "handle");
         let volumes = self.volume_store()?;
-        if volumes.get(handle).map_err(store_error)?.is_none()
+        if volumes
+            .get(handle)
+            .map_err(store_error_dirty_conflict)?
+            .is_none()
             || volumes.path(handle) != Path::new(text(description, "cwd"))
         {
             return Err(SessionError::unavailable(
@@ -518,13 +535,15 @@ impl Manager {
     }
 
     pub fn list_volumes(&self) -> Result<Vec<Volume>> {
-        self.volume_store()?.list().map_err(store_error)
+        self.volume_store()?
+            .list()
+            .map_err(store_error_dirty_conflict)
     }
 
     pub fn get_volume(&self, handle: &str) -> Result<Volume> {
         self.volume_store()?
             .get(handle)
-            .map_err(store_error)?
+            .map_err(store_error_dirty_conflict)?
             .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "volume not found"))
     }
 
@@ -544,20 +563,27 @@ impl Manager {
                 "close session {other}, which works in this volume, before removing it"
             )));
         }
-        self.volume_store()?.destroy(handle).map_err(store_error)
+        self.volume_store()?
+            .destroy(handle)
+            .map_err(store_error_dirty_conflict)
     }
 
     /// Whether the volume can be exported now.
     pub fn exportable(&self, handle: &str) -> Result<()> {
-        let reader = self.volume_store()?.reader(handle).map_err(store_error)?;
+        let reader = self
+            .volume_store()?
+            .reader(handle)
+            .map_err(store_error_dirty_conflict)?;
         self.check_settled(reader.volume())
     }
 
     pub fn export_volume(&self, handle: &str, out: impl std::io::Write) -> Result<()> {
         let volumes = self.volume_store()?;
-        let reader = volumes.reader(handle).map_err(store_error)?;
+        let reader = volumes.reader(handle).map_err(store_error_dirty_conflict)?;
         self.check_settled(reader.volume())?;
-        volumes.export(&reader, out).map_err(store_error)
+        volumes
+            .export(&reader, out)
+            .map_err(store_error_dirty_conflict)
     }
 
     /// Create a volume from a checkout another machine sent as a tar stream,
@@ -574,7 +600,7 @@ impl Manager {
         };
         self.volume_store()?
             .import_checkout(&spec, archive)
-            .map_err(store_error)
+            .map_err(store_error_dirty_conflict)
     }
 
     /// Create a volume from a tar stream under `handle`. A volume already
@@ -591,7 +617,7 @@ impl Manager {
         };
         self.volume_store()?
             .import(&spec, archive)
-            .map_err(store_error)
+            .map_err(store_error_dirty_conflict)
     }
 
     /// Take a deleted session's volume out of use. Its data is removed by
@@ -605,7 +631,7 @@ impl Manager {
         match self.volume_store()?.retire(handle) {
             Ok(retired) => Ok(Some(retired)),
             Err(ev_store::Error::NotFound(_)) => Ok(None),
-            Err(error) => Err(store_error(error)),
+            Err(error) => Err(store_error_dirty_conflict(error)),
         }
     }
 
@@ -619,7 +645,11 @@ impl Manager {
         if handle.is_empty() {
             return Ok(None);
         }
-        match self.volume_store()?.hold(handle).map_err(store_error)? {
+        match self
+            .volume_store()?
+            .hold(handle)
+            .map_err(store_error_dirty_conflict)?
+        {
             Some(hold) => Ok(Some(hold)),
             None => Err(SessionError::conflict(
                 "the volume is being copied or exported; retry the fork",
