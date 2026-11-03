@@ -57,7 +57,7 @@ pub fn expanded(source: Arc<str>, hash: u64, width: f32, height: f32) -> impl In
 /// The size an SVG shows at, read from its root tag alone: its `width` and
 /// `height`, else its `viewBox` scaled to fill. Units other than pixels,
 /// percentages and broken values give no hint.
-pub fn size_hint(source: &str) -> Option<(f32, f32)> {
+pub(crate) fn size_hint(source: &str) -> Option<(f32, f32)> {
     let tag = &source[source.find("<svg")?..];
     let tag = &tag[..tag.find('>')?];
     let view_box = attribute(tag, "viewBox").and_then(view_box);
@@ -107,7 +107,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The height a visual of `size` takes in a column `width` wide.
-pub fn shown_height(size: Option<(f32, f32)>, width: f32) -> f32 {
+pub(crate) fn shown_height(size: Option<(f32, f32)>, width: f32) -> f32 {
     size.map_or(PENDING, |(w, h)| shown_width(w, h).min(width) * h / w)
 }
 
@@ -146,7 +146,7 @@ struct Local {
 
 impl Visual {
     /// Placeholders and failures stay inert; only a completed image can expand.
-    pub fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
+    pub(crate) fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
         self.expand = expand;
         self
     }

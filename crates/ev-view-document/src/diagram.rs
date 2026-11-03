@@ -299,7 +299,7 @@ impl Canvas {
     /// Opens the diagram with `expand` on a press: one listener on the
     /// canvas, not a clickable panel around it (a frame of a scroll with
     /// three diagrams in view cost a dozen allocations more that way).
-    pub fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
+    pub(crate) fn expandable(mut self, expand: Option<crate::markdown::Toggle>) -> Self {
         self.expand = expand;
         self
     }

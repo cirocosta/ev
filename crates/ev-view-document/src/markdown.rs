@@ -145,7 +145,7 @@ pub fn parse(source: &str) -> Vec<Block> {
 
 /// Parses a Markdown document for its preview, where images are blocks
 /// of their own; in messages an image stays its alt text, in its line.
-pub fn parse_document(source: &str) -> Vec<Block> {
+pub(crate) fn parse_document(source: &str) -> Vec<Block> {
     let (metadata, body) = frontmatter::split(source).map_or((None, source), |(yaml, body)| {
         (Some(frontmatter::parse(yaml)), body)
     });
@@ -1435,7 +1435,7 @@ pub fn render_item(
 }
 
 /// Item `index` of a list that starts at `start`, with its marker.
-pub fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Div {
+fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Div {
     let marker = match start {
         Some(first) => format!("{}.", first + index as u64),
         None => "•".to_string(),
