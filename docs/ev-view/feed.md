@@ -193,8 +193,9 @@ calls build only their status until you inspect them.
 `each_run` in `rows.rs` finds runs, which no row shows: they back the folding
 menu's counts, reveal, and regrouping. Four or more consecutive calls that
 `joins_runs` accepts form a run; a shorter stretch still groups two or more
-completed foreground commands. A call stays out of runs when it is a subagent with a child, an `ask`, a code-mode program, an MCP call, interrupted,
-failed (unless skipped), carries images, or reports failed tests. A shell or
+completed foreground commands. A call stays out of runs when it is a subagent
+with a child, an `ask`, a code-mode program, an MCP call, interrupted, failed
+(unless skipped), carries images, or reports failed tests. A shell or
 experiment call joins only with structured success: exit code 0, foreground,
 never observed running. The first `plan` call stands apart; later ones update
 it in place. `protect_regrouping` marks a new run open when it would hold a
