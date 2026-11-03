@@ -21,7 +21,7 @@ pub(super) fn check(kind: &str, value: &Value) -> Result<(), String> {
     }
 }
 fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<(), String> {
-    serde_json::from_value::<T>(value.clone())
+    T::deserialize(value)
         .map(|_| ())
         .map_err(|error| format!("invalid payload: {error}"))
 }

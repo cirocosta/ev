@@ -819,7 +819,7 @@ pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, 
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T> {
-    Ok(serde_json::from_value(value.clone())?)
+    Ok(T::deserialize(value)?)
 }
 
 pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
