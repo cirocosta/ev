@@ -3,8 +3,8 @@ mod codemode;
 mod hosted;
 
 use crate::{
-    Arc, AtomicBool, Duration, Inner, Input, Ordering, PathBuf, Result, Session, SessionError,
-    Settings, Value, frame, json, lock, new_id, text,
+    Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
+    SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
 use ev_protocol::authority::{DecodedMessages, MessageRecord};
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
@@ -1215,11 +1215,13 @@ impl Session {
             return Ok(());
         }
         let turn = owner.state.turn.clone().unwrap();
-        let (segment, _, truncated) = owner
-            .thinking
-            .get_or_insert_with(|| (new_id(), Instant::now(), false));
-        let segment = segment.clone();
-        if *truncated {
+        let open = owner.thinking.get_or_insert_with(|| OpenThinking {
+            segment: new_id(),
+            started: Instant::now(),
+            truncated: false,
+        });
+        let segment = open.segment.clone();
+        if open.truncated {
             return Ok(());
         }
         let mut rest = delta;
@@ -1231,7 +1233,7 @@ impl Session {
                 || state.is_some_and(|s| s.events >= ev_protocol::THINKING_EVENTS)
                 || owner.state.view.thinking_budget.events >= ev_protocol::THINKING_TURN_EVENTS
             {
-                owner.thinking.as_mut().unwrap().2 = true;
+                owner.thinking.as_mut().unwrap().truncated = true;
                 break;
             }
             let mut end = rest
@@ -1242,7 +1244,7 @@ impl Session {
                 end -= 1;
             }
             if end == 0 {
-                owner.thinking.as_mut().unwrap().2 = true;
+                owner.thinking.as_mut().unwrap().truncated = true;
                 break;
             }
             self.append(
@@ -1263,8 +1265,11 @@ impl Session {
             return Ok(());
         };
         let segment = open.segment.clone();
-        let runtime = owner.thinking.as_ref().filter(|(id, _, _)| id == &segment);
-        let truncated = runtime.is_some_and(|(_, _, truncated)| *truncated)
+        let runtime = owner
+            .thinking
+            .as_ref()
+            .filter(|thinking| thinking.segment == segment);
+        let truncated = runtime.is_some_and(|thinking| thinking.truncated)
             || owner.state.view.thinking_budget.exhausted();
         let turn = owner.state.turn.clone().unwrap_or_default();
         let interrupted = interrupted
@@ -1273,9 +1278,9 @@ impl Session {
                 .cancel
                 .as_ref()
                 .is_some_and(|cancel| cancel.load(Ordering::Acquire));
-        let duration = runtime
-            .filter(|_| !interrupted)
-            .map(|(_, start, _)| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let duration = runtime.filter(|_| !interrupted).map(|thinking| {
+            u64::try_from(thinking.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        });
         self.append(owner, "thinking", "thinking", json!({"op":"end","turn":turn,"segment":segment,"duration_ms":duration,"truncated":truncated,"interrupted":interrupted}), AppendClass::Finalization)?;
         owner.thinking = None;
         Ok(())

@@ -676,7 +676,7 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let summary = Arc::new(summarize(&state, "", 0, "", false));
+        let summary = Arc::new(summarize_unloaded(&state));
         let mut peeks = self.peeks();
         peeks
             .map
@@ -874,7 +874,7 @@ impl Manager {
         let Ok(metadata) = fs::symlink_metadata(self.path(id)) else {
             return;
         };
-        let summary = Arc::new(summarize(state, "", 0, "", false));
+        let summary = Arc::new(summarize_unloaded(state));
         let mut peeks = self.peeks();
         peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
         peeks.changed = true;
@@ -945,6 +945,13 @@ enum ResourceCleanup {
     Complete,
 }
 
+/// The thinking segment a turn has open, which the journal does not keep.
+struct OpenThinking {
+    segment: String,
+    started: std::time::Instant,
+    truncated: bool,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent transient gates for shutdown, saves, audit and delegated replies"
@@ -965,7 +972,7 @@ struct Inner {
     saving: bool,
     broken: Option<SessionError>,
     partial: String,
-    thinking: Option<(String, std::time::Instant, bool)>,
+    thinking: Option<OpenThinking>,
     recovery_usage: ev_protocol::model::Usage,
     compaction_failed: bool,
     activity: String,
@@ -2296,6 +2303,11 @@ static ALLOCATOR: perf::alloc::Counting<mimalloc::MiMalloc> =
 mod scale_perf;
 #[cfg(all(test, feature = "perf"))]
 mod session_perf;
+
+/// The summary from durable state alone, without a live owner's fields.
+fn summarize_unloaded(state: &AuthoritativeState) -> Value {
+    summarize(state, "", 0, "", false)
+}
 
 fn summarize(
     state: &AuthoritativeState,
