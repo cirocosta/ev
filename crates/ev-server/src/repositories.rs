@@ -16,10 +16,7 @@ impl Cache {
     /// due, or now when some were left for a later one.
     pub fn decorate(&self, infos: &mut [Value]) -> Option<Instant> {
         let next = self.refresh(infos.iter());
-        let cache = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cache = self.origins().0;
         for info in infos
             .iter_mut()
             .filter(|info| !info["workspace"].is_object())
@@ -45,10 +42,7 @@ impl Cache {
     /// differ: once an origin is due, or now when some were left for a
     /// later one.
     pub fn refresh<'a>(&self, infos: impl Iterator<Item = &'a Value> + Clone) -> Option<Instant> {
-        let mut cache = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.origins().0;
         // borrowed: tens of thousands of sessions share a few cwds.
         let mut unique = HashSet::new();
         let mut due = infos
