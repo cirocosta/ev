@@ -3,10 +3,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::App;
-use crate::api::json_response;
-use crate::error::ServerError;
 use crate::routes::{Call, Reply};
+use crate::{App, api::json_response, error::ServerError};
 
 pub(crate) fn models(call: &Call) -> Reply {
     Ok(json_response(call.app.providers.catalog()?))

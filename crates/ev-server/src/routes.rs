@@ -11,9 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use serde::de::DeserializeOwned;
 
-use crate::App;
-use crate::api::decode;
-use crate::error::ServerError;
+use crate::{App, api::decode, error::ServerError};
 
 /// Who may call a route. A network caller is admitted by the listener but
 /// still untrusted; `local` routes answer it 403.

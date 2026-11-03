@@ -36,11 +36,8 @@ use ev_protocol::{
     TYPE_QUESTION, TYPE_SESSION, TYPE_SETTINGS, TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::{
-    Error, Result,
-    app::{App, Located},
-    args::Args,
-};
+use crate::app::{App, Located};
+use crate::{Error, Result, args::Args};
 
 struct Raw;
 impl Raw {

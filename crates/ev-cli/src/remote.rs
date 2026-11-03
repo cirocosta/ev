@@ -1,8 +1,7 @@
 //! `ev remote`: the saved profiles of servers to connect to.
 use std::io::{Read as _, Write as _};
 
-use crate::app::App;
-use crate::{Error, Result, args::Args};
+use crate::{Error, Result, app::App, args::Args};
 
 impl App {
     pub fn remote(&self, input: &[String]) -> Result<()> {

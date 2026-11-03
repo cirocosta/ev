@@ -7,10 +7,9 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::App;
 use crate::api::{done, json_response};
-use crate::error::ServerError;
 use crate::routes::{Call, Reply};
+use crate::{App, error::ServerError};
 
 /// The MCP configuration of the workspace `cwd` names, or of the server's.
 fn config(call: &Call) -> ev_mcp::Config {

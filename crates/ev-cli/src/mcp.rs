@@ -1,8 +1,7 @@
 //! `ev mcp`: a server's MCP configuration, and signing in on this host.
 use std::io::{Read as _, Write as _};
 
-use crate::app::App;
-use crate::{Error, Result, args::Args};
+use crate::{Error, Result, app::App, args::Args};
 
 impl App {
     pub fn mcp(&self, input: &[String]) -> Result<()> {

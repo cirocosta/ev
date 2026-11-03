@@ -10,8 +10,7 @@ use ev_protocol::{
     TYPE_TURN_END,
 };
 
-use crate::selection::single_line;
-use crate::{BUILD, Error, Result, args::Args, paths::Paths, terminal};
+use crate::{BUILD, Error, Result, args::Args, paths::Paths, selection::single_line, terminal};
 
 pub fn run(input: &[String]) -> Result<()> {
     match input.first().map(String::as_str) {

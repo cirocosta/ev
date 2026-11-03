@@ -2,8 +2,7 @@
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use subtle::ConstantTimeEq;
 
-use crate::App;
-use crate::error::ServerError;
+use crate::{App, error::ServerError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Admission {

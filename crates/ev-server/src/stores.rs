@@ -3,9 +3,8 @@ use ev_store::memory::{Draft, Edit};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::json_response;
-use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
+use crate::{api::json_response, error::ServerError};
 
 /// Who changes memory: the calling client on this machine.
 fn by(call: &Call) -> FactSource {

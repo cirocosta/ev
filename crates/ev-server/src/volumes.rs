@@ -1,8 +1,7 @@
 //! Volume routes: inspection, removal, and tar streams between servers.
-use crate::App;
 use crate::api::{done, json_response};
-use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
+use crate::{App, error::ServerError};
 use axum::body::{Body, Bytes};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};

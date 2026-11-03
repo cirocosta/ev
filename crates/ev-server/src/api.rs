@@ -7,10 +7,9 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::App;
 use crate::auth::{Admission, AuthContext, authenticate};
-use crate::error::ServerError;
 use crate::routes::{self, Call, Handler, Reply};
+use crate::{App, error::ServerError};
 
 pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
     match execute(app, request).await {

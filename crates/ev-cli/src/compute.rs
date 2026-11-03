@@ -4,8 +4,7 @@ use std::io::Write as _;
 use ev_client::ComputePool;
 
 use crate::app::{App, no_words};
-use crate::selection::single_line;
-use crate::{Result, args::Args};
+use crate::{Result, args::Args, selection::single_line};
 
 /// The table's width, so it fits a common terminal.
 const WIDTH: usize = 100;

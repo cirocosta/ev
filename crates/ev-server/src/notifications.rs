@@ -8,10 +8,9 @@ use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::App;
 use crate::api::{done, json_response};
-use crate::error::ServerError;
 use crate::routes::{Call, Pending, Reply};
+use crate::{App, error::ServerError};
 
 pub(crate) struct Queue {
     dirty: Mutex<BTreeSet<String>>,
