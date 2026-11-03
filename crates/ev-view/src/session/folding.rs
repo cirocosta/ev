@@ -5,7 +5,8 @@ use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, px};
 
 use super::rows::{Row, Step, TestRow, find_run, row_entry};
-use super::{Key, SessionView, flip};
+use super::{Key, SessionView};
+use crate::collections::flip;
 
 impl SessionView {
     /// Shows or hides a tool call's output, or a subagent's child.

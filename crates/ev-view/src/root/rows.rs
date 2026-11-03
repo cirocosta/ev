@@ -13,8 +13,8 @@ use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
 use crate::cards::clickable;
+use crate::collections::flip;
 use crate::icons::{self, Icon};
-use crate::session::flip;
 use crate::theme;
 
 impl Root {

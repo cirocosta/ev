@@ -11,6 +11,7 @@ use ev_view_ui::border;
 mod cards;
 mod changes;
 mod cli;
+mod collections;
 mod commands;
 mod comments;
 mod composer;

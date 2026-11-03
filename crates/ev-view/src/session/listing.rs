@@ -9,7 +9,8 @@ use super::regrouping::{protect_regrouping, same_call};
 #[cfg(test)]
 use super::rows::shape;
 use super::rows::{Folds, Row, find_run, row_entry, shaped_rows, stream_rows, voice_rows};
-use super::{Connection, Key, SessionView, common_ends};
+use super::{Connection, Key, SessionView};
+use crate::collections::common_ends;
 use crate::tools;
 
 #[derive(Clone, Copy, PartialEq)]

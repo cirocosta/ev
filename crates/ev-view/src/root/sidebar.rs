@@ -340,7 +340,7 @@ impl Root {
     pub(super) fn splice_side(&mut self, rows: Vec<SideRow>) {
         let anchor = self.side_anchor.take();
         let old = &self.side;
-        let (prefix, suffix) = crate::session::common_ends(old, &rows);
+        let (prefix, suffix) = crate::collections::common_ends(old, &rows);
         if prefix + suffix != old.len() || old.len() != rows.len() {
             let range = prefix..old.len() - suffix;
             let new = &rows[prefix..rows.len() - suffix];

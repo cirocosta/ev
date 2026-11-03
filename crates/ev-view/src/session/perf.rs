@@ -832,7 +832,7 @@ fn diff_relayout(cx: &mut App) -> Vec<Sample> {
         let calls = diff_calls(view);
         (0..120)
             .map(|i| {
-                super::flip(&mut view.folds.calls, calls[i % calls.len()]);
+                crate::collections::flip(&mut view.folds.calls, calls[i % calls.len()]);
                 let start = Timer::start();
                 view.relayout(false);
                 start.stop()
