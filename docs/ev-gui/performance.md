@@ -33,9 +33,6 @@ entry measured the cut itself (removing Linux, Windows, blade and screen
 capture): no change at run time on macOS, "as expected: the removed code
 was never built there. Gains must come from internals."
 
-`crates/ev-gui-perf` is Zed's vendored `gpui_perf` support for a `#[perf]`
-test attribute, used by `ev-gui-util-macros`; it is not how ev measures.
-
 ## How ev measures
 
 `make view-perf` builds `ev-view` in release with the `perf` feature and

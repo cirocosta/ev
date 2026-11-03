@@ -1989,7 +1989,6 @@ dependencies = [
  "ev-gui-semantic-version",
  "ev-gui-sum-tree",
  "ev-gui-util",
- "ev-gui-util-macros",
  "foreign-types",
  "futures",
  "hashbrown 0.17.1",
@@ -2080,15 +2079,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ev-gui-perf"
-version = "0.1.0"
-dependencies = [
- "ev-gui-collections",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ev-gui-refineable"
 version = "0.1.0"
 dependencies = [
@@ -2121,15 +2111,6 @@ dependencies = [
  "anyhow",
  "futures",
  "log",
-]
-
-[[package]]
-name = "ev-gui-util-macros"
-version = "0.1.0"
-dependencies = [
- "ev-gui-perf",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]

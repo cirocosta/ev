@@ -58,8 +58,6 @@ vendored code unchanged: it still writes `collections::` or `util::`.
 | `ev-gui-macros` | `gpui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[gpui::test]`, and the style method generators |
 | `ev-gui-sum-tree` | `sum_tree` | the B-tree used by `list` and `tab_stop` |
 | `ev-gui-util` | `util` | shared helpers such as `ResultExt`, `defer`, `post_inc` |
-| `ev-gui-util-macros` | `util_macros` | test path macros and the `perf` attribute |
-| `ev-gui-perf` | `perf` | data types for the `perf` attribute and its runner binary |
 | `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
 | `ev-gui-semantic-version` | `semantic_version` | `SemanticVersion`, e.g. for macOS version checks |
 
