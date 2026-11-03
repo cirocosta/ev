@@ -540,10 +540,6 @@ impl Manager {
         self.archive_inner(id, client, Some(normalize_review(review)?), false, force)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "archive keeps dependency checks and removal intent within one operation fence"
-    )]
     fn archive_inner(
         &self,
         id: &str,
@@ -565,104 +561,118 @@ impl Manager {
         }
         session.approve_archive_review(client, review, keep)?;
         if lock(&session.inner).state.has_pod() {
-            if keep {
-                return Err(SessionError::invalid(
-                    "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
-                ));
-            }
-            // close first so no tool writes while the pod's workspace comes
-            // back; the archive completes only after it has.
-            drop(operation);
-            session.close_preflighted(client, None)?;
-            self.finish_pod(&session, force)?;
-            return session.close_preflighted(client, Some(false));
+            return self.archive_pod(&session, operation, client, keep, force);
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
         if keep || !owns_workspace {
-            if owns_workspace {
-                let (intent, recipe) = {
-                    let owner = lock(&session.inner);
-                    (
-                        serde_json::from_value::<WorkspaceIntent>(
-                            owner.state.session["workspace"].clone(),
-                        )?,
-                        owner.state.recipe_key().to_owned(),
-                    )
-                };
-                if run_project(self.provisioner()?.removal_started(
-                    &intent,
-                    &recipe,
-                    &CancellationToken::new(),
-                ))? {
-                    return Err(SessionError::invalid(
-                        "workspace removal already started; retry archive without keep workspace to finish cleanup",
-                    ));
-                }
-            }
-            drop(operation);
-            return session.close_preflighted(client, Some(keep));
+            return self.archive_keeping(&session, operation, client, keep, owns_workspace);
         }
+        // the header is immutable, so the workspace is still there after close.
+        self.archive_removing(&session, id, client, force)
+    }
+
+    fn archive_pod(
+        &self,
+        session: &Arc<Session>,
+        operation: crate::operations::Operation<'_>,
+        client: &str,
+        keep: bool,
+        force: bool,
+    ) -> Result<()> {
+        if keep {
+            return Err(SessionError::invalid(
+                "a pod session always keeps its volume; use --discard-workspace to skip copying the pod's files back",
+            ));
+        }
+        // close first so no tool writes while the pod's workspace comes
+        // back; the archive completes only after it has.
+        drop(operation);
         session.close_preflighted(client, None)?;
-        let (description, workspace, complete) = {
+        self.finish_pod(session, force)?;
+        session.close_preflighted(client, Some(false))
+    }
+
+    /// Archive a session whose workspace stays, or that owns none.
+    fn archive_keeping(
+        &self,
+        session: &Arc<Session>,
+        operation: crate::operations::Operation<'_>,
+        client: &str,
+        keep: bool,
+        owns_workspace: bool,
+    ) -> Result<()> {
+        if owns_workspace {
+            let (intent, recipe) = {
+                let owner = lock(&session.inner);
+                (
+                    serde_json::from_value::<WorkspaceIntent>(
+                        owner.state.session["workspace"].clone(),
+                    )?,
+                    owner.state.recipe_key().to_owned(),
+                )
+            };
+            if run_project(self.provisioner()?.removal_started(
+                &intent,
+                &recipe,
+                &CancellationToken::new(),
+            ))? {
+                return Err(SessionError::invalid(
+                    "workspace removal already started; retry archive without keep workspace to finish cleanup",
+                ));
+            }
+        }
+        drop(operation);
+        session.close_preflighted(client, Some(keep))
+    }
+
+    /// Close a session and remove the workspace it owns. The caller holds
+    /// the operation fence throughout.
+    fn archive_removing(
+        &self,
+        session: &Arc<Session>,
+        id: &str,
+        client: &str,
+        force: bool,
+    ) -> Result<()> {
+        session.close_preflighted(client, None)?;
+        let (description, recipe, complete) = {
             let owner = lock(&session.inner);
             (
                 owner.state.session.clone(),
-                owner.state.workspace.clone(),
+                owner.state.recipe_key().to_owned(),
                 owner.state.archive_complete(),
             )
         };
         if complete {
             return Ok(());
         }
-        if description["workspace"].is_object() {
-            let provisioner = self.provisioner()?;
-            let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
-            let recipe = workspace
-                .as_ref()
-                .map_or("", |workspace| text(workspace, "recipe_key"));
-            if keep {
-                if run_project(provisioner.removal_started(
-                    &intent,
-                    recipe,
-                    &CancellationToken::new(),
-                ))? {
-                    return Err(SessionError::invalid(
-                        "workspace removal already started; retry archive without keep workspace to finish cleanup",
-                    ));
-                }
-            } else {
-                self.check_dependents(id, &description, true)?;
-                {
-                    let mut owner = lock(&session.inner);
-                    if owner.state.archive.is_none() {
-                        session.append(
-                            &mut owner,
-                            "archive",
-                            "archive",
-                            json!({"keep_workspace":false,"complete":false}),
-                            AppendClass::Finalization,
-                        )?;
-                    }
-                }
-                let policy = if force {
-                    RemovalPolicy::DiscardLocalWork
-                } else {
-                    RemovalPolicy::RequireClean
-                };
-                run_project(provisioner.remove(
-                    &intent,
-                    recipe,
-                    policy,
-                    &CancellationToken::new(),
-                ))?;
+        let provisioner = self.provisioner()?;
+        let intent: WorkspaceIntent = serde_json::from_value(description["workspace"].clone())?;
+        self.check_dependents(id, &description, true)?;
+        {
+            let mut owner = lock(&session.inner);
+            if owner.state.archive.is_none() {
+                session.append(
+                    &mut owner,
+                    "archive",
+                    "archive",
+                    json!({"keep_workspace":false,"complete":false}),
+                    AppendClass::Finalization,
+                )?;
             }
         }
+        let policy = if force {
+            RemovalPolicy::DiscardLocalWork
+        } else {
+            RemovalPolicy::RequireClean
+        };
+        run_project(provisioner.remove(&intent, &recipe, policy, &CancellationToken::new()))?;
         let mut owner = lock(&session.inner);
         session.append(
             &mut owner,
             "archive",
             "archive",
-            json!({"keep_workspace":keep,"complete":true}),
+            json!({"keep_workspace":false,"complete":true}),
             AppendClass::Finalization,
         )
     }
