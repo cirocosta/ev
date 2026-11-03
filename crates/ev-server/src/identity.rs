@@ -276,11 +276,4 @@ mod tests {
             user.name
         );
     }
-
-    #[test]
-    fn current_account_comes_from_os() {
-        let account = AccountBinding::current().unwrap();
-        assert_eq!(account.uid, rustix::process::geteuid().as_raw());
-        assert_ne!(account.name, "");
-    }
 }

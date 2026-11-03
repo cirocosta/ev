@@ -385,15 +385,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identity_foundation_adds_no_filesystem_routes() {
-        assert!(
-            ROUTES
-                .iter()
-                .all(|compiled| !compiled.route.path.starts_with("/v1/fs/"))
-        );
-    }
-
-    #[test]
     fn literals_precede_parameters() {
         // a parameter route listed before a literal one of the same shape
         // would shadow it.

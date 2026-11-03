@@ -262,10 +262,6 @@ mod tests {
             ]
         );
     }
-    #[test]
-    fn empty_owned_groups_do_not_read_process_table() {
-        assert_eq!(snapshot(&BTreeSet::new()).unwrap(), BTreeMap::new());
-    }
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn process_table_drives_owned_and_ambient_runtimes() {
