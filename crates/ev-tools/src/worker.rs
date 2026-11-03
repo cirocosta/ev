@@ -3,7 +3,7 @@
 //! is the session's side, which sends each call and waits for its result.
 //! Calls run concurrently; a call ends with exactly one result, even when the
 //! connection is lost.
-use crate::{Result, ToolError, ToolResult, ToolSet, codemode, lock, shell};
+use crate::{Detail, Result, ToolError, ToolResult, ToolSet, codemode, lock, shell};
 use ev_protocol::Facts;
 use ev_protocol::model::ToolCall;
 use serde::{Deserialize, Serialize};
@@ -30,12 +30,11 @@ const CANCEL_WAIT: Duration = Duration::from_secs(10);
 
 /// Executes core tool calls for a [`ToolSet`].
 pub trait Runner: Send + Sync {
-    /// Run `call`; `structured` asks for the data code mode reads too.
     fn run(
         &self,
         call: &ToolCall,
         cancelled: &AtomicBool,
-        structured: bool,
+        detail: Detail,
     ) -> Result<(ToolResult, codemode::Data)>;
     /// The background processes the runner keeps.
     fn shells(&self) -> Vec<shell::Info>;
@@ -536,13 +535,13 @@ impl Runner for Remote {
         &self,
         call: &ToolCall,
         cancelled: &AtomicBool,
-        structured: bool,
+        detail: Detail,
     ) -> Result<(ToolResult, codemode::Data)> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let request = Request::Call {
             id,
             call: call.clone(),
-            structured,
+            structured: detail == Detail::Structured,
         };
         let reply = self.exchange(id, &request, Some(cancelled), None);
         if matches!(call.name.as_str(), "shell" | "experiment") {

@@ -1120,7 +1120,7 @@ impl ev_tools::worker::Runner for Restarting {
         &self,
         call: &ev_protocol::model::ToolCall,
         cancelled: &std::sync::atomic::AtomicBool,
-        structured: bool,
+        detail: ev_tools::Detail,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
         let session = self.session.upgrade();
         // a pod being freed while idle is not used until it is gone.
@@ -1135,7 +1135,7 @@ impl ev_tools::worker::Runner for Restarting {
         if !reads && let Some(session) = &session {
             session.pod_pending.store(true, Ordering::Release);
         }
-        let (mut result, data) = self.inner.run(call, cancelled, structured)?;
+        let (mut result, data) = self.inner.run(call, cancelled, detail)?;
         if self.notice.swap(false, Ordering::AcqRel) {
             result.text.insert_str(0, RESTARTED);
         }
@@ -1178,7 +1178,7 @@ impl ev_tools::worker::Runner for Unavailable {
         &self,
         _: &ev_protocol::model::ToolCall,
         _: &std::sync::atomic::AtomicBool,
-        _: bool,
+        _: ev_tools::Detail,
     ) -> ev_tools::Result<(ev_tools::ToolResult, ev_tools::codemode::Data)> {
         Err(ev_tools::ToolError(
             "the session's pod is unavailable; close the session to keep its volume".into(),

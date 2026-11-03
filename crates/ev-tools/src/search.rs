@@ -1,4 +1,4 @@
-use crate::{Result, ToolError, ToolResult, cut, resolve};
+use crate::{Detail, Result, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -245,20 +245,20 @@ impl Hit {
     }
 }
 
-/// Returns code-mode data when `data` is set: `{matches, limited}`, with
+/// Returns code-mode data when structured: `{matches, limited}`, with
 /// paths relative to the search `path` as in the text.
 pub(crate) fn glob(
     directory: &Path,
     a: &GlobArgs,
     cancelled: &AtomicBool,
-    data: bool,
+    detail: Detail,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let matcher = glob_matcher(&a.pattern)?;
     collect(
         &resolve(directory, &a.path),
         a.limit,
         cancelled,
-        data,
+        detail,
         1,
         |relative, _, _| {
             Ok(if matcher.matches(relative) {
@@ -276,7 +276,7 @@ pub(crate) fn grep(
     directory: &Path,
     a: &GrepArgs,
     cancelled: &AtomicBool,
-    data: bool,
+    detail: Detail,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let query =
         Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
@@ -290,7 +290,7 @@ pub(crate) fn grep(
         &resolve(directory, &a.path),
         a.limit,
         cancelled,
-        data,
+        detail,
         GREP_BATCH,
         |relative, path, cap| {
             // a single file searched names itself "."; filter by its name.
@@ -403,7 +403,7 @@ fn collect(
     root: &Path,
     limit: usize,
     cancelled: &AtomicBool,
-    data: bool,
+    detail: Detail,
     batch: usize,
     matching: impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
@@ -456,7 +456,7 @@ fn collect(
         text.push_str("\n[limit reached; narrow the search]");
     }
     // paths stay relative to the search path, exactly as the text shows them.
-    let data = data.then(|| {
+    let data = (detail == Detail::Structured).then(|| {
         let matches: Vec<serde_json::Value> = lines
             .iter()
             .map(|hit| match &hit.line {

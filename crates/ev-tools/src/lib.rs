@@ -55,6 +55,14 @@ impl From<serde_json::Error> for ToolError {
 }
 pub type Result<T> = std::result::Result<T, ToolError>;
 
+/// What a tool call returns besides its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Text,
+    /// Also the data a code-mode program reads.
+    Structured,
+}
+
 /// Read scheduling is independent from permission approval.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadPolicy {
@@ -400,26 +408,28 @@ impl ToolSet {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
-            return match runner.run(call, cancelled, true) {
+            return match runner.run(call, cancelled, Detail::Structured) {
                 Ok((result, data)) => (cap(result), data.bounded()),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
         let (mut result, data) = match call.name.as_str() {
-            "read_file" => match decode(&call.arguments)
-                .and_then(|a| files::read_window(&self.directory, a, true, &self.observations))
-            {
+            "read_file" => match decode(&call.arguments).and_then(|a| {
+                files::read_window(&self.directory, a, Detail::Structured, &self.observations)
+            }) {
                 Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
                 Ok((result, None)) => (result, codemode::Data::FromText),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             },
             "glob_files" | "grep_files" => {
                 let found = if call.name == "glob_files" {
-                    decode(&call.arguments)
-                        .and_then(|a| search::glob(&self.directory, &a, cancelled, true))
+                    decode(&call.arguments).and_then(|a| {
+                        search::glob(&self.directory, &a, cancelled, Detail::Structured)
+                    })
                 } else {
-                    decode(&call.arguments)
-                        .and_then(|a| search::grep(&self.directory, &a, cancelled, true))
+                    decode(&call.arguments).and_then(|a| {
+                        search::grep(&self.directory, &a, cancelled, Detail::Structured)
+                    })
                 };
                 match found {
                     Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
@@ -458,7 +468,9 @@ impl ToolSet {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
-            return runner.run(call, cancelled, false).map(|(result, _)| result);
+            return runner
+                .run(call, cancelled, Detail::Text)
+                .map(|(result, _)| result);
         }
         match call.name.as_str() {
             "read_file" => files::read(
@@ -476,14 +488,20 @@ impl ToolSet {
                 decode(&call.arguments)?,
                 &self.observations,
             ),
-            "glob_files" => {
-                search::glob(&self.directory, &decode(&call.arguments)?, cancelled, false)
-                    .map(|(result, _)| result)
-            }
-            "grep_files" => {
-                search::grep(&self.directory, &decode(&call.arguments)?, cancelled, false)
-                    .map(|(result, _)| result)
-            }
+            "glob_files" => search::glob(
+                &self.directory,
+                &decode(&call.arguments)?,
+                cancelled,
+                Detail::Text,
+            )
+            .map(|(result, _)| result),
+            "grep_files" => search::grep(
+                &self.directory,
+                &decode(&call.arguments)?,
+                cancelled,
+                Detail::Text,
+            )
+            .map(|(result, _)| result),
             "plan" => plan(decode(&call.arguments)?),
             "skill" if !self.skills.is_empty() => {
                 let args: SkillArgs = decode(&call.arguments)?;

@@ -70,7 +70,12 @@ impl PreparedRead {
             );
         }
         let result = match self.read {
-            Read::File(args) => files::read_window(&self.directory, args, true, &self.observations),
+            Read::File(args) => files::read_window(
+                &self.directory,
+                args,
+                crate::Detail::Structured,
+                &self.observations,
+            ),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),
             Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel),
         };
@@ -177,7 +182,7 @@ mod tests {
             &self,
             _: &ToolCall,
             _: &AtomicBool,
-            _: bool,
+            _: crate::Detail,
         ) -> Result<(ToolResult, codemode::Data)> {
             panic!("preparation must not run or bypass a runner")
         }
