@@ -710,19 +710,24 @@ impl<'a> Ui<'a> {
                 self.print(&format!("ev: unreadable event {seq}: {error}"))?;
             }
             Update::Follow(Signal::Reset) => {
-                self.live = false;
-                self.last_message = 0;
-                self.tools.clear();
-                self.replay = replay::Replay::default();
-                self.grouping.replace(feed::Grouping::default());
-                self.state = ev_protocol::State::default();
-                self.approval = None;
-                self.question = None;
-                self.replies.clear();
+                self.forget_history();
                 self.print("ev: history cursor reset; replaying")?;
             }
         }
         Ok(Paint::Soon)
+    }
+
+    /// Drops what was folded from the event stream, which replays from the start.
+    fn forget_history(&mut self) {
+        self.live = false;
+        self.last_message = 0;
+        self.tools.clear();
+        self.replay = replay::Replay::default();
+        self.grouping.replace(feed::Grouping::default());
+        self.state = ev_protocol::State::default();
+        self.approval = None;
+        self.question = None;
+        self.replies.clear();
     }
 
     fn switch(&mut self, session: SessionInfo) -> Result<()> {
@@ -739,9 +744,7 @@ impl<'a> Ui<'a> {
         self.generation += 1;
         self.current_generation
             .store(self.generation, Ordering::Release);
-        self.state = ev_protocol::State::default();
-        self.replay = replay::Replay::default();
-        self.grouping.replace(feed::Grouping::default());
+        self.forget_history();
         self.retry_input = None;
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
@@ -750,14 +753,8 @@ impl<'a> Ui<'a> {
             .as_ref()
             .map_or(String::new(), |goal| goal.id.clone());
         self.session = session;
-        self.approval = None;
-        self.question = None;
-        self.replies.clear();
-        self.last_message = 0;
-        self.tools.clear();
         self.settings = ev_protocol::Settings::default();
         self.streamed = ev_protocol::Streamed::default();
-        self.live = false;
         self.print(&format!(
             "ev session {} | {}",
             self.session.id,
