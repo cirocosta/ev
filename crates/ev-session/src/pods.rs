@@ -744,11 +744,7 @@ impl Manager {
     pub(crate) fn checkpoint_pod(&self, session: &std::sync::Arc<Session>) -> Result<()> {
         // a command still running may change files after the turn, and
         // after this copy too, so its work stays pending until it ends.
-        let running = session
-            .toolset()
-            .shell_list()
-            .iter()
-            .any(|shell| shell.running);
+        let running = session.toolset().shells().iter().any(|shell| shell.running);
         let _copying = lock(&session.checkpoint);
         if !session.pod_pending.swap(false, Ordering::AcqRel) && !running {
             return Ok(());

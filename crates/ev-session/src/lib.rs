@@ -1157,7 +1157,7 @@ impl Session {
     }
     pub fn shells(&self) -> Vec<ev_tools::shell::Info> {
         let tools = self.tools.get().cloned();
-        tools.map_or_else(Vec::new, |tools| tools.shell_list())
+        tools.map_or_else(Vec::new, |tools| tools.shells())
     }
     pub fn info(&self) -> Value {
         let shells = self.shells().iter().filter(|s| s.running).count();

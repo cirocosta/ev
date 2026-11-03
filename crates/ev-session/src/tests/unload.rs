@@ -248,7 +248,7 @@ fn a_shell_with_unread_output_keeps_its_session_loaded() {
         &AtomicBool::new(false),
     );
     let shell: Value = serde_json::from_str(&started.text).unwrap();
-    wait(|| tools.shell_list().iter().all(|shell| !shell.running));
+    wait(|| tools.shells().iter().all(|shell| !shell.running));
     drop(session);
     thread::sleep(Duration::from_millis(20));
     assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);

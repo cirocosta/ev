@@ -178,7 +178,7 @@ fn exited_shell_leader_remains_an_owned_group_anchor_until_cleanup() {
         &AtomicBool::new(false),
     );
     assert!(!result.failed, "{}", result.text);
-    let info = tools.shells().list();
+    let info = tools.shells();
     let pid = info[0].pid;
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     assert!(stat.split_once(") ").unwrap().1.starts_with('Z'));

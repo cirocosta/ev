@@ -178,7 +178,7 @@ impl ToolSet {
         self.shells.set_lifecycle_sink(sink);
         self
     }
-    pub fn shells(&self) -> &shell::Manager {
+    pub(crate) fn shell_manager(&self) -> &shell::Manager {
         &self.shells
     }
     pub fn reserve_shell_id(&self, id: &str) {
@@ -188,7 +188,7 @@ impl ToolSet {
         }
     }
     /// The background processes, wherever the core tools run.
-    pub fn shell_list(&self) -> Vec<shell::Info> {
+    pub fn shells(&self) -> Vec<shell::Info> {
         match &self.runner {
             Some(runner) => runner.shells(),
             None => self.shells.list(),
@@ -1442,7 +1442,7 @@ mod tests {
         assert!(result.failed);
         assert!(result.text.contains("8 shell processes"));
         tools.close();
-        assert!(tools.shells().list().iter().all(|p| !p.running));
+        assert!(tools.shell_manager().list().iter().all(|p| !p.running));
         assert!(
             run(
                 &tools,
