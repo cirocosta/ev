@@ -1630,19 +1630,6 @@ pub fn plan_step(step: &Step) -> Div {
         )
 }
 
-/// A run of calls between two messages, shown as one line until opened.
-pub fn run(
-    row: usize,
-    key: Key,
-    calls: &[&ToolCallItem],
-    cwd: &str,
-    open: bool,
-    (running, failed): (bool, usize),
-    view: &Entity<SessionView>,
-) -> AnyElement {
-    run_group(row, key, calls, cwd, open, (running, failed), None, view)
-}
-
 /// activity and legacy run consumers share the same summary presentation.
 #[allow(clippy::too_many_arguments)]
 pub fn activity(

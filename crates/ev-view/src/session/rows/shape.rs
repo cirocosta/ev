@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ev_protocol::{Entry, Item, Transcript, Turn};
 
 use super::activity::activity_shape;
-use super::{Folds, Row, RunContext, Step, ToolCache, row_entry, run_end, test_facts};
+use super::{Folds, Row, RunContext, Step, ToolCache, row_entry, test_facts};
 use crate::session::Key;
 use crate::subagent::Child;
 
@@ -56,7 +56,6 @@ pub(in crate::session) fn row_shape(
             },
             views,
         ),
-        Row::Run(entry, start) => run_shape(t, turn, folds, Key::top(entry, start), originals),
         Row::Plan(entry, item) => plan_shape(turn, folds, Key::top(entry, item)),
         Row::Item(entry, item) | Row::Nested(entry, item) => {
             item_shape(turn, folds, Key::top(entry, item))
@@ -98,7 +97,6 @@ fn step_shape(
     originals: bool,
 ) -> u64 {
     let (Step::Activity(entry, item)
-    | Step::Run(entry, item)
     | Step::Item(entry, item)
     | Step::Nested(entry, item)
     | Step::Plan(entry, item)) = step
@@ -120,7 +118,6 @@ fn step_shape(
             },
             views,
         ),
-        Step::Run(..) => run_shape(t, turn, folds, key, originals),
         Step::Plan(..) => plan_shape(turn, folds, key),
         _ => item_shape(turn, folds, key),
     }
@@ -133,32 +130,6 @@ pub(super) fn plan_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     turn.plan().hash(&mut hasher);
     folds.plan_open(turn, key).hash(&mut hasher);
     hasher.finish()
-}
-
-pub(super) fn run_shape(
-    t: &Transcript,
-    turn: &Turn,
-    folds: &Folds,
-    key: Key,
-    originals: bool,
-) -> u64 {
-    let context = RunContext {
-        transcript: t,
-        folds,
-        key,
-        originals,
-    };
-    let end = run_end(context, turn);
-    let done = turn.items[key.item..end]
-        .iter()
-        .enumerate()
-        .filter(|(index, i)| {
-            !context.hidden(key.item + index)
-                && matches!(i, Item::Tool(tool) if !tool.is_plan() && tool.result.is_some())
-        })
-        .count();
-    let open = folds.runs.contains(&key);
-    (end as u64) << 32 | (done as u64) << 1 | u64::from(open)
 }
 
 pub(super) fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {

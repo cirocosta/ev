@@ -165,7 +165,6 @@ impl SessionView {
                 &self.children,
                 &self.tool_views,
                 &mut self.folds,
-                &self.rows[kept..],
                 visible,
                 from,
                 self.feed_search.is_some(),
@@ -750,12 +749,7 @@ impl SessionView {
         collapse: bool,
         cx: &mut Context<Self>,
     ) {
-        let anchor = collapse
-            .then(|| {
-                self.activity_anchor(target)
-                    .or_else(|| self.collapsing_group_anchor(target))
-            })
-            .flatten();
+        let anchor = collapse.then(|| self.activity_anchor(target)).flatten();
         for key in self.group_keys(target) {
             if collapse {
                 self.folds.runs.remove(&key);
@@ -818,36 +812,6 @@ impl SessionView {
             collect(&child.transcript, Some(call));
         }
         keys.into_inner()
-    }
-
-    /// a nested row disappears on collapse; keep its surviving group at the viewport.
-    fn collapsing_group_anchor(&self, target: Option<usize>) -> Option<Row> {
-        let row = self.rows.get(self.list.logical_scroll_top().item_ix)?.0;
-        let key = inspected_call(row)?;
-        if target.is_some_and(|entry| key.row_entry() != entry) {
-            return None;
-        }
-        let source = match key.call {
-            Some(call) => &self.children.get(&call)?.transcript,
-            None => &self.transcript,
-        };
-        let Entry::Turn(turn) = source.entries.get(key.entry)? else {
-            return None;
-        };
-        let (start, _) = find_run(
-            super::rows::RunContext {
-                transcript: source,
-                folds: &self.folds,
-                key,
-                originals: self.feed_search.is_some(),
-            },
-            turn,
-            |(start, end)| start <= key.item && key.item < end,
-        )?;
-        Some(match key.call {
-            Some(call) => Row::Child(call, Step::Run(key.entry, start)),
-            None => Row::Run(key.entry, start),
-        })
     }
 
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
@@ -977,14 +941,11 @@ fn inspected_call(row: Row) -> Option<Key> {
 }
 
 /// newly formed runs must not swallow something the reader was inspecting.
-#[allow(clippy::too_many_arguments)] // row and lookup visibility must agree during protection.
-#[allow(clippy::too_many_lines)] // preserve old run visibility and new membership in one pass.
 fn protect_regrouping(
     transcript: &ev_protocol::Transcript,
     children: &std::collections::HashMap<(usize, usize), crate::subagent::Child>,
     views: &ToolCache,
     folds: &mut Folds,
-    old: &[(Row, u64)],
     visible: Option<Row>,
     from: usize,
     originals: bool,
@@ -999,7 +960,7 @@ fn protect_regrouping(
             && matches!(source.and_then(|t| t.entries.get(key.entry)),
             Some(Entry::Turn(turn)) if matches!(turn.items.get(key.item), Some(Item::Tool(_))))
     });
-    // ordinary status updates need no protection maps or old-row scan.
+    // ordinary status updates need no protection maps.
     if visible.is_none()
         && !folds.calls.iter().any(|key| key.row_entry() >= from)
         && !folds.runs.iter().any(|key| key.row_entry() >= from)
@@ -1013,50 +974,13 @@ fn protect_regrouping(
     views
         .protection_passes
         .set(views.protection_passes.get() + 1);
-    let mut protected = BTreeMap::new();
-    let mut protect = |key: Key, origin: Option<usize>| {
+    let mut protected: BTreeMap<_, BTreeSet<usize>> = BTreeMap::new();
+    for key in folds.calls.iter().copied().chain(visible) {
         if key.row_entry() >= from {
             protected
                 .entry((key.call, key.entry))
-                .or_insert_with(BTreeMap::new)
-                .entry(key.item)
-                .and_modify(|old: &mut Option<usize>| *old = old.or(origin))
-                .or_insert(origin);
-        }
-    };
-    for &key in &folds.calls {
-        protect(key, None);
-    }
-    if let Some(key) = visible {
-        protect(key, None);
-    }
-    let mut previous_runs = BTreeSet::new();
-    let mut expanded = BTreeMap::new();
-    for (row, _) in old {
-        let run = match *row {
-            Row::Run(e, i) => Some(Key::top(e, i)),
-            Row::Child(call, Step::Run(e, i)) => Some(Key::child(call, e, i)),
-            _ => None,
-        };
-        if let Some(key) = run {
-            previous_runs.insert((key.call, key.entry, key.item));
-            expanded.insert(
-                (key.call, key.entry),
-                folds.runs.contains(&key).then_some(key.item),
-            );
-        } else if let Some(key) = inspected_call(*row) {
-            let scope = (key.call, key.entry);
-            match row {
-                Row::Nested(..) | Row::Child(_, Step::Nested(..)) => {
-                    if let Some(Some(start)) = expanded.get(&scope) {
-                        protect(key, Some(*start));
-                    }
-                }
-                Row::Item(..) | Row::Child(_, Step::Item(..)) => {
-                    expanded.insert(scope, None);
-                }
-                _ => {}
-            }
+                .or_default()
+                .insert(key.item);
         }
     }
     for ((call, entry), items) in protected {
@@ -1109,10 +1033,7 @@ fn protect_regrouping(
                 {
                     return false;
                 }
-                if items.range(start..end).any(|(_, origin)| {
-                    !previous_runs.contains(&(call, entry, start))
-                        || origin.is_some_and(|old_start| old_start != start)
-                }) {
+                if items.range(start..end).next().is_some() {
                     opened.borrow_mut().push(Key {
                         call,
                         entry,
@@ -1264,7 +1185,7 @@ mod tests {
                 0.
             );
             assert_eq!(
-                view.spacing(Row::Run(0, item), Some(Row::Item(0, item))),
+                view.spacing(Row::Nested(0, item), Some(Row::Item(0, item))),
                 0.
             );
         });
@@ -1648,103 +1569,6 @@ mod tests {
             assert_eq!(view.rows[top.item_ix].0, Row::Nested(0, 2));
             assert_eq!(top.offset_in_item, px(7.));
         });
-    }
-
-    #[test]
-    fn failure_split_preserves_both_chunks_of_an_expanded_run() {
-        let mut transcript =
-            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(9, 1));
-        let mut folds = Folds::default();
-        folds.runs.insert(Key::top(0, 1));
-        let mut old = vec![(Row::Run(0, 1), 0)];
-        old.extend((1..=9).map(|item| (Row::Nested(0, item), 0)));
-        let Entry::Turn(turn) = &mut transcript.entries[0] else {
-            panic!("turn")
-        };
-        let Item::Tool(tool) = &mut turn.items[5] else {
-            panic!("call")
-        };
-        tool.result.as_mut().unwrap().failed = true;
-        protect_regrouping(
-            &transcript,
-            &std::collections::HashMap::default(),
-            &ToolCache::default(),
-            &mut folds,
-            &old,
-            None,
-            0,
-            false,
-        );
-        assert!(folds.runs.contains(&Key::top(0, 1)));
-        assert!(folds.runs.contains(&Key::top(0, 6)));
-
-        folds.runs.clear();
-        protect_regrouping(
-            &transcript,
-            &std::collections::HashMap::default(),
-            &ToolCache::default(),
-            &mut folds,
-            &old,
-            None,
-            0,
-            false,
-        );
-        assert!(
-            folds.runs.is_empty(),
-            "a collapsed run must not propagate expansion"
-        );
-    }
-
-    #[test]
-    fn merging_existing_runs_preserves_the_expanded_later_group() {
-        let transcript =
-            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(9, 1));
-        for call in [None, Some((0, 1))] {
-            let key = |item| Key {
-                call,
-                entry: 0,
-                item,
-            };
-            let row = |step| match call {
-                Some(call) => Row::Child(call, step),
-                None => match step {
-                    Step::Run(e, i) => Row::Run(e, i),
-                    Step::Nested(e, i) => Row::Nested(e, i),
-                    Step::Item(e, i) => Row::Item(e, i),
-                    _ => unreachable!(),
-                },
-            };
-            let mut children = std::collections::HashMap::default();
-            if let Some(call) = call {
-                let mut child = crate::subagent::Child::new("local".into(), "child".into());
-                child.transcript = transcript.clone();
-                children.insert(call, child);
-            }
-            let mut folds = Folds::default();
-            folds.runs.insert(key(6));
-            // a previously visible boundary is now transparent. the first run
-            // stays at its old start, but must retain the second run's contents.
-            let mut old = vec![
-                (row(Step::Run(0, 1)), 0),
-                (row(Step::Item(0, 5)), 0),
-                (row(Step::Run(0, 6)), 0),
-            ];
-            old.extend((6..=9).map(|item| (row(Step::Nested(0, item)), 0)));
-            protect_regrouping(
-                &transcript,
-                &children,
-                &ToolCache::default(),
-                &mut folds,
-                &old,
-                None,
-                0,
-                false,
-            );
-            assert!(
-                folds.runs.contains(&key(1)),
-                "expanded contents swallowed: {call:?}"
-            );
-        }
     }
 
     #[test]
@@ -2210,10 +2034,6 @@ mod tests {
                 let rows: Vec<Row> = view.rows.iter().map(|(row, _)| *row).collect();
                 for row in rows {
                     match row {
-                        Row::Run(entry, start) => {
-                            view.toggle_run(Key::top(entry, start), cx);
-                            check(view, "run");
-                        }
                         Row::Item(entry, item) | Row::Nested(entry, item) => {
                             let key = Key::top(entry, item);
                             view.toggle(key, cx);

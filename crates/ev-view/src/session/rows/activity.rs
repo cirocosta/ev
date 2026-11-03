@@ -153,15 +153,12 @@ pub(super) fn activity_shape(
 
 pub(in crate::session) fn activity_key(row: Row) -> Option<Key> {
     match row {
-        Row::Activity(e, i) | Row::Item(e, i) | Row::Nested(e, i) | Row::Run(e, i) => {
-            Some(Key::top(e, i))
-        }
+        Row::Activity(e, i) | Row::Item(e, i) | Row::Nested(e, i) => Some(Key::top(e, i)),
         Row::Test(r) => Some(r.key()),
         Row::Diff(r) => Some(Key::top(r.entry, r.item)),
-        Row::Child(
-            call,
-            Step::Activity(e, i) | Step::Item(e, i) | Step::Nested(e, i) | Step::Run(e, i),
-        ) => Some(Key::child(call, e, i)),
+        Row::Child(call, Step::Activity(e, i) | Step::Item(e, i) | Step::Nested(e, i)) => {
+            Some(Key::child(call, e, i))
+        }
         _ => None,
     }
 }

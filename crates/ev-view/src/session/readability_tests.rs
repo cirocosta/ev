@@ -136,12 +136,6 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     session.read_with(cx, |session, _| {
         assert!(!session.folds.activities.contains(&Key::top(0, 1)));
         assert!(
-            !session
-                .rows
-                .iter()
-                .any(|(row, _)| matches!(row, Row::Run(..)))
-        );
-        assert!(
             session
                 .rows
                 .iter()
@@ -317,7 +311,7 @@ fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAp
 #[gpui::test]
 fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(1, 1), cx);
-    let run = Row::Run(0, 1);
+    let run = Row::Activity(0, 1);
     let prose = session.read_with(cx, |session, _| {
         session
             .rows
@@ -331,7 +325,7 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
         only: Some(run),
     });
     cx.simulate_resize(gpui::size(px(1000.), px(900.)));
-    for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Run(0, 0), 0.)] {
+    for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Activity(0, 0), 0.)] {
         session.update(cx, |session, _| {
             session.rows = vec![(previous, 0), (run, 0)];
         });

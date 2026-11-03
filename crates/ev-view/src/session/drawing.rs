@@ -9,8 +9,7 @@ use gpui::{
 };
 
 use super::rows::{
-    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end, step_quiet, stream_key,
-    tool_view,
+    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, step_quiet, stream_key, tool_view,
 };
 use super::{Key, SessionView};
 use crate::border;
@@ -151,7 +150,6 @@ impl SessionView {
             Row::Activity(entry, start) => {
                 self.activity_card(ix, turn, Key::top(entry, start), view)
             }
-            Row::Run(entry, start) => self.run_card(ix, turn, Key::top(entry, start), view),
             Row::Plan(entry, item) => self.plan_card(ix, turn, Key::top(entry, item), view),
             Row::Item(entry, item) | Row::Nested(entry, item) => {
                 self.item_card(ix, Key::top(entry, item), turn.items.get(item), view, cx)
@@ -243,44 +241,6 @@ impl SessionView {
             if row.nested { nest(body, 0.) } else { body },
             0.,
             edge.first || edge.last,
-        )
-    }
-
-    /// A run of calls that starts at `key`, as one line.
-    fn run_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
-        let context = super::rows::RunContext {
-            transcript: self.shell_transcript(key).expect("run transcript"),
-            folds: &self.folds,
-            key,
-            originals: self.feed_search.is_some(),
-        };
-        let end = run_end(context, turn);
-        let mut failed = 0;
-        let calls: Vec<_> = turn.items[key.item..end]
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| match item {
-                Item::Tool(tool) if !tool.is_plan() && !context.hidden(key.item + index) => {
-                    let call_key = Key {
-                        item: key.item + index,
-                        ..key
-                    };
-                    failed += usize::from(self.tool_views.failed(call_key, tool));
-                    Some(tool)
-                }
-                _ => None,
-            })
-            .collect();
-        let running = calls.iter().any(|call| call.result.is_none());
-        let open = self.folds.runs.contains(&key);
-        cards::run(
-            ix,
-            key,
-            &calls,
-            self.cwd_for(key),
-            open,
-            (running, failed),
-            view,
         )
     }
 
@@ -804,9 +764,6 @@ impl SessionView {
                 self.activity_card(ix, t, Key::child(call, entry, start), view)
             }),
             Step::Empty => cards::child_status(child.status()),
-            Step::Run(entry, start) => turn(entry).map_or_else(empty, |t| {
-                self.run_card(ix, t, Key::child(call, entry, start), view)
-            }),
             Step::Item(entry, item) => turn(entry).map_or_else(empty, |t| {
                 self.item_card(
                     ix,
@@ -860,7 +817,6 @@ impl SessionView {
     pub(super) fn activity_row(&self, row: Row) -> bool {
         match row {
             Row::Activity(..)
-            | Row::Run(..)
             | Row::Nested(..)
             | Row::Child(..)
             | Row::Test(_)

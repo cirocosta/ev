@@ -30,14 +30,13 @@ pub(super) use shape::row_shape;
 #[cfg(test)]
 pub(super) use tests::{inspected_tool_view, rows_with, shape};
 
-/// A row inside one turn: an item, a run of calls, or a call inside an
-/// open run.
+/// A row inside one turn: an item, an activity section, or an item inside
+/// an open section.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Step {
     Item(usize, usize),
     Activity(usize, usize),
-    Run(usize, usize),
-    /// An activity item inside an open group or tool run.
+    /// An activity item inside an open group.
     Nested(usize, usize),
     /// The turn's plan, where its first plan call is.
     Plan(usize, usize),
@@ -54,9 +53,7 @@ pub(super) enum Row {
     Item(usize, usize),
     /// An outer thinking/tool section keyed by its first source item.
     Activity(usize, usize),
-    /// A run of tool calls that starts at an item, shown as one line.
-    Run(usize, usize),
-    /// An activity item inside an open group or tool run.
+    /// An activity item inside an open group.
     Nested(usize, usize),
     /// The turn's plan, at its first plan call.
     Plan(usize, usize),
@@ -292,10 +289,6 @@ pub(super) fn find_run(
     found
 }
 
-pub(super) fn run_end(context: RunContext<'_>, turn: &Turn) -> usize {
-    find_run(context, turn, |r| r.0 == context.key.item).map_or(context.key.item, |r| r.1)
-}
-
 /// The steps of one turn into `steps`, which it clears first: its items,
 /// with the plan at its first call.
 fn turn_steps(turn: &Turn, entry: usize, steps: &mut Vec<Step>) {
@@ -417,7 +410,7 @@ fn project_rows(
                     }
                 }
                 // only activity sections open nested rows, after projection.
-                Step::Activity(..) | Step::Run(..) | Step::Nested(..) | Step::Empty => {}
+                Step::Activity(..) | Step::Nested(..) | Step::Empty => {}
             }
         }
         if turn.end.is_some() {
@@ -588,7 +581,7 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
             t.entries.get(e),
             Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
         ),
-        Step::Activity(..) | Step::Run(..) | Step::Nested(..) | Step::Empty => true,
+        Step::Activity(..) | Step::Nested(..) | Step::Empty => true,
         Step::Plan(..) => false,
     }
 }
@@ -698,7 +691,6 @@ pub(super) fn row_entry(row: Row) -> usize {
         | Row::Turn(e)
         | Row::Item(e, _)
         | Row::Activity(e, _)
-        | Row::Run(e, _)
         | Row::Nested(e, _)
         | Row::Plan(e, _)
         | Row::TurnEnd(e)
