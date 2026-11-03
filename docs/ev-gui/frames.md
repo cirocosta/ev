@@ -141,11 +141,11 @@ sequenceDiagram
    Takes the platform's current input handler back into `rendered_frame`.
 3. `draw_roots`, in phase `Prepaint`: prepaints the root view, the
    inspector (debug builds only), then deferred draws in priority order,
-   then the prompt if one is shown, else the active drag preview. It
+   then the active drag preview if there is one. It
    publishes tooltip owner snapshots, computes `mouse_hit_test` against
    `next_frame`, prepaints the tooltip, and computes the hit test again.
-4. Phase `Paint`: paints the root, inspector, deferred draws, then one of
-   prompt, drag preview or tooltip.
+4. Phase `Paint`: paints the root, inspector, deferred draws, then either
+   the drag preview or the tooltip.
 5. Hands the last focused input handler to the platform, clears the
    layout engine, finishes the text system frame, and calls
    `Frame::finish`, which carries over element state that this frame read.
@@ -274,14 +274,8 @@ covers these, plus cached owners, window moves and re-hover delays.
 
 ## Prompts
 
-With `PromptBuilder::Default`, `Window::prompt` tries a native dialog
-first; `PromptBuilder::Custom` never does
-([prompts.rs](../../crates/ev-gui/src/window/prompts.rs)). A custom
-prompt is a view drawn as a second root after deferred draws; while it
-shows, no drag preview or tooltip draws. `PromptHandle::with_view`
-focuses it and restores the previous focus on `PromptResponse`. Only one
-prompt shows: a later `prompt` replaces it, and a re-entrant call from
-inside the builder panics.
+`Window::prompt` asks the platform window for a native dialog and returns
+a receiver for the index of the chosen answer.
 
 ## Invariants and pitfalls
 

@@ -93,7 +93,7 @@ matching phase; children read their bounds from the layout engine.
 
 `Window::draw` calls `draw_roots`. It lays out the root `AnyView` (views
 render, taffy solves sizes), prepaints it (bounds, hitboxes, scroll, focus),
-then prepaints deferred draws, the prompt or drag preview and the tooltip.
+then prepaints deferred draws, the drag preview and the tooltip.
 It hit-tests the mouse against every hitbox, then paints, overlays last
 ([frames.md](frames.md#inside-windowdraw) lists every step).
 
@@ -103,7 +103,7 @@ flowchart TD
     B --> C["request_layout: render views, build taffy nodes"]
     C --> D["compute_layout: taffy solves sizes"]
     D --> E["prepaint: bounds, hitboxes, scroll, focus"]
-    E --> F["prepaint deferred draws, prompt or drag, tooltip"]
+    E --> F["prepaint deferred draws, drag, tooltip"]
     F --> G["hit test the mouse against all hitboxes"]
     G --> H["paint: quads, text, listeners, cursors"]
     H --> I["paint deferred draws and overlays"]
@@ -156,8 +156,8 @@ source location (`#[track_caller]`), so do not call it in a loop.
 ## Div in depth
 
 `div()` in [div.rs](../../crates/ev-gui/src/elements/div.rs) returns a `Div`:
-an `Interactivity`, a `SmallVec` of children, an optional
-`on_children_prepainted` listener and an optional image cache. Most behavior
+an `Interactivity`, a `SmallVec` of children and an optional
+`on_children_prepainted` listener. Most behavior
 lives in `Interactivity`, which `Svg` and `Img` reuse. Traits supply the
 builder API. `Styled` writes to `interactivity.base_style`, a
 `Box<StyleRefinement>` ([layout-and-style.md](layout-and-style.md)).
