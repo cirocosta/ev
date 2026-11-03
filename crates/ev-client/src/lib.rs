@@ -9,9 +9,9 @@ mod work_projects;
 pub use work_projects::WorkProject;
 mod children;
 mod discovery;
-pub use discovery::{
-    Server, default_socket, discover, discover_fresh, machine_client, new_client_id, new_input_id,
-};
+pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
+mod ids;
+pub use ids::{new_client_id, new_input_id};
 #[cfg(test)]
 mod general_tests;
 

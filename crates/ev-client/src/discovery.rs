@@ -1,7 +1,5 @@
-//! Finding servers: the local socket, its machines, and the ids a client
-//! presents to them.
+//! Finding servers: the local socket and its machines.
 
-use std::io::Read;
 use std::path::PathBuf;
 
 use crate::{Client, Endpoint, Error, Host, Machine};
@@ -16,34 +14,6 @@ pub fn default_socket() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_default();
     home.join(".local/state/ev/ev.sock")
-}
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
-/// A new input id: 32 lowercase hex characters, as the server requires.
-pub fn new_input_id() -> String {
-    let mut bytes = [0u8; 16];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
-        // no randomness: time and process still make a collision unlikely.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        bytes = (nanos ^ u128::from(std::process::id()) << 96).to_le_bytes();
-    }
-    bytes
-        .iter()
-        .flat_map(|b| [HEX[usize::from(b >> 4)], HEX[usize::from(b & 15)]])
-        .map(char::from)
-        .collect()
-}
-
-/// A client id for this process, so the server can tell viewers apart.
-pub fn new_client_id() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    format!("ev-view-{:x}-{nanos:x}", std::process::id())
 }
 
 /// An ev server on a machine of the tailnet, or the local one.
