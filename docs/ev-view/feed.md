@@ -86,14 +86,14 @@ per list item:
 | `Item` | A message, tool call, approval, question, recall, or note |
 | `Note` | A transcript note entry, such as a diagram repair or voice line |
 | `Activity` | Outer thinking/tool section, with independent reader fold |
-| `Run`, `Nested` | A group of calls as one line, and its calls once open |
+| `Nested` | An item inside an open activity section |
 | `Plan` | The turn's plan, at its first `plan` call |
 | `Child` | A step of a subagent's child session, under its call |
 | `Test`, `Diff` | A test file or case, or a diff line, under its call |
 | `Stream` | Blocks of the answer being streamed |
 | `Compacting`, `Voice` | Live compaction progress, lines being spoken |
 
-`rows_with_originals` walks entries from a given index and emits rows
+`shaped_rows` walks entries from a given index and emits rows
 according to `Folds`. With `originals` set it also emits the shell
 observations that normally merge into their origin call (see Shell output).
 `Folds` records opened turns, runs, calls, full text,
@@ -106,8 +106,8 @@ tab comes back as you left it.
 
 Each row is stored as `(Row, u64)`. The `u64` is a shape: a cheap hash of
 everything that can change the row's height once shown, such as a turn
-ending, a run growing, a result arriving, or a fold flipping
-(`shape_with_originals`). Comments, verdicts, voice, search hits, and terminal
+ending, a result arriving, or a fold flipping
+(`row_shape`). Comments, verdicts, voice, search hits, and terminal
 state XOR in their own parts.
 
 `relayout_from` in
@@ -146,9 +146,9 @@ hint; new transcript content, wheel input, or a reading click invalidates it.
 
 [cards.rs](../../crates/ev-view/src/cards.rs) and
 [cards/](../../crates/ev-view/src/cards) hold stateless drawing functions
-(`turn_header`, `user`, `assistant`, `tool`, `run`, `plan`, `approval`,
+(`turn_header`, `user`, `assistant`, `tool`, `activity`, `plan`, `approval`,
 `note`, `recalled`, `setup`, ...). Most take data plus an
-`Entity<SessionView>` for click handlers such as `toggle_run`, `toggle_turn`,
+`Entity<SessionView>` for click handlers such as `toggle_activity`, `toggle_turn`,
 or `toggle_full`; `note` takes data only. What you see:
 
 - A prompt over nine lines shows six (`PROMPT_LINES`) and "Show more (N lines)".
@@ -185,20 +185,20 @@ and never changes the original:
   tally nouns such as "commands" and "files read" (`activity_tally` in
   [tools/activity_view.rs](../../crates/ev-view/src/tools/activity_view.rs)).
 
-`tool_view_with` caches each `ToolView` as an `Rc` in `ToolCache`, keyed by
+`tool_view` caches each `ToolView` as an `Rc` in `ToolCache`, keyed by
 `(Key, has_result, details)`, so frames never parse a result again. A `Key`
 names an item by entry, item, and the subagent call whose child holds it. MCP
 calls build only their status until you inspect them.
 
-`each_run_with` in `rows.rs` finds runs. Four or more consecutive calls that
-`joins_runs` accepts fold into one line; a shorter stretch still groups two or
-more completed foreground commands. A call stays on its own line when it is a
-subagent with a child, an `ask`, a code-mode program, an MCP call, interrupted,
+`each_run` in `rows.rs` finds runs, which no row shows: they back the folding
+menu's counts, reveal, and regrouping. Four or more consecutive calls that
+`joins_runs` accepts form a run; a shorter stretch still groups two or more
+completed foreground commands. A call stays out of runs when it is a subagent with a child, an `ask`, a code-mode program, an MCP call, interrupted,
 failed (unless skipped), carries images, or reports failed tests. A shell or
 experiment call joins only with structured success: exit code 0, foreground,
 never observed running. The first `plan` call stands apart; later ones update
-it in place. `protect_regrouping` keeps a new run from swallowing a call you
-were inspecting.
+it in place. `protect_regrouping` marks a new run open when it would hold a
+call you were inspecting.
 
 ## Shell output
 

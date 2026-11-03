@@ -5,11 +5,10 @@ between conversation messages. A single tool or thought renders directly, withou
 the header or group indentation. Inline output, diff and test details, and attached
 child sessions do not increase this primary-item count. Merged shell observations
 count only when visible; search uses its original visible projection.
-Expanded sections retain chronological, independently virtualized rows and existing
-nested tool-run folds. Questions, approvals, plans, and notes remain outside.
+Expanded sections retain chronological, independently virtualized rows. Questions, approvals, plans, and notes remain outside.
 Headers count visible source tools and thinking segments once, and show failures and live
 work even when collapsed. Sections default open; explicit collapses persist in
-`Folds.activities`, independently of run and call folds. A saved collapse only takes effect while the section is a real group. Passive updates never
+`Folds.activities`, independently of call folds. A saved collapse only takes effect while the section is a real group. Passive updates never
 change that choice or scroll to new activity. Search exposes the original rows;
 revealing an item opens its containing section.
 
