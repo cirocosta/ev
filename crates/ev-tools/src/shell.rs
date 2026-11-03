@@ -567,18 +567,11 @@ impl Process {
         let output_bytes = std::mem::take(&mut state.written);
         let output_lines = std::mem::take(&mut state.newlines)
             + u64::from(!std::mem::replace(&mut state.ends_line, true));
-        if state.truncated {
-            let omitted = output_bytes - (bytes.len() + tail.len()) as u64;
-            bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
-        }
-        bytes.extend(tail);
-        let output = String::from_utf8(bytes)
-            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
-        Observation {
+        let mut observation = Observation {
             id: self.id.clone(),
             running: state.ended.is_none(),
             exit_code: state.exit_code,
-            output,
+            output: String::new(),
             output_bytes,
             output_lines,
             truncated: std::mem::take(&mut state.truncated),
@@ -586,7 +579,17 @@ impl Process {
                 .ended
                 .unwrap_or_else(Instant::now)
                 .saturating_duration_since(self.started),
+        };
+        // joining and validating a full buffer need not hold up the reader.
+        drop(state);
+        if observation.truncated {
+            let omitted = output_bytes - (bytes.len() + tail.len()) as u64;
+            bytes.extend_from_slice(format!("\n[{omitted} bytes omitted]\n").as_bytes());
         }
+        bytes.extend(tail);
+        observation.output = String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        observation
     }
     fn stop(&self, force: bool) {
         let mut stopped = lock(&self.stopped);

@@ -7,12 +7,13 @@ use serde_json::Value;
 /// `text` is not one. `written` is the bytes the command wrote, when known.
 pub(crate) fn cap_observation(text: &str, written: Option<u64>) -> Option<String> {
     let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
-    let output = observation.get("output")?.as_str()?.to_owned();
+    let output = observation.get_mut("output")?.take();
+    let output = output.as_str()?;
     observation.insert("truncated".into(), Value::Bool(true));
     // escaping lengthens the output by an amount known only once written.
     let mut budget = MAX_OUTPUT;
     for _ in 0..8 {
-        let capped = cap_output(&output, budget, written);
+        let capped = cap_output(output, budget, written);
         observation.insert("output".into(), Value::String(capped));
         let capped = serde_json::to_string(&observation).ok()?;
         if capped.len() <= MAX_OUTPUT {
