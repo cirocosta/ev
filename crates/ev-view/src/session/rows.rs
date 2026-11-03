@@ -5,7 +5,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,6 +16,11 @@ use crate::diff;
 use crate::markdown::{self, Block, Growing};
 use crate::subagent::Child;
 use crate::tools;
+
+mod folds;
+mod paths;
+
+pub(crate) use folds::Folds;
 
 #[cfg(test)]
 pub(super) use tests::{rows_with, shape, tool_view};
@@ -107,189 +111,6 @@ pub(super) enum DiffLine {
     Line(usize),
     /// "Show all", and how many lines it shows.
     ShowAll(usize),
-}
-
-/// What a reader opened or folded.
-#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Folds {
-    /// activity sections explicitly collapsed by the reader.
-    #[serde(default)]
-    pub(super) activities: FxHashSet<Key>,
-    pub(super) setup: rustc_hash::FxHashSet<usize>,
-    /// Tool calls whose output, or child, shows.
-    pub(super) calls: rustc_hash::FxHashSet<Key>,
-    /// Runs of calls shown one per line, by their first item.
-    pub(super) runs: rustc_hash::FxHashSet<Key>,
-    /// Turns shown open, by entry; the others show as one line.
-    pub(super) open: rustc_hash::FxHashSet<usize>,
-    /// Prompts and open calls that show all of their text, not only its
-    /// start.
-    pub(super) full: rustc_hash::FxHashSet<Key>,
-    /// explicit previews survive replay; automatically opened answers do not become saved choices.
-    #[serde(default)]
-    pub(super) preview: rustc_hash::FxHashSet<Key>,
-    #[serde(skip)]
-    pub(super) auto_full: rustc_hash::FxHashSet<Key>,
-    /// the newest answer is never a collapsible preview.
-    #[serde(skip)]
-    pub(super) latest: Option<Key>,
-    /// Structured results shown as raw output, or programs shown as source,
-    /// independently of the text cap.
-    pub(super) raw: rustc_hash::FxHashSet<Key>,
-    /// Process origins explicitly opened as their original tool observations.
-    #[serde(default)]
-    pub(super) shells: rustc_hash::FxHashSet<Key>,
-    #[serde(default)]
-    pub(super) mcp_sections: rustc_hash::FxHashSet<(Key, u8)>,
-    /// Plans the reader opened or folded, by their first call: a plan is
-    /// open while its turn runs, and folds once the turn ends.
-    pub(super) plans: rustc_hash::FxHashSet<Key>,
-    /// Files and cases of test runs the reader opened or folded, by call,
-    /// file, and case: those that failed open, the others fold.
-    pub(super) tests: rustc_hash::FxHashSet<(Key, usize, Option<usize>)>,
-    /// Diagrams shown as their source, by message and source hash.
-    pub(super) sources: rustc_hash::FxHashSet<(Key, u64)>,
-}
-
-impl Folds {
-    pub(super) fn text_full(&self, key: Key) -> bool {
-        self.latest == Some(key)
-            || self.full.contains(&key)
-            || (self.auto_full.contains(&key) && !self.preview.contains(&key))
-    }
-
-    pub(super) fn plan_open(&self, turn: &Turn, key: Key) -> bool {
-        turn.end.is_none() != self.plans.contains(&key)
-    }
-
-    /// Whether a call's tests show their files: those of a run that
-    /// failed do until the reader folds them, the others once opened.
-    pub(super) fn tests_open(&self, key: Key, failed: bool) -> bool {
-        failed != self.calls.contains(&key)
-    }
-
-    pub(super) fn test_open(&self, row: TestRow, failed: bool) -> bool {
-        failed != self.tests.contains(&(row.key(), row.file, row.case))
-    }
-
-    /// Whether a file-edit diff is within the session directory.
-    pub(super) fn diff_inside(cwd: &str, path: &str) -> bool {
-        // rows are rebuilt on every update: plain paths compare as bytes.
-        if !cwd.starts_with('/') || path.is_empty() {
-            return false;
-        }
-        // one pass over the bytes: three substring searches per path cost
-        // more than the rest of a replay's row building.
-        let plain = |p: &str| {
-            !p.as_bytes().windows(2).enumerate().any(|(i, w)| {
-                w == b".." || w == b"//" || (w == b"/." && p.as_bytes().get(i + 2) == Some(&b'/'))
-            })
-        };
-        if plain(cwd) && plain(path) && !path.starts_with("./") {
-            let Some(rest) = path.strip_prefix('/') else {
-                return true;
-            };
-            let root = cwd.trim_end_matches('/').trim_start_matches('/');
-            return rest == root
-                || root.is_empty()
-                || rest
-                    .strip_prefix(root)
-                    .is_some_and(|tail| tail.starts_with('/'));
-        }
-        let cwd = Path::new(cwd);
-        let path = Path::new(path);
-        if !cwd.is_absolute() || path.as_os_str().is_empty() {
-            return false;
-        }
-        // ordinary paths need no owned buffers; only parent steps need resolution.
-        if !cwd
-            .components()
-            .chain(path.components())
-            .any(|part| part == Component::ParentDir)
-        {
-            return !path.is_absolute() || path.starts_with(cwd);
-        }
-        let Some(root) = normalized_absolute(cwd, Path::new("/")) else {
-            return false;
-        };
-        let (Some(path), Some(path_without_escape)) = (
-            normalized_absolute(path, cwd),
-            normalized_beneath(path, cwd, &root),
-        ) else {
-            return false;
-        };
-        path.starts_with(root) && path_without_escape
-    }
-
-    /// Whether a file-edit diff shows unless the reader chose otherwise.
-    pub(super) fn diff_open(&self, key: Key, cwd: &str, tool: &ev_protocol::ToolCallItem) -> bool {
-        Self::diff_default(cwd, tool) != self.calls.contains(&key)
-    }
-
-    /// Whether a file-edit diff shows before the reader chooses: when it
-    /// edits a file within the session directory.
-    pub(super) fn diff_default(cwd: &str, tool: &ev_protocol::ToolCallItem) -> bool {
-        let path = tool
-            .result
-            .as_ref()
-            .and_then(|result| result.facts.as_ref())
-            .and_then(|facts| facts.edit.as_ref())
-            .map(|edit| edit.path.as_str())
-            .filter(|path| !path.is_empty())
-            .or_else(|| {
-                tool.call
-                    .arguments
-                    .get("path")
-                    .and_then(|path| path.as_str())
-            });
-        path.is_some_and(|path| Self::diff_inside(cwd, path))
-    }
-}
-
-/// Resolves a path only when its components never escape `base`.
-fn normalized_beneath(path: &Path, base: &Path, root: &Path) -> Option<bool> {
-    let mut resolved = if path.is_absolute() {
-        PathBuf::from("/")
-    } else {
-        base.to_path_buf()
-    };
-    let mut escaped = false;
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
-                if !resolved.pop() {
-                    return None;
-                }
-                escaped |= !resolved.starts_with(root);
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::Prefix(_) => return None,
-        }
-    }
-    Some(!escaped)
-}
-
-/// Resolves components lexically without probing the filesystem.
-fn normalized_absolute(path: &Path, base: &Path) -> Option<PathBuf> {
-    let mut resolved = if path.is_absolute() {
-        PathBuf::from("/")
-    } else {
-        base.to_path_buf()
-    };
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
-                if !resolved.pop() {
-                    return None;
-                }
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::Prefix(_) => return None,
-        }
-    }
-    Some(resolved)
 }
 
 /// Tool cards built once per result, and the line counts of diffs not
