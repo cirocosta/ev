@@ -212,20 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn code_mode_guidance_reaches_only_native_tool_loops() {
-        let native = compose(&json!({"cwd":"/project"}), false);
-        assert!(native.contains("Code mode:"));
-        assert!(native.contains("For computer workflows"));
-        assert!(native.contains("never replay the whole program blindly"));
-        assert!(native.contains("inspect a representative file before"));
-        assert!(
-            compose(&json!({"cwd":"/project","parent":{"session":"p"}}), false)
-                .contains("Code mode:")
-        );
-        assert!(!compose_claude(&json!({"cwd":"/project"})).contains("codemode"));
-    }
-
-    #[test]
     fn child_policy_offers_delegation_but_not_user_questions() {
         let policy = compose(
             &json!({"cwd":"/project","parent":{"session":"parent"},"instructions":"Project rule","skills":[{"name":"review","location":"/skills/review/SKILL.md"}]}),

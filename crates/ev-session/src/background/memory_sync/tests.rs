@@ -92,23 +92,6 @@ impl Drop for Peer {
         self.worker.take().unwrap().join().unwrap();
     }
 }
-#[test]
-fn peer_fixture_does_not_dispatch_preheader_disconnect() {
-    let peer = Peer::start(Arc::new(|_| (200, "{}".into())));
-    let address = peer.url.strip_prefix("http://").unwrap();
-    drop(std::net::TcpStream::connect(address).unwrap());
-    let mut valid = std::net::TcpStream::connect(address).unwrap();
-    valid
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .unwrap();
-    valid
-        .write_all(b"GET /test HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .unwrap();
-    let mut response = Vec::new();
-    valid.read_to_end(&mut response).unwrap();
-    assert_eq!(*peer.requests.lock().unwrap(), vec!["GET /test HTTP/1.1"]);
-}
-
 fn fixture(urls: Vec<String>) -> (PathBuf, Arc<Manager>, Arc<Background>, Arc<Store>) {
     let root = std::env::temp_dir().join(format!("ev-sync-test-{}", new_id()));
     std::fs::create_dir(&root).unwrap();

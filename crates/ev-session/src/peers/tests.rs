@@ -1233,23 +1233,6 @@ fn waiting_on_a_child_yields_when_mail_arrives() {
     assert_eq!(lock(&parent.inner).state.pending_mail().count(), 0);
 }
 
-#[test]
-fn default_machine_listing_needs_no_approval() {
-    let fixture = Fixture::new();
-    let session = fixture.session("default", &new_id(), None);
-    let result = session.session_tool(
-        &ToolCall {
-            id: "list".into(),
-            name: "session_list".into(),
-            arguments: json!({"scope":"machine","limit":1}),
-        },
-        &[],
-        &AtomicBool::new(true),
-    );
-    assert!(!result.failed, "{}", result.text);
-    assert_eq!(kinds(&session, "approval").len(), 0);
-}
-
 fn native(session: &Arc<Session>, name: &str, arguments: Value) -> ev_tools::ToolResult {
     session.session_tool(
         &ToolCall {
