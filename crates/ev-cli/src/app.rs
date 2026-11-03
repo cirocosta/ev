@@ -14,24 +14,15 @@ use crate::selection::single_line;
 use crate::{BUILD, Error, Result, args::Args, paths::Paths, terminal};
 
 pub fn run(input: &[String]) -> Result<()> {
-    if matches!(
-        input.first().map(String::as_str),
-        Some("version" | "--version" | "-version" | "-v")
-    ) {
-        writeln!(std::io::stdout(), "ev {BUILD}")?;
-        return Ok(());
-    }
-    if matches!(
-        input.first().map(String::as_str),
-        Some("help" | "--help" | "-h")
-    ) {
-        return Err(Error::Help);
-    }
-    if input.first().map(String::as_str) == Some("worker") {
-        return crate::worker::run(&input[1..]);
-    }
-    if input.first().map(String::as_str) == Some("vm") {
-        return crate::vm::run(&input[1..]);
+    match input.first().map(String::as_str) {
+        Some("version" | "--version" | "-version" | "-v") => {
+            writeln!(std::io::stdout(), "ev {BUILD}")?;
+            return Ok(());
+        }
+        Some("help" | "--help" | "-h") => return Err(Error::Help),
+        Some("worker") => return crate::worker::run(&input[1..]),
+        Some("vm") => return crate::vm::run(&input[1..]),
+        _ => {}
     }
     let app = App {
         paths: Paths::find()?,
@@ -457,10 +448,15 @@ impl App {
 
     fn interactive(&self, command: &str, input: &[String]) -> Result<()> {
         let mut args = Args::parse(input, &[], &["compact"])?;
-        if command == "resume" {
-            reject_creation(&args, "resume")?;
-        }
         let (client, session, prompt) = if command == "resume" {
+            if ["input", "id", "pod", "on", "image"]
+                .iter()
+                .any(|flag| args.has(flag))
+            {
+                return Err(Error::Usage(
+                    "--input, --pod, --on, --image and --id are unsupported for ev resume".into(),
+                ));
+            }
             if !terminal_available() {
                 return Err(Error::Message("resume needs a terminal".into()));
             }
@@ -474,7 +470,7 @@ impl App {
         } else {
             let mut prompt = args.words.join(" ");
             if !terminal_available() && prompt.is_empty() {
-                prompt = stdin_prompt()?;
+                prompt = prompt_from(std::io::stdin())?;
             }
             if !terminal_available() && prompt.trim().is_empty() {
                 return Err(Error::Message(
@@ -611,11 +607,6 @@ pub(crate) fn session_settings(
     Ok(())
 }
 
-pub fn resolve(client: &Client, prefix: &str) -> Result<SessionInfo> {
-    crate::selection::select(client.list()?, prefix, None)?
-        .ok_or_else(|| Error::Message(format!("no session {prefix:?}")))
-}
-
 fn check(client: &Client) -> Result<()> {
     let info = client.info()?;
     if info.api != ev_protocol::API {
@@ -633,17 +624,6 @@ pub(crate) fn no_words(args: &Args) -> Result<()> {
     } else {
         Err(Error::Usage("unexpected positional arguments".into()))
     }
-}
-fn reject_creation(args: &Args, command: &str) -> Result<()> {
-    if ["input", "id", "pod", "on", "image"]
-        .iter()
-        .any(|flag| args.has(flag))
-    {
-        return Err(Error::Usage(format!(
-            "--input, --pod, --on, --image and --id are unsupported for ev {command}"
-        )));
-    }
-    Ok(())
 }
 
 fn unattended_response(
@@ -825,13 +805,9 @@ fn words_or_stdin(args: &Args) -> Result<String> {
     // a blank prompt is a usage error: the server would drop it unseen.
     let prompt = args.words.join(" ").trim().to_owned();
     if prompt.is_empty() && !std::io::stdin().is_terminal() {
-        return Ok(stdin_prompt()?.trim().to_owned());
+        return Ok(prompt_from(std::io::stdin())?.trim().to_owned());
     }
     Ok(prompt)
-}
-
-fn stdin_prompt() -> Result<String> {
-    prompt_from(std::io::stdin())
 }
 
 /// The limit comes before decoding: a cut inside a character would

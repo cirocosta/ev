@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use ev_client::{Client, Create, SessionInfo};
 
-use crate::{Error, Result, app::resolve, args::Args};
+use crate::{Error, Result, args::Args, selection::select};
 
 pub struct Directory {
     pub path: PathBuf,
@@ -84,7 +84,8 @@ pub fn session(
     environment: Vec<String>,
 ) -> Result<SessionInfo> {
     if !directory.resume.is_empty() {
-        let session = resolve(client, &directory.resume)?;
+        let session = select(client.list()?, &directory.resume, None)?
+            .ok_or_else(|| Error::Message(format!("no session {:?}", directory.resume)))?;
         check(&session, &directory.path)?;
         return Ok(session);
     }
