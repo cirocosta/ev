@@ -392,7 +392,7 @@ impl ToolSet {
 
     pub fn read_policy(&self, call: &ToolCall) -> ReadPolicy {
         match call.name.as_str() {
-            "read_file" | "glob_files" | "grep_files" => ReadPolicy::Independent,
+            name if ev_protocol::CODEMODE_READ_TOOLS.contains(&name) => ReadPolicy::Independent,
             "skill" if !self.skills.is_empty() => ReadPolicy::Independent,
             "shell" => match shell_args(&call.arguments) {
                 Ok(a) if validate_shell(&a).is_ok() && a.action == "list" => {

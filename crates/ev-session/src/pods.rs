@@ -1131,10 +1131,7 @@ impl ev_tools::worker::Runner for Restarting {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         // reads leave the workspace as the last copy has it.
-        let reads = matches!(
-            call.name.as_str(),
-            "read_file" | "glob_files" | "grep_files"
-        );
+        let reads = ev_protocol::CODEMODE_READ_TOOLS.contains(&call.name.as_str());
         if !reads && let Some(session) = &session {
             session.pod_pending.store(true, Ordering::Release);
         }
