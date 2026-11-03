@@ -14,7 +14,7 @@ doctest = false
 
 [features]
 default = []
-test-support = ["leak-detection", "collections/test-support", "rand", "util/test-support", "http_client/test-support"]
+test-support = ["leak-detection", "collections/test-support", "rand", "http_client/test-support"]
 leak-detection = ["backtrace"]
 runtime_shaders = []
 
@@ -51,7 +51,8 @@ schemars = { version = "1.0", features = ["indexmap2"] }
 seahash = { version = "4.1" }
 semantic_version = { path = "../ev-gui-semantic-version", package = "ev-gui-semantic-version" }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
-serde_json = { version = "1.0.144", features = ["raw_value"] }
+# preserve_order applies to serde_json across the viewer build, not just here.
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 slotmap = { version = "1.0.6" }
 smallvec = { version = "1.6", features = ["union"] }
 smol = { version = "2.0" }
@@ -74,7 +75,6 @@ lyon = { version = "1.0", features = ["extra"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 rand = { version = "0.9" }
 unicode-segmentation = { version = "1.10" }
-util = { path = "../ev-gui-util", package = "ev-gui-util", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block = { version = "0.1" }
