@@ -1,0 +1,286 @@
+//! The composer: reading keys into the draft and painting it under the transcript.
+use std::io::{self, Write};
+use std::time::{Duration, Instant};
+
+use crossterm::{
+    cursor,
+    event::{DisableBracketedPaste, EnableBracketedPaste, KeyCode, KeyEvent, KeyModifiers},
+    execute, queue,
+    terminal::{disable_raw_mode, enable_raw_mode},
+};
+use ev_protocol::Decision;
+
+use super::{Ui, display_text, editor, feed};
+use crate::Result;
+
+/// The least time between paints for changes that leave the transcript
+/// and the draft alone, such as streamed text; others paint at once.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// What a handled update asks of the composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Paint {
+    Unchanged,
+    Soon,
+    Now,
+}
+
+/// Paces composer paints so fast streamed text paints once a frame.
+#[derive(Default)]
+pub(super) struct Pacer {
+    painted: Option<Instant>,
+    due: Option<Instant>,
+}
+impl Pacer {
+    /// How long the loop may wait for updates before a paint is due.
+    pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
+        self.due.map(|due| due.saturating_duration_since(now))
+    }
+    /// Reports whether to paint at `now` after `paint`.
+    pub(super) fn paint(&mut self, paint: Paint, now: Instant) -> bool {
+        let due = match paint {
+            Paint::Unchanged => match self.due {
+                Some(due) => due,
+                None => return false,
+            },
+            Paint::Soon => self
+                .due
+                .unwrap_or_else(|| self.painted.map_or(now, |painted| painted + FRAME)),
+            Paint::Now => now,
+        };
+        if due > now {
+            self.due = Some(due);
+            return false;
+        }
+        self.painted = Some(now);
+        self.due = None;
+        true
+    }
+}
+
+impl Ui<'_> {
+    /// The terminal width, as `crossterm::terminal::size` measures it.
+    pub(super) fn columns(&self) -> u16 {
+        self.window
+            .as_ref()
+            .and_then(|window| rustix::termios::tcgetwinsize(window).ok())
+            .map_or_else(
+                || {
+                    *self.fallback_columns.get_or_init(|| {
+                        crossterm::terminal::size().map_or(80, |(columns, _)| columns)
+                    })
+                },
+                |size| size.ws_col,
+            )
+    }
+
+    pub(super) fn erase_composer(&self, out: &mut impl Write) -> io::Result<()> {
+        if let Some(previous) = self.composer.take() {
+            let up = previous.rows_above_cursor(usize::from(self.columns()));
+            write!(out, "\r")?;
+            if up > 0 {
+                queue!(out, cursor::MoveUp(u16::try_from(up).unwrap_or(u16::MAX)))?;
+            }
+            // only the composer and its reflowed tail lie below this anchor.
+            write!(out, "\x1b[J")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn redraw(&self) -> Result<()> {
+        let mut out = self.output.lock();
+        let prompt = if self.approval.is_some() {
+            "approve [y/N]> "
+        } else if self.question.is_some() {
+            "answer> "
+        } else {
+            "> "
+        };
+        let columns = self.columns();
+        let mut preview = stream_preview(&self.streamed.text);
+        if preview.is_empty() && self.voice.here(&self.session.id) && !self.voice.partial.is_empty()
+        {
+            preview = stream_preview(&self.voice.partial);
+        }
+        if preview.is_empty() {
+            let mut parts = Vec::new();
+            if self.controller != self.client.id() {
+                parts.push("observing".to_owned());
+            }
+            if !self.activity.is_empty() && !self.turn.is_empty() {
+                parts.push(self.activity.clone());
+            }
+            if !self.state.queue().is_empty() {
+                parts.push(format!("{} queued", self.state.queue().len()));
+            }
+            let children = self
+                .state
+                .delegations
+                .iter()
+                .filter(|child| !child.paused && !child.terminal())
+                .count();
+            if children > 0 {
+                parts.push(format!("{children} background children"));
+            }
+            if self.voice.here(&self.session.id) {
+                parts.push(self.voice.status(&self.session.id));
+            }
+            if self.planning {
+                parts.push("planning".into());
+            }
+            if let Some(goal) = &self.state.goal {
+                parts.push(format!("goal {}", goal.status));
+            }
+            if !parts.is_empty() {
+                preview = format!("[{}] ", display_text(&parts.join("; ")));
+            }
+        }
+        if !self.tty {
+            return Ok(());
+        }
+        self.erase_composer(&mut out)?;
+        let layout = editor::Layout::new(&self.draft, prompt, &preview, usize::from(columns));
+        if !layout.status.is_empty() {
+            write!(
+                out,
+                "\r\n{}\r\n",
+                feed::paint(&layout.status, "90", self.color()),
+            )?;
+        }
+        write!(
+            out,
+            "\r\n{}{}",
+            feed::paint(&layout.prompt, "36", self.color()),
+            layout.draft,
+        )?;
+        if layout.after > 0 {
+            queue!(
+                out,
+                cursor::MoveLeft(u16::try_from(layout.after).unwrap_or(u16::MAX))
+            )?;
+        }
+        self.composer
+            .replace(Some(layout.footprint(usize::from(columns))));
+        out.flush()?;
+        Ok(())
+    }
+
+    pub(super) fn key(&mut self, key: KeyEvent) -> Result<()> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('d') if ctrl && self.draft.is_empty() => self.done = true,
+            KeyCode::Char('c') if ctrl => {
+                if self.draft.is_empty() {
+                    self.done = true;
+                } else {
+                    self.draft.clear();
+                }
+                self.recalled = self.history.len();
+            }
+            KeyCode::Char('z') if ctrl => {
+                self.print("")?;
+                // the shell would wrap pastes in markers while this is stopped.
+                execute!(io::stdout(), DisableBracketedPaste)?;
+                disable_raw_mode()?;
+                rustix::process::kill_process(
+                    rustix::process::getpid(),
+                    rustix::process::Signal::TSTP,
+                )
+                .map_err(std::io::Error::from)?;
+                enable_raw_mode()?;
+                execute!(io::stdout(), EnableBracketedPaste)?;
+            }
+            KeyCode::Char('l') if ctrl => {}
+            KeyCode::Esc => self.interrupt(),
+            KeyCode::Up => {
+                if self.recalled == self.history.len() {
+                    self.saved_draft = self.draft.to_string();
+                }
+                if self.recalled > 0 {
+                    self.recalled -= 1;
+                    self.draft.set(&self.history[self.recalled]);
+                }
+            }
+            KeyCode::Down => {
+                if self.recalled < self.history.len() {
+                    self.recalled += 1;
+                    self.draft
+                        .set(self.history.get(self.recalled).unwrap_or(&self.saved_draft));
+                }
+            }
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
+            {
+                self.draft.edit(key);
+            }
+            KeyCode::Enter | KeyCode::Tab => {
+                let text = self.draft.to_string();
+                if !text.trim().is_empty() || self.approval.is_some() || self.question.is_some() {
+                    self.send_line(
+                        text,
+                        if key.code == KeyCode::Tab {
+                            "queue"
+                        } else {
+                            "steer"
+                        },
+                    )?;
+                }
+            }
+            _ => {
+                self.draft.edit(key);
+            }
+        }
+        Ok(())
+    }
+
+    fn interrupt(&self) {
+        if self.controller != self.client.id() {
+            let _ = self.print("ev: another client controls this session; Enter takes control");
+            return;
+        }
+        if let Some(approval) = &self.approval {
+            let decision = Decision {
+                approval: approval.id.clone(),
+                approved: false,
+                ..Decision::default()
+            };
+            self.control(move |client, id| {
+                client.decide(&id, &decision)?;
+                Ok(None)
+            });
+        } else if !self.turn.is_empty() || self.state.can_stop() {
+            let turn = self.turn.clone();
+            self.control(move |client, id| {
+                client.interrupt(&id, &turn)?;
+                Ok(None)
+            });
+        }
+    }
+
+    pub(super) fn remember(&mut self, text: &str) {
+        if !text.is_empty() && self.history.last().is_none_or(|last| last != text) {
+            self.history.push(text.to_owned());
+            if self.history.len() > 100 {
+                self.history.remove(0);
+            }
+        }
+        self.recalled = self.history.len();
+    }
+}
+
+pub(super) fn stream_preview(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    // scan back at most 72 characters, however long the last line is.
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| *character != '\n')
+        .take(72)
+        .last()
+        .map_or(text.len(), |(index, _)| index);
+    format!("[{}] ", display_text(&text[start..]))
+}

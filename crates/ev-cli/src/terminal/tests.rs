@@ -1,3 +1,4 @@
+use super::composer::stream_preview;
 use super::*;
 fn test_ui(app: &App) -> Ui<'_> {
     let (sender, _receiver) = mpsc::sync_channel(64);
