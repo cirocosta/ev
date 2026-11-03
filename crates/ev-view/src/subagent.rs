@@ -96,6 +96,11 @@ const PREFOLD_FROM: usize = 512;
 /// How long a follow that found no session waits before trying again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(5);
 
+/// The machine a link names; an empty one means the parent's own.
+pub(crate) fn linked_machine<'a>(linked: &'a str, parent: &'a str) -> &'a str {
+    if linked.is_empty() { parent } else { linked }
+}
+
 impl Child {
     #[cfg(test)]
     pub(crate) fn hold_feed_for_test(

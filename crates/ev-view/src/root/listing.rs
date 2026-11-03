@@ -192,11 +192,7 @@ pub(super) fn trail(all: &[Entry], (machine, id): (&str, &str), local: Option<&s
             .filter(|(_, s)| s.id == link.session)
             .min_by(newer)
         else {
-            let machine = if link.machine.is_empty() {
-                child_machine
-            } else {
-                &link.machine
-            };
+            let machine = crate::subagent::linked_machine(&link.machine, child_machine);
             parents.push(Crumb {
                 machine: machine.to_string(),
                 id: link.session.clone(),

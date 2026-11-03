@@ -715,11 +715,7 @@ fn activity_label(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if let Some(child) = &tool.child {
-        let machine = if child.machine.is_empty() {
-            machine.to_string()
-        } else {
-            child.machine.clone()
-        };
+        let machine = crate::subagent::linked_machine(&child.machine, machine).to_string();
         let task = tool
             .call
             .arguments

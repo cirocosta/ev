@@ -15,7 +15,7 @@ use super::{Connection, Key, Named, OpenSession, SessionView};
 use crate::feed::Followed;
 use crate::markdown::Growing;
 use crate::memory;
-use crate::subagent::Child;
+use crate::subagent::{Child, linked_machine};
 use crate::summary;
 use crate::timeline;
 
@@ -362,7 +362,8 @@ impl SessionView {
                 // the feed keeps keep-alives to itself.
                 Followed::Signal(Signal::KeepAlive | Signal::Unreadable(..)) => {}
                 Followed::Signal(Signal::Event(e)) => {
-                    let entry = self.event_entry(e, &mut spent, &mut fold);
+                    let (left, entry) = self.event(e, &mut fold);
+                    spent.0.extend(left);
                     if entry != usize::MAX {
                         terminal_entries.insert(entry);
                     }
@@ -530,22 +531,10 @@ impl SessionView {
         }
     }
 
-    /// Applies one event; returns the earlier entry whose shell run it
+    /// Applies one event or live frame of the stream; returns what the
+    /// transcript left of it and the earlier entry whose shell run it
     /// changed, as an observation can invalidate its original command in
     /// an earlier turn, or `usize::MAX`.
-    fn event_entry(
-        &mut self,
-        e: Box<ev_protocol::Event>,
-        spent: &mut Spent,
-        fold: &mut Fold,
-    ) -> usize {
-        let (left, entry) = self.event(e, fold);
-        spent.0.extend(left);
-        entry
-    }
-
-    /// Applies one event or live frame of the stream; returns what the
-    /// transcript left of it and the entry its shell change touched.
     fn event(
         &mut self,
         e: Box<ev_protocol::Event>,
@@ -653,11 +642,7 @@ impl SessionView {
             .into_iter()
             .map(|(_, link)| {
                 (
-                    if link.machine.is_empty() {
-                        self.machine.clone()
-                    } else {
-                        link.machine
-                    },
+                    linked_machine(&link.machine, &self.machine).to_owned(),
                     link.session,
                 )
             })
@@ -694,14 +679,10 @@ impl SessionView {
         );
         if !self.changing.open && !self.strip.open {
             wanted.retain(|(_, link)| {
-                let machine = if link.machine.is_empty() {
-                    &self.machine
-                } else {
-                    &link.machine
-                };
+                let machine = linked_machine(&link.machine, &self.machine);
                 !self
                     .full_surfaces
-                    .contains(&(machine.clone(), link.session.clone()))
+                    .contains(&(machine.to_owned(), link.session.clone()))
             });
             // inline cards are previews; full surfaces and Changes own deeper inspection.
             wanted.truncate(4);
@@ -710,16 +691,9 @@ impl SessionView {
         self.children
             .retain(|call, _| wanted.iter().any(|(c, _)| c == call));
         let mut changed = self.children.len() != followed;
-        let shown = |key: &Key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c));
-        self.markdown.borrow_mut().retain(|key, _| shown(key));
-        self.tool_views.retain(shown);
-        self.terminal_surfaces.retain(shown);
+        self.retain_call_caches(|key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c)));
         for (call, link) in wanted {
-            let machine = if link.machine.is_empty() {
-                self.machine.clone()
-            } else {
-                link.machine
-            };
+            let machine = linked_machine(&link.machine, &self.machine).to_owned();
             let client = if machine == self.machine {
                 Some(self.client.clone())
             } else {
@@ -732,16 +706,20 @@ impl SessionView {
             if let Some(client) = client
                 && child.needs_client(&client)
             {
-                self.markdown
-                    .borrow_mut()
-                    .retain(|key, _| key.call != Some(call));
-                self.tool_views.retain(|key| key.call != Some(call));
-                self.terminal_surfaces.retain(|key| key.call != Some(call));
+                // starting only spawns the follow, which reads no cache.
                 child.start(call, client, cx);
+                self.retain_call_caches(|key| key.call != Some(call));
                 changed = true;
             }
         }
         changed
+    }
+
+    /// Keeps what the markdown, tool and terminal caches hold for `keep`.
+    fn retain_call_caches(&self, keep: impl Fn(&Key) -> bool) {
+        self.markdown.borrow_mut().retain(|key, _| keep(key));
+        self.tool_views.retain(&keep);
+        self.terminal_surfaces.retain(&keep);
     }
 
     /// Takes what the follow of a child reported.
@@ -804,10 +782,7 @@ impl SessionView {
             .detach();
         }
         if reset {
-            let theirs = |key: &Key| key.call == Some(call);
-            self.markdown.borrow_mut().retain(|key, _| !theirs(key));
-            self.tool_views.retain(|key| !theirs(key));
-            self.terminal_surfaces.retain(|key| !theirs(key));
+            self.retain_call_caches(|key| key.call != Some(call));
         }
         if self.folds.calls.iter().any(|key| key.call == Some(call)) {
             self.want_tool_thumbs();
