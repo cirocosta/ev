@@ -88,6 +88,14 @@ pub struct App {
     pub id: String,
 }
 
+/// A session found by reference, with the client that reaches it.
+pub struct Located {
+    pub client: Client,
+    pub session: SessionInfo,
+    /// The remote the session is on, as `--remote` takes it; empty for local.
+    pub machine: String,
+}
+
 impl App {
     fn serve(&self, input: &[String]) -> Result<()> {
         let args = Args::plain(input, &["listen"], &["tailscale"])?;
@@ -155,7 +163,7 @@ impl App {
         Ok(client)
     }
 
-    pub fn locate(&self, args: &Args, reference: &str) -> Result<(Client, SessionInfo, String)> {
+    pub fn locate(&self, args: &Args, reference: &str) -> Result<Located> {
         let client = self.connect(args.get("remote"))?;
         let cwd = if reference.is_empty() || reference == "last" {
             self.cwd(&client, args)?
@@ -164,7 +172,11 @@ impl App {
         };
         let directory = (!cwd.is_empty()).then_some(cwd.as_str());
         if let Some(session) = crate::selection::select(client.list()?, reference, directory)? {
-            return Ok((client, session, args.get("remote").to_owned()));
+            return Ok(Located {
+                client,
+                session,
+                machine: args.get("remote").to_owned(),
+            });
         }
         if args.get("remote").is_empty() && !reference.is_empty() && reference != "last" {
             let servers: Vec<_> = ev_client::discover(&client)?
@@ -176,7 +188,11 @@ impl App {
                 if let Ok(sessions) = sessions
                     && let Some(session) = crate::selection::select(sessions, reference, None)?
                 {
-                    found.push((server.client, session, server.machine));
+                    found.push(Located {
+                        client: server.client,
+                        session,
+                        machine: server.machine,
+                    });
                 }
             }
             if found.len() == 1 {
@@ -387,7 +403,9 @@ impl App {
     /// A shell in a pod session's pod, through the local kubectl.
     fn pod(&self, input: &[String]) -> Result<()> {
         let args = crate::pod::arguments(input)?;
-        let (_, session, machine) = self.locate(&args, &args.words[0])?;
+        let Located {
+            session, machine, ..
+        } = self.locate(&args, &args.words[0])?;
         crate::pod::open(&session, !machine.is_empty())
     }
 
@@ -404,7 +422,11 @@ impl App {
                     .into(),
             ));
         }
-        let (client, session, machine) = self.locate(&args, &args.words[0])?;
+        let Located {
+            client,
+            session,
+            machine,
+        } = self.locate(&args, &args.words[0])?;
         client.claim(&session.id)?;
         client.close(
             &session.id,
@@ -614,8 +636,11 @@ impl App {
             if args.words.len() > 1 {
                 return Err(Error::Usage("resume accepts at most one session ID".into()));
             }
-            let (client, session, machine) =
-                self.locate(&args, args.words.first().map_or("last", String::as_str))?;
+            let Located {
+                client,
+                session,
+                machine,
+            } = self.locate(&args, args.words.first().map_or("last", String::as_str))?;
             args.set_remote(machine);
             (client, session, String::new())
         } else {

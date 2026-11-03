@@ -35,7 +35,11 @@ use ev_protocol::{
     TYPE_TURN_END, TYPE_TURN_START,
 };
 
-use crate::{Error, Result, app::App, args::Args};
+use crate::{
+    Error, Result,
+    app::{App, Located},
+    args::Args,
+};
 
 const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
 
@@ -62,7 +66,7 @@ enum Update {
     ReadFailed(io::Error),
     Follow(Signal),
     Finished(Completion),
-    Located(Box<(Client, SessionInfo, String)>),
+    Located(Box<Located>),
     Print(String),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
@@ -669,9 +673,14 @@ impl<'a> Ui<'a> {
                 result: Ok(None), ..
             }) => {}
             Update::Located(target) => {
-                self.client = target.0;
-                self.args.set_remote(target.2);
-                self.switch(target.1)?;
+                let Located {
+                    client,
+                    session,
+                    machine,
+                } = *target;
+                self.client = client;
+                self.args.set_remote(machine);
+                self.switch(session)?;
             }
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
@@ -1599,11 +1608,11 @@ impl<'a> Ui<'a> {
                 let sender = self.sender.clone();
                 let generation = self.generation;
                 self.navigate(move |_, _| {
-                    let (client, session, machine) = app.locate(&args, &prefix)?;
-                    client.claim(&session.id)?;
+                    let located = app.locate(&args, &prefix)?;
+                    located.client.claim(&located.session.id)?;
                     let _ = sender.send(Envelope {
                         generation,
-                        update: Update::Located(Box::new((client, session, machine))),
+                        update: Update::Located(Box::new(located)),
                     });
                     Ok(None)
                 })?;
