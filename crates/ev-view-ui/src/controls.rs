@@ -27,6 +27,18 @@ pub fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx:
     }
 }
 
+/// [`tab_navigation`], unless another modifier makes it a different shortcut.
+pub fn plain_tab_navigation(
+    event: &gpui::KeyDownEvent,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    let modifiers = event.keystroke.modifiers;
+    if !modifiers.platform && !modifiers.control && !modifiers.alt {
+        tab_navigation(event, window, cx);
+    }
+}
+
 /// matching controls for the window's left and right panels.
 pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
     let color = if open { theme::text() } else { theme::muted() };

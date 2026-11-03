@@ -90,21 +90,7 @@ pub fn question_card(
         ))
         .cursor_default()
         .tab_group()
-        .on_key_down(|event, window, cx| {
-            let key = &event.keystroke;
-            if key.key == "tab"
-                && !key.modifiers.control
-                && !key.modifiers.alt
-                && !key.modifiers.platform
-            {
-                if key.modifiers.shift {
-                    window.focus_prev();
-                } else {
-                    window.focus_next();
-                }
-                cx.stop_propagation();
-            }
-        })
+        .on_key_down(ev_view_ui::controls::plain_tab_navigation)
         .on_click(|_, _, cx| cx.stop_propagation()),
     )
 }

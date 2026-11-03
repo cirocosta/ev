@@ -252,16 +252,7 @@ fn action(id: ElementId, selector: &'static str) -> Stateful<Div> {
         .focusable()
         .tab_index(0)
         .focus(|d| d.bg(theme::selected()))
-        .on_key_down(|event, window, cx| {
-            if event.keystroke.key == "tab" {
-                cx.stop_propagation();
-                if event.keystroke.modifiers.shift {
-                    window.focus_prev();
-                } else {
-                    window.focus_next();
-                }
-            }
-        })
+        .on_key_down(ev_view_ui::controls::tab_navigation)
         .capture_key_up(|event, window, cx| {
             if activation(&event.keystroke.key) {
                 window.prevent_default();

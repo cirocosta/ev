@@ -889,9 +889,7 @@ impl Providers {
 }
 impl Render for Providers {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&gpui::KeyDownEvent,window,cx| {
-                if event.keystroke.key=="tab" { if event.keystroke.modifiers.shift {window.focus_prev();} else {window.focus_next();}cx.stop_propagation(); }
-            })).debug_selector(||"provider-settings".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
+        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&gpui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
             .child(self.machines(cx))
             .child("Machine-owned settings apply to new work. Existing sessions retain their model; running tasks are unchanged.")
             .when_some(self.snapshot.as_ref(),|s,snapshot|s.when(!snapshot.overrides.is_empty(),|s|s.child(format!("Environment overrides: {}. Saved defaults below may differ from effective settings.",snapshot.overrides.join(", ")))))

@@ -280,21 +280,7 @@ impl Terminal {
             .text_color(theme::muted())
             .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
             .focus(|s| s.bg(theme::hover()).text_color(theme::text()))
-            .on_key_down(|event, window, cx| {
-                let modifiers = event.keystroke.modifiers;
-                if event.keystroke.key == "tab"
-                    && !modifiers.platform
-                    && !modifiers.control
-                    && !modifiers.alt
-                {
-                    if modifiers.shift {
-                        window.focus_prev();
-                    } else {
-                        window.focus_next();
-                    }
-                    cx.stop_propagation();
-                }
-            })
+            .on_key_down(ev_view_ui::controls::plain_tab_navigation)
             // GPUI synthesizes activation clicks on key-up.
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
