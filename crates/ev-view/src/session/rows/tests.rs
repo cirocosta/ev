@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use super::super::fixture;
-use super::activity::ActivitySummary;
+use super::activity::{ActivitySummary, activity_shape};
+use super::shape::{item_shape, plan_shape, run_shape};
 use super::*;
 use ev_protocol::Event;
 
