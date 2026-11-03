@@ -59,7 +59,7 @@ impl SessionView {
             turn,
             key.item,
             Some(super::rows::RunContext {
-                transcript: self.shell_transcript(key).expect("activity transcript"),
+                transcript: self.transcript_of(key).expect("activity transcript"),
                 folds: &self.folds,
                 key,
                 originals: self.feed_search.is_some(),
@@ -451,32 +451,18 @@ impl SessionView {
                 .child(text);
             return cards::rule_note_content(link).into_any_element();
         }
-        let transcript = key
-            .call
-            .and_then(|call| self.children.get(&call))
-            .map_or(&self.transcript, |child| &child.transcript);
-        match transcript.entries.get(key.entry) {
+        match self.shown_transcript(key).entries.get(key.entry) {
             Some(Entry::Turn(turn)) => cards::turn_note(note, self.cwd_for(key), turn),
             _ => cards::note(note, self.cwd_for(key)),
         }
     }
 
     fn cwd_for(&self, key: Key) -> &str {
-        key.call
-            .and_then(|call| self.children.get(&call))
-            .map_or(&self.transcript, |child| &child.transcript)
-            .state
-            .session
-            .cwd
-            .as_str()
+        self.shown_transcript(key).state.session.cwd.as_str()
     }
 
     fn approval_label(&self, key: Key, approval: &ev_protocol::Approval) -> Option<String> {
-        let transcript = key
-            .call
-            .and_then(|call| self.children.get(&call))
-            .map_or(&self.transcript, |child| &child.transcript);
-        match transcript.entries.get(key.entry) {
+        match self.shown_transcript(key).entries.get(key.entry) {
             Some(Entry::Turn(turn)) => cards::approval_label(turn, approval),
             _ => None,
         }
@@ -914,11 +900,7 @@ impl SessionView {
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| {
-                let transcript = key
-                    .call
-                    .and_then(|call| self.children.get(&call))
-                    .map_or(&self.transcript, |c| &c.transcript);
-                let mut tips = refs::tips(transcript, text, marks);
+                let mut tips = refs::tips(self.shown_transcript(key), text, marks);
                 let files: std::collections::HashMap<_, _> = marks
                     .iter()
                     .filter(|m| {

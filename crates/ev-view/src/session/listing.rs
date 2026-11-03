@@ -2,7 +2,7 @@
 //! the reader's folds change, measuring only the rows that changed, and
 //! keeping the reader's place.
 
-use ev_protocol::{Entry, Item};
+use ev_protocol::{Entry, Item, Transcript};
 use gpui::{Context, ListOffset, Pixels, px};
 
 #[cfg(test)]
@@ -20,6 +20,19 @@ pub(super) enum Opening {
 }
 
 impl SessionView {
+    /// The transcript `key` belongs to: `None` once its child is gone.
+    pub(super) fn transcript_of(&self, key: Key) -> Option<&Transcript> {
+        match key.call {
+            None => Some(&self.transcript),
+            Some(call) => self.children.get(&call).map(|child| &child.transcript),
+        }
+    }
+
+    /// The transcript to draw `key` from: this session's once its child is gone.
+    pub(super) fn shown_transcript(&self, key: Key) -> &Transcript {
+        self.transcript_of(key).unwrap_or(&self.transcript)
+    }
+
     /// open once on the latest user request unless a saved position or reader intent wins.
     pub(super) fn open_transcript(&mut self, cx: &mut Context<Self>) {
         if self.opening == Opening::Applied || !self.replayed {
@@ -603,10 +616,7 @@ impl SessionView {
     }
 
     fn containing_activity(&self, key: Key) -> Option<Key> {
-        let source = match key.call {
-            Some(call) => &self.children.get(&call)?.transcript,
-            None => &self.transcript,
-        };
+        let source = self.transcript_of(key)?;
         let Entry::Turn(turn) = source.entries.get(key.entry)? else {
             return None;
         };

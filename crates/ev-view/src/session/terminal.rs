@@ -55,13 +55,6 @@ pub(super) fn consumed(t: &Transcript, folds: &Folds, key: Key, originals: bool)
 }
 
 impl SessionView {
-    pub(super) fn shell_transcript(&self, key: Key) -> Option<&Transcript> {
-        match key.call {
-            None => Some(&self.transcript),
-            Some(call) => self.children.get(&call).map(|child| &child.transcript),
-        }
-    }
-
     pub(super) fn terminal_shape(&self, row: Row) -> u64 {
         let key = match row {
             Row::Item(e, i) | Row::Nested(e, i) => Key::top(e, i),
@@ -69,7 +62,7 @@ impl SessionView {
             _ => return 0,
         };
         let process = self
-            .shell_transcript(key)
+            .transcript_of(key)
             .and_then(|t| t.shells.process((key.entry, key.item)));
         let revision = process.map_or(0, |p| p.revision);
         let shape = revision.rotate_left(11)
@@ -134,7 +127,7 @@ impl SessionView {
             return None;
         }
         let process = self
-            .shell_transcript(key)?
+            .transcript_of(key)?
             .shells
             .process((key.entry, key.item))?;
         if process.origin != (key.entry, key.item) {
@@ -148,7 +141,7 @@ impl SessionView {
             cx.new(|_| {
                 let mut terminal = crate::terminal::Terminal::new(
                     command(
-                        self.shell_transcript(key).expect("origin transcript"),
+                        self.transcript_of(key).expect("origin transcript"),
                         process.origin,
                     )
                     .to_owned(),
@@ -161,7 +154,7 @@ impl SessionView {
                     }),
                 );
                 if let Some(Entry::Turn(turn)) = self
-                    .shell_transcript(key)
+                    .transcript_of(key)
                     .and_then(|t| t.entries.get(key.entry))
                     && let Some(Item::Tool(tool)) = turn.items.get(key.item)
                 {
@@ -183,7 +176,7 @@ impl SessionView {
             })
         });
         let timing = self
-            .shell_transcript(key)
+            .transcript_of(key)
             .and_then(|t| t.entries.get(key.entry))
             .and_then(|entry| match entry {
                 Entry::Turn(turn) => turn.items.get(key.item),
@@ -201,7 +194,7 @@ impl SessionView {
     }
 
     fn copy_terminal(&self, key: Key, cx: &mut App) {
-        if let Some(transcript) = self.shell_transcript(key)
+        if let Some(transcript) = self.transcript_of(key)
             && let Some(process) = transcript.shells.process((key.entry, key.item))
         {
             cx.write_to_clipboard(ClipboardItem::new_string(copy_text(transcript, process)));
@@ -210,7 +203,7 @@ impl SessionView {
 
     pub(super) fn show_shell_observations(&mut self, key: Key, cx: &mut Context<Self>) {
         let locations = self
-            .shell_transcript(key)
+            .transcript_of(key)
             .and_then(|t| t.shells.process((key.entry, key.item)))
             .map(|p| {
                 std::iter::once(p.origin)
@@ -236,7 +229,7 @@ impl SessionView {
         view: &Entity<Self>,
     ) -> AnyElement {
         let Some(process) = self
-            .shell_transcript(key)
+            .transcript_of(key)
             .and_then(|t| t.shells.process((key.entry, key.item)))
         else {
             return body;
@@ -288,7 +281,7 @@ impl SessionView {
                             .on_click(move |_, _, cx| {
                                 let session = copy.read(cx);
                                 if let Some(Entry::Turn(turn)) = session
-                                    .shell_transcript(key)
+                                    .transcript_of(key)
                                     .and_then(|t| t.entries.get(key.entry))
                                     && let Some(Item::Tool(tool)) = turn.items.get(key.item)
                                     && let Some(result) = &tool.result
