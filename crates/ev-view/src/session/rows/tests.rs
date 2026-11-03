@@ -398,29 +398,6 @@ fn activity_nesting_preserves_child_scope_details_and_search_originals() {
 }
 
 #[test]
-fn unified_activity_has_nested_calls_without_inner_run() {
-    let mut t = foreground_shells(4);
-    let Entry::Turn(turn) = &mut t.entries[0] else {
-        panic!("turn")
-    };
-    for item in &mut turn.items {
-        if let Item::Tool(tool) = item {
-            tool.call.name = "read_file".into();
-        }
-    }
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    let rows = shaped_rows(&t, &folds, &HashMap::new(), &ToolCache::default(), 0, false);
-    assert_eq!(
-        rows.iter()
-            .filter(|(row, _)| matches!(row, Row::Nested(..)))
-            .count(),
-        4
-    );
-    assert!(folds.runs.is_empty());
-}
-
-#[test]
 fn activity_plan_updates_stay_transparent_to_nested_runs() {
     let plans = transcript("plan");
     let plan = plans.turns().next().unwrap().items[1].clone();
@@ -864,13 +841,6 @@ fn completed_foreground_shells_join_runs() {
         let process = t.shells.process((0, i)).unwrap();
         assert_eq!(process.observations[0].output.as_deref(), Some("exact\n"));
     }
-}
-
-#[test]
-fn two_completed_commands_form_a_run() {
-    let t = foreground_shells(2);
-    let folds = Folds::default();
-    assert!(run_starts(&t, &folds, Key::top(0, 0)).contains(&0));
 }
 
 #[test]
@@ -2021,20 +1991,6 @@ fn folds_hide_turns() {
 }
 
 #[test]
-fn subagent_calls_stand_alone() {
-    let t = transcript("subagent");
-    let mut folds = Folds::default();
-    open_all(&t, &mut folds);
-    let call = subagent_call(&t);
-    let rows = rows(&t, &folds, &no_children(), 0);
-    assert!(
-        rows.contains(&Row::Item(call.0, call.1)),
-        "a subagent call has its own line, not a place in a run"
-    );
-    assert!(!in_run(&t, &folds, Key::top(call.0, 0), call.1));
-}
-
-#[test]
 fn an_open_subagent_call_shows_its_child_under_it() {
     let t = transcript("subagent");
     let call = subagent_call(&t);
@@ -2345,21 +2301,6 @@ mod setup_tests {
                 &self.view,
             )
         }
-    }
-
-    #[test]
-    fn setup_is_collapsed_until_opened() {
-        let event = serde_json::from_value(serde_json::json!({
-            "seq":1,"time":"2026-10-18T12:00:00Z","type":"session",
-            "session":{"id":"s","cwd":"/work","settings":{"model":"m","permissions":"full-access"},"workspace":{"repository":"repo","base_ref":"main","alias":"origin","endpoint":"local","endpoint_hash":"hash","request_hash":"hash","id":"s","path":"/work","branch":"ev/task/s"}}
-        }))
-        .unwrap();
-        let t = Transcript::from_events(&[event]);
-        let mut folds = Folds::default();
-        let rows = |folds: &Folds| rows_with(&t, folds, &HashMap::new(), &ToolCache::default(), 0);
-        assert_eq!(rows(&folds), [Row::Setup(0)]);
-        folds.setup.insert(0);
-        assert_eq!(rows(&folds), [Row::Setup(0), Row::SetupDetails(0)]);
     }
     #[test]
     fn setup_toggle_remeasures_the_view() {

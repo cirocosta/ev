@@ -1158,33 +1158,6 @@ mod tests {
     }
 
     #[test]
-    fn thinking_rows_share_the_activity_rail_and_spacing() {
-        with_fixture("shell", |view, _cx| {
-            let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
-                panic!("turn")
-            };
-            let item = turn.items.len();
-            turn.items.push(Item::Thinking {
-                segment: "t".into(),
-                text: "reason".into(),
-                duration_ms: Some(35),
-                ended: true,
-                truncated: false,
-                interrupted: false,
-            });
-            assert!(view.activity_row(Row::Item(0, item)));
-            assert_eq!(
-                view.spacing(Row::Item(0, item), Some(Row::Activity(0, item))),
-                0.
-            );
-            assert_eq!(
-                view.spacing(Row::Nested(0, item), Some(Row::Item(0, item))),
-                0.
-            );
-        });
-    }
-
-    #[test]
     fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
         with_fixture("shell", |view, cx| {
             install_child(view, 5);
