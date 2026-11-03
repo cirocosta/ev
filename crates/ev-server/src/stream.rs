@@ -149,7 +149,7 @@ pub(crate) fn values(
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
                 _=heartbeat.tick()=>match line(&ping()) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
-                frame=source.next_line()=>match frame {Ok(bytes)=>coalesce(&mut source, bytes),Err(())=>return},
+                frame=source.next_line()=>match frame {Ok(bytes)=>coalesce(bytes, || source.ready_line()),Err(())=>return},
             };
             if !send_bytes(&sender, bytes).await {
                 return;
@@ -276,54 +276,43 @@ async fn send_replay(
     buffer.extend_from_slice(&live);
     send(sender, buffer).await
 }
-/// `first` and the frames already waiting after it, up to 64 KB, as one
-/// write, moving `next` past each record; and whether every record
-/// followed `next`. A record that does not is left out, and the frames
-/// after it wait for the next attach, which resends from the cursor.
+/// `first` and the frames already waiting after it, as `coalesce` joins
+/// them, moving `next` past each record; and whether every record followed
+/// `next`. A record that does not is left out, and the frames after it wait
+/// for the next attach, which resends from the cursor.
 fn forward(
     subscription: &ev_session::Subscription,
     first: ev_session::Published,
     next: &mut u64,
 ) -> (Bytes, bool) {
-    let mut advance = |published: &ev_session::Published| {
+    let mut in_order = true;
+    let mut advance = |published: ev_session::Published| {
         let seq = published["seq"].as_u64().unwrap_or(0);
-        let follows = seq == 0 || seq == *next + 1;
-        if follows && seq > 0 {
+        in_order = seq == 0 || seq == *next + 1;
+        if in_order && seq > 0 {
             *next = seq;
         }
-        follows
+        in_order.then_some(published.line)
     };
-    if !advance(&first) {
+    let Some(first) = advance(first) else {
         return (Bytes::new(), false);
-    }
-    let Ok(second) = subscription.receiver.try_recv() else {
-        return (first.line, true);
     };
-    let mut buffer = Vec::with_capacity((first.line.len() + second.line.len()).max(4 << 10));
-    buffer.extend_from_slice(&first.line);
-    let mut waiting = Some(second);
-    while let Some(published) = waiting.take() {
-        if !advance(&published) {
-            return (Bytes::from(buffer), false);
-        }
-        buffer.extend_from_slice(&published.line);
-        if buffer.len() < 64 << 10 {
-            waiting = subscription.receiver.try_recv().ok();
-        }
-    }
-    (Bytes::from(buffer), true)
+    let bytes = coalesce(first, || {
+        subscription.receiver.try_recv().ok().and_then(&mut advance)
+    });
+    (bytes, in_order)
 }
-/// `first` and the frames already waiting after it, up to 64 KB, as one
-/// write: a streaming turn publishes many small text deltas.
-fn coalesce(source: &mut Source, first: Bytes) -> Bytes {
-    let Some(next) = source.ready_line() else {
+/// `first` and what `ready` yields after it, up to 64 KB, as one write: a
+/// streaming turn publishes many small text deltas. A lone frame is not copied.
+fn coalesce(first: Bytes, mut ready: impl FnMut() -> Option<Bytes>) -> Bytes {
+    let Some(second) = ready() else {
         return first;
     };
-    let mut buffer = Vec::with_capacity((first.len() + next.len()).max(4 << 10));
+    let mut buffer = Vec::with_capacity((first.len() + second.len()).max(4 << 10));
     buffer.extend_from_slice(&first);
-    buffer.extend_from_slice(&next);
+    buffer.extend_from_slice(&second);
     while buffer.len() < 64 << 10 {
-        let Some(next) = source.ready_line() else {
+        let Some(next) = ready() else {
             break;
         };
         buffer.extend_from_slice(&next);
