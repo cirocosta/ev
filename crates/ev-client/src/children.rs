@@ -4,7 +4,7 @@ use ev_protocol::{Decision, Input};
 use serde_json::Value;
 use std::{
     io::{BufRead, Read},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const REPLAY_LIMIT: usize = 64 << 20;
@@ -61,36 +61,6 @@ impl Client {
             timeout,
         )
         .map(drop)
-    }
-    /// Reads exactly the missed durable events and the replay-ending live frame.
-    /// Dropping this response does not stop the remote session.
-    pub fn child_events(
-        &self,
-        session: &str,
-        after: u64,
-        timeout: Duration,
-    ) -> Result<Vec<Value>, Error> {
-        let started = Instant::now();
-        let mut cursor = after;
-        let mut collected = Vec::new();
-        let mut bytes = 0;
-        loop {
-            let remaining = timeout
-                .checked_sub(started.elapsed())
-                .ok_or_else(|| Error::Decode("child replay has not reached live state".into()))?;
-            let (events, complete) = self.child_event_batch(session, cursor, remaining)?;
-            for event in events {
-                cursor = cursor.max(event["seq"].as_u64().unwrap_or_default());
-                bytes += event.to_string().len();
-                if bytes > REPLAY_LIMIT {
-                    return Err(Error::Decode("child replay exceeds its byte limit".into()));
-                }
-                collected.push(event);
-            }
-            if complete {
-                return Ok(collected);
-            }
-        }
     }
     /// Returns complete durable frames even when a deadline interrupts replay.
     /// A caller must reach the live boundary before acting on transient state.
@@ -230,7 +200,10 @@ mod tests {
             assert_eq!(socket.read(&mut byte).unwrap(), 0);
         });
         let client = Client::from_url(&address, "parent").unwrap();
-        let frames = client.child_events(&id, 0, Duration::from_secs(1)).unwrap();
+        let (frames, complete) = client
+            .child_event_batch(&id, 0, Duration::from_secs(1))
+            .unwrap();
+        assert!(complete);
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1]["type"], "live");
         server.join().unwrap();
@@ -257,7 +230,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(
             client
-                .child_events(&id, 0, Duration::from_millis(30))
+                .child_event_batch(&id, 0, Duration::from_millis(30))
                 .is_err()
         );
         assert!(started.elapsed() < Duration::from_millis(120));

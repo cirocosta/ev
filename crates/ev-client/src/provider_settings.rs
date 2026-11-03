@@ -62,15 +62,6 @@ impl Client {
             },
         )
     }
-    /// Selects logged-out credentials without changing external CLI login files.
-    pub fn delete_provider_auth(&self, revision: &str, id: &str) -> Result<Snapshot, Error> {
-        validate_id(id)?;
-        self.provider_send(
-            "DELETE",
-            &format!("/v1/providers/{id}/credentials"),
-            &serde_json::json!({"revision": revision}),
-        )
-    }
     fn provider_send<T: Serialize>(
         &self,
         method: &str,
@@ -95,7 +86,7 @@ mod tests {
     use super::*;
     #[test]
     fn http_methods_revision_and_auth_payloads_match_contract() {
-        let (client, task) = crate::general_tests::server(vec!["{}".into(); 5]);
+        let (client, task) = crate::general_tests::server(vec!["{}".into(); 4]);
         client.provider_settings().unwrap();
         client
             .put_provider_settings("rev-one", &Config::default())
@@ -106,7 +97,6 @@ mod tests {
         client
             .set_provider_auth("rev-three", "router", AuthSource::Key, "secret-fixture")
             .unwrap();
-        client.delete_provider_auth("rev-four", "router").unwrap();
         let requests = task.join().unwrap();
         assert!(requests[0].0.starts_with("GET /v1/providers/settings "));
         assert!(requests[1].0.starts_with("PUT /v1/providers/settings "));
@@ -120,14 +110,8 @@ mod tests {
                 .starts_with("PUT /v1/providers/router/credentials ")
         );
         assert_eq!(requests[3].1["revision"], "rev-three");
-        assert_eq!(requests[4].1["revision"], "rev-four");
         assert_eq!(requests[3].1["source"], "key");
         assert_eq!(requests[3].1["key"], "secret-fixture");
-        assert!(
-            requests[4]
-                .0
-                .starts_with("DELETE /v1/providers/router/credentials ")
-        );
     }
     #[test]
     fn auth_ids_cannot_escape_route() {

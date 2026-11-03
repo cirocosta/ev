@@ -62,7 +62,8 @@ impl Codex {
         self
     }
     /// A loopback endpoint for deterministic integration tests.
-    pub fn with_test_endpoint(mut self, endpoint: &str) -> Result<Self, Error> {
+    #[cfg(test)]
+    pub(crate) fn with_test_endpoint(mut self, endpoint: &str) -> Result<Self, Error> {
         let url = url::Url::parse(endpoint)
             .map_err(|_| Error::Protocol("invalid test endpoint".into()))?;
         if !crate::config::safe_url(endpoint)
