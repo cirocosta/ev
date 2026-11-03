@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -18,6 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc as async_mpsc};
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod fast_envelope;
+use fast_envelope::FastEnvelope;
 
 #[derive(Clone)]
 pub struct Config {
@@ -304,6 +308,7 @@ struct Pending {
     level: Option<f64>,
     waveform: Option<Waveform>,
     envelope: Envelope,
+    fast_sequence: u64,
 }
 
 #[derive(Default)]
@@ -336,6 +341,7 @@ struct Updates {
     pending: Mutex<Pending>,
     changed: Notify,
     waveform_enabled: bool,
+    fast: OnceLock<Arc<FastEnvelope>>,
 }
 impl Updates {
     fn with_waveform(waveform_enabled: bool) -> Self {
@@ -353,13 +359,31 @@ impl Updates {
         self.changed.notify_one();
     }
     fn waveform(&self, pcm: &[u8]) {
-        if !self.waveform_enabled {
+        if !self.waveform_enabled || self.fast.get().is_some() {
             return;
         }
         let mut pending = self.pending.lock().expect("updates mutex");
         pending.envelope.push(pcm);
         pending.waveform = Some(pending.envelope.peaks);
         self.changed.notify_one();
+    }
+    fn poll_fast(&self, out: &mut impl Output, recording: bool) {
+        if !recording {
+            return;
+        }
+        if let Some(fast) = self.fast.get() {
+            let snapshot = {
+                let mut pending = self.pending.lock().expect("updates mutex");
+                fast.snapshot(pending.fast_sequence)
+                    .map(|(sequence, peaks)| {
+                        pending.fast_sequence = sequence;
+                        peaks
+                    })
+            };
+            if let Some(peaks) = snapshot {
+                out.waveform(peaks);
+            }
+        }
     }
     fn flush(&self, out: &mut impl Output) -> Result<(), Error> {
         let (preview, level, waveform) = {
@@ -447,6 +471,7 @@ async fn wait_ready(capture: &Capture, controls: &Controls) -> Result<bool, Erro
     Ok(true)
 }
 
+#[allow(clippy::too_many_lines)]
 async fn attempt(
     config: Config,
     controls: Controls,
@@ -496,6 +521,11 @@ async fn attempt(
             .await
     };
     tokio::pin!(transcription);
+    let mut fast_poll = updates.fast.get().map(|_| {
+        let mut interval = tokio::time::interval(Duration::from_millis(10));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval
+    });
     let mut finishing = false;
     let mut deadline = Instant::now() + MAX_RECORDING_DURATION;
 
@@ -514,6 +544,8 @@ async fn attempt(
                 break Ok(Some(text));
             }
             () = updates.changed.notified() => updates.flush(out)?,
+            _ = async { fast_poll.as_mut().expect("fast timer enabled").tick().await },
+                if !finishing && fast_poll.is_some() => updates.poll_fast(out, !finishing),
             () = async {
                 tokio::select! {
                     () = controls.state.changed.notified() => {},
@@ -797,6 +829,33 @@ mod waveform_tests {
             "latest snapshot, never one event per old frame"
         );
         assert_eq!(&sink.0[1][29..], &[0.5, 0.25, 32767.0 / 32768.0]);
+    }
+
+    #[test]
+    fn supported_fast_source_suppresses_tap_and_stops_delivery_when_finishing() {
+        let updates = Updates::with_waveform(true);
+        let fast = Arc::new(FastEnvelope::new());
+        assert!(updates.fast.set(fast.clone()).is_ok());
+        updates.waveform(&bin(i16::MIN));
+        let mut sink = Sink::default();
+        updates.flush(&mut sink).unwrap();
+        assert_eq!(sink.0, [] as [Waveform; 0]);
+        fast.push(240, 48000.0, |_| -0.5);
+        updates.poll_fast(&mut sink, true);
+        updates.poll_fast(&mut sink, true);
+        assert_eq!(sink.0.len(), 1, "unchanged snapshots are not repeated");
+        assert_eq!(sink.0[0][31], 0.5);
+        fast.push(240, 48000.0, |_| 1.0);
+        updates.poll_fast(&mut sink, false);
+        assert_eq!(sink.0.len(), 1, "no fast delivery while finishing");
+        fast.deactivate();
+        updates.poll_fast(&mut sink, true);
+        assert_eq!(sink.0.len(), 1, "stale state cannot deliver after stop");
+        let normal = Updates::default();
+        assert!(
+            normal.fast.get().is_none(),
+            "new sessions never inherit a sink"
+        );
     }
 
     #[test]

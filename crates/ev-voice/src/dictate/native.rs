@@ -9,7 +9,7 @@ use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaTypeAud
 use objc2_avf_audio::{
     AVAudioBuffer, AVAudioCommonFormat, AVAudioConverter, AVAudioConverterInputStatus,
     AVAudioConverterOutputStatus, AVAudioEngine, AVAudioEngineConfigurationChangeNotification,
-    AVAudioFormat, AVAudioInputNode, AVAudioPCMBuffer, AVAudioTime,
+    AVAudioFormat, AVAudioInputNode, AVAudioPCMBuffer, AVAudioSinkNode, AVAudioTime,
 };
 use objc2_foundation::{NSNotificationCenter, NSObjectProtocol};
 use std::{cell::Cell, ptr::NonNull, sync::OnceLock};
@@ -217,7 +217,173 @@ struct Recording {
     input: Retained<AVAudioInputNode>,
     buffers: mpsc::Receiver<Buffer>,
     admission: Arc<Admission>,
+    fast: Option<FastSink>,
 }
+// the IO block owns only this generation's atomic state and validated metadata.
+// it never borrows Recording and does not use Admission (whose drop unparks).
+struct FastSink {
+    node: Retained<AVAudioSinkNode>,
+    engine: Retained<AVAudioEngine>,
+    envelope: Arc<super::FastEnvelope>,
+    attached: bool,
+}
+impl FastSink {
+    fn detach(&mut self) -> Result<(), String> {
+        self.envelope.deactivate();
+        if self.attached {
+            native_result(|| unsafe {
+                self.engine.detachNode(&self.node);
+                Ok(())
+            })?;
+            self.attached = false;
+        }
+        Ok(())
+    }
+}
+impl Drop for FastSink {
+    fn drop(&mut self) {
+        self.envelope.deactivate();
+        if self.attached {
+            // also covers start/prepare exceptions and cancellation after attach.
+            let _ = native_result(|| unsafe {
+                self.engine.pause();
+                Ok(())
+            });
+            let _ = self.detach();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FloatLayout {
+    channels: usize,
+    interleaved: bool,
+    rate: f64,
+}
+impl FloatLayout {
+    unsafe fn for_format(format: &AVAudioFormat) -> Option<Self> {
+        use objc2_core_audio_types::{
+            kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved, kAudioFormatFlagIsPacked,
+            kAudioFormatLinearPCM,
+        };
+        unsafe {
+            let description = format.streamDescription().as_ref();
+            let interleaved = format.isInterleaved();
+            let channels = format.channelCount();
+            let flags = kAudioFormatFlagIsFloat
+                | kAudioFormatFlagIsPacked
+                | if interleaved {
+                    0
+                } else {
+                    kAudioFormatFlagIsNonInterleaved
+                };
+            (format.commonFormat() == AVAudioCommonFormat::PCMFormatFloat32
+                && (8000.0..=384_000.0).contains(&format.sampleRate())
+                && (1..=32).contains(&channels)
+                && description.mFormatID == kAudioFormatLinearPCM
+                && description.mFormatFlags == flags
+                && description.mBitsPerChannel == 32
+                && description.mFramesPerPacket == 1
+                && description.mBytesPerFrame == 4 * if interleaved { channels } else { 1 }
+                && description.mBytesPerPacket == description.mBytesPerFrame)
+                .then_some(Self {
+                    channels: channels as usize,
+                    interleaved,
+                    rate: format.sampleRate(),
+                })
+        }
+    }
+
+    unsafe fn receive(
+        self,
+        envelope: &super::FastEnvelope,
+        frames: u32,
+        list: NonNull<objc2_core_audio_types::AudioBufferList>,
+    ) {
+        unsafe {
+            if frames == 0 || frames > 8192 {
+                return;
+            }
+            let count = if self.interleaved { 1 } else { self.channels };
+            if list.as_ref().mNumberBuffers as usize != count {
+                return;
+            }
+            let planes = std::slice::from_raw_parts(
+                std::ptr::addr_of!((*list.as_ptr()).mBuffers)
+                    .cast::<objc2_core_audio_types::AudioBuffer>(),
+                count,
+            );
+            let width = if self.interleaved { self.channels } else { 1 };
+            if planes.iter().any(|plane| {
+                plane.mNumberChannels as usize != width
+                    || plane.mData.is_null()
+                    || !plane.mData.cast::<f32>().is_aligned()
+                    || (plane.mDataByteSize as usize) < frames as usize * width * 4
+            }) {
+                return;
+            }
+            envelope.push(frames as usize, self.rate, |frame| {
+                let mut peak = 0.0_f32;
+                for plane in planes {
+                    let samples = plane.mData.cast::<f32>();
+                    for channel in 0..width {
+                        let sample = (*samples.add(frame * width + channel)).abs();
+                        if sample.is_finite() {
+                            peak = peak.max(sample);
+                        }
+                    }
+                }
+                peak
+            });
+        }
+    }
+}
+
+unsafe fn fast_sink(
+    native: &Retained<AVAudioEngine>,
+    input: &AVAudioInputNode,
+    source: &AVAudioFormat,
+    updates: &Updates,
+) -> Result<Option<FastSink>, String> {
+    unsafe {
+        if !updates.waveform_enabled {
+            return Ok(None);
+        }
+        let Some(layout) = FloatLayout::for_format(source) else {
+            return Ok(None);
+        };
+        let envelope = Arc::new(super::FastEnvelope::new());
+        let state = envelope.clone();
+        let block = RcBlock::new(
+            move |_: NonNull<objc2_core_audio_types::AudioTimeStamp>,
+                  frames: u32,
+                  list: NonNull<objc2_core_audio_types::AudioBufferList>| {
+                layout.receive(&state, frames, list);
+                0_i32
+            },
+        );
+        let node = AVAudioSinkNode::initWithReceiverBlock(
+            AVAudioSinkNode::alloc(),
+            RcBlock::as_ptr(&block),
+        );
+        let mut sink = FastSink {
+            node,
+            engine: native.clone(),
+            envelope,
+            attached: false,
+        };
+        // mark before attach so an Objective-C exception also takes cleanup.
+        sink.attached = true;
+        native_result(|| {
+            native.attachNode(&sink.node);
+            native.connect_to_format(input, &sink.node, Some(source));
+            Ok(())
+        })?;
+        let _ = updates.fast.set(sink.envelope.clone());
+        Ok(Some(sink))
+    }
+}
+
 struct Conversion {
     feed: Feed,
     converter: Retained<AVAudioConverter>,
@@ -336,6 +502,7 @@ unsafe fn target_format() -> Option<Retained<AVAudioFormat>> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 unsafe fn begin(engine: &mut Option<Engine>, feed: Feed) -> Result<Recording, String> {
     unsafe {
         if !feed.active.load(Ordering::Acquire) || feed.startup_cancel.load(Ordering::Acquire) {
@@ -402,6 +569,7 @@ unsafe fn begin(engine: &mut Option<Engine>, feed: Feed) -> Result<Recording, St
         if feed.startup_cancel.load(Ordering::Acquire) {
             return Err("dictation cancelled".into());
         }
+        let fast = fast_sink(native, &input, &source, &feed.updates)?;
         input.installTapOnBus_bufferSize_format_block(0, 512, Some(&source), RcBlock::as_ptr(&tap));
         native.prepare();
         if feed.startup_cancel.load(Ordering::Acquire) {
@@ -425,6 +593,7 @@ unsafe fn begin(engine: &mut Option<Engine>, feed: Feed) -> Result<Recording, St
         Ok(Recording {
             input,
             admission,
+            fast,
             buffers,
             pcm: Conversion {
                 feed,
@@ -588,9 +757,15 @@ unsafe fn stop(engine: &Engine, active: &mut Recording, drain: bool) -> Result<(
     unsafe {
         // close admission and wait for accepted callbacks before draining. Late
         // callbacks see CLOSED; no native storage or queue crosses attempts.
+        if let Some(fast) = &active.fast {
+            fast.envelope.deactivate();
+        }
         active.pcm.feed.active.store(false, Ordering::Release);
         active.admission.close();
         engine.native.pause();
+        if let Some(mut fast) = active.fast.take() {
+            fast.detach()?;
+        }
         active.input.removeTapOnBus(0);
         if drain {
             while let Ok(buffer) = active.buffers.try_recv() {
@@ -633,6 +808,107 @@ unsafe fn finish_conversion(active: &mut Conversion) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // synthetic buffers only: no engine input, device or permission access.
+    #[test]
+    fn fast_float_layouts_validate_bounds_and_unsupported_formats_keep_tap_fallback() {
+        unsafe {
+            let unsupported = target_format().unwrap();
+            assert!(FloatLayout::for_format(&unsupported).is_none());
+            let updates = Updates::with_waveform(true);
+            assert!(updates.fast.get().is_none());
+            updates.waveform(&i16::MIN.to_le_bytes().repeat(120));
+            assert_eq!(updates.pending.lock().unwrap().waveform.unwrap()[31], 1.0);
+            for interleaved in [false, true] {
+                let format = AVAudioFormat::initWithCommonFormat_sampleRate_channels_interleaved(
+                    AVAudioFormat::alloc(),
+                    AVAudioCommonFormat::PCMFormatFloat32,
+                    48000.0,
+                    2,
+                    interleaved,
+                )
+                .unwrap();
+                let layout = FloatLayout::for_format(&format).unwrap();
+                let buffer = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(
+                    AVAudioPCMBuffer::alloc(),
+                    &format,
+                    240,
+                )
+                .unwrap();
+                buffer.setFrameLength(240);
+                let list = buffer.mutableAudioBufferList();
+                let count = if interleaved { 1 } else { 2 };
+                let planes = std::slice::from_raw_parts_mut(
+                    std::ptr::addr_of_mut!((*list.as_ptr()).mBuffers)
+                        .cast::<objc2_core_audio_types::AudioBuffer>(),
+                    count,
+                );
+                for plane in &mut *planes {
+                    std::slice::from_raw_parts_mut(
+                        plane.mData.cast::<f32>(),
+                        plane.mDataByteSize as usize / 4,
+                    )
+                    .fill(-0.5);
+                }
+                let envelope = super::super::FastEnvelope::new();
+                let bytes = planes[0].mDataByteSize;
+                planes[0].mDataByteSize = 0;
+                layout.receive(&envelope, 240, list);
+                assert!(envelope.snapshot(0).is_none());
+                planes[0].mDataByteSize = bytes;
+                let channels = planes[0].mNumberChannels;
+                planes[0].mNumberChannels = 0;
+                layout.receive(&envelope, 240, list);
+                assert!(envelope.snapshot(0).is_none());
+                planes[0].mNumberChannels = channels;
+                layout.receive(&envelope, 8193, list);
+                assert!(envelope.snapshot(0).is_none());
+                layout.receive(&envelope, 240, list);
+                assert_eq!(envelope.snapshot(0).unwrap().1[31], 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_sink_detaches_and_deactivates_on_worker_without_input_access() {
+        unsafe {
+            let engine = AVAudioEngine::new();
+            let envelope = Arc::new(super::super::FastEnvelope::new());
+            let state = envelope.clone();
+            let block = RcBlock::new(
+                move |_: NonNull<objc2_core_audio_types::AudioTimeStamp>,
+                      _: u32,
+                      _: NonNull<objc2_core_audio_types::AudioBufferList>| {
+                    state.push(240, 48000.0, |_| 0.5);
+                    0_i32
+                },
+            );
+            let node = AVAudioSinkNode::initWithReceiverBlock(
+                AVAudioSinkNode::alloc(),
+                RcBlock::as_ptr(&block),
+            );
+            engine.attachNode(&node);
+            let mut sink = FastSink {
+                node,
+                engine: engine.clone(),
+                envelope: envelope.clone(),
+                attached: true,
+            };
+            sink.detach().unwrap();
+            assert!(!sink.attached);
+            envelope.push(240, 48000.0, |_| unreachable!());
+            assert!(envelope.snapshot(0).is_none());
+            sink.detach().unwrap();
+            drop(sink);
+            // same engine can host another node; no inputNode or hardware start.
+            let node = AVAudioSinkNode::initWithReceiverBlock(
+                AVAudioSinkNode::alloc(),
+                RcBlock::as_ptr(&block),
+            );
+            engine.attachNode(&node);
+            engine.detachNode(&node);
+        }
+    }
 
     #[test]
     fn admission_close_waits_for_accepted_callback_and_rejects_stale_generation() {
