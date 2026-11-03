@@ -444,7 +444,10 @@ impl AuthoritativeState {
 
     /// Every retained model message, decoded from its record.
     pub fn messages(&self) -> Vec<model::Message> {
-        self.message_records.iter().map(decode).collect()
+        self.message_records
+            .iter()
+            .map(MessageRecord::message)
+            .collect()
     }
 
     /// The latest retained record with user input.
@@ -478,7 +481,7 @@ impl AuthoritativeState {
     fn turn_messages(&self) -> impl Iterator<Item = model::Message> {
         self.message_records[self.turn_messages..]
             .iter()
-            .map(decode)
+            .map(MessageRecord::message)
     }
 
     /// The first retained message `conversation` sends: the compaction
@@ -1908,7 +1911,7 @@ impl AuthoritativeState {
             && self.assistant_sequences.get(&seq).is_none_or(|index| {
                 format!(
                     "{:x}",
-                    Sha256::digest(decode(&self.message_records[*index]).text.as_bytes())
+                    Sha256::digest(self.message_records[*index].message().text.as_bytes())
                 ) != target
             })
         {
@@ -2053,7 +2056,7 @@ impl AuthoritativeState {
             || text(c, "turn").is_empty()
             || text(c, "call").is_empty()
             || number(c, "through") != self.last_seq
-            || text(c, "id") != bug_id(text(&self.session, "id"), request)
+            || text(c, "id") != bug_report_id(text(&self.session, "id"), request)
         {
             return Err("bug report must bind the current session turn and boundary".into());
         }
@@ -2182,10 +2185,6 @@ fn check_finding(f: &Value) -> Result<()> {
 }
 /// Stable identity shared by bug admission and the authoritative fold.
 pub fn bug_report_id(session: &str, request: &Value) -> String {
-    bug_id(session, request)
-}
-
-fn bug_id(session: &str, request: &Value) -> String {
     // Go marshals a struct in declaration order, including no empty details.
     let mut fields = vec![
         format!("\"summary\":{}", go_string(text(request, "summary").trim())),
@@ -3419,11 +3418,6 @@ mod go_reference {
             }
         }
     }
-}
-
-/// The model message of an admitted record, which decoded when admitted.
-fn decode(record: &MessageRecord) -> model::Message {
-    record.message()
 }
 
 fn check_message(message: &Value) -> Result<MessageShape<'_>> {
