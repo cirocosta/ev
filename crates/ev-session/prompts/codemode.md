@@ -36,7 +36,9 @@ expression inside the let: `(let x 2 y 3 (+ x y))`, not
 `(let reply (call "read_file" {"path":"rows.json"}) rows (json (get reply "data" "content")) (sum row rows (get row "amount")))`.
 When a program fails before any calls start, fix the reported syntax before
 retrying. Use the listed forms only; do not guess Lisp library functions.
-For unknown file shapes, inspect a few lines first. Keep returned results small.
+For unknown file shapes, inspect a few lines first. A catalog's shape does not
+establish its referenced files' shape; inspect a representative file before
+composing their extraction. Keep returned results small.
 
 For JSON aggregation, first inspect the shape with an ordinary read_file call. A typical program is (let reply (call "read_file" {"path":"ledger.json"}) rows (json (get reply "data" "content")) groups (group-by row rows (get row "region")) (map key (keys groups) [key (sum row (get groups key) (get row "cents"))])). To keep only paid rows, bind paid (filter row rows (= (get row "paid") true)) before grouping paid. sort-by accepts a scalar key, not a tuple. For descending totals use (sort-by pair totals (- (get pair 1))).
 

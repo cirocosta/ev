@@ -637,6 +637,15 @@ fn null_sum_explains_present_null_and_explicit_default() {
     let source = r#"(sum row [{"cents":null} {} {"cents":5}] (get-or row "cents" 0))"#;
     let error = err(source);
     assert!(error.contains("get-or preserves present null"), "{error}");
+    let example = r#"(let value (get-or row "amount" 0) (if (= value null) 0 value))"#;
+    assert!(DESCRIPTION.contains(example));
+    for (row, expected) in [
+        (r#"{"amount":null}"#, "0"),
+        ("{}", "0"),
+        (r#"{"amount":7}"#, "7"),
+    ] {
+        assert_eq!(ok(&format!("(let row {row} {example})")), expected);
+    }
     assert_eq!(
         ok(
             r#"(sum row [{"cents":null} {} {"cents":5}] (let amount (get-or row "cents" 0) (if (= amount null) 0 amount)))"#
