@@ -280,7 +280,7 @@ mod tests {
         moved["project_revision"] = 1.into();
         let frame = |result| format!("{}\n", serde_json::json!({"type":"result","result":result}));
         let (client, task) =
-            crate::general_tests::server(vec![frame(original), ack.to_string(), frame(moved)]);
+            crate::tests::server(vec![frame(original), ack.to_string(), frame(moved)]);
         client
             .create_volume_session(&request, |_| ControlFlow::Continue(()))
             .unwrap();
@@ -310,7 +310,7 @@ mod tests {
         let result = format!(
             "{{\"type\":\"result\",\"result\":{{\"id\":\"{id}\",\"cwd\":\"/v\",\"status\":\"idle\",\"updated\":\"2026-10-24T00:00:00Z\",\"volume\":{{\"handle\":\"h\"}},\"provisioning\":{{\"ready\":true}}}}}}\n"
         );
-        let (client, task) = crate::general_tests::server(vec![result]);
+        let (client, task) = crate::tests::server(vec![result]);
         client
             .create_volume_session(&chosen_by_labels(), |_| ControlFlow::Continue(()))
             .unwrap();
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn pools_are_listed_fresh_on_request() {
-        let (client, task) = crate::general_tests::server(vec![
+        let (client, task) = crate::tests::server(vec![
             r#"{"pools":[{"name":"gpu","status":"ok","sessions":2}]}"#.into(),
         ]);
         let pools = client.compute(true).unwrap();

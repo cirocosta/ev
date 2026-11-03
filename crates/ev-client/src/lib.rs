@@ -12,8 +12,6 @@ mod discovery;
 pub use discovery::{Server, default_socket, discover, discover_fresh, machine_client};
 mod ids;
 pub use ids::{new_client_id, new_input_id};
-#[cfg(test)]
-mod general_tests;
 
 mod file;
 pub use file::WorkspaceFiles;

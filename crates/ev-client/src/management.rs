@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn mcp_changes_name_the_server_and_keep_the_exact_fingerprint() {
-        let (client, task) = crate::general_tests::server(vec!["{}".into(); 5]);
+        let (client, task) = crate::tests::server(vec!["{}".into(); 5]);
         client.mcp_add("/w s", "tools", "tools.json").unwrap();
         client.mcp_enable("/w s", "tools", false).unwrap();
         client

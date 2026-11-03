@@ -72,8 +72,7 @@ mod tests {
             point_seconds: 60,
             ..ProviderMetrics::default()
         };
-        let (client, task) =
-            crate::general_tests::server(vec![serde_json::to_string(&snapshot).unwrap()]);
+        let (client, task) = crate::tests::server(vec![serde_json::to_string(&snapshot).unwrap()]);
         assert!(client.provider_metrics("invalid").is_err());
         assert_eq!(client.provider_metrics("15m").unwrap(), snapshot);
         assert!(

@@ -86,7 +86,7 @@ mod tests {
     use super::*;
     #[test]
     fn http_methods_revision_and_auth_payloads_match_contract() {
-        let (client, task) = crate::general_tests::server(vec!["{}".into(); 4]);
+        let (client, task) = crate::tests::server(vec!["{}".into(); 4]);
         client.provider_settings().unwrap();
         client
             .put_provider_settings("rev-one", &Config::default())

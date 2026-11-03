@@ -207,7 +207,7 @@ mod tests {
                 git_head: Some(head.into()),
             };
             let reply = serde_json::to_string(&file).unwrap();
-            let (client, task) = crate::general_tests::server(vec![reply; 4]);
+            let (client, task) = crate::tests::server(vec![reply; 4]);
             for skill in [false, true] {
                 let mut draft = if skill {
                     client.skill_file("s", "/skills/SKILL.md", "note.txt")
