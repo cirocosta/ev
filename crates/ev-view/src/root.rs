@@ -1,4 +1,4 @@
-//! The window: projects and machines on the left, the selected session's
+//! The window: the session feed on the left, the selected session's
 //! transcript in the middle, and its details on the right.
 
 use ev_client::{Client, SessionInfo};
@@ -264,7 +264,7 @@ pub struct Root {
     pub(crate) toasts: Entity<Toasts>,
     bell: Entity<Bell>,
     center: Entity<Center>,
-    /// The inbox's events and the window's activation.
+    /// The inbox, panes, session filters, voice and window activation.
     subscriptions: Vec<Subscription>,
     /// The voice of the local server, and its meter over the window.
     voice: Option<Entity<crate::voice::Voice>>,

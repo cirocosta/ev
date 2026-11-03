@@ -1,6 +1,6 @@
-//! The sidebar's rows: the projects across machines and
-//! the cluster of machines, laid out as plain values that its list draws
-//! only while in view, in an order that background activity cannot change.
+//! The sidebar's rows: a single session feed, laid out as plain values
+//! that its list draws only while in view, in an order that background
+//! activity cannot change.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -316,8 +316,7 @@ impl Root {
         })
     }
 
-    /// Whether `row` shows the noted conversation, at the same depth, so
-    /// Projects and Cluster occurrences stay apart.
+    /// Whether `row` shows the noted conversation, at the same depth.
     fn shows(&self, row: &SideRow, anchor: &SideAnchor) -> bool {
         let Side::Session { at: (mi, si), .. } = row.side else {
             return false;
@@ -484,8 +483,7 @@ impl Root {
 /// The sidebar's padding on each side of its rows.
 pub(super) const SIDE_PAD: f32 = 12.;
 
-/// The height of the sidebar's navigation rows: machines, projects,
-/// sessions and setups.
+/// The height of the sidebar's navigation rows: sessions and setups.
 pub(super) const ROW_HEIGHT: f32 = 32.;
 
 /// The conversation a reader had at the top of the sidebar, by machine and

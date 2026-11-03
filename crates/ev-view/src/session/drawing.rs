@@ -1171,8 +1171,6 @@ fn nest(body: AnyElement, top: f32) -> AnyElement {
         .into_any_element()
 }
 
-/// A part of the streaming text with a selection of its own, kept apart
-/// from the other parts' even when list rows move.
 /// What the streamed answer's growing paragraph showed of itself, and when
 /// its parts appeared.
 #[derive(Default)]
@@ -1231,6 +1229,8 @@ impl TailReveal {
     }
 }
 
+/// A part of the streaming text with a selection of its own, kept apart
+/// from the other parts' even when list rows move.
 fn stream_part(
     key: Option<Key>,
     part: usize,

@@ -340,8 +340,10 @@ impl Drop for SessionView {
 type MarkdownCache = RefCell<HashMap<Key, Rc<Vec<Block>>>>;
 
 impl SessionView {
-    /// Whether the file editor or Changes hides the message box; its draft
-    /// stays, but nothing may send, dictate or attach into it unseen.
+    /// Whether another surface hides the message box: the file editor,
+    /// Changes, a draft, search, markup, an inspector, a preview, a question
+    /// or a review comment; its draft stays, but nothing may send, dictate
+    /// or attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
         self.files.visible
             || self.changing.open
@@ -354,7 +356,7 @@ impl SessionView {
             || self.reviewing.composing.is_some()
     }
 
-    /// Puts the cursor in the message box, for a session just started.
+    /// Puts the cursor in the surface in front, or else the message box.
     pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
         if let Some(preview) = &self.diagram_preview {
             preview.focus.focus(window);

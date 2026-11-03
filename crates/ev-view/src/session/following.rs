@@ -646,8 +646,8 @@ impl SessionView {
         }
     }
 
-    /// Follows the children the transcript shows, folded while they run
-    /// or open, and every child while Changes shows.
+    /// The machine and id of every child the transcript links, whether or
+    /// not it is followed.
     pub(crate) fn direct_child_keys(&self) -> Vec<(String, String)> {
         wanted_children(&self.transcript, &self.folds, true, true, true)
             .into_iter()
@@ -679,6 +679,9 @@ impl SessionView {
         }
     }
 
+    /// Follows the children the transcript shows, folded while they run
+    /// or open, and every child while Changes shows; says whether the
+    /// followed set changed or a child restarted.
     pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
         let mut wanted = wanted_children(
             &self.transcript,
