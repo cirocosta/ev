@@ -2,6 +2,7 @@
 
 mod activity;
 mod api;
+mod auth;
 mod error;
 mod files;
 mod gzip;

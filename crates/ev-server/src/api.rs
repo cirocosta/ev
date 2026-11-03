@@ -8,9 +8,9 @@ use ev_protocol::Settings;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use subtle::ConstantTimeEq;
 
 use crate::App;
+use crate::auth::{Admission, AuthContext, authenticate};
 use crate::error::ServerError;
 use crate::routes::{self, Call, Handler, Reply};
 
@@ -19,19 +19,6 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
         Ok(response) => response,
         Err(error) => error.into_response(),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Admission {
-    TrustedUnix,
-    Bearer,
-    OwnerDevice,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct AuthContext {
-    pub owner_domain: ev_protocol::OwnerDomain,
-    pub admission: Admission,
 }
 
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
@@ -83,44 +70,6 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
             .map_err(|e| ServerError::internal(e.to_string()))?,
         Handler::Async(handler) => handler(call).await,
     }
-}
-
-fn authenticate(
-    app: &App,
-    headers: &HeaderMap,
-    remote: Option<std::net::SocketAddr>,
-) -> Result<AuthContext, ServerError> {
-    if headers.get("Origin").is_some_and(|h| !h.is_empty()) {
-        return Err(ServerError::forbidden("browser requests are refused"));
-    }
-    let supplied = headers
-        .get("Authorization")
-        .map_or(&[][..], HeaderValue::as_bytes);
-    let expected = format!("Bearer {}", app.token);
-    if app.token.is_empty() || !bool::from(supplied.ct_eq(expected.as_bytes())) {
-        if let (Some(admission), Some(remote)) = (&app.admission, remote) {
-            admission.check(remote).map_err(|_| {
-                ServerError::new(
-                    StatusCode::UNAUTHORIZED,
-                    "unauthorized",
-                    "caller is not a device of this server's owner",
-                )
-            })?;
-            return Ok(AuthContext {
-                owner_domain: app.owner_domain.clone(),
-                admission: Admission::OwnerDevice,
-            });
-        }
-        return Err(ServerError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "missing or wrong token",
-        ));
-    }
-    Ok(AuthContext {
-        owner_domain: app.owner_domain.clone(),
-        admission: Admission::Bearer,
-    })
 }
 
 pub(crate) fn info(call: &Call) -> Reply {
