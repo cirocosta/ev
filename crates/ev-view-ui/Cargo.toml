@@ -11,6 +11,7 @@ ev-protocol.workspace = true
 gpui.workspace = true
 unicode-segmentation.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 mimalloc = { version = "0.1", default-features = false, optional = true }
 backtrace = { version = "0.3", optional = true }
 profiling = { version = "1.0.18", optional = true }

@@ -4,6 +4,7 @@
 pub mod bench;
 pub mod border;
 pub mod controls;
+pub mod conversation;
 pub mod editor;
 pub mod icons;
 pub mod perf;

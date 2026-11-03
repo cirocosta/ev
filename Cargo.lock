@@ -2601,6 +2601,7 @@ dependencies = [
  "ev-protocol",
  "mimalloc",
  "profiling",
+ "serde",
  "serde_json",
  "tracing-core",
  "unicode-segmentation",
