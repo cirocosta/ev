@@ -1,0 +1,971 @@
+use gpui::AppContext as _;
+
+use super::super::regrouping::inspected_call;
+use super::super::rows::{Step, TestRow};
+use super::*;
+
+/// A view fed a recorded fixture, as its replay shows it.
+fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<SessionView>)) {
+    let path = format!(
+        "{}/../ev-protocol/tests/fixtures/{name}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let batch = std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let e = serde_json::from_str(line).unwrap();
+            crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
+        })
+        .collect();
+    let mut cx = gpui::TestAppContext::single();
+    cx.new(|cx| {
+        let (_tx, rx) = async_channel::unbounded();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
+            "ev-view-test",
+        );
+        let mut view = SessionView::with_feed(
+            "test".into(),
+            "test".into(),
+            client,
+            crate::subagent::Clients::default(),
+            rx,
+            cx,
+        );
+        view.apply(batch, cx);
+        check(&mut view, cx);
+        view
+    });
+}
+
+#[test]
+fn visible_turn_handles_empty_non_turn_rows_and_pending_tail() {
+    with_fixture("shell", |view, _cx| {
+        view.rows.clear();
+        view.list.reset(0);
+        assert_eq!(view.visible_turn(), None);
+        view.transcript.entries = vec![view.transcript.entries[0].clone()];
+        let time = chrono::Utc::now().fixed_offset();
+        view.transcript
+            .entries
+            .push(Entry::Setup(Box::new(ev_protocol::Setup {
+                start: time,
+                end: None,
+                repository: String::new(),
+                base_ref: String::new(),
+                path: String::new(),
+                branch: String::new(),
+                commit: String::new(),
+                skills: vec![],
+                instructions: String::new(),
+                instruction_sources: vec![],
+                failed: false,
+                error: None,
+            })));
+        view.transcript
+            .entries
+            .push(Entry::Note(ev_protocol::Note::Discard {
+                time,
+                text: String::new(),
+                reason: String::new(),
+                input: String::new(),
+            }));
+        for row in [Row::Setup(1), Row::SetupDetails(1), Row::Note(2)] {
+            view.rows = vec![(row, 0)];
+            view.list.reset(1);
+            assert_eq!(view.visible_turn(), None);
+        }
+        view.rows = vec![(Row::Turn(0), 0), (Row::TurnEnd(0), 0)];
+        view.list.reset(2);
+        view.list.scroll_to(ListOffset {
+            item_ix: 2,
+            offset_in_item: px(0.),
+        });
+        assert_eq!(view.visible_turn(), Some(0));
+    });
+}
+
+#[test]
+fn later_shell_completion_refreshes_an_earlier_activity_header() {
+    with_fixture("shell", |view, _cx| {
+        let events: Vec<ev_protocol::Event> =
+            include_str!("../../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        view.transcript = ev_protocol::Transcript::from_events(&events[..8]);
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.folds.activities.insert(Key::top(0, 2));
+        view.folds.shells.insert(Key::top(0, 2));
+        view.relayout(true);
+        let ix = view
+            .rows
+            .iter()
+            .position(|r| r.0 == Row::Activity(0, 2))
+            .unwrap();
+        let before = view.rows[ix].1;
+        for event in &events[8..] {
+            view.transcript.push(event);
+        }
+        view.refresh_terminal_entry(0);
+        assert_ne!(view.rows[ix].1, before);
+        assert!(view.folds.activities.contains(&Key::top(0, 2)));
+    });
+}
+
+#[test]
+fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
+    with_fixture("shell", |view, cx| {
+        install_child(view, 5);
+        let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.insert(2, turn.items[1].clone());
+        let parent = Key::top(0, 1);
+        let child = Key::child((0, 1), 0, 1);
+        view.folds.runs.insert(child);
+        view.relayout(false);
+        let nested = Row::Child((0, 1), Step::Nested(0, 2));
+        let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(5.),
+        });
+        view.toggle_activity(child, cx);
+        assert_eq!(
+            view.rows[view.list.logical_scroll_top().item_ix].0,
+            super::super::rows::activity_header(child)
+        );
+        assert!(!view.rows.iter().any(|r| r.0 == nested));
+        assert!(view.folds.runs.contains(&child));
+        view.toggle_activity(child, cx);
+        assert!(view.rows.iter().any(|r| r.0 == nested));
+        let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(5.),
+        });
+        view.fold_groups(None, true, cx);
+        assert_eq!(
+            view.rows[view.list.logical_scroll_top().item_ix].0,
+            super::super::rows::activity_header(parent)
+        );
+        assert!(view.folds.activities.contains(&parent));
+        assert!(view.folds.activities.contains(&child));
+        view.relayout_after_events(false, 0);
+        assert!(view.folds.activities.contains(&parent));
+        view.reveal((0, 1), cx);
+        assert!(!view.folds.activities.contains(&parent));
+        assert!(view.folds.activities.contains(&child));
+        view.fold_groups(None, false, cx);
+        assert!(view.folds.activities.is_empty());
+    });
+}
+
+#[test]
+fn group_keys_ignore_stale_choices_and_empty_scopes() {
+    with_fixture("shell", |view, cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+        view.folds = Folds::default();
+        view.folds.runs.insert(Key::top(99, 99));
+        let keys = view.group_keys(None);
+        assert_eq!(keys.len(), 1);
+        assert!(keys.iter().all(|key| !view.folds.runs.contains(key)));
+        assert_eq!(view.group_keys(Some(99)), []);
+        view.fold_groups(None, false, cx);
+        assert!(
+            view.group_keys(None)
+                .iter()
+                .all(|key| view.folds.runs.contains(key))
+        );
+        view.transcript.entries.clear();
+        assert_eq!(view.group_keys(None), []);
+        assert_eq!(view.turn_entries(), [] as [usize; 0]);
+    });
+}
+
+#[test]
+fn group_actions_preserve_turns_outputs_and_viewport_scope() {
+    with_fixture("shell", |view, cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+        let turn = view.transcript.entries[0].clone();
+        view.transcript.entries = vec![turn; 3];
+        view.folds = Folds::default();
+        view.folds.open.extend([0, 1]);
+        view.folds.calls.insert(Key::top(0, 2));
+        view.rows.clear();
+        view.relayout(true);
+        let top = view
+            .rows
+            .iter()
+            .position(|(r, _)| *r == Row::Activity(0, 1))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix: top,
+            offset_in_item: px(0.),
+        });
+        assert_eq!(view.visible_turn(), Some(0), "not the latest turn");
+        let open = view.folds.open.clone();
+        let calls = view.folds.calls.clone();
+        view.fold_groups(Some(0), false, cx);
+        assert!(view.folds.runs.contains(&Key::top(0, 1)));
+        assert!(!view.folds.runs.contains(&Key::top(1, 1)));
+        // inspect a nested row: explicit collapse must beat regrouping protection.
+        let nested = view
+            .rows
+            .iter()
+            .position(|(r, _)| *r == Row::Nested(0, 2))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix: nested,
+            offset_in_item: px(0.),
+        });
+        view.fold_groups(Some(0), true, cx);
+        assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+        view.relayout(false);
+        assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+        view.fold_groups(None, false, cx);
+        for entry in 0..3 {
+            assert!(view.folds.runs.contains(&Key::top(entry, 1)));
+        }
+        view.fold_groups(Some(1), true, cx);
+        assert!(view.folds.runs.contains(&Key::top(0, 1)));
+        assert!(!view.folds.runs.contains(&Key::top(1, 1)));
+        view.fold_groups(None, true, cx);
+        assert!(view.folds.runs.is_empty());
+        assert_eq!(view.folds.open, open);
+        assert_eq!(view.folds.calls, calls);
+        assert!(view.rows.iter().any(|(r, _)| matches!(r, Row::Item(0, 0))));
+        view.fold_all(true, cx);
+        assert!(view.folds.open.is_empty());
+        view.fold_all(false, cx);
+        assert_eq!(view.folds.open.len(), 3);
+    });
+}
+
+#[test]
+fn collapsing_all_groups_keeps_the_later_group_in_view() {
+    with_fixture("shell", |view, cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+        let turn = view.transcript.entries[0].clone();
+        view.transcript.entries = vec![turn; 3];
+        view.folds = Folds::default();
+        view.folds.open.extend(0..3);
+        view.fold_groups(None, false, cx);
+        let nested = view
+            .rows
+            .iter()
+            .position(|(r, _)| *r == Row::Nested(2, 2))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix: nested,
+            offset_in_item: px(3.),
+        });
+        view.fold_groups(None, true, cx);
+        assert_eq!(
+            view.rows[view.list.logical_scroll_top().item_ix].0,
+            Row::Activity(2, 1)
+        );
+    });
+}
+
+#[test]
+fn group_actions_include_loaded_children_in_the_owning_turn() {
+    with_fixture("shell", |view, cx| {
+        install_child(view, 5);
+        let child = Key::child((0, 1), 0, 1);
+        view.fold_groups(Some(1), false, cx);
+        assert!(!view.folds.runs.contains(&child));
+        view.fold_groups(Some(0), false, cx);
+        assert!(view.folds.runs.contains(&child));
+        let nested = view
+            .rows
+            .iter()
+            .position(|(r, _)| *r == Row::Child((0, 1), Step::Nested(0, 2)))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix: nested,
+            offset_in_item: px(0.),
+        });
+        assert_eq!(view.visible_turn(), Some(0));
+        view.fold_groups(Some(0), true, cx);
+        assert_eq!(
+            view.rows[view.list.logical_scroll_top().item_ix].0,
+            Row::Child((0, 1), Step::Activity(0, 1))
+        );
+        assert!(!view.folds.runs.contains(&child));
+        assert!(view.folds.open.contains(&0));
+        assert!(view.folds.calls.contains(&Key::top(0, 1)));
+    });
+}
+
+/// A child's batch lays out only the entries from its call on, and
+/// leaves the rows a layout of every entry would.
+#[test]
+fn a_child_batch_leaves_the_rows_of_a_full_layout() {
+    with_fixture("shell", |view, cx| {
+        install_child(view, 3);
+        let turn = view.transcript.entries[0].clone();
+        view.transcript.entries = vec![turn; 4];
+        view.folds.open.extend(0..4);
+        // the child of a later turn's call, with turns on both sides.
+        let call = (2, 1);
+        let mut child = view.children.remove(&(0, 1)).unwrap();
+        view.folds.calls.remove(&Key::top(0, 1));
+        view.folds.calls.insert(Key::top(call.0, call.1));
+        // the child's turn is still running: its last events follow.
+        let mut events = super::super::fixture::diff_session(3, 1);
+        let rest = events.split_off(events.len() - 2);
+        child.transcript = ev_protocol::Transcript::from_events(&events);
+        view.children.insert(call, child);
+        view.relayout(true);
+        let kept = view
+            .rows
+            .partition_point(|(row, _)| row_entry(*row) < call.0);
+        assert!(kept > 0, "the turns before the call keep their rows");
+        assert!(
+            view.rows
+                .iter()
+                .any(|(row, _)| matches!(row, Row::Child(c, _) if *c == call)),
+            "the child's rows show"
+        );
+        let before = view.rows.clone();
+        let batch = rest
+            .into_iter()
+            .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+            .collect();
+        view.child_changed(call, batch, cx);
+        assert_ne!(view.rows, before, "the child's rows changed");
+        let narrow = view.rows.clone();
+        view.relayout(false);
+        assert_eq!(view.rows, narrow);
+    });
+}
+
+#[test]
+fn closed_histories_do_not_prime_grouping_or_failure_caches() {
+    with_fixture("shell", |view, _cx| {
+        install_child(view, 40);
+        let turn = view.children[&(0, 1)].transcript.entries[0].clone();
+        view.transcript.entries = vec![turn.clone(); 100];
+        view.children.get_mut(&(0, 1)).unwrap().transcript.entries = vec![turn; 100];
+        view.folds = Folds::default();
+        view.rows.clear();
+        view.tool_views.clear();
+        let before = view.tool_views.protection_passes.get();
+        view.relayout(true);
+        assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+        view.relayout(false);
+        view.relayout_from(false, 50);
+        assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+        assert_eq!(view.tool_views.protection_passes.get(), before);
+    });
+}
+
+#[test]
+fn diff_disclosures_skip_protection_bookkeeping() {
+    with_fixture("shell", |view, cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 20));
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.folds.runs.insert(Key::top(0, 1));
+        view.rows.clear();
+        view.relayout(true);
+        // the first inspection lazily establishes the protected scope.
+        view.relayout(false);
+        let before = view.tool_views.protection_passes.get();
+        view.toggle(Key::top(0, 2), cx);
+        view.toggle_full(Key::top(0, 2), cx);
+        view.toggle_raw(Key::top(0, 2), cx);
+        view.relayout(false);
+        assert_eq!(view.tool_views.protection_passes.get(), before);
+    });
+}
+
+#[test]
+fn grouping_neutral_relayouts_skip_protection_bookkeeping() {
+    with_fixture("shell", |view, cx| {
+        install_child(view, 4);
+        view.folds.runs.insert(Key::child((0, 1), 0, 1));
+        view.relayout(false);
+        let before = view.tool_views.protection_passes.get();
+        view.toggle_full(Key::top(0, 1), cx);
+        view.toggle_raw(Key::top(0, 1), cx);
+        view.relayout(false);
+        assert_eq!(view.tool_views.protection_passes.get(), before);
+        view.children.get_mut(&(0, 1)).unwrap().transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
+        view.relayout(false);
+        assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+    });
+}
+
+#[test]
+fn child_reset_replays_with_fresh_grouping_protection() {
+    with_fixture("shell", |view, cx| {
+        let call = (0, 1);
+        install_child(view, 4);
+        view.folds.runs.insert(Key::child(call, 0, 1));
+        view.relayout(false);
+        let before = view.tool_views.protection_passes.get();
+        view.child_changed(
+            call,
+            vec![crate::feed::Followed::Signal(ev_client::Signal::Reset)],
+            cx,
+        );
+        let replay = super::super::fixture::diff_session(4, 1)
+            .into_iter()
+            .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
+            .collect();
+        view.child_changed(call, replay, cx);
+        assert_eq!(view.tool_views.protection_passes.get(), before + 1);
+        assert!(
+            view.rows
+                .iter()
+                .any(|row| row.0 == Row::Child(call, Step::Nested(0, 2)))
+        );
+    });
+}
+
+#[test]
+fn fourth_call_preserves_an_explicitly_opened_small_batch() {
+    with_fixture("shell", |view, cx| {
+        let mut complete =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+        complete.state.session.cwd = "/elsewhere".into();
+        view.transcript = complete.clone();
+        let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.truncate(4);
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.rows.clear();
+        view.relayout(true);
+        view.toggle(Key::top(0, 2), cx);
+        assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
+        view.transcript = complete;
+        view.relayout_from(false, 0);
+        assert!(view.folds.runs.contains(&Key::top(0, 1)));
+        assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
+        view.toggle_activity(Key::top(0, 1), cx);
+        assert!(
+            !view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)),
+            "an explicit collapse must still work"
+        );
+    });
+}
+
+#[test]
+fn fourth_call_preserves_the_scrolled_call_and_offset() {
+    with_fixture("shell", |view, _cx| {
+        let complete =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+        view.transcript = complete.clone();
+        let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.truncate(4);
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.rows.clear();
+        view.relayout(true);
+        let item_ix = view
+            .rows
+            .iter()
+            .position(|r| r.0 == Row::Nested(0, 2))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(7.),
+        });
+        view.transcript = complete;
+        view.relayout_from(false, 0);
+        let top = view.list.logical_scroll_top();
+        assert_eq!(view.rows[top.item_ix].0, Row::Nested(0, 2));
+        assert_eq!(top.offset_in_item, px(7.));
+    });
+}
+
+#[test]
+fn singleton_promotion_and_demotion_keep_open_details_and_reader_offset() {
+    with_fixture("shell", |view, _cx| {
+        view.transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+        view.transcript.state.session.cwd = "/elsewhere".into();
+        view.folds = Folds::default();
+        view.folds.open.insert(0);
+        view.folds.calls.insert(Key::top(0, 1));
+        view.tool_views.clear();
+        view.relayout(true);
+        assert!(!view.rows.iter().any(|r| matches!(r.0, Row::Activity(..))));
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| matches!(r.0, Row::Diff(d) if !d.nested))
+        );
+        let item_ix = view
+            .rows
+            .iter()
+            .position(|r| r.0 == Row::Item(0, 1))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(7.),
+        });
+        let original = view.transcript.clone();
+        let Entry::Turn(turn) = &mut view.transcript.entries[0] else {
+            panic!("turn")
+        };
+        turn.items.insert(2, turn.items[1].clone());
+        view.relayout_after_events(false, 0);
+        let top = view.list.logical_scroll_top();
+        assert_eq!(view.rows[top.item_ix].0, Row::Nested(0, 1));
+        assert_eq!(top.offset_in_item, px(7.));
+        assert!(view.folds.calls.contains(&Key::top(0, 1)));
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| matches!(r.0, Row::Diff(d) if d.nested))
+        );
+        view.transcript = original;
+        view.relayout_after_events(false, 0);
+        let top = view.list.logical_scroll_top();
+        assert_eq!(view.rows[top.item_ix].0, Row::Item(0, 1));
+        assert_eq!(top.offset_in_item, px(7.));
+        assert!(view.folds.calls.contains(&Key::top(0, 1)));
+    });
+}
+
+#[test]
+fn singleton_parent_keeps_child_group_independent() {
+    with_fixture("shell", |view, cx| {
+        install_child(view, 2);
+        let parent = Key::top(0, 1);
+        let child = Key::child((0, 1), 0, 1);
+        assert!(view.rows.iter().any(|r| r.0 == Row::Item(0, 1)));
+        assert!(!view.rows.iter().any(|r| r.0 == Row::Activity(0, 1)));
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| r.0 == Row::Child((0, 1), Step::Activity(0, 1)))
+        );
+        view.folds.activities.insert(parent);
+        view.relayout(false);
+        assert!(view.rows.iter().any(|r| r.0 == Row::Item(0, 1)));
+        view.toggle_activity(child, cx);
+        assert!(view.rows.iter().any(|r| r.0 == Row::Item(0, 1)));
+        assert!(
+            !view
+                .rows
+                .iter()
+                .any(|r| r.0 == Row::Child((0, 1), Step::Nested(0, 1)))
+        );
+        assert!(view.folds.activities.contains(&parent));
+    });
+}
+
+#[test]
+fn output_subrows_keep_their_anchor_when_indentation_changes() {
+    let test = TestRow {
+        entry: 0,
+        item: 2,
+        file: 1,
+        case: Some(3),
+        nested: false,
+    };
+    let nested = TestRow {
+        nested: true,
+        ..test
+    };
+    assert!(same_call(Row::Test(test), Row::Test(nested)));
+    assert_eq!(inspected_call(Row::Test(test)), Some(Key::top(0, 2)));
+    assert!(!same_call(
+        Row::Test(test),
+        Row::Test(TestRow { file: 2, ..nested })
+    ));
+}
+
+fn install_child(view: &mut SessionView, count: usize) {
+    let call = (0, 1);
+    view.transcript =
+        ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
+    let Entry::Turn(parent) = &mut view.transcript.entries[0] else {
+        panic!("parent turn")
+    };
+    let Item::Tool(tool) = &mut parent.items[1] else {
+        panic!("parent call")
+    };
+    tool.call.name = "subagent".into();
+    tool.child = Some(ev_protocol::Child {
+        machine: "local".into(),
+        session: "child".into(),
+    });
+    let mut child = crate::subagent::Child::new("local".into(), "child".into());
+    child.transcript =
+        ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(count, 1));
+    child.transcript.state.session.cwd = "/elsewhere".into();
+    view.children.insert(call, child);
+    view.folds = Folds::default();
+    view.folds.open.insert(0);
+    view.folds.calls.insert(Key::top(0, 1));
+    view.rows.clear();
+    view.relayout(true);
+}
+
+#[test]
+fn fourth_child_call_preserves_open_output_and_explicit_collapse() {
+    with_fixture("shell", |view, cx| {
+        let call = (0, 1);
+        install_child(view, 3);
+        view.folds.calls.insert(Key::child(call, 0, 2));
+        view.relayout_from(false, 0);
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+        );
+        view.children.get_mut(&call).unwrap().transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+        view.relayout_from(false, 0);
+        assert!(view.folds.runs.contains(&Key::child(call, 0, 1)));
+        assert!(
+            view.rows
+                .iter()
+                .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+        );
+        view.toggle_activity(Key::child(call, 0, 1), cx);
+        assert!(
+            !view
+                .rows
+                .iter()
+                .any(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+        );
+        assert!(view.folds.calls.contains(&Key::child(call, 0, 2)));
+    });
+}
+
+#[test]
+fn fourth_child_call_preserves_scrolled_call_offset() {
+    with_fixture("shell", |view, _cx| {
+        let call = (0, 1);
+        install_child(view, 3);
+        let item_ix = view
+            .rows
+            .iter()
+            .position(|r| r.0 == Row::Child(call, Step::Nested(0, 2)))
+            .unwrap();
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(7.),
+        });
+        view.children.get_mut(&call).unwrap().transcript =
+            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+        view.relayout_from(false, 0);
+        let top = view.list.logical_scroll_top();
+        assert_eq!(
+            view.rows[top.item_ix].0,
+            Row::Child(call, Step::Nested(0, 2))
+        );
+        assert_eq!(top.offset_in_item, px(7.));
+        assert!(!same_call(
+            Row::Child(call, Step::Nested(0, 2)),
+            Row::Child((0, 2), Step::Nested(0, 2))
+        ));
+    });
+}
+
+#[test]
+fn failure_keeps_child_activity_calls_visible() {
+    with_fixture("shell", |view, cx| {
+        let call = (0, 1);
+        install_child(view, 9);
+        let Entry::Turn(turn) = &mut view.children.get_mut(&call).unwrap().transcript.entries[0]
+        else {
+            panic!("child turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[5] else {
+            panic!("child call")
+        };
+        let mut result = tool.result.take().unwrap();
+        view.tool_views.clear();
+        view.relayout_from(false, 0);
+        let Entry::Turn(turn) = &mut view.children.get_mut(&call).unwrap().transcript.entries[0]
+        else {
+            panic!("child turn")
+        };
+        let Item::Tool(tool) = &mut turn.items[5] else {
+            panic!("child call")
+        };
+        result.failed = true;
+        tool.result = Some(result);
+        view.relayout_from(false, 0);
+        assert!(!view.folds.activities.contains(&Key::child(call, 0, 1)));
+        for item in [1, 4, 6, 9] {
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|r| r.0 == Row::Child(call, Step::Nested(0, item)))
+            );
+        }
+        view.toggle_activity(Key::child(call, 0, 1), cx);
+        assert!(
+            !view
+                .rows
+                .iter()
+                .any(|r| r.0 == Row::Child(call, Step::Nested(0, 6)))
+        );
+    });
+}
+
+#[test]
+fn program_mode_selection_is_idempotent_independent_and_invalidates_height() {
+    with_fixture("shell", |view, cx| {
+        let key = Key::top(0, 1);
+        let other = Key::child((0, 1), 0, 1);
+        view.inspect_program(key, true, cx);
+        let source = shape(
+            &view.transcript,
+            &view.folds,
+            &view.children,
+            Row::Nested(0, 1),
+        );
+        view.inspect_program(key, true, cx);
+        assert!(view.folds.calls.contains(&key));
+        assert!(view.folds.raw.contains(&key));
+        assert!(!view.folds.raw.contains(&other));
+        assert_eq!(
+            shape(
+                &view.transcript,
+                &view.folds,
+                &view.children,
+                Row::Nested(0, 1)
+            ),
+            source
+        );
+        view.inspect_program(key, false, cx);
+        assert!(view.folds.calls.contains(&key));
+        assert!(!view.folds.raw.contains(&key));
+        assert_ne!(
+            shape(
+                &view.transcript,
+                &view.folds,
+                &view.children,
+                Row::Nested(0, 1)
+            ),
+            source
+        );
+        view.inspect_program(other, true, cx);
+        assert!(!view.folds.raw.contains(&key));
+        assert!(view.folds.raw.contains(&other));
+    });
+}
+
+#[test]
+fn raw_and_full_toggles_are_independent_per_key() {
+    with_fixture("shell", |view, cx| {
+        let key = view
+            .transcript
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(entry, e)| match e {
+                Entry::Turn(turn) => turn
+                    .items
+                    .iter()
+                    .position(|item| matches!(item, Item::Tool(_)))
+                    .map(|item| Key::top(entry, item)),
+                _ => None,
+            })
+            .expect("shell call");
+        let other = Key::child((key.entry, key.item), key.entry, key.item);
+        let row = Row::Item(key.entry, key.item);
+        let original = shape(&view.transcript, &view.folds, &view.children, row);
+        view.toggle_raw(key, cx);
+        let raw = shape(&view.transcript, &view.folds, &view.children, row);
+        assert_ne!(raw, original, "raw output must invalidate measurement");
+        assert!(!view.folds.full.contains(&key));
+        assert!(!view.folds.raw.contains(&other));
+        view.toggle_full(key, cx);
+        assert!(view.folds.raw.contains(&key));
+        assert_ne!(
+            shape(&view.transcript, &view.folds, &view.children, row),
+            raw
+        );
+        view.toggle_raw(key, cx);
+        assert!(view.folds.full.contains(&key));
+        assert!(!view.folds.raw.contains(&key));
+        view.toggle_raw(other, cx);
+        assert!(!view.folds.raw.contains(&key));
+        assert!(view.folds.raw.contains(&other));
+    });
+}
+
+#[test]
+fn jumping_to_a_grouped_edit_opens_its_run_and_diff() {
+    for cwd in ["/w", "/elsewhere"] {
+        with_fixture("shell", |view, cx| {
+            view.transcript =
+                ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
+            view.transcript.state.session.cwd = cwd.into();
+            view.folds = super::super::rows::Folds::default();
+            view.tool_views.clear();
+            view.relayout(false);
+            view.jump((0, 2), cx);
+            assert!(view.folds.runs.contains(&Key::top(0, 1)));
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 2)));
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Diff(d) if d.item == 2)),
+                "jump should open a diff from {cwd}"
+            );
+            view.toggle_activity(Key::top(0, 1), cx);
+            assert!(!view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
+        });
+    }
+}
+
+#[test]
+fn streamed_edit_groups_match_replay_after_results_and_boundaries() {
+    use crate::feed::Followed;
+    use ev_client::Signal;
+    use ev_protocol::Event;
+
+    let signal = |event: Event| Followed::Signal(Signal::Event(Box::new(event)));
+    let lines = |view: &SessionView| {
+        let Entry::Turn(turn) = &view.transcript.entries[0] else {
+            panic!("turn")
+        };
+        (1..=4)
+            .map(|item| {
+                let Item::Tool(tool) = &turn.items[item] else {
+                    panic!("edit")
+                };
+                let shown = view.tool_view(Key::top(0, item), tool);
+                let tools::Body::Diff(diff) = &shown.body else {
+                    panic!("diff")
+                };
+                diff.lines.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    for attachment in [false, true] {
+        with_fixture("shell", |view, cx| {
+            let source = super::super::fixture::diff_session(4, 1);
+            let mut events: Vec<_> = [0, 1, 2, 3, 4, 6, 8, 10, 5, 7, 9, 11, 12, 13]
+                .into_iter()
+                .map(|index| source[index].clone())
+                .collect();
+            if attachment {
+                events[8].message.as_mut().unwrap().attachments = vec![ev_protocol::Attachment {
+                    reference: "a".repeat(64),
+                    name: "result.png".into(),
+                    mime: "image/png".into(),
+                    ..ev_protocol::Attachment::default()
+                }];
+            }
+            for (index, event) in events.iter_mut().enumerate() {
+                event.seq = (index + 1) as u64;
+            }
+            view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+            view.apply(events[..5].iter().cloned().map(signal).collect(), cx);
+            view.apply(
+                vec![signal(
+                    serde_json::from_value(
+                        serde_json::json!({"type":"live", "time":"2026-10-18T21:41:58Z"}),
+                    )
+                    .unwrap(),
+                )],
+                cx,
+            );
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Item(0, 1)));
+            let Item::Tool(pending) = &view.transcript.turns().next().unwrap().items[1] else {
+                panic!("edit")
+            };
+            let pending = view.tool_view(Key::top(0, 1), pending);
+            view.apply(events[5..8].iter().cloned().map(signal).collect(), cx);
+            assert!(view.rows.iter().any(|(row, _)| *row == Row::Activity(0, 1)));
+            assert!(view.rows.iter().any(|(row, _)| matches!(row, Row::Diff(_))));
+            assert_eq!(
+                view.rows
+                    .iter()
+                    .filter(|(row, _)| matches!(row, Row::Nested(_, 1..=4)))
+                    .count(),
+                4
+            );
+            view.apply(events[8..].iter().cloned().map(signal).collect(), cx);
+            let streamed_rows = view.rows.clone();
+            let streamed_lines = lines(view);
+            let tools::Body::Diff(pending) = &pending.body else {
+                panic!("pending diff")
+            };
+            assert_ne!(
+                pending.lines, streamed_lines[0],
+                "the result replaces its pending preview"
+            );
+            assert!(
+                view.rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Activity(..)))
+            );
+            view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+            view.apply(events.into_iter().map(signal).collect(), cx);
+            // compare both paths after replay has reached the live boundary,
+            // where the newest answer receives its default expansion.
+            view.apply(
+                vec![signal(
+                    serde_json::from_value(
+                        serde_json::json!({"type":"live", "time":"2026-10-18T21:41:58Z"}),
+                    )
+                    .unwrap(),
+                )],
+                cx,
+            );
+            view.folds.open.insert(0);
+            view.relayout(false);
+            assert_eq!(view.rows, streamed_rows);
+            assert_eq!(lines(view), streamed_lines);
+        });
+    }
+}
+
+#[test]
+fn a_toggle_lays_out_what_a_full_layout_does() {
+    for name in ["multiturn", "shell", "tests", "plan", "facts"] {
+        with_fixture(name, |view, cx| {
+            let check = |view: &mut SessionView, what: &str| {
+                let rows = view.rows.clone();
+                view.relayout(false);
+                assert!(view.rows == rows, "{name}: {what}");
+            };
+            for entry in view.turn_entries() {
+                view.toggle_turn(entry, cx);
+                check(view, "turn");
+            }
+            let rows: Vec<Row> = view.rows.iter().map(|(row, _)| *row).collect();
+            for row in rows {
+                match row {
+                    Row::Item(entry, item) | Row::Nested(entry, item) => {
+                        let key = Key::top(entry, item);
+                        view.toggle(key, cx);
+                        check(view, "call");
+                        view.toggle_full(key, cx);
+                        check(view, "full");
+                    }
+                    Row::Plan(entry, item) => {
+                        view.toggle_plan(Key::top(entry, item), cx);
+                        check(view, "plan");
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+}

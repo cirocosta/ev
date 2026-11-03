@@ -802,6 +802,7 @@ mod files;
 pub(crate) use files::FileTab;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
+mod folding;
 mod following;
 mod fork_composer;
 mod forking;
@@ -829,6 +830,7 @@ pub mod perf;
 pub mod preview;
 mod quoting;
 mod reading;
+mod regrouping;
 mod reviewing;
 mod rows;
 mod steering;
