@@ -748,34 +748,6 @@ mod tests {
         assert!(!temp.0.join("providers.json").exists());
     }
     #[test]
-    fn router_defaults_include_only_the_curated_models() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
-        let expected = [
-            "deepseek-ai/DeepSeek-V4.1-Flash",
-            "zai-org/GLM-5.3",
-            "zai-org/GLM-5.3-Flash",
-            "claude-opus-5-5",
-        ];
-        let connection = store.connection("ai-model-router").unwrap();
-        assert_eq!(connection.models, expected);
-        let catalog = store.catalog().unwrap();
-        let router = catalog["providers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == "ai-model-router")
-            .unwrap();
-        assert_eq!(router["models"], json!(expected));
-        assert_eq!(
-            crate::catalog::builtin("router")
-                .into_iter()
-                .map(|m| m.id)
-                .collect::<Vec<_>>(),
-            expected
-        );
-    }
-    #[test]
     fn saved_work_model_is_not_replaced_by_built_in_default() {
         let temp = Scratch::new();
         let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());

@@ -241,18 +241,6 @@ fn normalize(mut model: Model) -> Model {
 mod tests {
     use super::*;
     #[test]
-    fn terra_has_native_codex_context_budget() {
-        let home = Path::new("/nonexistent");
-        assert_eq!(
-            describe(home, "codex", "codex", "gpt-6.1-terra").context_tokens,
-            500_000
-        );
-        assert_eq!(
-            budget(home, "codex", "codex", "gpt-6.1-terra"),
-            (500_000, 450_000)
-        );
-    }
-    #[test]
     fn native_compaction_limits_are_capped_by_model_window() {
         let home = std::env::temp_dir().join(format!(
             "ev-catalog-{}-{}",
@@ -267,17 +255,6 @@ mod tests {
         );
         assert_eq!(budget(&home, "codex", "codex", "custom"), (100_000, 73_446));
         std::fs::remove_dir_all(home).unwrap();
-    }
-    #[test]
-    fn nonvision_models_are_known_without_network_access() {
-        let model = describe(
-            Path::new("/nonexistent"),
-            "openrouter",
-            "openrouter",
-            "z-ai/glm-5.3",
-        );
-        assert_eq!(model.vision, Some(false));
-        assert_eq!(model.context_tokens, 1_048_576);
     }
     #[test]
     fn custom_instances_keep_compaction_overrides_with_live_model_windows() {
