@@ -86,7 +86,7 @@ pub(super) struct TestRow {
     pub(super) item: usize,
     pub(super) file: usize,
     pub(super) case: Option<usize>,
-    /// The call shows inside an open run.
+    /// The call shows inside an open activity section.
     pub(super) nested: bool,
 }
 
@@ -104,7 +104,7 @@ pub(super) struct DiffRow {
     pub(super) item: usize,
     pub(super) line: DiffLine,
     pub(super) edge: diff::Edge,
-    /// The call shows inside an open run.
+    /// The call shows inside an open activity section.
     pub(super) nested: bool,
 }
 
@@ -402,7 +402,7 @@ fn project_rows(
                         continue;
                     }
                     rows.push(Row::Item(e, i));
-                    tool_detail_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
+                    tool_detail_rows(turn, folds, views, (e, i), cwd, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
                         let steps = child_steps(&child.transcript, folds, (e, i), originals);
@@ -435,13 +435,7 @@ fn test_facts(item: Option<&Item>) -> Option<&ev_protocol::TestFacts> {
 
 /// The files of the tests a call ran, while they show, and the cases of
 /// the files that are open.
-fn test_rows(
-    turn: &Turn,
-    folds: &Folds,
-    (entry, item): (usize, usize),
-    nested: bool,
-    rows: &mut Vec<Row>,
-) {
+fn test_rows(turn: &Turn, folds: &Folds, (entry, item): (usize, usize), rows: &mut Vec<Row>) {
     let Some(tests) = test_facts(turn.items.get(item)) else {
         return;
     };
@@ -454,7 +448,8 @@ fn test_rows(
             item,
             file,
             case: None,
-            nested,
+            // activity sections nest what they own, after projection.
+            nested: false,
         };
         rows.push(Row::Test(row));
         if folds.test_open(row, f.failed() > 0) {
@@ -475,10 +470,9 @@ fn tool_detail_rows(
     views: &ToolCache,
     (entry, item): (usize, usize),
     cwd: &str,
-    nested: bool,
     rows: &mut Vec<Row>,
 ) {
-    test_rows(turn, folds, (entry, item), nested, rows);
+    test_rows(turn, folds, (entry, item), rows);
     let Some(Item::Tool(tool)) = turn.items.get(item) else {
         return;
     };
@@ -523,7 +517,7 @@ fn tool_detail_rows(
         Row::Diff(DiffRow {
             entry,
             item,
-            nested,
+            nested: false,
             line,
             edge: diff::Edge {
                 first: n == 0,
