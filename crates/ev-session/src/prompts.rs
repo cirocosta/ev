@@ -175,6 +175,15 @@ mod tests {
     }
 
     #[test]
+    fn code_mode_guidance_reaches_root_and_child_sessions() {
+        for session in [
+            json!({"cwd":"/project"}),
+            json!({"cwd":"/project","parent":{"session":"parent"}}),
+        ] {
+            assert!(compose(&session, false).contains(CODEMODE.trim()));
+        }
+    }
+    #[test]
     fn native_execution_guidance_stays_out_of_hosted_claude() {
         for session in [
             json!({"cwd":"/project"}),
