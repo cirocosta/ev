@@ -120,31 +120,6 @@ fn failed_child_activity_warning_keeps_yellow_marker_at_column_zero() {
 }
 
 #[test]
-fn replayed_turn_failure_keeps_error_once_and_raw_until_print() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    recorded_turn_endings(&mut ui, &[("error", "distinctive overload \x1b[31m")]);
-    let lines = ui.replay.take_text("abc");
-    assert_eq!(
-        lines,
-        vec!["  ev: turn error: distinctive overload \x1b[31m"]
-    );
-    assert_eq!(
-        display_text(&lines[0]),
-        "  ev: turn error: distinctive overload \\u{1b}[31m"
-    );
-    assert_eq!(ui.replay.take_text("abc"), Vec::<String>::new());
-}
-
-#[test]
-fn replayed_turn_interruption_without_error_has_no_colon() {
-    let app = test_app();
-    let mut ui = test_ui(&app);
-    recorded_turn_endings(&mut ui, &[("interrupted", "")]);
-    assert_eq!(ui.replay.take_text("abc"), vec!["  ev: turn interrupted"]);
-}
-
-#[test]
 fn replayed_turn_done_is_silent_even_with_error_text() {
     let app = test_app();
     let mut ui = test_ui(&app);

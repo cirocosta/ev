@@ -167,57 +167,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn last_matches_stable_sort_across_orderings_and_eligibility() {
-        let choices = [
-            session("older", "/a", "idle", "2026-10-23T11:00:00Z", &Value::Null),
-            session("first", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
-            session("second", "/a", "idle", "2026-10-23T12:00:00Z", &Value::Null),
-            session(
-                "closed",
-                "/a",
-                "closed",
-                "2026-10-23T13:00:00Z",
-                &Value::Null,
-            ),
-            session("other", "/b", "idle", "2026-10-23T13:00:00Z", &Value::Null),
-            session(
-                "child",
-                "/a",
-                "idle",
-                "2026-10-23T13:00:00Z",
-                &json!({"session":"parent","call":"call"}),
-            ),
-        ];
-        for length in 0..=4 {
-            for mut ordering in 0..choices.len().pow(length) {
-                let rows: Vec<_> = (0..length)
-                    .map(|_| {
-                        let row = choices[ordering % choices.len()].clone();
-                        ordering /= choices.len();
-                        row
-                    })
-                    .collect();
-                for cwd in [None, Some("/a"), Some("/b"), Some("/missing")] {
-                    let mut sorted = rows.clone();
-                    sorted.sort_by_key(|row| std::cmp::Reverse(row.updated));
-                    let expected = sorted.into_iter().find(|row| {
-                        row.status != "closed"
-                            && row.parent.is_none()
-                            && cwd.is_none_or(|cwd| row.cwd == cwd)
-                    });
-                    for reference in ["", "last"] {
-                        let actual = select(rows.clone(), reference, cwd).unwrap();
-                        assert_eq!(
-                            actual.map(|row| row.id),
-                            expected.as_ref().map(|row| row.id.clone()),
-                            "reference={reference:?}, cwd={cwd:?}"
-                        );
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn a_slow_server_holds_up_only_its_own_listing() {

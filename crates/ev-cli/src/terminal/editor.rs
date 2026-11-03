@@ -667,44 +667,6 @@ mod tests {
         (&text[start..end], anchor - start)
     }
 
-    #[test]
-    #[ignore = "manual viewport timing comparison"]
-    fn viewport_benchmark() {
-        for size in [10_000, 100_000, 1_000_000] {
-            for seed in ["a", "a界👩‍💻لا"] {
-                let text = seed.repeat(size / seed.len());
-                let middle = text
-                    .char_indices()
-                    .find(|(at, _)| *at >= text.len() / 2)
-                    .unwrap()
-                    .0;
-                let mut draft = Draft::default();
-                draft.set(&text);
-                for (position, cursor) in [("home", 0), ("middle", middle), ("end", text.len())] {
-                    draft.cursor = cursor;
-                    for _ in 0..3 {
-                        std::hint::black_box(draft.display(80));
-                    }
-                    let mut samples = Vec::new();
-                    for _ in 0..10 {
-                        let start = std::time::Instant::now();
-                        for _ in 0..10 {
-                            std::hint::black_box(draft.display(80));
-                        }
-                        samples.push(start.elapsed().as_nanos() / 10);
-                    }
-                    samples.sort_unstable();
-                    eprintln!(
-                        "viewport bytes={} seed={seed:?} position={position} median_ns={} max_batch_mean_ns={}",
-                        text.len(),
-                        samples[5],
-                        samples[9]
-                    );
-                }
-            }
-        }
-    }
-
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
     }
