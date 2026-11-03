@@ -25,7 +25,7 @@ use cocoa::{
         NSUInteger, NSURL,
     },
 };
-use core_foundation::{base::CFRelease, runloop::CFRunLoopRun, string::CFStringRef};
+use core_foundation::{runloop::CFRunLoopRun, string::CFStringRef};
 use ctor::ctor;
 use futures::channel::oneshot;
 use itertools::Itertools;
@@ -126,10 +126,6 @@ unsafe fn build_classes() {
                 menu_will_open as extern "C" fn(&mut Object, Sel, id),
             );
             decl.add_method(
-                sel!(applicationDockMenu:),
-                handle_dock_menu as extern "C" fn(&mut Object, Sel, id) -> id,
-            );
-            decl.add_method(
                 sel!(application:openURLs:),
                 open_urls as extern "C" fn(&mut Object, Sel, id, id),
             );
@@ -158,7 +154,6 @@ pub(crate) struct MacPlatformState {
     menu_actions: Vec<Box<dyn Action>>,
     open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
     finish_launching: Option<Box<dyn FnOnce()>>,
-    dock_menu: Option<id>,
     menus: Option<Vec<OwnedMenu>>,
 }
 
@@ -191,7 +186,6 @@ impl MacPlatform {
             menu_actions: Default::default(),
             open_urls: None,
             finish_launching: None,
-            dock_menu: None,
             menus: None,
         }))
     }
@@ -248,29 +242,6 @@ impl MacPlatform {
             }
 
             application_menu
-        }
-    }
-
-    unsafe fn create_dock_menu(
-        &self,
-        menu_items: Vec<MenuItem>,
-        delegate: id,
-        actions: &mut Vec<Box<dyn Action>>,
-        keymap: &Keymap,
-    ) -> id {
-        unsafe {
-            let dock_menu = NSMenu::new(nil);
-            dock_menu.setDelegate_(delegate);
-            for item_config in menu_items {
-                dock_menu.addItem_(Self::create_menu_item(
-                    &item_config,
-                    delegate,
-                    actions,
-                    keymap,
-                ));
-            }
-
-            dock_menu
         }
     }
 
@@ -579,12 +550,6 @@ impl Platform for MacPlatform {
         MacWindow::active_window()
     }
 
-    // Returns the windows ordered front-to-back, meaning that the active
-    // window is the first one in the returned vec.
-    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
-        Some(MacWindow::ordered_windows())
-    }
-
     fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -789,29 +754,6 @@ impl Platform for MacPlatform {
 
     fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
         self.0.lock().menus.clone()
-    }
-
-    fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
-        unsafe {
-            let app: id = msg_send![APP_CLASS, sharedApplication];
-            let mut state = self.0.lock();
-            let actions = &mut state.menu_actions;
-            let new = self.create_dock_menu(menu, NSWindow::delegate(app), actions, keymap);
-            if let Some(old) = state.dock_menu.replace(new) {
-                CFRelease(old as _)
-            }
-        }
-    }
-
-    fn add_recent_document(&self, path: &Path) {
-        if let Some(path_str) = path.to_str() {
-            unsafe {
-                let document_controller: id =
-                    msg_send![class!(NSDocumentController), sharedDocumentController];
-                let url: id = NSURL::fileURLWithPath_(nil, ns_string(path_str));
-                let _: () = msg_send![document_controller, noteNewRecentDocumentURL:url];
-            }
-        }
     }
 
     fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf> {
@@ -1250,18 +1192,6 @@ extern "C" fn menu_will_open(this: &mut Object, _: Sel, _: id) {
             drop(lock);
             callback();
             platform.0.lock().will_open_menu.get_or_insert(callback);
-        }
-    }
-}
-
-extern "C" fn handle_dock_menu(this: &mut Object, _: Sel, _: id) -> id {
-    unsafe {
-        let platform = get_mac_platform(this);
-        let mut state = platform.0.lock();
-        if let Some(id) = state.dock_menu {
-            id
-        } else {
-            nil
         }
     }
 }

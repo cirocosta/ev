@@ -68,14 +68,12 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | --- | --- |
 | Core services | `background_executor`, `foreground_executor`, `text_system` |
 | Lifecycle | `run`, `quit`, `restart`, `activate`, `hide`, `hide_other_apps`, `unhide_other_apps`, `on_quit`, `on_reopen` |
-| Windows and screens | `open_window`, `active_window`, `window_stack`, `displays`, `primary_display`, `window_appearance` |
+| Windows and screens | `open_window`, `active_window`, `displays`, `primary_display`, `window_appearance` |
 | URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths`, `prompt_for_new_path`, `can_select_mixed_files_and_dirs` |
-| Menus | `set_menus`, `get_menus`, `set_dock_menu`, `add_recent_document`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
+| Menus | `set_menus`, `get_menus`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
 | System services | `set_cursor_style`, `should_auto_hide_scrollbars`, clipboard read/write, `app_path`, `path_for_auxiliary_executable` |
 
-A few methods have defaults (`window_stack`, `get_menus`,
-`perform_dock_menu_action`, `add_recent_document`, `update_jump_list`,
-`compositor_name`). Callbacks are registered once, by the `App`, and
+A few methods have defaults (`get_menus`, `compositor_name`). Callbacks are registered once, by the `App`, and
 the platform calls them later from the main thread.
 
 ## The `PlatformWindow` trait
@@ -136,7 +134,7 @@ time (`ClassDecl` in `#[ctor]` functions); their methods are
 [mac/platform.rs](../../crates/ev-gui/src/platform/mac/platform.rs)
 registers `GPUIApplication` (an `NSApplication` subclass) and
 `GPUIApplicationDelegate`, whose methods handle launch, reopen,
-termination, open URLs, menu items, menu validation and the dock menu.
+termination, open URLs, menu items and menu validation.
 `MacPlatformState` (behind a `Mutex`) holds
 the executors, text system, pasteboard, callbacks and the renderer
 `Context` shared by every window.

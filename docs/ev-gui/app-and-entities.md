@@ -153,10 +153,10 @@ creation do not run callbacks. They push an `Effect` onto
 | --- | --- | --- |
 | `Notify` | `notify` | run `observers` of the entity |
 | `Emit` | `emit` | run `event_listeners` whose event type matches |
-| `NotifyGlobalObservers` | `set_global`, `global_mut`, `update_global`, ... | run `global_observers` |
+| `NotifyGlobalObservers` | `set_global`, `update_global`, ... | run `global_observers` |
 | `Defer` | `defer`, observer activation | call the closure |
 | `RefreshWindows` | `refresh_windows` | mark every window dirty |
-| `EntityCreated` | `new` | run `observe_new` callbacks for the type |
+| `EntityCreated` | `new` | run new-entity observers for the type |
 
 Entity `new` and `update`, window updates, `open_window`,
 `AsyncApp::update` and the test contexts' `update` all go through
@@ -248,7 +248,6 @@ type with `impl Global for T {}` ([global.rs](../../crates/ev-gui/src/global.rs)
 | --- | --- |
 | `cx.set_global(v)` | insert or replace; queues a global notification |
 | `cx.global::<G>()` / `try_global` | read; `global` panics if unset |
-| `cx.global_mut::<G>()` | `&mut G`; queues a notification |
 | `cx.update_global(\|g, cx\| ..)` | leases `G` out of the map, then restores and notifies |
 | `cx.default_global::<G>()` | inserts `G::default()` if missing; always queues a notification |
 | `cx.observe_global::<G>(\|cx\| ..)` | runs after notifications for `G` |
