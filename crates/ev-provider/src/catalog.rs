@@ -241,6 +241,13 @@ fn normalize(mut model: Model) -> Model {
 mod tests {
     use super::*;
     #[test]
+    fn known_codex_models_use_their_own_window_and_compact_natively() {
+        assert_eq!(
+            budget(Path::new("/nonexistent"), "codex", "codex", "gpt-6.1-sol"),
+            (500_000, 450_000)
+        );
+    }
+    #[test]
     fn native_compaction_limits_are_capped_by_model_window() {
         let home = std::env::temp_dir().join(format!(
             "ev-catalog-{}-{}",
