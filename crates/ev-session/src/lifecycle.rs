@@ -79,16 +79,6 @@ impl Manager {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn create_general(
-        &self,
-        id: &str,
-        environment: Vec<String>,
-        settings: Settings,
-    ) -> Result<Arc<Session>> {
-        self.create_general_in_project(id, environment, settings, None)
-    }
-
     pub fn work_projects(&self) -> Result<ev_store::work_project::Catalog> {
         Ok(ev_store::work_project::Catalog::open(
             self.state_directory()?.join("project-catalog/catalog.json"),
@@ -2171,7 +2161,7 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .create_general(&id, Vec::new(), settings())
+                .create_general_in_project(&id, Vec::new(), settings(), None)
                 .is_err()
         );
         assert!(
@@ -2325,7 +2315,7 @@ mod tests {
         let id = new_id();
         let session = fixture
             .manager
-            .create_general(&id, Vec::new(), settings())
+            .create_general_in_project(&id, Vec::new(), settings(), None)
             .unwrap();
         assert_eq!(session.info()["general"], true);
         assert_eq!(
@@ -2341,14 +2331,14 @@ mod tests {
             &session,
             &fixture
                 .manager
-                .create_general(&id, Vec::new(), settings())
+                .create_general_in_project(&id, Vec::new(), settings(), None)
                 .unwrap()
         ));
         let other = fixture.session();
         assert!(
             fixture
                 .manager
-                .create_general(text(&other.info(), "id"), Vec::new(), settings())
+                .create_general_in_project(text(&other.info(), "id"), Vec::new(), settings(), None)
                 .is_err()
         );
     }
@@ -2363,7 +2353,7 @@ mod tests {
         assert!(
             fixture
                 .manager
-                .create_general(&new_id(), Vec::new(), settings())
+                .create_general_in_project(&new_id(), Vec::new(), settings(), None)
                 .is_err()
         );
         assert!(fs::read_dir(target).unwrap().next().is_none());
