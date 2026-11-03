@@ -542,11 +542,7 @@ impl<'a> Ui<'a> {
                 result: Ok(None), ..
             }) => {}
             Update::Located(target) => {
-                let Located {
-                    client,
-                    session,
-                    machine,
-                } = *target;
+                let (client, session, machine) = *target;
                 self.client = client;
                 self.args.set_remote(machine);
                 self.switch(session)?;

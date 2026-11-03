@@ -360,11 +360,11 @@ impl Ui<'_> {
                 let sender = self.sender.clone();
                 let generation = self.generation;
                 self.navigate(move |_, _| {
-                    let located = app.locate(&args, &prefix)?;
-                    located.client.claim(&located.session.id)?;
+                    let (client, session, machine) = app.locate(&args, &prefix)?;
+                    client.claim(&session.id)?;
                     let _ = sender.send(Envelope {
                         generation,
-                        update: Update::Located(Box::new(located)),
+                        update: Update::Located(Box::new((client, session, machine))),
                     });
                     Ok(None)
                 })?;
