@@ -332,7 +332,7 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         msg: &str,
         detail: Option<&str>,
         answers: &[PromptButton],
-    ) -> Option<oneshot::Receiver<usize>>;
+    ) -> oneshot::Receiver<usize>;
     fn activate(&self);
     fn is_active(&self) -> bool;
     fn is_hovered(&self) -> bool;

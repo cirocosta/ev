@@ -245,15 +245,13 @@ impl PlatformWindow for TestWindow {
         msg: &str,
         detail: Option<&str>,
         answers: &[PromptButton],
-    ) -> Option<futures::channel::oneshot::Receiver<usize>> {
-        Some(
-            self.0
-                .lock()
-                .platform
-                .upgrade()
-                .expect("platform dropped")
-                .prompt(msg, detail, answers),
-        )
+    ) -> futures::channel::oneshot::Receiver<usize> {
+        self.0
+            .lock()
+            .platform
+            .upgrade()
+            .expect("platform dropped")
+            .prompt(msg, detail, answers)
     }
 
     fn activate(&self) {

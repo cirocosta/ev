@@ -67,13 +67,11 @@ mod mouse_dispatch_tests;
 mod mouse_listeners;
 #[cfg(test)]
 mod press_tests;
-mod prompts;
 #[cfg(test)]
 mod tooltip_tests;
 
 use crate::util::atomic_incr_if_not_zero;
 use mouse_listeners::MouseListeners;
-pub use prompts::*;
 
 pub(crate) const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(864.));
 
@@ -955,7 +953,6 @@ pub struct Window {
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
-    prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
     #[cfg(debug_assertions)]
     inspector: Option<Entity<Inspector>>,
@@ -1382,7 +1379,6 @@ impl Window {
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SubscriberSet::new(),
-            prompt: None,
             client_inset: None,
             #[cfg(debug_assertions)]
             inspector: None,
@@ -2256,15 +2252,9 @@ impl Window {
         sorted_deferred_draws.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
         self.prepaint_deferred_draws(&sorted_deferred_draws, cx);
 
-        let mut prompt_element = None;
         let mut active_drag_element = None;
         let mut tooltip_element = None;
-        if let Some(prompt) = self.prompt.take() {
-            let mut element = prompt.view.any_view().into_any();
-            element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
-            prompt_element = Some(element);
-            self.prompt = Some(prompt);
-        } else if let Some(active_drag) = cx.active_drag.take() {
+        if let Some(active_drag) = cx.active_drag.take() {
             let mut element = active_drag.view.clone().into_any();
             let offset = self.mouse_position() - active_drag.cursor_offset;
             element.prepaint_as_root(offset, AvailableSpace::min_size(), self, cx);
@@ -2290,7 +2280,7 @@ impl Window {
                 state.cancel_pending_if_not_hovered(self);
             }
         }
-        if prompt_element.is_none() && active_drag_element.is_none() {
+        if active_drag_element.is_none() {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
@@ -2305,9 +2295,7 @@ impl Window {
 
         self.paint_deferred_draws(&sorted_deferred_draws, cx);
 
-        if let Some(mut prompt_element) = prompt_element {
-            prompt_element.paint(self, cx);
-        } else if let Some(mut drag_element) = active_drag_element {
+        if let Some(mut drag_element) = active_drag_element {
             drag_element.paint(self, cx);
         } else if let Some(mut tooltip_element) = tooltip_element {
             tooltip_element.paint(self, cx);
@@ -4424,52 +4412,18 @@ impl Window {
         message: &str,
         detail: Option<&str>,
         answers: &[T],
-        cx: &mut App,
+        _cx: &mut App,
     ) -> oneshot::Receiver<usize>
     where
         T: Clone + Into<PromptButton>,
     {
-        let prompt_builder = cx.prompt_builder.take();
-        let Some(prompt_builder) = prompt_builder else {
-            unreachable!("Re-entrant window prompting is not supported by GPUI");
-        };
-
         let answers = answers
             .iter()
             .map(|answer| answer.clone().into())
             .collect::<Vec<_>>();
 
-        let receiver = match &prompt_builder {
-            PromptBuilder::Default => self
-                .platform_window
-                .prompt(level, message, detail, &answers)
-                .unwrap_or_else(|| {
-                    self.build_custom_prompt(&prompt_builder, level, message, detail, &answers, cx)
-                }),
-            PromptBuilder::Custom(_) => {
-                self.build_custom_prompt(&prompt_builder, level, message, detail, &answers, cx)
-            }
-        };
-
-        cx.prompt_builder = Some(prompt_builder);
-
-        receiver
-    }
-
-    fn build_custom_prompt(
-        &mut self,
-        prompt_builder: &PromptBuilder,
-        level: PromptLevel,
-        message: &str,
-        detail: Option<&str>,
-        answers: &[PromptButton],
-        cx: &mut App,
-    ) -> oneshot::Receiver<usize> {
-        let (sender, receiver) = oneshot::channel();
-        let handle = PromptHandle::new(sender);
-        let handle = (prompt_builder)(level, message, detail, answers, handle, self, cx);
-        self.prompt = Some(handle);
-        receiver
+        self.platform_window
+            .prompt(level, message, detail, &answers)
     }
 
     /// Returns the current context stack.

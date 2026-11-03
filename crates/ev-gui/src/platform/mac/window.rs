@@ -1140,7 +1140,7 @@ impl PlatformWindow for MacWindow {
         msg: &str,
         detail: Option<&str>,
         answers: &[PromptButton],
-    ) -> Option<oneshot::Receiver<usize>> {
+    ) -> oneshot::Receiver<usize> {
         // macOs applies overrides to modal window buttons after they are added.
         // Two most important for this logic are:
         // * Buttons with "Cancel" title will be displayed as the last buttons in the modal
@@ -1221,7 +1221,7 @@ impl PlatformWindow for MacWindow {
                 })
                 .detach();
 
-            Some(done_rx)
+            done_rx
         }
     }
 
