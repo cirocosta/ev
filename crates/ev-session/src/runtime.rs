@@ -207,14 +207,7 @@ impl Session {
                 // terminal evidence cannot be retried by polling. capacity and
                 // admission rejection must fence just as uncertain writes do.
                 owner.broken.get_or_insert_with(|| error.clone());
-                if let Some(cancel) = &owner.cancel {
-                    cancel.store(true, Ordering::Release);
-                }
-                if let Some(cancel) = &owner.side_cancel {
-                    cancel.store(true, Ordering::Release);
-                }
-                session.changed.notify_all();
-                session.wake_tools();
+                session.cancel_work(&owner);
             }
             result.map_err(|error| ev_tools::ToolError(error.to_string()))
         })

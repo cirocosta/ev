@@ -1423,6 +1423,31 @@ impl Session {
         }
         Ok(())
     }
+    /// Cancel the turn and side work, and wake whatever waits on them.
+    fn cancel_work(&self, owner: &Inner) {
+        if let Some(cancel) = &owner.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        if let Some(cancel) = &owner.side_cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        self.changed.notify_all();
+        self.wake_tools();
+    }
+    /// Wait until no turn, side work, save or forwarded decision is running.
+    fn wait_work_settled<'a>(&'a self, mut owner: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
+        while owner.cancel.is_some()
+            || owner.side_cancel.is_some()
+            || owner.saving
+            || owner.forwarding
+        {
+            owner = self
+                .changed
+                .wait(owner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        owner
+    }
     /// Wake tool waits, such as shell observations, and provider calls
     /// to see a cancel flag just set.
     fn wake_tools(&self) {
@@ -1609,24 +1634,8 @@ impl Session {
         let mut owner = lock(&self.inner);
         owner.stopping = true;
         self.observer_cancel.set();
-        if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        if let Some(cancel) = &owner.side_cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        self.changed.notify_all();
-        self.wake_tools();
-        while owner.cancel.is_some()
-            || owner.side_cancel.is_some()
-            || owner.saving
-            || owner.forwarding
-        {
-            owner = self
-                .changed
-                .wait(owner)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        self.cancel_work(&owner);
+        owner = self.wait_work_settled(owner);
         owner.subscribers.clear();
         self.summary_changed();
         // cleanup joins autonomous lifecycle publishers, which need the inner lock

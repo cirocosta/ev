@@ -1107,24 +1107,8 @@ impl Session {
         owner.closing = true;
         owner.stopping = true;
         self.observer_cancel.set();
-        if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        if let Some(cancel) = &owner.side_cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        self.changed.notify_all();
-        self.wake_tools();
-        while owner.cancel.is_some()
-            || owner.side_cancel.is_some()
-            || owner.saving
-            || owner.forwarding
-        {
-            owner = self
-                .changed
-                .wait(owner)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        self.cancel_work(&owner);
+        owner = self.wait_work_settled(owner);
         if owner.broken.is_some() {
             self.repair_storage(&mut owner)?;
         }
