@@ -73,6 +73,8 @@ struct Envelope {
     generation: u64,
     update: Update,
 }
+/// Marks an envelope that applies whichever session is current.
+const ANY_GENERATION: u64 = u64::MAX;
 
 /// Updates handled before the composer is painted again, so a burst
 /// paints once and a flood still paints.
@@ -143,7 +145,7 @@ impl Reader {
                 };
                 let failed = matches!(update, Update::ReadFailed(_));
                 let mut envelope = Envelope {
-                    generation: u64::MAX,
+                    generation: ANY_GENERATION,
                     update,
                 };
                 // a full queue must not keep the reader from stopping.
@@ -619,7 +621,7 @@ impl<'a> Ui<'a> {
     /// Handles `envelope` unless it belongs to an earlier session, and
     /// reports what the composer needs.
     fn receive(&mut self, envelope: Envelope) -> Result<Paint> {
-        if envelope.generation == self.generation || envelope.generation == u64::MAX {
+        if envelope.generation == self.generation || envelope.generation == ANY_GENERATION {
             self.update(envelope.update)
         } else {
             Ok(Paint::Unchanged)
@@ -1407,7 +1409,7 @@ impl<'a> Ui<'a> {
                 }
                 if sender
                     .send(Envelope {
-                        generation: u64::MAX,
+                        generation: ANY_GENERATION,
                         update: Update::Voice(Box::new(signal)),
                     })
                     .is_err()
@@ -1418,7 +1420,7 @@ impl<'a> Ui<'a> {
                 }
             });
             let _ = sender.send(Envelope {
-                generation: u64::MAX,
+                generation: ANY_GENERATION,
                 update: Update::VoiceEnded,
             });
         });
