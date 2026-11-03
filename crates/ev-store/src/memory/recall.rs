@@ -15,9 +15,10 @@ pub struct Pool {
 }
 
 fn score(fact: &Fact, query: &HashSet<String>) -> usize {
-    let mut terms = words(&fact.text).into_iter().collect::<HashSet<_>>();
-    terms.extend(fact.tags.iter().cloned());
-    terms.intersection(query).count()
+    let words = words(&fact.text);
+    let terms = words.iter().chain(&fact.tags);
+    let matched = terms.filter(|term| query.contains(*term));
+    matched.collect::<HashSet<_>>().len()
 }
 pub fn search(facts: &[Fact], query: &str, limit: usize) -> Vec<Fact> {
     let query = words(query).into_iter().take(64).collect::<HashSet<_>>();
