@@ -44,6 +44,7 @@ mod search;
 use buffer::{Buffer, Command, VisualMode};
 use std::ops::Range;
 
+use ev_view_ui::editor::{next_word, previous_word, utf16_to_byte};
 use gpui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
@@ -931,35 +932,6 @@ impl EntityInputHandler for FileEditor {
         let offset = self.offset_at(at)?;
         Some(self.offset_to_utf16(offset))
     }
-}
-
-/// the byte offset of a utf-16 offset into `text`.
-fn utf16_to_byte(text: &str, offset: usize) -> usize {
-    let mut utf16 = 0;
-    for (i, c) in text.char_indices() {
-        if utf16 >= offset {
-            return i;
-        }
-        utf16 += c.len_utf16();
-    }
-    text.len()
-}
-
-/// the start of the word before `offset`, skipping spaces.
-fn previous_word(text: &str, offset: usize) -> usize {
-    text[..offset]
-        .split_word_bound_indices()
-        .rev()
-        .find(|(_, word)| !word.trim().is_empty())
-        .map_or(0, |(i, _)| i)
-}
-
-/// the end of the word after `offset`, skipping spaces.
-fn next_word(text: &str, offset: usize) -> usize {
-    text[offset..]
-        .split_word_bound_indices()
-        .find(|(_, word)| !word.trim().is_empty())
-        .map_or(text.len(), |(i, word)| offset + i + word.len())
 }
 
 /// a line of text as last drawn.

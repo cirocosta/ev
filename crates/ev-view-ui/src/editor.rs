@@ -970,7 +970,7 @@ impl EntityInputHandler for Editor {
 }
 
 /// The byte offset of a UTF-16 offset into `text`.
-fn utf16_to_byte(text: &str, offset: usize) -> usize {
+pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
     let mut utf16 = 0;
     for (i, c) in text.char_indices() {
         if utf16 >= offset {
@@ -982,7 +982,7 @@ fn utf16_to_byte(text: &str, offset: usize) -> usize {
 }
 
 /// The start of the word before `offset`, skipping spaces.
-fn previous_word(text: &str, offset: usize) -> usize {
+pub fn previous_word(text: &str, offset: usize) -> usize {
     text[..offset]
         .split_word_bound_indices()
         .rev()
@@ -991,7 +991,7 @@ fn previous_word(text: &str, offset: usize) -> usize {
 }
 
 /// The end of the word after `offset`, skipping spaces.
-fn next_word(text: &str, offset: usize) -> usize {
+pub fn next_word(text: &str, offset: usize) -> usize {
     text[offset..]
         .split_word_bound_indices()
         .find(|(_, word)| !word.trim().is_empty())
