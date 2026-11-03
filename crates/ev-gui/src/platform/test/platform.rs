@@ -1,6 +1,6 @@
 use crate::{
     AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor, Keymap,
-    NoopTextSystem, Platform, PlatformDisplay, PlatformTextSystem, PromptButton, Task, TestDisplay,
+    NoopTextSystem, Platform, PlatformDisplay, PlatformTextSystem, PromptButton, TestDisplay,
     TestWindow, WindowAppearance, WindowParams,
 };
 use anyhow::Result;
@@ -264,10 +264,6 @@ impl Platform for TestPlatform {
         true
     }
 
-    fn reveal_path(&self, _path: &std::path::Path) {
-        unimplemented!()
-    }
-
     fn on_quit(&self, _callback: Box<dyn FnMut()>) {}
 
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {
@@ -307,25 +303,5 @@ impl Platform for TestPlatform {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         self.current_clipboard_item.lock().clone()
-    }
-
-    fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
-        Task::ready(Ok(()))
-    }
-
-    fn read_credentials(&self, _url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        Task::ready(Ok(None))
-    }
-
-    fn delete_credentials(&self, _url: &str) -> Task<Result<()>> {
-        Task::ready(Ok(()))
-    }
-
-    fn register_url_scheme(&self, _: &str) -> Task<anyhow::Result<()>> {
-        unimplemented!()
-    }
-
-    fn open_with_system(&self, _path: &Path) {
-        unimplemented!()
     }
 }

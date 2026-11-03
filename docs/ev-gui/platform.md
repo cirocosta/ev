@@ -69,9 +69,9 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | Core services | `background_executor`, `foreground_executor`, `text_system` |
 | Lifecycle | `run`, `quit`, `restart`, `activate`, `hide`, `hide_other_apps`, `unhide_other_apps`, `on_quit`, `on_reopen` |
 | Windows and screens | `open_window`, `active_window`, `window_stack`, `displays`, `primary_display`, `window_appearance` |
-| URLs and files | `open_url`, `on_open_urls`, `register_url_scheme`, `prompt_for_paths`, `prompt_for_new_path`, `can_select_mixed_files_and_dirs`, `reveal_path`, `open_with_system` |
+| URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths`, `prompt_for_new_path`, `can_select_mixed_files_and_dirs` |
 | Menus | `set_menus`, `get_menus`, `set_dock_menu`, `add_recent_document`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
-| System services | `set_cursor_style`, `should_auto_hide_scrollbars`, clipboard read/write, credentials read/write/delete, `app_path`, `path_for_auxiliary_executable` |
+| System services | `set_cursor_style`, `should_auto_hide_scrollbars`, clipboard read/write, `app_path`, `path_for_auxiliary_executable` |
 
 A few methods have defaults (`window_stack`, `get_menus`,
 `perform_dock_menu_action`, `add_recent_document`, `update_jump_list`,
@@ -258,8 +258,7 @@ through `TestAppContext` and `VisualTestContext`.
   `TestDisplay`, an in-memory clipboard and cursor, and queues of
   prompts that a test answers with `simulate_prompt_answer` or
   `simulate_new_path_selection`. `open_url` records the URL.
-  Credentials are no-ops. Several methods (`run`, `hide`,
-  `prompt_for_paths`, `reveal_path`, `open_with_system`, ...) are
+  Several methods (`run`, `hide`, `prompt_for_paths`, ...) are
   `unimplemented!()` and panic if app code reaches them in a test.
 - `TestWindow` reports scale factor 2.0 and a light appearance, `draw`
   does nothing, and its atlas only hands out ids. Tests drive it with
