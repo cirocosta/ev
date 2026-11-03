@@ -115,7 +115,16 @@ impl fmt::Display for Error {
                 code,
                 message,
                 ..
-            } => write!(f, "provider HTTP {status} {code}: {message}"),
+            } => {
+                f.write_str("provider")?;
+                if *status != 0 {
+                    write!(f, " HTTP {status}")?;
+                }
+                if !code.is_empty() {
+                    write!(f, " ({code})")?;
+                }
+                write!(f, ": {message}")
+            }
             Self::Io(e) => e.fmt(f),
             Self::Json(e) => e.fmt(f),
             Self::Conflict => f.write_str("provider settings changed; reload before saving"),
@@ -586,6 +595,21 @@ mod retry_tests {
     }
 
     #[test]
+    fn upstream_details_are_selected_and_bounded_without_truncating_secrets() {
+        let secret = "credential".repeat(300);
+        let error = fault(
+            403,
+            &serde_json::json!({"error":{"message":"Provider returned error","metadata":{"raw":{"error":{"message":secret},"headers":{"Authorization":"do not expose"}}}}}),
+            None,
+        );
+        let message = crate::chat::mask(error, &secret).to_string();
+        assert!(message.contains("omitted (detail exceeds 2048 bytes)"));
+        assert!(!message.contains("credential"));
+        assert!(!message.contains("Authorization"));
+        assert!(!message.contains("do not expose"));
+    }
+
+    #[test]
     fn retry_after_is_read_in_seconds_up_to_a_minute() {
         let h = |v: &str| {
             let mut m = reqwest::header::HeaderMap::new();
@@ -606,20 +630,102 @@ pub(crate) async fn wait_retry(delay: Duration, cancel: &AtomicBool) -> Result<D
     let start = Instant::now();
     tokio::select! { () = cancelled(cancel) => Err(Error::Cancelled), () = tokio::time::sleep(delay) => Ok(start.elapsed()) }
 }
+fn diagnostic_id(value: &str) -> String {
+    // truncating an echoed credential would prevent the later full-token redaction.
+    if value.len() > 200 {
+        return "omitted (provider ID exceeds 200 bytes)".into();
+    }
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+
+pub(crate) fn request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    ["x-request-id", "request-id", "x-amzn-requestid"]
+        .into_iter()
+        .find_map(|name| headers.get(name)?.to_str().ok().map(diagnostic_id))
+}
+
+pub(crate) fn with_request_id(mut error: Error, id: Option<&str>) -> Error {
+    if let Some(id) = id {
+        if let Error::Json(source) = error {
+            error = Error::Protocol(format!("invalid provider JSON: {source}"));
+        }
+        let message = match &mut error {
+            Error::Provider { message, .. }
+            | Error::ContextLimit(message)
+            | Error::Protocol(message)
+            | Error::Transport(message) => Some(message),
+            _ => None,
+        };
+        if let Some(message) = message
+            && !message.contains("[request ID:")
+        {
+            message.push_str(" [request ID: ");
+            message.push_str(&diagnostic_id(id));
+            message.push(']');
+        }
+    }
+    error
+}
+
 pub(crate) fn fault(
     status: u16,
     value: &serde_json::Value,
     retry_after: Option<Duration>,
 ) -> Error {
     let e = value.get("error").unwrap_or(value);
-    let code = e.get("code").map_or(String::new(), |v| {
-        v.as_str().map_or_else(|| v.to_string(), str::to_owned)
-    });
-    let message = e
+    let code = e
+        .get("code")
+        .filter(|v| !v.is_null())
+        .or_else(|| e.get("type"))
+        .map_or(String::new(), |v| {
+            v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+        });
+    let mut message = e
         .get("message")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("model request failed")
         .to_owned();
+    if let Some(provider) = e
+        .pointer("/metadata/provider_name")
+        .and_then(serde_json::Value::as_str)
+    {
+        message.push_str("; upstream provider: ");
+        message.push_str(&diagnostic_id(provider));
+    }
+    if let Some(raw) = e.pointer("/metadata/raw") {
+        // expose selected structured reasons, not a raw dump of upstream traffic.
+        let decoded = raw
+            .as_str()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+        let raw = decoded.as_ref().unwrap_or(raw);
+        let detail = raw.get("error").unwrap_or(raw);
+        for (field, label) in [
+            ("message", "upstream message"),
+            ("code", "upstream code"),
+            ("type", "upstream type"),
+        ] {
+            if let Some(value) = detail.get(field).and_then(serde_json::Value::as_str) {
+                message.push_str("; ");
+                message.push_str(label);
+                message.push_str(": ");
+                // omit rather than truncate, so credential redaction cannot miss a prefix.
+                message.push_str(if value.len() > 2048 {
+                    "omitted (detail exceeds 2048 bytes)"
+                } else {
+                    value
+                });
+            }
+        }
+    }
+    if let Some(id) = value
+        .get("request_id")
+        .or_else(|| e.get("request_id"))
+        .and_then(serde_json::Value::as_str)
+    {
+        message.push_str(" [request ID: ");
+        message.push_str(&diagnostic_id(id));
+        message.push(']');
+    }
     if [
         "context_length_exceeded",
         "context_window_exceeded",

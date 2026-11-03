@@ -167,6 +167,7 @@ impl Codex {
                     _ => send.body(json.clone()),
                 }
             };
+            let mut request_id = None;
             let result=async {
                 let zstd = compressed.is_some() && COMPRESS.load(std::sync::atomic::Ordering::Relaxed);
                 let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
@@ -176,6 +177,7 @@ impl Codex {
                     response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(false).send()=>r?};
                 }
                 let status=response.status().as_u16();
+                request_id=crate::request_id(response.headers());
                 if status!=200 {
                     let delay=crate::retry_after(response.headers());
                     let bytes=crate::read_response(response,64<<10,cancel).await?;
@@ -196,6 +198,10 @@ impl Codex {
                 }
                 Err(error) => {
                     usage.add(state.usage);
+                    let error = crate::chat::mask(
+                        crate::with_request_id(error, request_id.as_deref()),
+                        &credentials.token,
+                    );
                     // compaction has no externally emitted work; discard partial checkpoints.
                     if state.observed && !compact {
                         let error = if matches!(error.cause(), Error::ContextLimit(_)) {
@@ -612,7 +618,9 @@ impl<'a> Stream<'a> {
                         value["response"]["incomplete_details"]["reason"]
                     )));
                 }
-                return Err(crate::fault(0, fault, None));
+                let mut error = crate::fault(0, fault, None);
+                error = crate::with_request_id(error, value["request_id"].as_str());
+                return Err(error);
             }
             _ => {}
         }

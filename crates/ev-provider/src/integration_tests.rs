@@ -1064,6 +1064,67 @@ fn codex_compaction_single_attempt_and_malformed_checkpoint_are_terminal() {
     }
 }
 #[test]
+fn codex_streamed_context_error_redacts_credentials_and_keeps_request_id() {
+    let temp = Scratch::new();
+    let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
+    let auth: Value = serde_json::from_slice(&fs::read(temp.0.join("auth.json")).unwrap()).unwrap();
+    let token = auth["tokens"]["access_token"].as_str().unwrap();
+    let body = event(json!({"type":"response.output_text.delta","delta":"partial"}))
+        + &event(
+            json!({"type":"response.failed","request_id":"req-stream","response":{"error":{"code":"context_length_exceeded","message":format!("failed {token}")}}}),
+        );
+    let (address, handle, _) = server(vec![(200, body)]);
+    let error = provider
+        .with_test_endpoint(&address)
+        .unwrap()
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Protocol(_)));
+    let text = error.to_string();
+    assert!(!text.contains(token));
+    assert!(text.contains("[redacted]"));
+    assert!(text.contains("req-stream"));
+    assert_eq!(handle.join().unwrap().len(), 1);
+}
+
+#[test]
+fn codex_terminal_stream_failures_keep_header_request_ids() {
+    for body in [
+        event(
+            json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
+        ),
+        "data: not-json\n\n".into(),
+        event(
+            json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call","name":"read","arguments":"not-json"}]}}),
+        ),
+    ] {
+        let temp = Scratch::new();
+        let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
+        let auth: Value =
+            serde_json::from_slice(&fs::read(temp.0.join("auth.json")).unwrap()).unwrap();
+        let token = auth["tokens"]["access_token"].as_str().unwrap().to_owned();
+        let id = format!("req-123-{token}");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/responses", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nx-request-id: {id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let error = provider
+            .with_test_endpoint(&address)
+            .unwrap()
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap_err();
+        worker.join().unwrap();
+        let message = error.to_string();
+        assert!(message.contains("req-123"), "{message}");
+        assert!(!message.contains(&token), "{message}");
+        assert!(message.contains("[redacted]"), "{message}");
+    }
+}
+
+#[test]
 fn codex_completion_still_does_not_retry_after_output() {
     let temp = Scratch::new();
     let body = event(json!({"type":"response.output_text.delta","delta":"started"}));

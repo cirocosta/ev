@@ -195,6 +195,26 @@ fn preoutput_read_and_overload_retries_reset_usage() {
     assert_eq!(result.unwrap().usage, Usage::default());
 }
 #[test]
+fn upstream_metadata_keeps_useful_reason_without_credentials() {
+    let body = event(
+        json!({"error":{"code":403,"message":"Provider returned error","metadata":{"provider_name":"upstream","raw":"{\"error\":{\"message\":\"model unavailable for fixture-key\",\"type\":\"permission_error\"}}"}}}),
+    );
+    let (result, _, requests) = run(
+        vec![(403, body.trim_start_matches("data: ").trim().into())],
+        false,
+    );
+    let error = result.unwrap_err().to_string();
+    assert!(
+        error.contains("model unavailable for [redacted]"),
+        "{error}"
+    );
+    assert!(error.contains("upstream"), "{error}");
+    assert!(error.contains("permission_error"), "{error}");
+    assert!(!error.contains("fixture-key"));
+    assert_eq!(requests.len(), 1);
+}
+
+#[test]
 fn each_output_form_fences_retries_and_preserves_partial_usage() {
     for (output, expected) in [
         (

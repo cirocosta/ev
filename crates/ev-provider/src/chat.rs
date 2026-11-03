@@ -164,8 +164,10 @@ impl Chat {
             for (name, value) in &self.config.headers {
                 send = send.header(name, value);
             }
+            let mut request_id = None;
             let result=async{
                 let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
+                request_id=crate::request_id(response.headers());
                 if response.status().as_u16()!=200{
                     let status=response.status().as_u16();let delay=crate::retry_after(response.headers());
                     let bytes=crate::read_response(response,64<<10,cancel).await?;let value=serde_json::from_slice(&bytes[..bytes.len().min(64<<10)]).unwrap_or(Value::Null);return Err(rejected(status,&value,delay));
@@ -175,7 +177,9 @@ impl Chat {
             }.await;
             let observed = state.observed;
             let usage = state.usage;
-            let result = result.and_then(|()| state.into_response());
+            let result = result
+                .and_then(|()| state.into_response())
+                .map_err(|error| crate::with_request_id(error, request_id.as_deref()));
             match result {
                 Ok(mut response) => {
                     metrics.first_output = response.stats.first_output;
@@ -319,7 +323,7 @@ fn rejected(status: u16, value: &Value, retry_after: Option<Duration>) -> Error 
         other => other,
     }
 }
-fn mask(error: Error, key: &str) -> Error {
+pub(crate) fn mask(error: Error, key: &str) -> Error {
     if key.is_empty() {
         return error;
     }
