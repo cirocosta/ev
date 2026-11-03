@@ -250,14 +250,17 @@ impl Background {
             Ok(())
         }
     }
-    fn provider_store(&self) -> ev_provider::config::Store {
-        self.manager.config.provider.store()
-    }
     fn policy(&self, role: &str) -> Result<(bool, usize)> {
         if let Some(policy) = &self.config.policy {
             return policy(role);
         }
-        let config = self.provider_store().effective().map_err(provider_error)?;
+        let config = self
+            .manager
+            .config
+            .provider
+            .store()
+            .effective()
+            .map_err(provider_error)?;
         let assignment = config
             .defaults
             .role(role)
@@ -555,7 +558,10 @@ impl Background {
                     .map_err(provider_error);
             }
             let (connection, assignment) = self
-                .provider_store()
+                .manager
+                .config
+                .provider
+                .store()
                 .resolve("background")
                 .map_err(provider_error)?;
             self.manager
