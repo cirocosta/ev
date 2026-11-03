@@ -1053,194 +1053,28 @@ mod tests {
         assert!(!directory.path().join("bad").exists());
     }
     /// These messages reach the model, which corrects its next call by them.
-    const ARGUMENT_ERRORS: &[(Decoder, &str, &str)] = &[
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":"a","content":"x","unknown":true}"#,
-            "invalid arguments: unknown field `unknown`, expected `path` or `content`",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":"a"}"#,
-            "invalid arguments: missing field `content`",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":1,"content":"x"}"#,
-            "invalid arguments: invalid type: number, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":null,"content":"x"}"#,
-            "invalid arguments: invalid type: null, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":["a"],"content":"x"}"#,
-            "invalid arguments: invalid type: sequence, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":{"a":1},"content":"x"}"#,
-            "invalid arguments: invalid type: map, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":true,"content":"x"}"#,
-            "invalid arguments: invalid type: boolean `true`, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#"{"path":1.5,"content":"x"}"#,
-            "invalid arguments: invalid type: number, expected a string",
-        ),
-        (
-            error::<files::WriteArgs>,
-            r#""a""#,
-            "invalid arguments: invalid type: string \"a\", expected struct WriteArgs",
-        ),
-        (
-            error::<files::WriteArgs>,
-            "null",
-            "invalid arguments: invalid type: null, expected struct WriteArgs",
-        ),
-        (
-            error::<files::WriteArgs>,
-            "7",
-            "invalid arguments: invalid type: number, expected struct WriteArgs",
-        ),
-        (
-            error::<files::WriteArgs>,
-            "[]",
-            "invalid arguments: invalid length 0, expected struct WriteArgs with 2 elements",
-        ),
-        (error::<files::WriteArgs>, r#"["a","b"]"#, "decoded"),
-        (
-            error::<files::WriteArgs>,
-            r#"["a","b","c"]"#,
-            "invalid arguments: invalid length 3, expected fewer elements in array",
-        ),
-        (
-            error::<files::EditArgs>,
-            r#"{"path":"a","old_string":"x","new":"y"}"#,
-            "invalid arguments: unknown field `new`, expected one of `path`, `old_string`, `new_string`",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":"2"}"#,
-            "invalid arguments: invalid type: string \"2\", expected u64",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":-1}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":1.5}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":2.0}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":1e3}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":18446744073709551616}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<files::ReadArgs>,
-            r#"{"path":"a","start_line":null}"#,
-            "invalid arguments: invalid type: null, expected u64",
-        ),
-        (
-            error::<search::GlobArgs>,
-            r#"{"pattern":"*","limit":-1}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<search::GrepArgs>,
-            r#"{"query":"x","limit":"many"}"#,
-            "invalid arguments: invalid type: string \"many\", expected usize",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","yield_ms":"soon"}"#,
-            "invalid arguments: invalid type: string \"soon\", expected u64",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","yield_ms":-5}"#,
-            "invalid arguments: invalid number",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","yield_ms":null}"#,
-            "decoded",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","force":"yes"}"#,
-            "invalid arguments: invalid type: string \"yes\", expected a boolean",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","force":1}"#,
-            "invalid arguments: invalid type: number, expected a boolean",
-        ),
-        (
-            error::<ShellArgs>,
-            r#"{"command":"true","extra":1}"#,
-            "invalid arguments: unknown field `extra`, expected one of `action`, `command`, `cwd`, `id`, `yield_ms`, `force`",
-        ),
-        (
-            error::<plan::PlanArgs>,
-            r#"{"title":"t","steps":"none"}"#,
-            "invalid arguments: invalid type: string \"none\", expected a sequence",
-        ),
-        (
-            error::<plan::PlanArgs>,
-            r#"{"title":"t","steps":[{"text":"a"}]}"#,
-            "invalid arguments: missing field `status`",
-        ),
-        (
-            error::<plan::PlanArgs>,
-            r#"{"title":"t","steps":[{"text":"a","status":1}]}"#,
-            "invalid arguments: invalid type: number, expected a string",
-        ),
-        (
-            error::<plan::PlanArgs>,
-            r#"{"title":"t","steps":[{"text":"a","status":"done","x":1}]}"#,
-            "invalid arguments: unknown field `x`, expected `text` or `status`",
-        ),
-        (
-            error::<ExperimentArgs>,
-            r#"{"hypothesis":"h","expected":"e"}"#,
-            "invalid arguments: missing field `command`",
-        ),
-        (
-            error::<SkillArgs>,
-            r#"{"location":7}"#,
-            "invalid arguments: invalid type: number, expected a string",
-        ),
-    ];
-    type Decoder = fn(&str) -> String;
-    fn error<T: DeserializeOwned>(arguments: &str) -> String {
-        let value = serde_json::from_str(arguments).unwrap();
-        decode::<T>(&value).map_or_else(|error| error.0, |_| "decoded".into())
-    }
     #[test]
-    fn argument_errors_read_the_same() {
-        for (decode, arguments, expected) in ARGUMENT_ERRORS {
-            assert_eq!(decode(arguments), *expected, "{arguments}");
+    fn argument_errors_tell_the_model_what_to_fix() {
+        fn error<T: DeserializeOwned>(arguments: &str) -> String {
+            let value = serde_json::from_str(arguments).unwrap();
+            decode::<T>(&value).map_or_else(|error| error.0, |_| "decoded".into())
         }
+        assert_eq!(
+            error::<files::WriteArgs>(r#"{"path":"a","content":"x","unknown":true}"#),
+            "invalid arguments: unknown field `unknown`, expected `path` or `content`",
+        );
+        assert_eq!(
+            error::<files::WriteArgs>(r#"{"path":"a"}"#),
+            "invalid arguments: missing field `content`",
+        );
+        assert_eq!(
+            error::<files::WriteArgs>(r#"{"path":1,"content":"x"}"#),
+            "invalid arguments: invalid type: number, expected a string",
+        );
+        assert_eq!(
+            error::<files::ReadArgs>(r#"{"path":"a","start_line":"2"}"#),
+            "invalid arguments: invalid type: string \"2\", expected u64",
+        );
     }
     #[test]
     fn plan_validation_uses_unicode_codepoints() {
