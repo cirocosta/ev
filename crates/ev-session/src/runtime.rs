@@ -1195,6 +1195,9 @@ impl Session {
                 }
                 let offset = owner.partial.len();
                 owner.partial.push_str(&delta);
+                if owner.subscribers.is_empty() {
+                    return;
+                }
                 let turn = owner.state.turn.clone().unwrap_or_default();
                 self.broadcast(
                     &mut owner,
