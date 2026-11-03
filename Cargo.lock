@@ -2120,7 +2120,6 @@ dependencies = [
  "ev-gui-http-client",
  "ev-gui-layout",
  "ev-gui-macros",
- "ev-gui-media",
  "ev-gui-refineable",
  "ev-gui-semantic-version",
  "ev-gui-sum-tree",
@@ -2222,20 +2221,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "ev-gui-media"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bindgen",
- "core-foundation 0.10.0",
- "core-video",
- "ctor",
- "foreign-types",
- "metal",
- "objc",
 ]
 
 [[package]]

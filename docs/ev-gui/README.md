@@ -62,7 +62,6 @@ vendored code unchanged: it still writes `collections::` or `util::`.
 | `ev-gui-perf` | `perf` | data types for the `perf` attribute and its runner binary |
 | `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
 | `ev-gui-semantic-version` | `semantic_version` | `SemanticVersion`, e.g. for macOS version checks |
-| `ev-gui-media` | `media` | CoreMedia/CoreVideo bindings; a macOS dependency not referenced from `src` today |
 
 ## The mental model
 
