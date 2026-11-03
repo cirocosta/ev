@@ -383,6 +383,37 @@ fn calls_return_text_and_data_and_errors_stop() {
 }
 
 #[test]
+fn default_value_limit_is_one_million() {
+    let limits = Limits::default();
+    assert_eq!(limits.values, 1_000_000);
+    assert!(DESCRIPTION.contains("1M values"));
+
+    let mut budget = Budget::new(&limits);
+    budget.values(1_000_000).unwrap();
+    assert_eq!(
+        budget.values(1).unwrap_err(),
+        "program exceeds 1000000 values"
+    );
+
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: "x,".repeat(100_000),
+            ..Reply::default()
+        })],
+        ..Fake::default()
+    };
+    assert_eq!(
+        eval_with(
+            r#"(len (split (get (call "t" {}) "text") ","))"#,
+            &limits,
+            &mut host,
+        )
+        .unwrap(),
+        "100001"
+    );
+}
+
+#[test]
 fn limits_bound_work() {
     let tight = |f: fn(&mut Limits)| {
         let mut limits = Limits::default();
