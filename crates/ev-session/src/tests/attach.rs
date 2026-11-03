@@ -440,12 +440,12 @@ fn a_load_in_either_attach_window_reaches_the_viewer_once() {
         let writer = Arc::new(Mutex::new(None));
         {
             // a weak link: the hook lives in the manager it loads from.
-            let link = manager.downgrade();
+            let link = Arc::downgrade(&manager.0);
             let (id, fired, writer) = (id.clone(), fired.clone(), writer.clone());
             *lock(&manager.dormancy.hook) = Some(Arc::new(move |_, at| {
                 if at == step && !fired.swap(true, Ordering::AcqRel) {
                     // the load waits for the attach's reservation.
-                    let (manager, id) = (link.upgrade().unwrap(), id.clone());
+                    let (manager, id) = (Manager(link.upgrade().unwrap()), id.clone());
                     *lock(&writer) = Some(thread::spawn(move || touch(&manager, &id, 1)));
                 }
             }));

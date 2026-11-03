@@ -41,7 +41,6 @@ pub use background::{Background, BackgroundConfig, MemoryPeer, MemoryPeers};
 pub use goals::GoalAuditor;
 pub(crate) use unload::UNLOAD_AFTER;
 
-use delegation::ManagerLink;
 pub use error::{ErrorCode, Result, SessionError};
 use ev_protocol::authority::AuthoritativeState;
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
@@ -141,7 +140,17 @@ impl Config {
 }
 
 #[derive(Clone)]
-pub struct Manager {
+pub struct Manager(Arc<ManagerState>);
+impl std::ops::Deref for Manager {
+    type Target = ManagerState;
+    fn deref(&self) -> &ManagerState {
+        &self.0
+    }
+}
+/// What every clone of a [`Manager`] shares. `pub` only because `Deref`
+/// names it; it has no public fields or methods.
+#[doc(hidden)]
+pub struct ManagerState {
     config: Arc<Config>,
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     operations: Arc<operations::Operations>,
@@ -188,7 +197,7 @@ impl Manager {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&config.directory, fs::Permissions::from_mode(0o700))?;
         }
-        let manager = Self {
+        let manager = Self(Arc::new(ManagerState {
             config: Arc::new(config),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             operations: Arc::default(),
@@ -206,7 +215,7 @@ impl Manager {
             followers: Arc::default(),
             passive: Arc::default(),
             origins: Arc::default(),
-        };
+        }));
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
         // opens of the store skip this so they never race live work.
@@ -1013,7 +1022,7 @@ pub struct Session {
     pod_freed: AtomicBool,
     /// Held to free an idle pod; each pod tool call holds it shared.
     pod_freeing: std::sync::RwLock<()>,
-    manager: Mutex<Option<ManagerLink>>,
+    manager: Mutex<Option<std::sync::Weak<ManagerState>>>,
     /// The followers of the parent that follows this child, and its id.
     follower: Mutex<Option<(std::sync::Weak<delegation::Followers>, String)>>,
     observer_cancel: Arc<Signal>,
@@ -1143,7 +1152,7 @@ impl Session {
             pod_freeing: std::sync::RwLock::new(()),
             memory_edits: Mutex::new(()),
             lifecycle: Mutex::new(()),
-            manager: Mutex::new(Some(manager.downgrade())),
+            manager: Mutex::new(Some(Arc::downgrade(&manager.0))),
             follower: Mutex::default(),
             observer_cancel: Arc::default(),
             summary_version: AtomicU64::new(0),

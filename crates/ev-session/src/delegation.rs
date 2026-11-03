@@ -9,8 +9,8 @@ pub(crate) use follow::Followers;
 pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
 
 use crate::{
-    Arc, AtomicBool, BTreeMap, Config, Decision, Duration, HashMap, Inner, Input, Manager, Mutex,
-    Ordering, RemoteHandle, Result, Session, SessionError, Value, json, lock, text,
+    Arc, AtomicBool, Decision, Duration, Inner, Input, Manager, Ordering, RemoteHandle, Result,
+    Session, SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
@@ -23,67 +23,12 @@ const LAUNCH_RETRY: Duration = Duration::from_secs(2);
 const REMOTE_OBSERVE_EVERY: Duration = Duration::from_secs(1);
 const CLOSED_TREE: &str = "tree root is closed; this task was not admitted; fork this session to start a new independent tree";
 
-pub(crate) struct ManagerLink {
-    config: Weak<Config>,
-    sessions: Weak<Mutex<HashMap<String, Arc<Session>>>>,
-    operations: Weak<crate::operations::Operations>,
-    stopped: Weak<AtomicBool>,
-    peeks: Weak<Mutex<crate::summaries::Peeks>>,
-    listing: Weak<Mutex<crate::Shared>>,
-    stamped: Weak<Mutex<crate::Stamped>>,
-    compute: Weak<crate::pods::Listing>,
-    environments: Weak<Mutex<HashMap<String, BTreeMap<String, String>>>>,
-    generation: Weak<std::sync::atomic::AtomicU64>,
-    dormancy: Weak<crate::attach::Dormancy>,
-    followers: Weak<Followers>,
-    passive: Weak<crate::peers::Passive>,
-    origins: Weak<crate::origins::Origins>,
-}
-impl ManagerLink {
-    pub(crate) fn upgrade(&self) -> Option<Manager> {
-        Some(Manager {
-            config: self.config.upgrade()?,
-            sessions: self.sessions.upgrade()?,
-            operations: self.operations.upgrade()?,
-            stopped: self.stopped.upgrade()?,
-            peeks: self.peeks.upgrade()?,
-            listing: self.listing.upgrade()?,
-            stamped: self.stamped.upgrade()?,
-            compute: self.compute.upgrade()?,
-            environments: self.environments.upgrade()?,
-            generation: self.generation.upgrade()?,
-            dormancy: self.dormancy.upgrade()?,
-            followers: self.followers.upgrade()?,
-            passive: self.passive.upgrade()?,
-            origins: self.origins.upgrade()?,
-        })
-    }
-}
-impl Manager {
-    pub(crate) fn downgrade(&self) -> ManagerLink {
-        ManagerLink {
-            config: Arc::downgrade(&self.config),
-            sessions: Arc::downgrade(&self.sessions),
-            operations: Arc::downgrade(&self.operations),
-            stopped: Arc::downgrade(&self.stopped),
-            peeks: Arc::downgrade(&self.peeks),
-            listing: Arc::downgrade(&self.listing),
-            stamped: Arc::downgrade(&self.stamped),
-            compute: Arc::downgrade(&self.compute),
-            environments: Arc::downgrade(&self.environments),
-            generation: Arc::downgrade(&self.generation),
-            dormancy: Arc::downgrade(&self.dormancy),
-            followers: Arc::downgrade(&self.followers),
-            passive: Arc::downgrade(&self.passive),
-            origins: Arc::downgrade(&self.origins),
-        }
-    }
-}
 impl Session {
     pub(crate) fn manager(&self) -> Result<Manager> {
         lock(&self.manager)
             .as_ref()
-            .and_then(ManagerLink::upgrade)
+            .and_then(Weak::upgrade)
+            .map(Manager)
             .ok_or_else(|| SessionError::unavailable("session manager is shutting down"))
     }
     pub(crate) fn has_delegation_result(owner: &Inner) -> bool {
