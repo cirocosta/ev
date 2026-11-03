@@ -30,6 +30,21 @@ pub(super) struct Wanted {
     pub(super) seq: Option<u64>,
 }
 
+impl From<OpenTarget> for Wanted {
+    fn from(target: OpenTarget) -> Self {
+        let (prefix, local) = match target {
+            OpenTarget::Cluster(prefix) => (prefix, false),
+            OpenTarget::Local(prefix) => (prefix, true),
+        };
+        Self {
+            local,
+            machine: None,
+            prefix,
+            seq: None,
+        }
+    }
+}
+
 /// A page the main pane shows instead of a session.
 #[derive(Clone)]
 pub(super) enum Page {
@@ -64,20 +79,7 @@ impl Root {
             self.report("failed", "Cannot open session", "32 launch requests are still waiting for session discovery; try again after they resolve", cx);
             return;
         }
-        self.launches.push(match target {
-            OpenTarget::Cluster(prefix) => Wanted {
-                local: false,
-                machine: None,
-                prefix,
-                seq: None,
-            },
-            OpenTarget::Local(prefix) => Wanted {
-                local: true,
-                machine: None,
-                prefix,
-                seq: None,
-            },
-        });
+        self.launches.push(target.into());
         self.open_requested(cx);
         if !self.launches.is_empty()
             && let Some(refresh) = &self.refresh

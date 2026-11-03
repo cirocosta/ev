@@ -6,8 +6,8 @@ use async_channel::Sender;
 use ev_client::{Client, Endpoint, Signal};
 use ev_protocol::{Event, TYPE_LIVE, TYPE_TURN_START};
 use gpui::{
-    Application, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::{
@@ -21,77 +21,78 @@ pub(crate) mod activity;
 const FIXTURE: &str = include_str!("../../ev-protocol/tests/fixtures/continuous-shell.jsonl");
 const COMPACT_ROWS: &str = include_str!("terminal_demo/compact-rows.jsonl");
 
-pub fn open(timeline: bool) {
-    open_mode(timeline, false, false);
+#[derive(Clone, Copy, PartialEq)]
+pub enum Demo {
+    Feed,
+    Timeline,
+    Activity,
+    Programs,
 }
 
-pub fn open_activity() {
-    open_mode(false, true, false);
+impl Demo {
+    /// A study of one surface: replays at once, without the inspector.
+    fn is_study(self) -> bool {
+        matches!(self, Self::Activity | Self::Programs)
+    }
 }
 
-pub fn open_programs() {
-    open_mode(false, false, true);
-}
-
-fn open_mode(timeline: bool, activity: bool, programs: bool) {
-    Application::new()
-        .with_assets(crate::icons::Assets)
-        .run(move |cx| {
-            crate::setup(cx);
-            crate::layout::init(cx);
-            if activity || programs {
-                let mut panes = crate::layout::Panes::of(cx);
-                panes.inspector_open = false;
-                cx.set_global(panes);
-            }
-            crate::shortcuts::init(cx);
-            cx.on_action(|_: &crate::Quit, cx| cx.quit());
-            cx.set_menus(vec![gpui::Menu {
-                name: "Synthetic session feed".into(),
-                items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
-            }]);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1120.), px(900.)),
-                        cx,
-                    ))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Synthetic session feed — commands are not executed".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(16.))),
-                    }),
-                    window_min_size: Some(size(px(if programs { 360. } else { 580. }), px(620.))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    theme::set_appearance(window.appearance());
-                    window
-                        .observe_window_appearance(|window, _| {
-                            theme::set_appearance(window.appearance());
-                            window.refresh();
-                        })
-                        .detach();
-                    cx.new(|cx| Host::new(timeline, activity, programs, cx))
-                },
-            )
-            .expect("open synthetic session feed");
-            cx.activate(true);
-        });
+pub fn open(demo: Demo) {
+    crate::run_app(move |cx| {
+        crate::layout::init(cx);
+        if demo.is_study() {
+            let mut panes = crate::layout::Panes::of(cx);
+            panes.inspector_open = false;
+            cx.set_global(panes);
+        }
+        crate::shortcuts::init(cx);
+        cx.on_action(|_: &crate::Quit, cx| cx.quit());
+        cx.set_menus(vec![gpui::Menu {
+            name: "Synthetic session feed".into(),
+            items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
+        }]);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1120.), px(900.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Synthetic session feed — commands are not executed".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.), px(16.))),
+                }),
+                window_min_size: Some(size(
+                    px(if demo == Demo::Programs { 360. } else { 580. }),
+                    px(620.),
+                )),
+                ..Default::default()
+            },
+            |window, cx| {
+                theme::set_appearance(window.appearance());
+                window
+                    .observe_window_appearance(|window, _| {
+                        theme::set_appearance(window.appearance());
+                        window.refresh();
+                    })
+                    .detach();
+                cx.new(|cx| Host::new(demo, cx))
+            },
+        )
+        .expect("open synthetic session feed");
+        cx.activate(true);
+    });
 }
 
 struct Host {
     session: Entity<SessionView>,
     sender: Sender<Followed>,
     playback: Option<Task<()>>,
-    timeline: bool,
-    activity: bool,
-    programs: bool,
+    demo: Demo,
 }
 
 impl Host {
-    fn new(timeline: bool, activity: bool, programs: bool, cx: &mut Context<Self>) -> Self {
+    fn new(demo: Demo, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::unbounded();
         let identity = ev_client::new_client_id();
         // /dev/null is not a directory: even normal composer/service requests
@@ -114,11 +115,9 @@ impl Host {
             session,
             sender,
             playback: None,
-            timeline,
-            activity,
-            programs,
+            demo,
         };
-        if activity || programs {
+        if demo.is_study() {
             host.replay(cx);
         }
         host
@@ -159,21 +158,15 @@ impl Host {
     fn replay(&mut self, cx: &mut Context<Self>) {
         // cancel the previous producer before queuing the reset.
         self.playback = None;
-        let events = if self.activity {
-            activity::events()
-        } else if self.programs {
-            include_str!("terminal_demo/programs.jsonl")
+        let events = match self.demo {
+            Demo::Activity => activity::events(),
+            Demo::Programs => include_str!("terminal_demo/programs.jsonl")
                 .lines()
                 .map(|line| serde_json::from_str(line).expect("valid synthetic program event"))
-                .collect()
-        } else {
-            events(self.timeline)
+                .collect(),
+            Demo::Feed | Demo::Timeline => events(self.demo == Demo::Timeline),
         };
-        let delay = if self.activity || self.programs {
-            15
-        } else {
-            200
-        };
+        let delay = if self.demo.is_study() { 15 } else { 200 };
         let sender = self.sender.clone();
         self.playback = Some(cx.spawn(async move |this, cx| {
             if sender.send(Followed::Signal(Signal::Reset)).await.is_err() {
@@ -214,7 +207,7 @@ impl Host {
                 cx.notify();
             });
         }));
-        if self.timeline {
+        if self.demo == Demo::Timeline {
             self.session.update(cx, SessionView::show_timeline);
         }
         cx.notify();
@@ -272,7 +265,7 @@ impl Render for Host {
                     .text_size(px(12.))
                     .text_color(theme::muted())
                     .child("Synthetic session feed — commands are not executed")
-                    .when(self.activity, |bar| {
+                    .when(self.demo == Demo::Activity, |bar| {
                         bar.children(["Headers", "Activity", "Results", "Agent", "Image"].map(
                             |section| {
                                 div()

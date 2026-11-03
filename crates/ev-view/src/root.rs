@@ -311,20 +311,7 @@ impl Root {
         let first = feed.updates.try_recv().ok();
         let mut root = Self::with_feed(None, feed.updates, Seen::load(), cx);
         root.refresh = Some(feed.refresh);
-        root.open = open.map(|target| match target {
-            OpenTarget::Cluster(prefix) => Wanted {
-                machine: None,
-                prefix,
-                local: false,
-                seq: None,
-            },
-            OpenTarget::Local(prefix) => Wanted {
-                machine: None,
-                prefix,
-                local: true,
-                seq: None,
-            },
-        });
+        root.open = open.map(Wanted::from);
         root.prefs = Preferences::load();
         root.load_workbench(cx);
         root.fork_recovery.directory = crate::record::path("view-fork-intents");

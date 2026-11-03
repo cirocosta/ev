@@ -93,85 +93,56 @@ fn main() {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => open_window(None, false),
-        ["open", session] if !session.starts_with('-') => open_window(
-            Some(root::OpenTarget::Cluster((*session).to_string())),
-            false,
-        ),
-        ["open", "--local", session] if full_session_id(session) => {
-            open_window(Some(root::OpenTarget::Local((*session).to_string())), false);
+        [] => open_window(instance::Request::Activate),
+        ["open", session] if !session.starts_with('-') => {
+            open_window(instance::Request::Cluster((*session).to_string()));
         }
-        ["settings"] => open_window(None, true),
+        ["open", "--local", session] if full_session_id(session) => {
+            open_window(instance::Request::Local((*session).to_string()));
+        }
+        ["settings"] => open_window(instance::Request::Settings),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
         ["memory-demo"] => memory::demo::open(),
-        ["terminal-demo"] | ["terminal-demo", "--feed"] => terminal_demo::open(false),
-        ["timeline-demo"] => terminal_demo::open(true),
-        ["activity-demo"] => terminal_demo::open_activity(),
-        ["program-demo"] => terminal_demo::open_programs(),
+        ["terminal-demo"] | ["terminal-demo", "--feed"] => {
+            terminal_demo::open(terminal_demo::Demo::Feed);
+        }
+        ["timeline-demo"] => terminal_demo::open(terminal_demo::Demo::Timeline),
+        ["activity-demo"] => terminal_demo::open(terminal_demo::Demo::Activity),
+        ["program-demo"] => terminal_demo::open(terminal_demo::Demo::Programs),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
         [mode @ ("composer-preview" | "question-preview")] => {
             let questions = *mode == "question-preview";
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(move |cx: &mut App| {
-                    setup(cx);
-                    if questions {
-                        session::preview::open_questions(cx);
-                    } else {
-                        session::preview::open_composers(cx);
-                    }
-                });
+            run_app(move |cx| {
+                if questions {
+                    session::preview::open_questions(cx);
+                } else {
+                    session::preview::open_composers(cx);
+                }
+            });
         }
         #[cfg(feature = "perf")]
         [mode @ ("visibility-preview" | "machine-preview")] => {
             let machine = *mode == "machine-preview";
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(move |cx: &mut App| {
-                    setup(cx);
-                    session::exploring::preview::open(cx, machine);
-                });
+            run_app(move |cx| session::exploring::preview::open(cx, machine));
         }
         #[cfg(feature = "perf")]
         ["scroll-preview", size @ ("short" | "long")] => {
             let short = *size == "short";
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(move |cx: &mut App| {
-                    setup(cx);
-                    root::perf::scroll_preview(cx, short);
-                });
+            run_app(move |cx| root::perf::scroll_preview(cx, short));
         }
         #[cfg(feature = "perf")]
         ["feed-style-preview", scene] => {
             let scene = (*scene).to_owned();
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(move |cx: &mut App| {
-                    setup(cx);
-                    session::style_preview::open(cx, &scene);
-                });
+            run_app(move |cx| session::style_preview::open(cx, &scene));
         }
         #[cfg(feature = "perf")]
-        ["feed-preview"] => {
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(|cx: &mut App| {
-                    setup(cx);
-                    session::preview::open(cx);
-                });
-        }
+        ["feed-preview"] => run_app(session::preview::open),
         #[cfg(feature = "perf")]
         ["perf", rest @ ..] => {
             let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
-            Application::new()
-                .with_assets(icons::Assets)
-                .run(move |cx: &mut App| {
-                    setup(cx);
-                    bench::main(&rest, cx);
-                });
+            run_app(move |cx| bench::main(&rest, cx));
         }
         _ => {
             eprintln!("{USAGE}");
@@ -207,6 +178,16 @@ fn exit_on_error(result: Result<(), String>) {
     }
 }
 
+/// Runs a window process that needs only the common setup.
+fn run_app(open: impl FnOnce(&mut App) + 'static) {
+    Application::new()
+        .with_assets(icons::Assets)
+        .run(move |cx: &mut App| {
+            setup(cx);
+            open(cx);
+        });
+}
+
 /// Loads what every window draws with.
 fn setup(cx: &mut App) {
     perf::startup("app");
@@ -236,16 +217,7 @@ fn full_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn open_window(open: Option<root::OpenTarget>, settings_only: bool) {
-    let request = if settings_only {
-        instance::Request::Settings
-    } else {
-        match open {
-            Some(root::OpenTarget::Cluster(id)) => instance::Request::Cluster(id),
-            Some(root::OpenTarget::Local(id)) => instance::Request::Local(id),
-            None => instance::Request::Activate,
-        }
-    };
+fn open_window(request: instance::Request) {
     let owner = match instance::Scope::local()
         .and_then(|scope| instance::launch(&scope, request.clone()))
     {

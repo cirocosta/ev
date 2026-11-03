@@ -3,8 +3,8 @@
 use ev_client::{Client, Endpoint, MemoryList};
 use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse};
 use gpui::{
-    Application, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+    Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use super::{MemoryPanel, Scope};
@@ -13,46 +13,43 @@ use crate::theme;
 const PROJECT: &str = "github.com/cirocosta/ev";
 
 pub(crate) fn open() {
-    Application::new()
-        .with_assets(crate::icons::Assets)
-        .run(|cx| {
-            crate::setup(cx);
-            crate::layout::init(cx);
-            crate::shortcuts::init(cx);
-            cx.on_action(|_: &crate::Quit, cx| cx.quit());
-            cx.set_menus(vec![gpui::Menu {
-                name: "Synthetic memory sidebar".into(),
-                items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
-            }]);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(900.), px(700.)),
-                        cx,
-                    ))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Synthetic memory sidebar study".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(16.), px(16.))),
-                    }),
-                    window_min_size: Some(size(px(760.), px(620.))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    theme::set_appearance(window.appearance());
-                    window
-                        .observe_window_appearance(|window, _| {
-                            theme::set_appearance(window.appearance());
-                            window.refresh();
-                        })
-                        .detach();
-                    cx.new(Host::new)
-                },
-            )
-            .expect("open synthetic memory sidebar");
-            cx.activate(true);
-        });
+    crate::run_app(|cx| {
+        crate::layout::init(cx);
+        crate::shortcuts::init(cx);
+        cx.on_action(|_: &crate::Quit, cx| cx.quit());
+        cx.set_menus(vec![gpui::Menu {
+            name: "Synthetic memory sidebar".into(),
+            items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
+        }]);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(900.), px(700.)),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Synthetic memory sidebar study".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.), px(16.))),
+                }),
+                window_min_size: Some(size(px(760.), px(620.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                theme::set_appearance(window.appearance());
+                window
+                    .observe_window_appearance(|window, _| {
+                        theme::set_appearance(window.appearance());
+                        window.refresh();
+                    })
+                    .detach();
+                cx.new(Host::new)
+            },
+        )
+        .expect("open synthetic memory sidebar");
+        cx.activate(true);
+    });
 }
 
 struct Host {
