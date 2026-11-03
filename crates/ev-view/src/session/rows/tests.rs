@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use super::super::fixture;
+use super::activity::ActivitySummary;
 use super::*;
 use ev_protocol::Event;
 
