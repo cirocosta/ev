@@ -535,7 +535,19 @@ pub(super) mod tests {
     pub(crate) fn stub(
         responses: Vec<(u16, serde_json::Value)>,
     ) -> (Client, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        let (client, task, _) = stub_with_requests(responses);
+        (client, task)
+    }
+
+    fn stub_with_requests(
+        responses: Vec<(u16, serde_json::Value)>,
+    ) -> (
+        Client,
+        std::thread::JoinHandle<Vec<serde_json::Value>>,
+        std::sync::mpsc::Receiver<String>,
+    ) {
         use std::io::{BufRead as _, Read as _, Write as _};
+        let (requests, received) = std::sync::mpsc::channel();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::new(
             ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
@@ -551,6 +563,7 @@ pub(super) mod tests {
                 let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
+                let _ = requests.send(line.trim_end().to_owned());
                 let mut length = 0;
                 loop {
                     let mut line = String::new();
@@ -570,7 +583,7 @@ pub(super) mod tests {
             }
             bodies
         });
-        (client, task)
+        (client, task, received)
     }
 
     #[gpui::test]
@@ -628,6 +641,77 @@ pub(super) mod tests {
         assert_eq!(bodies.len(), 4);
         assert_eq!(bodies[0]["review"]["summary"], "Keep this summary");
         assert_eq!(bodies[3], bodies[0]);
+        root.update(cx, |root, _| assert!(root.archive_review.is_none()));
+    }
+
+    #[gpui::test]
+    fn archive_takeover_retry_skips_completed_descendants(cx: &mut gpui::TestAppContext) {
+        let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
+        let (leaf, child, owner) = (key(8), key(7), key(5));
+        let (client, task, requests) = stub_with_requests(vec![
+            (200, serde_json::json!({})),
+            (
+                409,
+                serde_json::json!({"code":"not_controller", "error":"another client controls this session"}),
+            ),
+            (200, serde_json::json!([])),
+            (200, serde_json::json!({})),
+            (200, serde_json::json!({})),
+            (200, serde_json::json!({})),
+        ]);
+        let targets = [leaf.clone(), child.clone(), owner.clone()]
+            .into_iter()
+            .map(|key| Target {
+                key,
+                client: client.clone(),
+                claim: false,
+                cleanup_only: false,
+            })
+            .collect::<Vec<_>>();
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let view = cx.new(|cx| Review::new("Owner", "Keep this tree", None, 3, cx));
+        root.update(cx, |root, cx| {
+            root.archive_review = Some(view.clone());
+            root.archive_review_key = Some(owner.clone());
+            cx.subscribe(&view, move |root, view, event, cx| {
+                root.archive_review_event(&view, &owner, &targets, event, cx);
+            })
+            .detach();
+            view.update(cx, Review::submit);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            vec![
+                format!("POST /v1/sessions/{}/close HTTP/1.1", leaf.1),
+                format!("POST /v1/sessions/{}/close HTTP/1.1", child.1),
+                "GET /v1/sessions HTTP/1.1".into(),
+            ]
+        );
+        view.update(cx, |v, _| {
+            assert_eq!(v.completed, vec![leaf.clone()]);
+            assert!(!v.working());
+        });
+        view.update(cx, Review::submit);
+        cx.run_until_parked();
+        let bodies = task.join().unwrap();
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            vec![
+                format!("POST /v1/sessions/{}/claim HTTP/1.1", child.1),
+                format!("POST /v1/sessions/{}/close HTTP/1.1", child.1),
+                format!("POST /v1/sessions/{}/close HTTP/1.1", key(5).1),
+            ]
+        );
+        assert_eq!(bodies[5]["review"]["summary"], "Keep this tree");
         root.update(cx, |root, _| assert!(root.archive_review.is_none()));
     }
 
