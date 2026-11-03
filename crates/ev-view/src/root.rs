@@ -53,6 +53,7 @@ mod recovery_dispatch_tests;
 mod recovery_tests;
 mod starting;
 mod tabs;
+mod window_keys;
 mod workbench;
 mod workbench_ui;
 
@@ -742,7 +743,7 @@ impl Root {
         self.subscriptions.push(activation);
         self.tell_focus(Some(window.is_window_active()), cx);
         self.persistence.window = Some(window.window_handle());
-        tabs::window_keys(&cx.entity().downgrade(), window.window_handle(), cx);
+        window_keys::window_keys(&cx.entity().downgrade(), window.window_handle(), cx);
     }
 
     /// Tells the inbox where the reader looks, and whether the window is

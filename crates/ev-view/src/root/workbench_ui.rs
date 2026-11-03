@@ -887,7 +887,7 @@ mod tests {
         });
         cx.update(|window, cx| {
             crate::shortcuts::init(cx);
-            super::super::tabs::window_keys(&root.downgrade(), window.window_handle(), cx);
+            super::super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
             window.activate_window();
         });
         cx.simulate_resize(gpui::size(px(1450.), px(900.)));

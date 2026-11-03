@@ -1,0 +1,497 @@
+use super::*;
+use crate::{attention::Seen, root::fixture};
+use gpui::TestAppContext;
+
+#[gpui::test]
+fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
+    let key: Key = ("mac".into(), format!("{:032x}", 5));
+    let (_, rx) = async_channel::bounded(1);
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut session = fixture::session(5);
+        session.title = "Distinguish secondary viewer ownership".into();
+        root.machines = Ok(fixture::listing(std::iter::once(session)));
+        root.select_tab(&key, cx);
+        root.session.as_ref().unwrap().update(cx, |view, cx| {
+            view.show_file("CONTRIBUTING.md", "contribution guide".into(), cx);
+        });
+        root
+    });
+    cx.run_until_parked();
+    for dirty in [false, true] {
+        if dirty {
+            root.read_with(cx, |root, _| root.session.clone().unwrap())
+                .update(cx, |view, cx| {
+                    view.file_editor()
+                        .unwrap()
+                        .update(cx, |editor, cx| editor.saved("original guide".into(), cx));
+                });
+            cx.run_until_parked();
+        }
+        // cached strips reuse scene commands; measure a fresh paint.
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let tab = cx.debug_bounds("conversation-tab-0").unwrap();
+        let prefix = cx.debug_bounds("file-session-prefix").unwrap();
+        let name = cx.debug_bounds("file-name").unwrap();
+        let close = cx.debug_bounds("close-conversation-tab-0").unwrap();
+        assert_eq!(tab.size, gpui::size(px(TAB), px(theme::TABS)));
+        assert_eq!(prefix.size.width, px(38.));
+        assert_eq!(prefix.size.height, name.size.height, "single text line");
+        assert!(
+            prefix.top() >= tab.top(),
+            "prefix must fit above: {prefix:?}"
+        );
+        assert!(
+            prefix.bottom() <= tab.bottom(),
+            "prefix must fit below: {prefix:?}"
+        );
+        assert_eq!(prefix.center().y, name.center().y);
+        assert!(name.left() > prefix.right(), "leave room for the file icon");
+        assert!(name.size.width > px(0.));
+        assert!(name.right() <= close.left());
+        assert!(close.right() <= tab.right());
+        assert_eq!(close.size, gpui::size(px(20.), px(20.)));
+        let modified = cx.debug_bounds("file-modified");
+        assert_eq!(modified.is_some(), dirty);
+        if let Some(modified) = modified {
+            assert!(modified.left() >= name.right());
+            assert!(modified.right() <= close.left());
+            assert_eq!(modified.center().y, prefix.center().y);
+        }
+    }
+}
+
+fn delayed_fork_server() -> (
+    ev_client::Client,
+    std::sync::mpsc::Sender<()>,
+    std::thread::JoinHandle<Vec<Vec<u8>>>,
+) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = ev_client::Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "viewer",
+    );
+    let (release, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for index in 0..2 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(err) => panic!("accept: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            bodies.push(body);
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            // the first fork loses its answer.
+            if index == 0 {
+                continue;
+            }
+            let body =
+                r#"{"id":"forked","cwd":"/w","status":"idle","updated":"2026-10-18T10:00:00Z"}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        bodies
+    });
+    (client, release, worker)
+}
+
+#[test]
+fn closed_source_keeps_delayed_fork_completion_and_retry_identity() {
+    let (client, release, worker) = delayed_fork_server();
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+        root.persistence.status = super::super::persistence::Status::Unavailable;
+        root
+    });
+    let source_key = ("mac".into(), format!("{:032x}", 5));
+    let other = ("mac".into(), format!("{:032x}", 6));
+    release.send(()).unwrap();
+    root.update(&mut cx, |root, cx| {
+        root.ensure_tab(source_key.clone(), &crate::bench_client(), cx);
+        root.select_tab(&source_key, cx);
+        root.session.as_ref().unwrap().update(cx, |view, cx| {
+            view.set_fork_client(client);
+            view.fork_from(123, cx);
+        });
+        root.select_tab(&other, cx);
+        root.close_tab(&source_key, cx);
+        assert!(root.retained.contains_key(&source_key));
+        assert!(root.session_events.contains_key(&source_key));
+    });
+    cx.run_until_parked();
+    release.send(()).unwrap();
+    root.update(&mut cx, |root, cx| {
+        assert_eq!(root.selected.as_ref(), Some(&other));
+        assert!(
+            root.inbox
+                .read(cx)
+                .all()
+                .next()
+                .unwrap()
+                .1
+                .detail
+                .contains("again to retry")
+        );
+        assert!(
+            root.tabs.contains(&source_key),
+            "failed source must be reachable"
+        );
+        let source = root.retained[&source_key].clone();
+        source.update(cx, |view, cx| view.fork_from(123, cx));
+        root.close_tab(&source_key, cx);
+    });
+    cx.run_until_parked();
+    let bodies = worker.join().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0], bodies[1]);
+    root.update(&mut cx, |root, _| {
+        assert_eq!(root.selected.as_ref(), Some(&other));
+        assert!(root.tabs.contains(&("mac".into(), "forked".into())));
+        assert!(!root.retained.contains_key(&source_key));
+        assert!(!root.session_events.contains_key(&source_key));
+        assert!(root.composer_focus.is_none());
+    });
+}
+
+#[test]
+fn keyboard_closes_reopens_and_numbers_tabs() {
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+        root
+    });
+    root.update(&mut cx, |root, cx| {
+        let keys: Vec<Key> = (5..8)
+            .map(|id| ("mac".into(), format!("{id:032x}")))
+            .collect();
+        for key in &keys {
+            root.select_tab(key, cx);
+        }
+        root.select_tab_at(Some(0), cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[0]));
+        root.select_tab_at(None, cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+        root.select_tab_at(Some(7), cx);
+        assert_eq!(
+            root.selected.as_ref(),
+            Some(&keys[2]),
+            "past the end, nothing"
+        );
+        root.close_selected_tab(cx);
+        root.close_tab_by_reader(&keys[0], cx);
+        assert_eq!(root.tabs, [keys[1].clone()]);
+        root.reopen_closed_tab(cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[0]));
+        root.reopen_closed_tab(cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+        assert_eq!(root.tabs.len(), 3);
+        // closed for the reader, such as by a deletion: not reopened.
+        root.close_tab(&keys[1], cx);
+        root.reopen_closed_tab(cx);
+        assert_eq!(root.tabs.len(), 2);
+    });
+}
+
+#[test]
+fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
+        root
+    });
+    root.update(&mut cx, |root, cx| {
+        let key: Key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        root.show_directory(cx);
+        assert!(root.page.is_some());
+        root.composer_focus = None;
+        // escape dismisses the page; back revisits history instead.
+        root.dismiss_page(cx);
+        assert!(root.page.is_none());
+        assert_eq!(root.selected.as_ref(), Some(&key));
+        assert_eq!(
+            root.composer_focus,
+            root.session.as_ref().map(gpui::Entity::entity_id)
+        );
+    });
+}
+
+#[test]
+fn new_session_opens_prompt_without_reusing_the_open_sessions_directory() {
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+        root
+    });
+    root.update(&mut cx, |root, cx| {
+        let key: Key = ("mac".into(), format!("{:032x}", 6));
+        root.select_tab(&key, cx);
+        root.show_new_session(cx);
+        assert!(root.setups.is_empty());
+        assert!(matches!(root.page, Some(super::super::Page::NewSession(_))));
+        assert!(root.new_session.is_some());
+    });
+}
+
+#[test]
+fn closing_tabs_only_hides_conversations_and_releases_listeners() {
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+        root
+    });
+    root.update(&mut cx, |root, cx| {
+        let keys: Vec<Key> = (5..8)
+            .map(|id| ("mac".into(), format!("{id:032x}")))
+            .collect();
+        for key in &keys {
+            root.select_tab(key, cx);
+        }
+        root.select_tab(&keys[1], cx);
+        assert_eq!(root.tabs, keys);
+        root.close_tab(&keys[1], cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+        assert!(root.listed(&keys[1]).is_some());
+        assert!(!root.session_events.contains_key(&keys[1]));
+        assert!(!root.retained.contains_key(&keys[1]));
+        root.close_tab(&keys[0], cx);
+        assert_eq!(root.selected.as_ref(), Some(&keys[2]));
+        root.close_tab(&keys[2], cx);
+        assert!(root.selected.is_none());
+        assert_eq!(root.tabs, Vec::<Key>::new());
+        assert!(root.session_events.is_empty());
+    });
+}
+
+#[test]
+fn inactive_creation_is_subscribed_without_taking_selection() {
+    let mut cx = TestAppContext::single();
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+        root
+    });
+    root.update(&mut cx, |root, cx| {
+        let first = ("mac".into(), format!("{:032x}", 5));
+        let second = ("mac".into(), format!("{:032x}", 6));
+        root.select_tab(&first, cx);
+        let source = root.session.clone().unwrap();
+        root.select_tab(&second, cx);
+        let request = crate::session::OpenSession {
+            machine: "mac".into(),
+            session: "new".into(),
+        };
+        source.update(cx, |_, cx| cx.emit(crate::session::NewSession(request)));
+    });
+    cx.run_until_parked();
+    root.update(&mut cx, |root, cx| {
+        assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 6))));
+        let key = ("mac".into(), "new".into());
+        assert!(root.tabs.contains(&key));
+        assert!(root.session_events.contains_key(&key));
+        assert!(root.composer_focus.is_none());
+        // the same id on another machine is a different conversation.
+        let client = root.client("mac").unwrap();
+        root.ensure_tab(("peer".into(), "new".into()), &client, cx);
+        assert_eq!(root.tabs.len(), 4);
+    });
+}
+#[gpui::test]
+fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root
+    });
+    root.update(cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        let view = root.session.clone().unwrap();
+        view.update(cx, crate::session::SessionView::stage_file_draft);
+        root.close_tab(&key, cx);
+        assert_eq!(root.tabs, Vec::<Key>::new());
+        assert!(root.has_dirty_files(cx));
+        assert!(root.keep_drafts(cx));
+        assert!(root.session_events.is_empty());
+        root.select_tab(&key, cx);
+        assert_eq!(root.session.as_ref(), Some(&view));
+        assert_eq!(root.session_events.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root
+    });
+    root.update(cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        let view = root.session.clone().unwrap();
+        view.update(cx, |view, cx| view.open_workspace_file("a.rs", cx));
+        root.close_selected_tab(cx);
+        assert_eq!(root.tabs.as_slice(), std::slice::from_ref(&key));
+        assert_eq!(root.closed_tabs, Vec::<Key>::new());
+        assert!(!view.read(cx).composer_hidden());
+        root.close_selected_tab(cx);
+        assert_eq!(root.tabs, Vec::<Key>::new());
+        assert_eq!(root.closed_tabs, [key]);
+    });
+}
+
+#[gpui::test]
+fn close_tab_keeps_dirty_visible_file_and_session(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root
+    });
+    root.update(cx, |root, cx| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        root.select_tab(&key, cx);
+        let view = root.session.clone().unwrap();
+        view.update(cx, |view, cx| {
+            view.open_workspace_file("a.rs", cx);
+            view.stage_file_draft(cx);
+        });
+        root.close_selected_tab(cx);
+        assert_eq!(root.tabs, [key]);
+        assert_eq!(root.closed_tabs, Vec::<Key>::new());
+        assert!(view.read(cx).composer_hidden());
+        assert!(view.read(cx).dirty_file(cx));
+    });
+}
+
+#[gpui::test]
+fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root.watch_window(window, cx);
+        root
+    });
+    let view = root.update(cx, |root, cx| {
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+        let view = root.session.clone().unwrap();
+        view.update(cx, |view, cx| view.prefill("original", cx));
+        view
+    });
+    cx.update(|window, cx| {
+        cx.bind_keys(crate::editor::bindings());
+        cx.bind_keys(crate::file_editor::bindings());
+        cx.bind_keys(crate::draft_editor::bindings());
+        cx.bind_keys([gpui::KeyBinding::new(
+            "ctrl-g",
+            crate::editor::EditDraft,
+            Some("Editor && Composer"),
+        )]);
+        view.read(cx).focus_box(window, cx);
+    });
+    cx.simulate_keystrokes("ctrl-g i");
+    cx.simulate_input("retained ");
+    // macOS menu accelerators dispatch the menu action, not the local binding.
+    cx.dispatch_action(super::super::CloseTab);
+    cx.run_until_parked();
+    root.read_with(cx, |root, _| assert_eq!(root.tabs.len(), 1));
+    assert!(cx.debug_bounds("draft-close-confirmation").is_some());
+    view.read_with(cx, |view, cx| {
+        assert!(view.dirty_draft(cx));
+        assert_eq!(view.box_text(cx), "original");
+    });
+}
+
+#[gpui::test]
+fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppContext) {
+    let (_, rx) = async_channel::bounded(1);
+    let root = cx.new(|cx| {
+        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        root.take_listing(
+            Ok(fixture::listing(std::iter::once(fixture::session(5)))),
+            cx,
+        );
+        root
+    });
+    root.update(cx, |root, cx| {
+        root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
+        root.session.clone().unwrap().update(cx, |_, cx| {
+            cx.emit(crate::session::NewSession(crate::session::OpenSession {
+                machine: "mac".into(),
+                session: "created".into(),
+            }));
+        });
+    });
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        assert_eq!(root.selected, Some(("mac".into(), "created".into())));
+        assert_eq!(
+            root.composer_focus,
+            root.session.as_ref().map(gpui::Entity::entity_id)
+        );
+        let current = root.session.clone();
+        root.open_new(
+            &crate::session::OpenSession {
+                machine: "mac".into(),
+                session: "created".into(),
+            },
+            cx,
+        );
+        assert_eq!(root.session, current);
+        assert_eq!(root.tabs.len(), 2);
+        root.cycle_tab(Direction::Previous, cx);
+        assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 5))));
+        root.cycle_tab(Direction::Next, cx);
+        assert_eq!(root.session, current);
+    });
+}

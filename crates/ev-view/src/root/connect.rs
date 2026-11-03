@@ -327,7 +327,7 @@ mod tests {
             cx.on_action(move |_: &crate::settings::OpenSettings, cx| {
                 target.update(cx, Root::request_settings);
             });
-            super::super::tabs::window_keys(&root.downgrade(), window.window_handle(), cx);
+            super::super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "cmd-n",
                 super::super::NewSession,

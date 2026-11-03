@@ -36,7 +36,7 @@ pub(super) fn setup_with_client(
     cx.update(|window, cx| {
         crate::layout::init(cx);
         crate::shortcuts::init(cx);
-        super::tabs::window_keys(&root.downgrade(), window.window_handle(), cx);
+        super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
     });
     cx.simulate_resize(gpui::size(px(1800.), px(900.)));
     cx.run_until_parked();
