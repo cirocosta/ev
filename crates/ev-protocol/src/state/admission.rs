@@ -118,8 +118,8 @@ impl State {
     }
     pub(super) fn check_file_edit_event(&self, e: &Event) -> Result<(), String> {
         let f = e.file_edit.as_ref().ok_or("missing file edit")?;
-        if self.closed || self.turn.is_some() || f.client.is_empty() || f.edit.path.is_empty() {
-            return Err("file edit needs a client and an idle open session".into());
+        if self.closed || f.client.is_empty() || f.edit.path.is_empty() {
+            return Err("file edit needs a client and an open session".into());
         }
         check_file_edit(&f.edit)?;
         Ok(())

@@ -81,6 +81,8 @@ pub struct AuthoritativeState {
     turn_call_ids: BTreeSet<String>,
     turn_answered: BTreeSet<String>,
     turn_open: BTreeSet<(String, String)>,
+    /// Human notices must follow all results of the pending tool group.
+    file_notices: Vec<model::Message>,
     assistant_sequences: BTreeMap<u64, usize>,
     diagram_pending: Option<Value>,
     diagram_target: Option<Value>,
@@ -1094,17 +1096,15 @@ impl AuthoritativeState {
                     || MessageRecord::from(record.clone()),
                     |line| MessageRecord(Retained::Line(line.clone())),
                 ));
+                if self.turn_open.is_empty() {
+                    self.flush_file_notices();
+                }
             }
-            "file.edit" => {
-                let edit = &raw["file_edit"]["edit"];
-                self.touched.insert(text(edit, "path").into());
-                self.push_synthetic(&model::Message {role:"user".into(),text:format!(
-                    "The user saved {:?} in the native file editor ({} lines added, {} removed; content hash {}). Read the file before editing it again.",
-                    text(edit,"path"),number(edit,"added"),number(edit,"removed"),text(edit,"after_hash")),..Default::default()});
-            }
+            "file.edit" => self.retain_file_edit(raw),
             "codemode.call" | "codemode.result" => self.retain_codemode(raw, e),
             "compact" => self.compact = raw["compact"].clone(),
             "turn.end" => {
+                self.flush_file_notices();
                 self.close_diagram("interrupted at turn end");
                 self.ended = Some(raw["turn_end"].clone());
                 self.ended_time = Some(e.time);
@@ -1126,6 +1126,27 @@ impl AuthoritativeState {
             }
             "bug.report" => self.retain_bug(&raw["bug_report"], e.time),
             _ => {}
+        }
+    }
+
+    fn retain_file_edit(&mut self, raw: &Value) {
+        let edit = &raw["file_edit"]["edit"];
+        self.touched.insert(text(edit, "path").into());
+        let notice = model::Message {
+            role: "user".into(),
+            text: format!(
+                "The user saved {:?} in the native file editor ({} lines added, {} removed; content hash {}). Read the file before editing it again.",
+                text(edit, "path"),
+                number(edit, "added"),
+                number(edit, "removed"),
+                text(edit, "after_hash")
+            ),
+            ..Default::default()
+        };
+        if self.turn_open.is_empty() {
+            self.push_synthetic(&notice);
+        } else {
+            self.file_notices.push(notice);
         }
     }
 
@@ -1326,6 +1347,11 @@ impl AuthoritativeState {
             if !self.turn_answered.contains(id) {
                 self.turn_open.insert((id.into(), name.into()));
             }
+        }
+    }
+    fn flush_file_notices(&mut self) {
+        for notice in std::mem::take(&mut self.file_notices) {
+            self.push_synthetic(&notice);
         }
     }
     fn push_synthetic(&mut self, message: &model::Message) {
@@ -2183,6 +2209,61 @@ mod tests {
     }
     fn start(s: &mut AuthoritativeState) {
         apply(s, "turn.start", "turn_start", json!({"id":"turn"}));
+    }
+
+    #[test]
+    fn human_notices_follow_all_pending_tool_results_and_replay_identically() {
+        let mut s = state();
+        start(&mut s);
+        let mut log = Vec::new();
+        for (kind, key, payload) in [
+            (
+                "message",
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"one","name":"read_file","arguments":{"path":"a"}},{"id":"two","name":"read_file","arguments":{"path":"b"}}]}),
+            ),
+            (
+                "file.edit",
+                "file_edit",
+                json!({"client":"human","edit":{"path":"/work/a","added":1,"removed":0,"before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"one","text":"first"}),
+            ),
+            (
+                "message",
+                "message",
+                json!({"role":"tool","tool_call_id":"two","text":"second"}),
+            ),
+        ] {
+            let e = event(&s, kind, key, payload);
+            s.apply(&e).unwrap();
+            log.push(e);
+            if !s.open_calls().is_empty() {
+                assert!(
+                    !s.messages()
+                        .iter()
+                        .any(|message| message.text.contains("native file editor"))
+                );
+            }
+        }
+        let messages = s.messages();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.role.as_str())
+                .collect::<Vec<_>>(),
+            ["assistant", "tool", "tool", "user"]
+        );
+        assert!(messages[3].text.contains("native file editor"));
+        let mut replay = state();
+        start(&mut replay);
+        for e in log {
+            replay.apply(&e).unwrap();
+        }
+        assert_eq!(replay, s);
     }
 
     #[test]

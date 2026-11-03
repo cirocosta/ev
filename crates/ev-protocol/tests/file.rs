@@ -52,6 +52,27 @@ fn file_edit_validation_matches_server_facts() {
 }
 
 #[test]
+fn human_edit_is_admitted_during_an_active_turn() {
+    let mut log = events();
+    let turn: Event = serde_json::from_value(serde_json::json!({
+        "type":"turn.start", "seq":2, "time":"2026-10-19T10:00:00Z",
+        "turn_start":{"id":"active"}
+    }))
+    .unwrap();
+    log[1].seq = 3;
+    log.insert(1, turn);
+    let transcript = Transcript::from_events(&log);
+    assert_eq!(transcript.state.turn.as_deref(), Some("active"));
+    assert_eq!(transcript.state.messages, 1);
+    assert!(
+        transcript
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Turn(turn) if turn.items.iter().any(|item| matches!(item, ev_protocol::Item::Note(Note::FileEdit { .. })))))
+    );
+}
+
+#[test]
 fn missing_client_is_a_fold_error_not_a_save() {
     let mut events = events();
     events[1].file_edit.as_mut().unwrap().client.clear();
