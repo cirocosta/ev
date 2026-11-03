@@ -75,12 +75,6 @@ impl KeyBinding {
     }
 
     /// Set the metadata for this binding.
-    pub fn with_meta(mut self, meta: KeyBindingMetaIndex) -> Self {
-        self.meta = Some(meta);
-        self
-    }
-
-    /// Set the metadata for this binding.
     pub fn set_meta(&mut self, meta: KeyBindingMetaIndex) {
         self.meta = Some(meta);
     }

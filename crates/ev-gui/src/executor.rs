@@ -1,4 +1,4 @@
-use crate::{App, PlatformDispatcher};
+use crate::PlatformDispatcher;
 use async_task::Runnable;
 use futures::channel::mpsc;
 use smol::prelude::*;
@@ -19,7 +19,6 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use util::TryFutureExt;
 use waker_fn::waker_fn;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -86,15 +85,6 @@ where
     T: 'static,
     E: 'static + Debug,
 {
-    /// Run the task to completion in the background and log any
-    /// errors that occur.
-    #[track_caller]
-    pub fn detach_and_log_err(self, cx: &App) {
-        let location = core::panic::Location::caller();
-        cx.foreground_executor()
-            .spawn(self.log_tracked_err(*location))
-            .detach();
-    }
 }
 
 impl<T> Future for Task<T> {
@@ -147,19 +137,6 @@ impl BackgroundExecutor {
         R: Send + 'static,
     {
         self.spawn_internal::<R>(Box::pin(future), None)
-    }
-
-    /// Enqueues the given future to be run to completion on a background thread.
-    /// The given label can be used to control the priority of the task in tests.
-    pub fn spawn_labeled<R>(
-        &self,
-        label: TaskLabel,
-        future: impl Future<Output = R> + Send + 'static,
-    ) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.spawn_internal::<R>(Box::pin(future), Some(label))
     }
 
     fn spawn_internal<R: Send + 'static>(

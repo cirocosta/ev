@@ -27,15 +27,7 @@ pub enum Axis {
     Horizontal,
 }
 
-impl Axis {
-    /// Swap this axis to the opposite axis.
-    pub fn invert(self) -> Self {
-        match self {
-            Axis::Vertical => Axis::Horizontal,
-            Axis::Horizontal => Axis::Vertical,
-        }
-    }
-}
+impl Axis {}
 
 /// A trait for accessing the given unit along a certain axis.
 pub trait Along {
@@ -1154,19 +1146,9 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     }
 }
 
-impl<T> Bounds<T>
-where
-    T: Add<T, Output = T> + Sub<T, Output = T> + Clone + Debug + Default + PartialEq,
+impl<T> Bounds<T> where
+    T: Add<T, Output = T> + Sub<T, Output = T> + Clone + Debug + Default + PartialEq
 {
-    /// Computes the space available within outer bounds.
-    pub fn space_within(&self, outer: &Self) -> Edges<T> {
-        Edges {
-            top: self.top() - outer.top(),
-            right: outer.right() - self.right(),
-            bottom: outer.bottom() - self.bottom(),
-            left: self.left() - outer.left(),
-        }
-    }
 }
 
 impl<T, Rhs> Mul<Rhs> for Bounds<T>
@@ -1419,44 +1401,6 @@ where
             && point.y <= self.origin.y.clone() + self.size.height.clone()
     }
 
-    /// Checks if this bounds is completely contained within another bounds.
-    ///
-    /// This method determines whether the current bounds is entirely enclosed by the given bounds.
-    /// A bounds is considered to be contained within another if its origin (top-left corner) and
-    /// its bottom-right corner are both contained within the other bounds.
-    ///
-    /// # Arguments
-    ///
-    /// * `other` - A reference to another `Bounds` that might contain this bounds.
-    ///
-    /// # Returns
-    ///
-    /// Returns `true` if this bounds is completely inside the other bounds, `false` otherwise.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use gpui::{Bounds, Point, Size};
-    /// let outer_bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 20, height: 20 },
-    /// };
-    /// let inner_bounds = Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let overlapping_bounds = Bounds {
-    ///     origin: Point { x: 15, y: 15 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    ///
-    /// assert!(inner_bounds.is_contained_within(&outer_bounds));
-    /// assert!(!overlapping_bounds.is_contained_within(&outer_bounds));
-    /// ```
-    pub fn is_contained_within(&self, other: &Self) -> bool {
-        other.contains(&self.origin) && other.contains(&self.bottom_right())
-    }
-
     /// Applies a function to the origin and size of the bounds, producing a new `Bounds<U>`.
     ///
     /// This method allows for converting a `Bounds<T>` to a `Bounds<U>` by specifying a closure
@@ -1545,15 +1489,9 @@ where
     }
 }
 
-impl<T> Bounds<T>
-where
-    T: Add<T, Output = T> + Sub<T, Output = T> + PartialOrd + Clone + Debug + Default + PartialEq,
+impl<T> Bounds<T> where
+    T: Add<T, Output = T> + Sub<T, Output = T> + PartialOrd + Clone + Debug + Default + PartialEq
 {
-    /// Convert a point to the coordinate space defined by this Bounds
-    pub fn localize(&self, point: &Point<T>) -> Option<Point<T>> {
-        self.contains(point)
-            .then(|| point.relative_to(&self.origin))
-    }
 }
 
 /// Checks if the bounds represent an empty area.
@@ -2126,24 +2064,6 @@ pub enum Corner {
 }
 
 impl Corner {
-    /// Returns the directly opposite corner.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use gpui::Corner;
-    /// assert_eq!(Corner::TopLeft.opposite_corner(), Corner::BottomRight);
-    /// ```
-    #[must_use]
-    pub fn opposite_corner(self) -> Self {
-        match self {
-            Corner::TopLeft => Corner::BottomRight,
-            Corner::TopRight => Corner::BottomLeft,
-            Corner::BottomLeft => Corner::TopRight,
-            Corner::BottomRight => Corner::TopLeft,
-        }
-    }
-
     /// Returns the corner across from this corner, moving along the specified axis.
     ///
     /// # Examples
@@ -2708,19 +2628,6 @@ impl Pixels {
         ScaledPixels(self.0 * factor)
     }
 
-    /// Raises the `Pixels` value to a given power.
-    ///
-    /// # Arguments
-    ///
-    /// * `exponent` - The exponent to raise the `Pixels` value by.
-    ///
-    /// # Returns
-    ///
-    /// Returns a new `Pixels` instance with the value raised to the given exponent.
-    pub fn pow(&self, exponent: f32) -> Self {
-        Self(self.0.powf(exponent))
-    }
-
     /// Returns the absolute value of the `Pixels`.
     ///
     /// # Returns
@@ -3210,22 +3117,6 @@ impl AbsoluteLength {
         match self {
             AbsoluteLength::Pixels(pixels) => pixels,
             AbsoluteLength::Rems(rems) => rems.to_pixels(rem_size),
-        }
-    }
-
-    /// Converts an `AbsoluteLength` to `Rems` based on a given `rem_size`.
-    ///
-    /// # Arguments
-    ///
-    /// * `rem_size` - The size of one rem in pixels.
-    ///
-    /// # Returns
-    ///
-    /// Returns the `AbsoluteLength` as `Pixels`.
-    pub fn to_rems(self, rem_size: Pixels) -> Rems {
-        match self {
-            AbsoluteLength::Pixels(pixels) => Rems(pixels.0 / rem_size.0),
-            AbsoluteLength::Rems(rems) => rems,
         }
     }
 }

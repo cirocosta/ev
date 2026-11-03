@@ -42,8 +42,8 @@ A `Font` is a description, not a loaded font: `family`, `features`
 (`FontFeatures`, OpenType tag/value pairs), `fallbacks` (family names),
 `weight` and `style`. Build one with `font("Lilex")`, then `.bold()` or
 `.italic()`. `FontWeight` is an `f32` from 100 to 900 (`NORMAL` is 400,
-`BOLD` is 700). `FontFeatures::disable_ligatures()` turns off `calt`
-([font_features.rs](../../crates/ev-gui/src/text_system/font_features.rs)).
+`BOLD` is 700). Font features live in
+[font_features.rs](../../crates/ev-gui/src/text_system/font_features.rs).
 
 A `FontId` is an index into the platform's list of loaded font faces.
 Resolution goes through these caches:

@@ -61,8 +61,6 @@ either `Ready(Option<T>)` (from `Task::ready(value)`) or a spawned
 - **Dropping a task cancels it.** The future is never polled again
   and is dropped (after the current poll, if one is running).
 - **`detach()`** lets it run to completion with no one waiting.
-- **`detach_and_log_err(cx)`**, for `Task<Result<T, E>>`, detaches and
-  logs an error with the caller's source location.
 - **`.await`** waits for the output.
 
 Because dropping cancels, the usual way to own async work is to store
@@ -201,8 +199,7 @@ it.
 There are none beyond one fixed choice. The macOS dispatcher sends all
 background work and all timers to the global queue at
 `DISPATCH_QUEUE_PRIORITY_HIGH`, and ignores the `TaskLabel` argument.
-`BackgroundExecutor::spawn_labeled` and `TaskLabel` exist so tests can
-`deprioritize` a labeled task; nothing in ev-view uses them.
+No caller passes a `TaskLabel` today.
 
 ## The macOS dispatcher
 
