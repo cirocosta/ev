@@ -2,6 +2,23 @@
 use super::Key;
 use serde::{Deserialize, Serialize};
 
+/// Which way a tab, column, or history step moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Direction {
+    Previous,
+    Next,
+}
+
+impl Direction {
+    /// The neighbour of `index`, wrapping around a nonempty list of `count`.
+    pub(super) fn wrapped(self, index: usize, count: usize) -> usize {
+        match self {
+            Self::Previous => (index + count - 1) % count,
+            Self::Next => (index + 1) % count,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Column {
     pub id: u64,
@@ -297,7 +314,7 @@ impl Workbench {
         self.focused = Some(key.clone());
     }
 
-    pub fn move_to_column(&mut self, backwards: bool) {
+    pub fn move_to_column(&mut self, direction: Direction) {
         let Some(owner) = self.focused.clone() else {
             return;
         };
@@ -308,8 +325,7 @@ impl Workbench {
         let Some(index) = self.columns.iter().position(|c| c.tabs.contains(&owner)) else {
             return;
         };
-        let count = self.columns.len();
-        let target = (index + if backwards { count - 1 } else { 1 }) % count;
+        let target = direction.wrapped(index, self.columns.len());
         self.columns[index].tabs.retain(|key| key != &owner);
         if self.columns[index].active.as_ref() == Some(&owner) {
             self.columns[index].active = self.columns[index].tabs.first().cloned();
@@ -319,30 +335,28 @@ impl Workbench {
         self.columns.retain(|column| !column.tabs.is_empty());
     }
 
-    pub fn reorder(&mut self, backwards: bool) {
+    pub fn reorder(&mut self, direction: Direction) {
         let Some(owner) = self.focused.clone() else {
             return;
         };
         if let Some(column) = self.columns.iter_mut().find(|c| c.tabs.contains(&owner))
             && let Some(index) = column.tabs.iter().position(|key| key == &owner)
         {
-            let target = if backwards {
-                index.saturating_sub(1)
-            } else {
-                (index + 1).min(column.tabs.len() - 1)
+            let target = match direction {
+                Direction::Previous => index.saturating_sub(1),
+                Direction::Next => (index + 1).min(column.tabs.len() - 1),
             };
             column.tabs.swap(index, target);
         }
     }
 
-    pub fn adjacent(&self, backwards: bool) -> Option<Key> {
+    pub fn adjacent(&self, direction: Direction) -> Option<Key> {
         let focused = self.focused.as_ref()?;
         let index = self
             .columns
             .iter()
             .position(|c| c.active.as_ref() == Some(focused))?;
-        let count = self.columns.len();
-        self.columns[(index + if backwards { count - 1 } else { 1 }) % count]
+        self.columns[direction.wrapped(index, self.columns.len())]
             .active
             .clone()
     }
@@ -364,7 +378,7 @@ mod tests {
         assert!(bench.visible(&key("a")) && bench.visible(&key("b")));
         assert_eq!(bench.local_tabs(), vec![key("b")]);
         bench.focus(&key("a"));
-        assert_eq!(bench.adjacent(false), Some(key("b")));
+        assert_eq!(bench.adjacent(Direction::Next), Some(key("b")));
         let restored: Workbench =
             serde_json::from_str(&serde_json::to_string(&bench).unwrap()).unwrap();
         assert_eq!(restored.local_tabs(), vec![key("a")]);
@@ -386,7 +400,7 @@ mod transition_tests {
         assert_eq!(bench.focused, Some(key("a")));
         assert_eq!(bench.columns.len(), 3);
         bench.focus(&key("c"));
-        assert_eq!(bench.adjacent(false), Some(key("a")));
+        assert_eq!(bench.adjacent(Direction::Next), Some(key("a")));
         assert_eq!(bench.local_tabs(), vec![key("c")]);
         bench.close_column();
         assert_eq!(bench.columns.len(), 2);

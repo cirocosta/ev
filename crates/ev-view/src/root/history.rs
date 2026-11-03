@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui::{Context, ParentElement, Styled, Subscription, div, prelude::*, px};
 
+use super::workbench::Direction;
 use super::{Key, Page, Root};
 
 const LIMIT: usize = 32;
@@ -55,15 +56,14 @@ impl Root {
             .flex()
             .items_center()
             .gap_1();
-        for (forward, label) in [(false, "←"), (true, "→")] {
-            let available = self.history_available(forward)
+        for (direction, label) in [(Direction::Previous, "←"), (Direction::Next, "→")] {
+            let available = self.history_available(direction)
                 && self.archive_review.is_none()
                 && self.connection.is_none();
             controls = controls.child(
-                crate::cards::clickable(if forward {
-                    "navigation-forward"
-                } else {
-                    "navigation-back"
+                crate::cards::clickable(match direction {
+                    Direction::Next => "navigation-forward",
+                    Direction::Previous => "navigation-back",
                 })
                 .size(px(28.))
                 .flex()
@@ -79,15 +79,14 @@ impl Root {
                     button
                         .hover(|button| button.bg(crate::theme::hover()))
                         .on_click(
-                            cx.listener(move |root, _, _, cx| root.traverse_history(forward, cx)),
+                            cx.listener(move |root, _, _, cx| root.traverse_history(direction, cx)),
                         )
                 })
                 .tooltip(move |_, cx| {
                     cx.new(|_| {
-                        crate::cards::Tip(if forward {
-                            "Forward (Cmd-])"
-                        } else {
-                            "Back (Cmd-[)"
+                        crate::cards::Tip(match direction {
+                            Direction::Next => "Forward (Cmd-])",
+                            Direction::Previous => "Back (Cmd-[)",
                         })
                     })
                     .into()
@@ -183,40 +182,41 @@ impl Root {
         self.hide_settings(cx);
     }
 
-    pub(super) fn history_available(&self, forward: bool) -> bool {
-        if forward {
-            !self.history.forward.is_empty()
-        } else {
-            !self.history.back.is_empty()
+    pub(super) fn history_available(&self, direction: Direction) -> bool {
+        !self.history_stack(direction).is_empty()
+    }
+
+    fn history_stack(&self, direction: Direction) -> &[Visit] {
+        match direction {
+            Direction::Next => &self.history.forward,
+            Direction::Previous => &self.history.back,
         }
     }
 
-    pub(super) fn traverse_history(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(super) fn traverse_history(&mut self, direction: Direction, cx: &mut Context<Self>) {
         // operation surfaces own their explicit cancel/resolve actions.
         if self.connection.is_some()
             || self.archive_review.is_some()
-            || !self.history_available(forward)
+            || !self.history_available(direction)
         {
             return;
         }
-        let target = if forward {
-            self.history.forward.last()
-        } else {
-            self.history.back.last()
-        };
-        let available = target.is_some_and(|visit| match &visit.destination {
-            Destination::Session(key) => self.client_for(&key.0).is_some(),
-            Destination::Machine(name) => self.machines.as_ref().is_ok_and(|machines| {
-                machines
-                    .iter()
-                    .any(|machine| machine.server.machine == *name)
-            }),
-            Destination::Memory(_) => self
-                .machines
-                .as_ref()
-                .is_ok_and(|machines| machines.iter().any(|machine| machine.server.local)),
-            _ => true,
-        });
+        let available =
+            self.history_stack(direction)
+                .last()
+                .is_some_and(|visit| match &visit.destination {
+                    Destination::Session(key) => self.client_for(&key.0).is_some(),
+                    Destination::Machine(name) => self.machines.as_ref().is_ok_and(|machines| {
+                        machines
+                            .iter()
+                            .any(|machine| machine.server.machine == *name)
+                    }),
+                    Destination::Memory(_) => self
+                        .machines
+                        .as_ref()
+                        .is_ok_and(|machines| machines.iter().any(|machine| machine.server.local)),
+                    _ => true,
+                });
         if !available {
             self.report(
                 "info",
@@ -227,15 +227,12 @@ impl Root {
             return;
         }
         let current = self.visit(cx);
-        let target = if forward {
-            let target = self.history.forward.pop().expect("forward visit");
-            self.history.back.push(current);
-            target
-        } else {
-            let target = self.history.back.pop().expect("back visit");
-            self.history.forward.push(current);
-            target
+        let (from, to) = match direction {
+            Direction::Next => (&mut self.history.forward, &mut self.history.back),
+            Direction::Previous => (&mut self.history.back, &mut self.history.forward),
         };
+        let target = from.pop().expect("available visit");
+        to.push(current);
         self.without_visits(|root| root.restore(target, cx));
         cx.notify();
     }
@@ -291,14 +288,14 @@ mod tests {
             root.select_tab(&a, cx);
             root.select_tab(&b, cx);
             let tabs = root.tabs.clone();
-            root.traverse_history(false, cx);
+            root.traverse_history(Direction::Previous, cx);
             assert_eq!(root.selected.as_ref(), Some(&a));
             assert_eq!(root.tabs, tabs);
-            root.traverse_history(true, cx);
+            root.traverse_history(Direction::Next, cx);
             assert_eq!(root.selected.as_ref(), Some(&b));
-            root.traverse_history(false, cx);
+            root.traverse_history(Direction::Previous, cx);
             root.select_tab(&c, cx);
-            assert!(!root.history_available(true));
+            assert!(!root.history_available(Direction::Next));
             let count = root.history.back.len();
             root.select_tab(&c, cx);
             assert_eq!(
@@ -324,8 +321,8 @@ mod tests {
             root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
             root.show_archive(None, cx);
             assert!(Rc::ptr_eq(&root.page_events, &original));
-            root.traverse_history(false, cx);
-            root.traverse_history(true, cx);
+            root.traverse_history(Direction::Previous, cx);
+            root.traverse_history(Direction::Next, cx);
             assert!(Rc::ptr_eq(&root.page_events, &original));
         });
     }
@@ -349,7 +346,7 @@ mod tests {
             assert_ne!(root.directory_session.as_ref(), Some(&replaced));
             root.select_tab(&session, cx);
             for _ in 0..3 {
-                root.traverse_history(false, cx);
+                root.traverse_history(Direction::Previous, cx);
             }
             let Some(Page::Directory(shown)) = &root.page else {
                 panic!("back must return to the directory form");

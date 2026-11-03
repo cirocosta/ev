@@ -1514,7 +1514,9 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
                     root.machines.as_mut().unwrap()[0].sessions_mut().unwrap()[0].status =
                         ev_client::SESSION_RUNNING.into();
                 }
-                _ => root.workbench.reorder(true),
+                _ => root
+                    .workbench
+                    .reorder(super::workbench::Direction::Previous),
             }
             cx.notify();
         });

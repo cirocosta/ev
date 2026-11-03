@@ -2,6 +2,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use super::workbench::Direction;
 use super::{Key, Root};
 use crate::{
     icons::{self, Icon},
@@ -478,7 +479,7 @@ impl Root {
         }
     }
 
-    pub(super) fn cycle_tab(&mut self, backwards: bool, cx: &mut Context<Self>) {
+    pub(super) fn cycle_tab(&mut self, direction: Direction, cx: &mut Context<Self>) {
         let tabs: Vec<_> = self
             .workbench
             .columns
@@ -492,11 +493,10 @@ impl Root {
             .selected
             .as_ref()
             .and_then(|key| tabs.iter().position(|tab| tab == key));
-        let index = match current {
-            Some(index) if backwards => (index + tabs.len() - 1) % tabs.len(),
-            Some(index) => (index + 1) % tabs.len(),
-            None if backwards => tabs.len() - 1,
-            None => 0,
+        let index = match (current, direction) {
+            (Some(index), _) => direction.wrapped(index, tabs.len()),
+            (None, Direction::Previous) => tabs.len() - 1,
+            (None, Direction::Next) => 0,
         };
         let key = tabs[index].clone();
         self.select_tab(&key, cx);
@@ -660,7 +660,7 @@ impl Root {
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<Self>) {
-        self.traverse_history(false, cx);
+        self.traverse_history(Direction::Previous, cx);
     }
 
     /// Puts the cursor in the open session's message box.
@@ -712,21 +712,21 @@ pub(super) fn window_keys(
         SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8,
     };
     on::<super::MoveTabToNextColumn>(root, cx, |r, cx| {
-        r.workbench.move_to_column(false);
+        r.workbench.move_to_column(Direction::Next);
         r.reveal_focused_column();
         r.focus_composer(cx);
     });
     on::<super::MoveTabToPreviousColumn>(root, cx, |r, cx| {
-        r.workbench.move_to_column(true);
+        r.workbench.move_to_column(Direction::Previous);
         r.reveal_focused_column();
         r.focus_composer(cx);
     });
     on::<super::MoveTabLeft>(root, cx, |r, cx| {
-        r.workbench.reorder(true);
+        r.workbench.reorder(Direction::Previous);
         cx.notify();
     });
     on::<super::MoveTabRight>(root, cx, |r, cx| {
-        r.workbench.reorder(false);
+        r.workbench.reorder(Direction::Next);
         cx.notify();
     });
     let recovery_root = root.clone();
@@ -744,13 +744,13 @@ pub(super) fn window_keys(
     on::<super::NarrowPane>(root, cx, |r, cx| r.resize_focused(-40., cx));
     on::<super::MoveBeside>(root, cx, Root::move_beside);
     on::<super::FocusNextPane>(root, cx, |r, cx| {
-        if let Some(key) = r.workbench.adjacent(false) {
+        if let Some(key) = r.workbench.adjacent(Direction::Next) {
             r.without_visits(|root| root.select_tab(&key, cx));
             r.focus_composer(cx);
         }
     });
     on::<super::FocusPreviousPane>(root, cx, |r, cx| {
-        if let Some(key) = r.workbench.adjacent(true) {
+        if let Some(key) = r.workbench.adjacent(Direction::Previous) {
             r.without_visits(|root| root.select_tab(&key, cx));
             r.focus_composer(cx);
         }
@@ -769,7 +769,9 @@ pub(super) fn window_keys(
     on::<SelectTab8>(root, cx, |r, cx| r.select_tab_at(Some(7), cx));
     on::<SelectLastTab>(root, cx, |r, cx| r.select_tab_at(None, cx));
     on::<super::Back>(root, cx, Root::back);
-    on::<super::Forward>(root, cx, |root, cx| root.traverse_history(true, cx));
+    on::<super::Forward>(root, cx, |root, cx| {
+        root.traverse_history(Direction::Next, cx);
+    });
     on::<super::Home>(root, cx, Root::show_new_session);
     on::<super::FocusComposer>(root, cx, Root::focus_composer);
     on::<super::TogglePalette>(root, cx, Root::toggle_palette);
@@ -1531,9 +1533,9 @@ mod tests {
             );
             assert_eq!(root.session, current);
             assert_eq!(root.tabs.len(), 2);
-            root.cycle_tab(true, cx);
+            root.cycle_tab(Direction::Previous, cx);
             assert_eq!(root.selected, Some(("mac".into(), format!("{:032x}", 5))));
-            root.cycle_tab(false, cx);
+            root.cycle_tab(Direction::Next, cx);
             assert_eq!(root.session, current);
         });
     }

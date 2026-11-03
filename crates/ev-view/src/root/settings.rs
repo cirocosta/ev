@@ -412,7 +412,7 @@ mod tests {
             assert!(!root.settings.visible, "same-tab selection leaves Settings");
             assert_eq!(root.session, original);
             root.request_settings(cx);
-            root.cycle_tab(false, cx);
+            root.cycle_tab(crate::root::workbench::Direction::Next, cx);
             assert!(!root.settings.visible, "cycling leaves Settings");
             assert_eq!(root.selected.as_ref(), Some(&second));
             assert_eq!(root.retained.len(), 2);

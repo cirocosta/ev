@@ -369,7 +369,9 @@ fn tabs(cx: &mut App) -> Vec<Sample> {
     let frames = (0..2 * super::tabs::MAX_TABS)
         .map(|_| {
             let start = Timer::start();
-            root.update(cx, |root, cx| root.cycle_tab(false, cx));
+            root.update(cx, |root, cx| {
+                root.cycle_tab(super::workbench::Direction::Next, cx);
+            });
             bench::draw(cx, window);
             start.stop()
         })

@@ -7,6 +7,7 @@ use gpui::{
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
+use super::workbench::Direction;
 use super::{NextTab, PreviousTab, Root};
 use crate::theme;
 
@@ -55,8 +56,12 @@ impl Render for Root {
             .on_key_down(cx.listener(Self::page_escape))
             .when(!self.tabs.is_empty(), |frame| {
                 frame
-                    .on_action(cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(false, cx)))
-                    .on_action(cx.listener(|root, _: &PreviousTab, _, cx| root.cycle_tab(true, cx)))
+                    .on_action(
+                        cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(Direction::Next, cx)),
+                    )
+                    .on_action(cx.listener(|root, _: &PreviousTab, _, cx| {
+                        root.cycle_tab(Direction::Previous, cx);
+                    }))
             })
             .on_drag_move(|e: &DragMoveEvent<SidebarEdge>, _, cx| {
                 let width = f32::from(e.event.position.x - e.bounds.left());
