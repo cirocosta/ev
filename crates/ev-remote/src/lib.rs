@@ -6,7 +6,7 @@
 pub mod bundle;
 pub mod compute;
 pub mod discovery;
-pub mod docker;
+mod docker;
 mod http;
 pub mod pod;
 pub mod ssh;
