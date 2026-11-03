@@ -1,5 +1,6 @@
 //! Native file editing and bounded worker-owned syntax highlighting.
 
+pub mod draft_editor;
 pub mod file_editor;
 pub mod find;
 #[cfg(feature = "perf")]

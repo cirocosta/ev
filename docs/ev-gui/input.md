@@ -249,7 +249,7 @@ drag, moves and a mouse up, so `on_drop::<ExternalPaths>` receives them.
 
 ## Example: ev-view's draft editor
 
-[draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) shows the full
+[draft_editor.rs](../../crates/ev-view-editor/src/draft_editor.rs) shows the full
 pattern. It declares two actions and their bindings:
 
 ```rust

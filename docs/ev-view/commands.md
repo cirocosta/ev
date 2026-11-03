@@ -39,7 +39,7 @@ Actions live next to the code that owns their behavior:
 | [root.rs](../../crates/ev-view/src/root.rs) | tabs, panes, `NewSession`, `Back`, `Forward`, `Home`, `TogglePalette`, `OpenFilePicker`, `NextNeedingYou`, `FocusComposer`, `RecoveryDrafts`, ... |
 | [session.rs](../../crates/ev-view/src/session.rs) | `ToggleChanges`, `ToggleFilePreview`, `OpenExplorer`, `FindFeed` |
 | [layout.rs](../../crates/ev-view/src/layout.rs), [settings.rs](../../crates/ev-view/src/settings.rs), [voice.rs](../../crates/ev-view/src/voice.rs) | `ToggleInspector`, `ToggleSidebar`, `OpenSettings`, `ToggleVoice` |
-| [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) | `SaveAndClose`, `Close` |
+| [draft_editor.rs](../../crates/ev-view-editor/src/draft_editor.rs) | `SaveAndClose`, `Close` |
 | [editor.rs](../../crates/ev-view-ui/src/editor.rs) (ev-view-ui) | text editing, `Send`, `Queue`, `Newline`, `Interrupt`, `Complete`, `EditDraft`, clipboard |
 | [file_editor.rs](../../crates/ev-view-editor/src/file_editor.rs) (ev-view-editor) | file editing, `Save`, `Undo`, `Redo`, `VisualBlock`, ... |
 
@@ -79,7 +79,7 @@ Key contexts keep these sets from colliding:
 | `Editor` | every ev-view-ui `Editor` | editing keys |
 | `Editor Composer` | `Editor::composer()` | composer catalog entries (`Editor && Composer`) |
 | `FileEditor` | the file editor viewport | file editing keys |
-| `DraftEditor` | [draft_editor.rs](../../crates/ev-view/src/draft_editor.rs) | Cmd-Enter, Cmd-W |
+| `DraftEditor` | [draft_editor.rs](../../crates/ev-view-editor/src/draft_editor.rs) | Cmd-Enter, Cmd-W |
 | `FilePreviewSave` | file preview, [session/files.rs](../../crates/ev-view/src/session/files.rs) | Cmd-S |
 
 The editor binds Enter, Shift-Enter, Cmd-Enter and Escape only under

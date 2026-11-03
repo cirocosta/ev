@@ -198,7 +198,7 @@ refused until the markup is applied or canceled.
 ## The draft editor
 
 `composer.edit` (Ctrl-G by default) opens the draft in a full editor below
-the feed ([draft_editor.rs](../../crates/ev-view/src/draft_editor.rs)).
+the feed ([draft_editor.rs](../../crates/ev-view-editor/src/draft_editor.rs)).
 `Surface::open` takes a `draft_snapshot` and wraps the `FileEditor` from
 `ev-view-editor` (see [documents.md](documents.md)) in a `DraftEditor`. The
 split starts at half height and resizes between 20 and 100 percent;

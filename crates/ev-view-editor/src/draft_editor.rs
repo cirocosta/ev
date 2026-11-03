@@ -3,7 +3,6 @@
 mod tests;
 
 use crate::{
-    cards,
     editor::Editor,
     file_editor::{FileEditor, FileEditorEvent},
     theme,
@@ -262,12 +261,12 @@ impl DraftEditor {
             .text_color(theme::muted())
             .child(div().flex_1().child("Draft"))
             .child(
-                cards::link_button("draft-cancel")
+                ev_view_ui::controls::link_button("draft-cancel")
                     .child("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             )
             .child(
-                cards::link_button("draft-save-close")
+                ev_view_ui::controls::link_button("draft-save-close")
                     .child("Save and Close")
                     .on_click(cx.listener(|this, _, _, cx| this.save_and_close(cx))),
             )
@@ -286,7 +285,7 @@ impl DraftEditor {
             .bg(theme::panel())
             .child(div().flex_1().child("Save changes before closing?"))
             .child(
-                cards::link_button("draft-keep-editing")
+                ev_view_ui::controls::link_button("draft-keep-editing")
                     .child("Keep Editing")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.confirming = false;
@@ -295,12 +294,12 @@ impl DraftEditor {
                     })),
             )
             .child(
-                cards::link_button("draft-discard")
+                ev_view_ui::controls::link_button("draft-discard")
                     .child("Discard Changes")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DraftEvent::Closed))),
             )
             .child(
-                cards::link_button("draft-confirm-save")
+                ev_view_ui::controls::link_button("draft-confirm-save")
                     .child("Save and Close")
                     .on_click(cx.listener(|this, _, _, cx| this.save_and_close(cx))),
             )

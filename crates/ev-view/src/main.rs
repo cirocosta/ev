@@ -20,7 +20,7 @@ use ev_view_document::diagram;
 mod dictation;
 mod diff;
 mod directory_session;
-mod draft_editor;
+use ev_view_editor::draft_editor;
 mod dump;
 use ev_view_ui::editor;
 mod feed;

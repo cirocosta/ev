@@ -227,7 +227,7 @@ the shell runs behind it).
 
 **Writing to a session.** [composer.rs](../../crates/ev-view/src/composer.rs),
 [commands.rs](../../crates/ev-view/src/commands.rs),
-[draft_editor.rs](../../crates/ev-view/src/draft_editor.rs),
+[draft_editor.rs](../../crates/ev-view-editor/src/draft_editor.rs),
 [dictation.rs](../../crates/ev-view/src/dictation.rs),
 [voice.rs](../../crates/ev-view/src/voice.rs),
 [sound.rs](../../crates/ev-view/src/sound.rs). See [Composer](composer.md).
