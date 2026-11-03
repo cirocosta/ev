@@ -105,9 +105,15 @@ fn target(path: &Path) -> Result<PathBuf> {
 #[cfg(target_os = "macos")]
 fn entry_path(path: &Path) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::OpenOptionsExt as _;
+    // directory identity needs search permission, not permission to list entries.
+    let access = if std::fs::symlink_metadata(path)?.is_dir() {
+        nix::libc::O_SEARCH
+    } else {
+        nix::libc::O_EVTONLY
+    };
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(nix::libc::O_EVTONLY | nix::libc::O_SYMLINK | nix::libc::O_NONBLOCK)
+        .custom_flags(access | nix::libc::O_SYMLINK | nix::libc::O_NONBLOCK)
         .open(path)?;
     let mut path = PathBuf::new();
     nix::fcntl::fcntl(&file, nix::fcntl::FcntlArg::F_GETPATH(&mut path))
