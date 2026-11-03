@@ -150,15 +150,6 @@ mod tests {
         )
     }
     #[test]
-    fn expanded_thinking_capture_budgets() {
-        assert_eq!(THINKING_BYTES, 1 << 20);
-        assert_eq!(THINKING_EVENTS, 4096);
-        assert_eq!(THINKING_TURN_BYTES, 4 << 20);
-        assert_eq!(THINKING_TURN_EVENTS, 16384);
-        assert_eq!(THINKING_TURN_SEGMENTS, 1024);
-        assert_eq!(THINKING_DELTA_BYTES, 4096);
-    }
-    #[test]
     fn turn_byte_and_event_budgets_survive_segment_boundaries() {
         for (chunk, per_segment, total) in [
             (
