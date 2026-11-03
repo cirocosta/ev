@@ -1,7 +1,7 @@
 //! Bounded memory housekeeping. Sessions receive proposals, never silent edits.
 use super::{
     AtomicBool, Background, ChronoDuration, Result, Session, SessionError, Value, json, lock,
-    store_error_unavailable,
+    store_unavailable,
 };
 use ev_protocol::{Fact, model};
 use ev_store::memory::{self, Proposal, Store};
@@ -99,11 +99,7 @@ impl Scope {
                 .iter()
                 .any(|current| current == fact));
         }
-        Ok(store
-            .get(&fact.id)
-            .map_err(store_error_unavailable)?
-            .as_ref()
-            == Some(fact))
+        Ok(store.get(&fact.id).map_err(store_unavailable)?.as_ref() == Some(fact))
     }
 }
 impl Background {
@@ -122,7 +118,7 @@ impl Background {
             let previous = self
                 .results
                 .get("consolidate", &scope.target)
-                .map_err(store_error_unavailable)?;
+                .map_err(store_unavailable)?;
             if previous.as_ref().is_some_and(|previous| {
                 if previous.marker == scope.marker && previous.error.is_empty() {
                     return true;
@@ -157,7 +153,7 @@ impl Background {
         let mut scopes = Vec::new();
         let machine = store
             .facts("machine", "", false)
-            .map_err(store_error_unavailable)?;
+            .map_err(store_unavailable)?;
         if machine.len() >= MIN_FACTS {
             scopes.push(Scope::new(
                 "machine".into(),
@@ -167,13 +163,13 @@ impl Background {
                 String::new(),
             )?);
         }
-        for key in store.digests().map_err(store_error_unavailable)?.keys() {
-            if store.steward(key).map_err(store_error_unavailable)? != store.machine() {
+        for key in store.digests().map_err(store_unavailable)?.keys() {
+            if store.steward(key).map_err(store_unavailable)? != store.machine() {
                 continue;
             }
             let facts = store
                 .facts("project", key, false)
-                .map_err(store_error_unavailable)?;
+                .map_err(store_unavailable)?;
             if facts.len() >= MIN_FACTS {
                 let target = format!("project-{:x}", Sha256::digest(key.as_bytes()));
                 scopes.push(Scope::new(target, facts, Vec::new(), None, key.clone())?);
@@ -194,7 +190,7 @@ impl Background {
                 context.extend(
                     store
                         .facts("project", &project, false)
-                        .map_err(store_error_unavailable)?,
+                        .map_err(store_unavailable)?,
                 );
             }
             let id = session.info()["id"].as_str().unwrap_or_default().to_owned();
@@ -214,7 +210,7 @@ impl Background {
         scope: &Scope,
         cancel: &AtomicBool,
     ) -> Result<Value> {
-        store.check_writable().map_err(store_error_unavailable)?;
+        store.check_writable().map_err(store_unavailable)?;
         let request = ev_provider::Request {
             session: format!("consolidate/{}", scope.target),
             instructions: INSTRUCTIONS.into(),
@@ -363,7 +359,7 @@ fn apply_store_changes(
             Ok(false) | Err(ev_store::Error::Invalid(_) | ev_store::Error::Conflict(_)) => {
                 summary.skipped += 1;
             }
-            Err(error) => return Err(store_error_unavailable(error)),
+            Err(error) => return Err(store_unavailable(error)),
         }
     }
     for rewrite in rewrites {
@@ -376,7 +372,7 @@ fn apply_store_changes(
             Ok(false) | Err(ev_store::Error::Invalid(_) | ev_store::Error::Conflict(_)) => {
                 summary.skipped += 1;
             }
-            Err(error) => return Err(store_error_unavailable(error)),
+            Err(error) => return Err(store_unavailable(error)),
         }
     }
     Ok(())
@@ -387,7 +383,7 @@ fn record_proposal(store: &Store, proposal: Proposal, summary: &mut Summary) -> 
         Ok((_, false)) | Err(ev_store::Error::Invalid(_) | ev_store::Error::Conflict(_)) => {
             summary.skipped += 1;
         }
-        Err(error) => return Err(store_error_unavailable(error)),
+        Err(error) => return Err(store_unavailable(error)),
     }
     Ok(())
 }

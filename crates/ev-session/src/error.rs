@@ -82,7 +82,8 @@ impl From<serde_json::Error> for SessionError {
 }
 pub type Result<T> = std::result::Result<T, SessionError>;
 
-pub(crate) fn store_error_dirty_invalid(error: ev_store::Error) -> SessionError {
+/// Keeps store codes, but dirty and cancelled are invalid and JSON errors say "invalid stored JSON".
+pub(crate) fn dirty_as_invalid(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
@@ -97,7 +98,8 @@ pub(crate) fn store_error_dirty_invalid(error: ev_store::Error) -> SessionError 
     }
 }
 
-pub(crate) fn store_error_dirty_conflict(error: ev_store::Error) -> SessionError {
+/// Keeps store codes, but dirty is a conflict, cancelled is unavailable and JSON errors are bare.
+pub(crate) fn dirty_as_conflict(error: ev_store::Error) -> SessionError {
     match error {
         ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
         ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
@@ -110,10 +112,11 @@ pub(crate) fn store_error_dirty_conflict(error: ev_store::Error) -> SessionError
     }
 }
 
+/// Reports every store error as unavailable, with its display text.
 #[allow(
     clippy::needless_pass_by_value,
     reason = "adapts owned errors for Result::map_err"
 )]
-pub(crate) fn store_error_unavailable(error: ev_store::Error) -> SessionError {
+pub(crate) fn store_unavailable(error: ev_store::Error) -> SessionError {
     SessionError::unavailable(error.to_string())
 }

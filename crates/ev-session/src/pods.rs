@@ -4,7 +4,7 @@
 //! pod runs the core tools in a copy of the session's volume, which comes
 //! back after each turn and when the session closes. Plugging in compute
 //! means having a kubeconfig or Docker context, or an SSH host.
-use crate::error::store_error_dirty_conflict;
+use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::lifecycle::validate_history;
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
@@ -578,7 +578,7 @@ impl Manager {
         if !unpacked {
             progress("Copying the session's inputs into the pod");
             let volumes = self.volume_store()?;
-            let reader = volumes.reader(volume).map_err(store_error_dirty_conflict)?;
+            let reader = volumes.reader(volume).map_err(dirty_as_conflict)?;
             let (mut from, to) = io::pipe()?;
             std::thread::scope(|scope| {
                 let export = scope.spawn(move || volumes.export(&reader, to));
@@ -590,7 +590,7 @@ impl Manager {
                     .join()
                     .map_err(|_| SessionError::unavailable("the volume export failed"))?;
                 unpack?;
-                export.map_err(store_error_dirty_conflict)
+                export.map_err(dirty_as_conflict)
             })?;
         }
         Ok(uid)
@@ -651,7 +651,7 @@ impl Manager {
             })?;
         // commit only once the pod said the stream was whole.
         if let Some(prepared) = prepared {
-            prepared.commit().map_err(store_error_dirty_conflict)?;
+            prepared.commit().map_err(dirty_as_conflict)?;
         }
         // the work is home; a pod left behind must not undo that.
         let _ = pods.delete(&pod);
@@ -796,7 +796,7 @@ impl Manager {
         // under the session's lock keeps a discarded close discarded.
         let owner = lock(&session.inner);
         if !owner.state.closed {
-            prepared.commit().map_err(store_error_dirty_conflict)?;
+            prepared.commit().map_err(dirty_as_conflict)?;
         }
         drop(owner);
         Ok(())

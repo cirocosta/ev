@@ -154,8 +154,7 @@ impl GitHub {
     }
     fn api(&self, args: &[&str], input: Option<&Value>, cancel: &AtomicBool) -> Result<Value> {
         check_cancel(cancel)?;
-        ev_store::fs::private_dir(&self.directory)
-            .map_err(crate::error::store_error_dirty_invalid)?;
+        ev_store::fs::private_dir(&self.directory).map_err(crate::error::dirty_as_invalid)?;
         let temporary = input.map(|_| {
             self.directory
                 .join(format!(".ev-bug-{}.json", crate::new_id()))

@@ -1,7 +1,6 @@
 //! Bounded audit history for ordinary finished turns.
 use super::{
-    AtomicBool, Background, Result, Value, json, lock, provider_error, store_error_unavailable,
-    text,
+    AtomicBool, Background, Result, Value, json, lock, provider_error, store_unavailable, text,
 };
 
 impl Background {
@@ -21,10 +20,7 @@ impl Background {
                 continue;
             }
             let id = text(info, "id");
-            let previous = self
-                .results
-                .get("jev", id)
-                .map_err(store_error_unavailable)?;
+            let previous = self.results.get("jev", id).map_err(store_unavailable)?;
             let listed_marker = text(&info["ended"], "turn");
             if !listed_marker.is_empty() && !self.due(listed_marker, previous.as_ref()) {
                 continue;
@@ -91,7 +87,7 @@ impl Background {
         Ok(self
             .results
             .get("jev", id)
-            .map_err(store_error_unavailable)?
+            .map_err(store_unavailable)?
             .and_then(|result| result.data["verdicts"].as_array().cloned())
             .unwrap_or_default())
     }

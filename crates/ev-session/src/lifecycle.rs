@@ -1,6 +1,6 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::ErrorCode;
-use crate::error::store_error_dirty_conflict;
+use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Journal, Manager, MutexGuard, Ordering,
@@ -52,7 +52,7 @@ impl Manager {
             let _admission = self
                 .work_projects()?
                 .admit_active(&request.project_id)
-                .map_err(store_error_dirty_conflict)?;
+                .map_err(dirty_as_conflict)?;
             if request.expected_revision != owner.state.view.project_revision {
                 return Err(SessionError::conflict(
                     "project association changed; reload before moving",
@@ -134,7 +134,7 @@ impl Manager {
         let _admission = self
             .work_projects()?
             .admit_active(project_id)
-            .map_err(store_error_dirty_conflict)?;
+            .map_err(dirty_as_conflict)?;
         // discovery reads the directory and runs git outside the operation
         // lock, which every other create and load waits for.
         same(self.create_raw(
@@ -170,7 +170,7 @@ impl Manager {
             && self
                 .work_projects()?
                 .get(id)
-                .map_err(store_error_dirty_conflict)?
+                .map_err(dirty_as_conflict)?
                 .archived
         {
             return Err(SessionError::invalid(
@@ -181,7 +181,7 @@ impl Manager {
         let cwd = private_directory(&general, id)?;
         let discovery =
             ev_store::instructions::discover_managed(&cwd, &self.config.config_directory)
-                .map_err(store_error_dirty_conflict)?;
+                .map_err(dirty_as_conflict)?;
         let skills = ev_tools::skills::discover(
             &cwd,
             &self.config.user_home,
@@ -197,7 +197,7 @@ impl Manager {
             .map(|id| {
                 self.work_projects()?
                     .admit_active(id)
-                    .map_err(store_error_dirty_conflict)
+                    .map_err(dirty_as_conflict)
             })
             .transpose()?;
         self.create_raw_locked(description, environment)
@@ -770,7 +770,7 @@ impl Manager {
         drop(lifecycle);
         self.delete_pod(&description);
         if let Some(retired) = retired {
-            retired.remove().map_err(store_error_dirty_conflict)?;
+            retired.remove().map_err(dirty_as_conflict)?;
         }
         Ok(())
     }
@@ -835,7 +835,7 @@ impl Manager {
             return self
                 .verifier()?
                 .verify(&intent, text(workspace, "recipe_key"))
-                .map_err(store_error_dirty_conflict);
+                .map_err(dirty_as_conflict);
         }
         if description["discovery"].is_object() {
             let discovery = &description["discovery"];
@@ -853,7 +853,7 @@ impl Manager {
             }
             self.verifier()?
                 .verify(&intent, owner.recipe_key())
-                .map_err(store_error_dirty_conflict)?;
+                .map_err(dirty_as_conflict)?;
             let cwd = fs::canonicalize(text(description, "cwd"))?;
             let root = fs::canonicalize(root)?;
             if !cwd.starts_with(root) {
@@ -866,15 +866,13 @@ impl Manager {
     }
 
     pub(crate) fn provisioner(&self) -> Result<Provisioner> {
-        Provisioner::new(self.state_directory()?.join("managed"))
-            .map_err(store_error_dirty_conflict)
+        Provisioner::new(self.state_directory()?.join("managed")).map_err(dirty_as_conflict)
     }
 
     /// The managed root for verification; unlike [`Self::provisioner`] it
     /// creates and syncs nothing, so each tool call can afford it.
     fn verifier(&self) -> Result<Provisioner> {
-        Provisioner::existing(self.state_directory()?.join("managed"))
-            .map_err(store_error_dirty_conflict)
+        Provisioner::existing(self.state_directory()?.join("managed")).map_err(dirty_as_conflict)
     }
 
     pub(crate) fn state_directory(&self) -> Result<&Path> {
@@ -1514,7 +1512,7 @@ pub(crate) fn run_project<T>(
         tokio::time::timeout(Duration::from_secs(600), future)
             .await
             .map_err(|_| SessionError::unavailable("managed workspace operation timed out"))?
-            .map_err(store_error_dirty_conflict)
+            .map_err(dirty_as_conflict)
     })
 }
 struct RemoveStage(PathBuf);
