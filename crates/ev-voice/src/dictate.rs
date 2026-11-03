@@ -71,18 +71,29 @@ pub enum Update {
     Final(String),
     Error(String),
 }
+/// Trailing 160 ms of microphone peaks: 32 successive 5 ms bins, oldest first.
+/// Values are absolute PCM amplitudes in 0..=1, without visual gain or smoothing.
+pub type Waveform = [f32; 32];
+
 trait Output {
     fn event(&mut self, event: &Event<'_>) -> Result<(), Error>;
+    fn wants_waveform(&self) -> bool {
+        false
+    }
+    fn waveform(&mut self, _waveform: Waveform) {}
 }
 impl<W: Write> Output for W {
     fn event(&mut self, event: &Event<'_>) -> Result<(), Error> {
         write_event(self, event)
     }
 }
-struct Callback<F>(F);
+struct Callback<F> {
+    update: F,
+    waveform: Option<Box<dyn FnMut(Waveform) + Send>>,
+}
 impl<F: FnMut(Update)> Output for Callback<F> {
     fn event(&mut self, event: &Event<'_>) -> Result<(), Error> {
-        (self.0)(match event.kind {
+        (self.update)(match event.kind {
             "ready" => Update::Ready,
             "finishing" => Update::Finishing,
             "preview" => Update::Preview(event.text.into()),
@@ -92,6 +103,14 @@ impl<F: FnMut(Update)> Output for Callback<F> {
             _ => unreachable!("internal dictation event"),
         });
         Ok(())
+    }
+    fn wants_waveform(&self) -> bool {
+        self.waveform.is_some()
+    }
+    fn waveform(&mut self, waveform: Waveform) {
+        if let Some(callback) = &mut self.waveform {
+            callback(waveform);
+        }
     }
 }
 fn emit(out: &mut impl Output, event: &Event<'_>) -> Result<(), Error> {
@@ -122,7 +141,26 @@ pub struct Session {
 impl Session {
     pub fn start(
         configure: impl FnOnce() -> Result<Config, Error> + Send + 'static,
+        update: impl FnMut(Update) + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::start_inner(configure, update, None)
+    }
+
+    /// Opt-in envelope telemetry, independent of transcription and credentials.
+    /// Both callbacks run on the session worker and must return promptly. Peaks
+    /// use the existing capture input, never a second audio stream.
+    pub fn start_with_waveform(
+        configure: impl FnOnce() -> Result<Config, Error> + Send + 'static,
+        update: impl FnMut(Update) + Send + 'static,
+        waveform: impl FnMut(Waveform) + Send + 'static,
+    ) -> Result<Self, Error> {
+        Self::start_inner(configure, update, Some(Box::new(waveform)))
+    }
+
+    fn start_inner(
+        configure: impl FnOnce() -> Result<Config, Error> + Send + 'static,
         mut update: impl FnMut(Update) + Send + 'static,
+        waveform: Option<Box<dyn FnMut(Waveform) + Send>>,
     ) -> Result<Self, Error> {
         let lease = Lease::acquire()?;
         let (control, controls) = channel();
@@ -130,8 +168,16 @@ impl Session {
             .name("dictation".into())
             .spawn(move || {
                 let _lease = lease;
-                let result = configure()
-                    .and_then(|config| run(config, controls, &mut Callback(&mut update)));
+                let result = configure().and_then(|config| {
+                    run(
+                        config,
+                        controls,
+                        &mut Callback {
+                            update: &mut update,
+                            waveform,
+                        },
+                    )
+                });
                 if let Err(error) = result {
                     update(Update::Error(format!("{error}; try again")));
                 }
@@ -256,13 +302,48 @@ fn commands(input: impl Read + Send + 'static) -> Controls {
 struct Pending {
     preview: Option<String>,
     level: Option<f64>,
+    waveform: Option<Waveform>,
+    envelope: Envelope,
 }
+
+#[derive(Default)]
+struct Envelope {
+    peaks: Waveform,
+    partial_peak: f32,
+    partial_samples: usize,
+}
+impl Envelope {
+    fn push(&mut self, pcm: &[u8]) {
+        for bytes in pcm.as_chunks::<2>().0 {
+            let sample =
+                f32::from(i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs()) / 32768.0;
+            self.partial_peak = self.partial_peak.max(sample);
+            self.partial_samples += 1;
+            if self.partial_samples == 120 {
+                self.peaks.copy_within(1.., 0);
+                self.peaks[31] = self.partial_peak;
+                self.partial_peak = 0.0;
+                self.partial_samples = 0;
+            }
+        }
+        // The final sub-5ms bin stays partial until more samples arrive. It is
+        // discarded on capture teardown rather than inventing padded samples.
+    }
+}
+
 #[derive(Default)]
 struct Updates {
     pending: Mutex<Pending>,
     changed: Notify,
+    waveform_enabled: bool,
 }
 impl Updates {
+    fn with_waveform(waveform_enabled: bool) -> Self {
+        Self {
+            waveform_enabled,
+            ..Self::default()
+        }
+    }
     fn preview(&self, text: String) {
         self.pending.lock().expect("updates mutex").preview = Some(text);
         self.changed.notify_one();
@@ -271,12 +352,32 @@ impl Updates {
         self.pending.lock().expect("updates mutex").level = Some(level);
         self.changed.notify_one();
     }
+    fn waveform(&self, pcm: &[u8]) {
+        if !self.waveform_enabled {
+            return;
+        }
+        let mut pending = self.pending.lock().expect("updates mutex");
+        pending.envelope.push(pcm);
+        pending.waveform = Some(pending.envelope.peaks);
+        self.changed.notify_one();
+    }
     fn flush(&self, out: &mut impl Output) -> Result<(), Error> {
-        let pending = std::mem::take(&mut *self.pending.lock().expect("updates mutex"));
-        if let Some(text) = pending.preview {
+        let (preview, level, waveform) = {
+            let mut pending = self.pending.lock().expect("updates mutex");
+            (
+                pending.preview.take(),
+                pending.level.take(),
+                pending.waveform.take(),
+            )
+        };
+        // Waveform delivery precedes text and never holds the capture mutex.
+        if let Some(waveform) = waveform {
+            out.waveform(waveform);
+        }
+        if let Some(text) = preview {
             emit(out, &Event::new("preview", &text))?;
         }
-        if let Some(level) = pending.level {
+        if let Some(level) = level {
             let mut event = Event::new("level", "");
             event.level = Some(level);
             emit(out, &event)?;
@@ -357,7 +458,7 @@ async fn attempt(
         Ok(Command::Error(error)) => return Err(error.into()),
         Err(()) => {}
     }
-    let updates = Arc::new(Updates::default());
+    let updates = Arc::new(Updates::with_waveform(out.wants_waveform()));
     let mut capture = match Capture::start(
         config.input.as_deref(),
         updates.clone(),
@@ -572,6 +673,7 @@ fn send_frame(
     if *frames >= 15_000 {
         return true;
     }
+    updates.waveform(&pcm);
     *loudest = loudest.max(audio::level(&pcm));
     *frames += 1;
     if (*frames).is_multiple_of(3) {
@@ -628,6 +730,87 @@ mod tests {
         let lines = String::from_utf8(bytes).unwrap();
         assert_eq!(lines.lines().count(), 2);
         assert!(lines.starts_with("{\"type\":\"preview\",\"text\":\"new\"}"));
+    }
+}
+
+#[cfg(test)]
+mod waveform_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink(Vec<Waveform>);
+    impl Output for Sink {
+        fn event(&mut self, _: &Event<'_>) -> Result<(), Error> {
+            Ok(())
+        }
+        fn waveform(&mut self, waveform: Waveform) {
+            self.0.push(waveform);
+        }
+    }
+    fn bin(sample: i16) -> Vec<u8> {
+        sample.to_le_bytes().repeat(120)
+    }
+
+    #[test]
+    fn peaks_preserve_pcm_sign_extremes_and_five_ms_order() {
+        let mut envelope = Envelope::default();
+        let pcm: Vec<u8> = [0, 16384, i16::MIN, 8192]
+            .into_iter()
+            .flat_map(bin)
+            .collect();
+        envelope.push(&pcm);
+        assert_eq!(&envelope.peaks[..28], &[0.0; 28]);
+        assert_eq!(&envelope.peaks[28..], &[0.0, 0.5, 1.0, 0.25]);
+        envelope.push(&vec![0; 32 * 240]);
+        assert_eq!(envelope.peaks, [0.0; 32]);
+    }
+
+    #[test]
+    fn partial_native_frames_do_not_invent_or_lose_bins() {
+        let mut envelope = Envelope::default();
+        envelope.push(&i16::MIN.to_le_bytes().repeat(60));
+        assert_eq!(envelope.peaks, [0.0; 32]);
+        envelope.push(&[0; 120]);
+        assert_eq!(envelope.peaks[31], 1.0);
+        assert_eq!(envelope.partial_samples, 0);
+        envelope.push(&[255]);
+        assert_eq!(
+            envelope.partial_samples, 0,
+            "ignore incomplete PCM16 samples"
+        );
+    }
+
+    #[test]
+    fn coalescing_keeps_history_across_flushes_without_backlog() {
+        let updates = Updates::with_waveform(true);
+        let mut sink = Sink::default();
+        updates.waveform(&bin(16384));
+        updates.flush(&mut sink).unwrap();
+        assert_eq!(sink.0[0][31], 0.5);
+        updates.waveform(&bin(8192));
+        updates.waveform(&bin(32767));
+        updates.flush(&mut sink).unwrap();
+        updates.flush(&mut sink).unwrap();
+        assert_eq!(
+            sink.0.len(),
+            2,
+            "latest snapshot, never one event per old frame"
+        );
+        assert_eq!(&sink.0[1][29..], &[0.5, 0.25, 32767.0 / 32768.0]);
+    }
+
+    #[test]
+    fn existing_frontends_do_not_compute_or_emit_waveforms() {
+        let updates = Updates::default();
+        updates.waveform(&bin(i16::MIN));
+        let pending = updates.pending.lock().unwrap();
+        assert_eq!(pending.envelope.peaks, [0.0; 32]);
+        assert!(pending.waveform.is_none());
+        drop(pending);
+        let mut wire = Vec::new();
+        assert!(!wire.wants_waveform());
+        updates.flush(&mut wire).unwrap();
+        assert_eq!(wire, [] as [u8; 0]);
     }
 }
 
@@ -704,6 +887,58 @@ mod authentication_tests {
             auth,
         }
     }
+    #[tokio::test]
+    async fn waveform_arrives_before_credentials_and_without_waiting_for_rms_throttle() {
+        struct Sink {
+            control: Control,
+            frames: Vec<Waveform>,
+            ready: bool,
+        }
+        impl Output for Sink {
+            fn event(&mut self, event: &Event<'_>) -> Result<(), Error> {
+                if event.kind == "ready" {
+                    self.ready = true;
+                }
+                Ok(())
+            }
+            fn wants_waveform(&self) -> bool {
+                true
+            }
+            fn waveform(&mut self, waveform: Waveform) {
+                assert!(self.ready);
+                self.frames.push(waveform);
+                self.control.send(Command::Cancel);
+            }
+        }
+        let root = crate::private_tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let auth = Arc::new(Auth {
+            started: Arc::new(AtomicBool::new(false)),
+            release: release.clone(),
+        });
+        let config = config(root.path(), auth);
+        let input = config.input.as_ref().unwrap();
+        let mut wav = audio::wav_header(960).to_vec();
+        wav.extend_from_slice(&i16::MIN.to_le_bytes().repeat(480));
+        std::fs::write(input, wav).unwrap();
+        let (control, controls) = channel();
+        let mut sink = Sink {
+            control,
+            frames: Vec::new(),
+            ready: false,
+        };
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), attempt(config, controls, &mut sink))
+                .await;
+        release.store(true, Ordering::Release);
+        assert_eq!(result.unwrap().unwrap(), None);
+        assert_eq!(
+            &sink.frames[0][28..],
+            &[1.0; 4],
+            "first 20ms frame, before the 60ms RMS event"
+        );
+    }
+
     #[tokio::test]
     async fn finish_reports_capture_stopped_while_transcription_is_pending() {
         struct Output {
