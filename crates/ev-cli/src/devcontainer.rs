@@ -1,5 +1,4 @@
-//! The image a checkout's dev container names: what its developers already
-//! build and test in, so a pod session can start from it.
+//! The image a checkout's dev container names, for a pod session to start from.
 use std::path::Path;
 
 /// Where dev container configurations live, in the order tools read them.

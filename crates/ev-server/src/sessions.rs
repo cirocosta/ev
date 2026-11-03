@@ -1,5 +1,4 @@
-//! Session routes: creation, the event stream, control, and the files of a
-//! session's workspace and skills.
+//! Session routes: creation, events, control, and workspace and skill files.
 use std::sync::Arc;
 
 use ev_protocol::{Answer, Change, Decision, Input, MetaChange, Parent, Settings};

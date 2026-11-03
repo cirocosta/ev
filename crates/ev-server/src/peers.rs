@@ -1,6 +1,5 @@
-//! Passive peer routes. They never call `Manager::get`, so reading or mailing
-//! a session does not load, recover, claim, or wake it. Account authentication
-//! is the boundary; native tools apply task-tree policy before calling here.
+//! Passive peer routes: without `Manager::get`, no session loads or wakes.
+//! Account authentication is the boundary; tools apply task-tree policy first.
 use std::collections::HashMap;
 
 use ev_protocol::peer::{MAX_PAGE, Mail};

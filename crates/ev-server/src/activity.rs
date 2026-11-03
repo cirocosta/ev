@@ -1,5 +1,4 @@
-//! Activity spans derived from session journals. Each journal is tracked
-//! once and then only through its new records; the spans are a cache.
+//! Activity spans: a cache tracked incrementally from session journals.
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]

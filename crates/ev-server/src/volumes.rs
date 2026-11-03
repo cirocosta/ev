@@ -1,5 +1,4 @@
-//! Volume routes: inspection, removal, and tar streams that carry a volume
-//! from one server to another.
+//! Volume routes: inspection, removal, and tar streams between servers.
 use crate::App;
 use crate::api::{done, json_response};
 use crate::error::ServerError;

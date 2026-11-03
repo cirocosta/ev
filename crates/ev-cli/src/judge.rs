@@ -1,10 +1,5 @@
-//! `ev decide`: a yes or no answer from Jev, ev's judge, for scripts such
-//! as CI gates.
-//!
-//! An ordinary session investigates the question with its tools and hands
-//! what it found to Jev through the `decide` tool. The answer comes from
-//! that tool's typed result, never from the agent's prose, and only for
-//! the exact question the command asked.
+//! `ev decide`: Jev's yes or no, for scripts. The answer comes from the
+//! `decide` tool's typed result for the exact question, never from prose.
 
 use std::collections::{BTreeMap, HashMap};
 

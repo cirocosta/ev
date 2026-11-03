@@ -1,6 +1,5 @@
-//! The API's routes: one table of method, path, access, body, and handler.
-//! A request is matched before its body is read, so an unknown route, a
-//! wrong method, or a refused caller costs no body and no blocking hop.
+//! The route table. A request is matched before its body is read, so a bad
+//! route, method, or caller costs no body and no blocking hop.
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;

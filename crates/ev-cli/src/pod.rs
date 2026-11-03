@@ -1,5 +1,4 @@
-//! `ev pod`: a shell in a pod session's pod, container, or machine, to look
-//! at what the agent does.
+//! `ev pod`: a shell in a pod session's pod, container, or machine.
 use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
 

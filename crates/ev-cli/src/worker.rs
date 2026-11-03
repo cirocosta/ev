@@ -1,5 +1,4 @@
-//! `ev worker`: what runs inside a session's pod. The server starts it and
-//! talks to it; people do not run it themselves.
+//! `ev worker`: what the server runs and talks to inside a session's pod.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
