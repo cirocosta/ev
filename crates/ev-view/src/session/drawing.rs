@@ -474,16 +474,7 @@ impl SessionView {
                 .rounded_sm()
                 .focusable()
                 .tab_index(0)
-                .on_key_down(|event, window, cx| {
-                    if event.keystroke.key == "tab" {
-                        if event.keystroke.modifiers.shift {
-                            window.focus_prev();
-                        } else {
-                            window.focus_next();
-                        }
-                        cx.stop_propagation();
-                    }
-                })
+                .on_key_down(ev_view_ui::controls::tab_navigation)
                 .hover(|link| link.text_color(theme::link()))
                 .focus(|link| link.bg(theme::selected()))
                 .tooltip(move |_, cx| gpui::AppContext::new(cx, |_| ForkTip(tip.clone())).into())

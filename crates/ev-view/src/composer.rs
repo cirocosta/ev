@@ -863,16 +863,7 @@ fn submit_button(
         .when(label.is_none() && !taking && !empty, |b| {
             b.hover(|b| b.opacity(0.9))
         })
-        .on_key_down(|event, window, cx| {
-            if event.keystroke.key == "tab" {
-                if event.keystroke.modifiers.shift {
-                    window.focus_prev();
-                } else {
-                    window.focus_next();
-                }
-                cx.stop_propagation();
-            }
-        })
+        .on_key_down(ev_view_ui::controls::tab_navigation)
         .when(!empty, |b| b.on_click(send))
 }
 

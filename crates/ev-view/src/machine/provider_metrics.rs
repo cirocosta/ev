@@ -248,12 +248,7 @@ impl Render for ProviderMetrics {
                     cx.notify();
                 })),
         );
-        let mut section = div().on_key_down(move |event, window, cx| {
-            if event.keystroke.key == "tab" {
-                if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); }
-                cx.stop_propagation();
-            }
-        }).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.detail.clone())).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: observed successful calls in integer milliseconds; p95 ≥20, p99 ≥100 successes. Rolling p99 uses the same selected window; capacity omissions and insufficient samples are gaps.")).child(controls);
+        let mut section = div().on_key_down(ev_view_ui::controls::tab_navigation).flex().flex_col().gap_3().child(projects::heading("Provider calls", self.detail.clone())).child(projects::note("Native logical calls only (includes retries and compaction); external Claude Code runtime is NOT measured. Durations: observed successful calls in integer milliseconds; p95 ≥20, p99 ≥100 successes. Rolling p99 uses the same selected window; capacity omissions and insufficient samples are gaps.")).child(controls);
         if let Some(error) = &self.error {
             section = section.child(
                 projects::note(format!(

@@ -920,16 +920,7 @@ impl SessionView {
                 crate::theme::danger(),
             ))
             .child(label)
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "tab" {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev();
-                    } else {
-                        window.focus_next();
-                    }
-                    cx.stop_propagation();
-                }
-            });
+            .on_key_down(ev_view_ui::controls::tab_navigation);
         Some(
             if self.steering.stopping.is_some() {
                 button.opacity(0.45).cursor_default()

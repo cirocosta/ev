@@ -15,6 +15,18 @@ pub fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
+/// Moves focus on tab or shift-tab, and keeps the key from anything behind.
+pub fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+    if event.keystroke.key == "tab" {
+        if event.keystroke.modifiers.shift {
+            window.focus_prev();
+        } else {
+            window.focus_next();
+        }
+        cx.stop_propagation();
+    }
+}
+
 /// matching controls for the window's left and right panels.
 pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
     let color = if open { theme::text() } else { theme::muted() };

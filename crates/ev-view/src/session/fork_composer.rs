@@ -4,6 +4,7 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
+use ev_view_ui::controls::tab_navigation;
 use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 use serde::{Deserialize, Serialize};
 
@@ -22,17 +23,6 @@ pub(super) struct Composer {
     saved: Saved,
     pending: bool,
     error: Option<String>,
-}
-
-fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
-    if event.keystroke.key == "tab" {
-        if event.keystroke.modifiers.shift {
-            window.focus_prev();
-        } else {
-            window.focus_next();
-        }
-        cx.stop_propagation();
-    }
 }
 
 impl SessionView {
@@ -279,9 +269,7 @@ impl SessionView {
             .when(!composer.pending, |chip| chip.cursor_pointer()
                 .child(icons::icon(Icon::X, 11., theme::accent()))
                 .on_click(move |_, _, cx| { cancel.update(cx, SessionView::cancel_fork_composer); }))
-            .on_key_down(|event, window, cx| {
-                if event.keystroke.key == "tab" { if event.keystroke.modifiers.shift { window.focus_prev(); } else { window.focus_next(); } cx.stop_propagation(); }
-            }).into_any_element())
+            .on_key_down(tab_navigation).into_any_element())
     }
 
     pub(super) fn fork_status(&self, view: &Entity<Self>) -> Option<AnyElement> {
