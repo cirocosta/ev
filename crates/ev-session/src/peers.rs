@@ -6,7 +6,7 @@
 use crate::journal::{AppendClass, Journal, decode};
 use crate::{
     ErrorCode, Inner, Manager, Result, Session, SessionError, Value, json, lock, now,
-    summarize_unloaded, text, validate_id,
+    summarize_durable, text, validate_id,
 };
 use bytes::Bytes;
 use ev_protocol::authority::AuthoritativeState;
@@ -472,7 +472,7 @@ fn coordination_identity(state: &AuthoritativeState) -> CoordinationIdentity {
 }
 
 pub(crate) fn summary(state: &AuthoritativeState, edges: bool) -> PeerSummary {
-    let mut peer = info_summary(&summarize_unloaded(state));
+    let mut peer = info_summary(&summarize_durable(state));
     if edges {
         let delegations = &state.view.delegations;
         peer.children = delegations[delegations.len().saturating_sub(MAX_EDGES)..]

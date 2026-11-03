@@ -678,7 +678,7 @@ impl Manager {
         {
             return Err(SessionError::not_found());
         }
-        let summary = Arc::new(summarize_unloaded(&state));
+        let summary = Arc::new(summarize_durable(&state));
         let mut peeks = self.peeks();
         peeks
             .map
@@ -876,7 +876,7 @@ impl Manager {
         let Ok(metadata) = fs::symlink_metadata(self.path(id)) else {
             return;
         };
-        let summary = Arc::new(summarize_unloaded(state));
+        let summary = Arc::new(summarize_durable(state));
         let mut peeks = self.peeks();
         peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
         peeks.changed = true;
@@ -2312,7 +2312,7 @@ mod scale_perf;
 mod session_perf;
 
 /// The summary from durable state alone, without a live owner's fields.
-fn summarize_unloaded(state: &AuthoritativeState) -> Value {
+fn summarize_durable(state: &AuthoritativeState) -> Value {
     summarize(state, "", 0, "", false)
 }
 
