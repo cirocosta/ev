@@ -25,7 +25,10 @@ mod path;
 mod program;
 #[cfg(test)]
 mod program_tests;
-mod run_summary;
+use ev_view_ui::conversation::summary as run_summary;
+pub use ev_view_ui::conversation::{
+    DISCLOSURE_WIDTH, MARK_CENTER, MARK_WIDTH, assistant, call_line, chevron, copy_button, hang,
+};
 mod sessions;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
@@ -41,34 +44,6 @@ pub(crate) use path::take_painted_styles;
 const EXPANDED_CHARS: usize = 20_000;
 /// maximum visible wrapped output rows in a compact preview.
 const EXPANDED_LINES: usize = 15;
-
-/// The leading disclosure slot shared by activity rows and their content.
-pub const DISCLOSURE_WIDTH: f32 = 14.;
-
-/// A disclosure mark: open or closed.
-pub fn chevron(open: bool) -> Svg {
-    // a 14 px column: the icon and its margin, without a wrapper's node.
-    icons::icon(Icon::chevron(open), 12., theme::faint())
-        .mr(px(2.))
-        .debug_selector(|| "activity-disclosure".into())
-}
-
-/// A small text button that copies `text`; it shows while the pointer is
-/// over its message or over the button itself, which may sit outside the
-/// message. Faded out rather than hidden: a hidden element takes no clicks.
-fn copy_button(id: ElementId, text: &str) -> Stateful<Div> {
-    let text = text.to_string();
-    div()
-        .id(id)
-        .p_1()
-        .rounded_md()
-        .cursor_pointer()
-        .opacity(0.)
-        .group_hover("message", |b| b.opacity(1.))
-        .hover(|b| b.opacity(1.).bg(theme::hover()))
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
-        .child(icons::icon(Icon::Copy, 13., theme::faint()))
-}
 
 pub use ev_view_ui::controls::{
     Tip, button, clickable, drag_region, icon_button, link_button, panel_toggle, row_button,
@@ -280,13 +255,7 @@ pub fn user(
     } else {
         text.to_string()
     };
-    let mut bubble = div()
-        .max_w(relative(0.9))
-        .px_3p5()
-        .py_2p5()
-        .rounded(px(8.))
-        .text_size(px(theme::SMALL))
-        .bg(theme::bubble());
+    let mut bubble = ev_view_ui::conversation::user_bubble();
     if let Some(search) = search {
         let inline = crate::markdown::code_spans(&shown);
         bubble = bubble.child(crate::selection::scope_as_search(
@@ -406,41 +375,6 @@ pub(super) fn thumbnail(
     .into_any_element()
 }
 
-/// An assistant message: its Markdown, drawn by the caller, and copy and
-/// fork controls above it.
-pub fn assistant(
-    row: usize,
-    text: &str,
-    markdown: AnyElement,
-    interrupted: bool,
-    fork: Option<AnyElement>,
-) -> AnyElement {
-    let mut message = div().group("message").relative().child(markdown);
-    if interrupted {
-        message = message.child(
-            div()
-                .mt_2()
-                .text_xs()
-                .text_color(theme::faint())
-                .child("Interrupted"),
-        );
-    }
-    message
-        .child(
-            div()
-                .absolute()
-                .top(px(-22.))
-                .right_0()
-                .when(fork.is_some(), gpui::Styled::flex)
-                .children(fork)
-                .child(copy_button(
-                    ElementId::NamedInteger("copy".into(), row as u64),
-                    text,
-                )),
-        )
-        .into_any_element()
-}
-
 /// An id named `name` for `value`, hashed so that drawing a row
 /// allocates no string.
 pub fn hashed(name: &'static str, value: impl std::hash::Hash) -> ElementId {
@@ -450,43 +384,21 @@ pub fn hashed(name: &'static str, value: impl std::hash::Hash) -> ElementId {
     ElementId::NamedInteger(name.into(), hasher.finish())
 }
 
-/// The width of the column that holds a call's mark, and where its rule
-/// hangs from.
-pub const MARK_WIDTH: f32 = 20.;
-pub const MARK_CENTER: f32 = 6.;
-
-/// The icon of a tool: a terminal for commands, a file for reads and
-/// edits, and so on.
-fn tool_icon(name: &str) -> Icon {
-    match name {
-        "shell" | "experiment" => Icon::Terminal,
-        "read_file" => Icon::FileText,
-        "write_file" | "edit_file" => Icon::FilePen,
-        "glob_files" => Icon::Folder,
-        "grep_files" | "mcp_search" => Icon::Search,
-        "subagent" => Icon::Users,
-        "machines" => Icon::Server,
-        "memory" | "skill" => Icon::Bookmark,
-        "browser" => Icon::Globe,
-        other if other == "mcp_select_tool" || other.starts_with("mcp__") => Icon::Plug,
-        _ => Icon::CircleCheck,
-    }
-}
+use ev_view_ui::conversation::tool_icon;
 
 #[cfg(test)]
 thread_local! {
-    static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, gpui::Hsla)>>> = const { std::cell::RefCell::new(None) };
     static JIRA_LABEL_COLORS: std::cell::RefCell<Option<Vec<gpui::Hsla>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn capture_rendered_marks() {
-    RENDERED_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+    ev_view_ui::conversation::capture_rendered_marks();
 }
 
 #[cfg(test)]
 pub(crate) fn take_rendered_marks() -> Vec<(Icon, Icon, gpui::Hsla)> {
-    RENDERED_MARKS.with(|marks| marks.borrow_mut().take().unwrap_or_default())
+    ev_view_ui::conversation::take_rendered_marks()
 }
 
 #[cfg(test)]
@@ -511,26 +423,12 @@ fn record_jira_label_color(color: gpui::Rgba) {
 /// A call's icon before its text: faint once it ran, a spinner while it
 /// runs, red when it failed.
 fn mark(status: &Status, icon: Icon) -> Svg {
-    #[cfg(test)]
-    let requested = icon;
-    let (icon, color) = match status {
-        Status::Done | Status::Background(_) | Status::Skipped => (icon, theme::faint()),
-        Status::Running => (Icon::Loader, theme::accent()),
-        Status::Failed(_) => (icon, theme::danger()),
-    };
-    #[cfg(test)]
-    RENDERED_MARKS.with(|marks| {
-        if let Some(marks) = marks.borrow_mut().as_mut() {
-            marks.push((requested, icon, color.into()));
-        }
-    });
-    // the icon fills the mark's column itself: a wrapper would cost a
-    // layout node on every call line.
-    icons::icon(icon, MARK_ICON, color).mr(px(MARK_WIDTH - MARK_ICON))
+    ev_view_ui::conversation::activity_mark(
+        matches!(status, Status::Running),
+        matches!(status, Status::Failed(_)),
+        icon,
+    )
 }
-
-/// The size of a call's mark.
-const MARK_ICON: f32 = 14.;
 
 /// A disclosure mark after a line's text, as macOS lists show it.
 pub fn disclosure(open: bool) -> Svg {
@@ -859,20 +757,6 @@ fn details(details: Vec<(String, Tone)>) -> Option<Div> {
         row = row.child(div().text_color(color).child(text));
     }
     Some(row)
-}
-
-/// A call's line: its mark, what it did, and the disclosure, with how it
-/// ended at the right when that is worth saying.
-fn call_line(id: ElementId) -> Stateful<Div> {
-    clickable(id)
-        .flex()
-        .items_center()
-        .h(px(24.))
-        .px_1()
-        .mx(px(-4.))
-        .rounded_md()
-        .text_size(px(theme::ACTIVITY_TEXT))
-        .hover(|line| line.bg(theme::hover()))
 }
 
 /// What a reader opened of a call: its output, and all of it.
@@ -1363,20 +1247,6 @@ pub fn tests(
         .into_any_element()
 }
 
-/// A row under a call, hung from a thin rule under its mark.
-pub fn hang(body: impl IntoElement) -> AnyElement {
-    border::single(
-        div()
-            .debug_selector(|| "test-content".into())
-            .ml(px(DISCLOSURE_WIDTH + MARK_CENTER))
-            .pl(px(MARK_WIDTH - MARK_CENTER - 1.))
-            .border_l_1()
-            .border_color(theme::border())
-            .child(body),
-    )
-    .into_any_element()
-}
-
 /// The width of the column that holds a test row's icon.
 const TEST_MARK: f32 = 18.;
 
@@ -1685,90 +1555,70 @@ fn run_group(
     let last = calls
         .last()
         .filter(|call| running && (thinking.is_none() || call.result.is_none()));
-    let line = call_line(ElementId::NamedInteger(
-        if thinking.is_some() {
-            "activity"
-        } else {
-            "run"
-        }
-        .into(),
-        row as u64,
-    ))
-    .when(thinking.is_some(), |line| {
-        line.debug_selector(|| "activity-group-toggle".into())
-    })
-    .when(thinking.is_none(), |line| {
-        line.debug_selector(|| "run-group-toggle".into())
-    })
-    .on_click(move |_, _, cx| {
-        view.update(cx, |v, cx| {
-            if thinking.is_some() {
-                v.toggle_activity(key, cx);
-            } else {
-                v.toggle_run(key, cx);
-            }
-        });
-    })
-    .child(chevron(open))
-    .child(mark(&status, Icon::ChartGantt))
-    .child(
+    let preview = if let Some(call) = last {
         div()
-            .flex_none()
-            .text_color(theme::muted())
-            .debug_selector(|| "activity-title".into())
-            .child(run_summary::group_label(calls, thinking)),
-    );
-    let line = line.when(
-        !calls.is_empty() && thinking.is_some_and(|n| n > 0),
-        |line| {
-            line.child(
-                div()
-                    .ml_2()
-                    .text_color(theme::faint())
-                    .text_xs()
-                    .debug_selector(|| "activity-thinking-count".into())
-                    .child(tools::plural(thinking.unwrap(), "thought", "thoughts")),
-            )
-        },
-    );
-    let line = if let Some(call) = last {
-        line.child(
-            div()
-                .ml_2()
-                .min_w_0()
-                .debug_selector(|| "activity-command-preview".into())
-                .child(activity_text(call, cwd, theme::faint())),
-        )
+            .ml_2()
+            .min_w_0()
+            .debug_selector(|| "activity-command-preview".into())
+            .child(activity_text(call, cwd, theme::faint()))
+            .into_any_element()
     } else {
-        line.child(
-            div()
-                .ml_2()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme::faint())
-                .text_xs()
-                .child(if calls.is_empty() {
-                    String::new()
-                } else {
-                    run_summary::tally(calls)
-                }),
-        )
-        .children(tests_tally(calls))
+        div()
+            .ml_2()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(theme::faint())
+            .text_xs()
+            .child(if calls.is_empty() {
+                String::new()
+            } else {
+                run_summary::tally(calls)
+            })
+            .into_any_element()
     };
-    line.when(failed > 0, |line| {
-        line.child(
-            div()
-                .ml_2()
-                .flex_none()
-                .text_xs()
-                .text_color(theme::danger())
-                .child(format!("{} failed", tools::plural(failed, "call", "calls"))),
-        )
-    })
-    .children(details(sums(calls)))
-    .children(timing(tools::timing::group(calls)))
-    .into_any_element()
+    let mut metadata = Vec::new();
+    let preview_metadata = if last.is_none() {
+        tests_tally(calls)
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    metadata.extend(details(sums(calls)).map(IntoElement::into_any_element));
+    metadata.extend(timing(tools::timing::group(calls)).map(IntoElement::into_any_element));
+    ev_view_ui::conversation::group_header(
+        ElementId::NamedInteger(
+            if thinking.is_some() {
+                "activity"
+            } else {
+                "run"
+            }
+            .into(),
+            row as u64,
+        ),
+        thinking.is_some(),
+        open,
+        run_summary::group_label(calls, thinking),
+        thinking.filter(|_| !calls.is_empty()),
+        failed,
+        ev_view_ui::conversation::GroupSlots {
+            mark: mark(&status, Icon::ChartGantt).into_any_element(),
+            preview,
+            preview_metadata,
+            metadata,
+        },
+        move |cx| {
+            view.update(cx, |v, cx| {
+                if thinking.is_some() {
+                    v.toggle_activity(key, cx);
+                } else {
+                    v.toggle_run(key, cx);
+                }
+            });
+        },
+    )
 }
 
 /// layout follows all metadata displayed by the shared group header.
@@ -2438,88 +2288,6 @@ pub fn level_chip(level: &str) -> Div {
         .text_size(px(10.5))
         .text_color(theme::faint())
         .child(level.to_string())
-}
-
-fn thinking_duration(ms: u64) -> String {
-    if ms < 1000 {
-        format!("{ms}ms")
-    } else {
-        format!("{}s", ms / 1000)
-    }
-}
-
-#[test]
-fn thinking_duration_boundaries() {
-    for (ms, expected) in [
-        (0, "0ms"),
-        (35, "35ms"),
-        (999, "999ms"),
-        (1000, "1s"),
-        (1999, "1s"),
-    ] {
-        assert_eq!(thinking_duration(ms), expected);
-    }
-}
-
-/// What ev showed the model of its memory, as a quiet line like a call's:
-/// how many facts and of which levels; open, each fact with its level.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::fn_params_excessive_bools,
-    reason = "independent capture and disclosure flags mirror the projected thinking row"
-)]
-pub fn thinking(
-    row: usize,
-    text: &str,
-    duration_ms: Option<u64>,
-    ended: bool,
-    truncated: bool,
-    interrupted: bool,
-    open: bool,
-    on_toggle: impl Fn(&mut gpui::App) + 'static,
-) -> AnyElement {
-    let label = if interrupted {
-        "Thought (interrupted)".to_owned()
-    } else if !ended {
-        "Thinking...".to_owned()
-    } else if let Some(ms) = duration_ms {
-        format!("Thought for {}", thinking_duration(ms))
-    } else {
-        "Thought".to_owned()
-    };
-    let line = call_line(ElementId::NamedInteger("thinking".into(), row as u64))
-        .debug_selector(|| "thinking-toggle".into())
-        .on_click(move |_, _, cx| on_toggle(cx))
-        .child(chevron(open))
-        .child(mark(&Status::Done, Icon::CircleDot))
-        .child(
-            div()
-                .debug_selector(|| "activity-title".into())
-                .text_color(theme::muted())
-                .child(label),
-        )
-        .when(truncated, |line| {
-            line.child(
-                div()
-                    .text_color(theme::muted())
-                    .child("(capture limit reached)"),
-            )
-        });
-    let mut body = div().flex().flex_col().child(line);
-    if open {
-        body = body.child(border::single(
-            div()
-                .debug_selector(|| "thinking-text".into())
-                .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
-                .pl_3()
-                .border_l_1()
-                .border_color(theme::border())
-                .text_size(px(theme::SMALL))
-                .text_color(theme::muted())
-                .child(crate::selection::plain(text.to_owned())),
-        ));
-    }
-    body.into_any_element()
 }
 
 pub fn recalled(
@@ -3342,3 +3110,30 @@ mod selection_identity_tests {
 
 #[cfg(test)]
 mod activity_tests;
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "capture and disclosure flags"
+)]
+pub fn thinking(
+    row: usize,
+    text: &str,
+    duration_ms: Option<u64>,
+    ended: bool,
+    truncated: bool,
+    interrupted: bool,
+    open: bool,
+    on_toggle: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    ev_view_ui::conversation::thinking(
+        row,
+        duration_ms,
+        ended,
+        truncated,
+        interrupted,
+        open,
+        || crate::selection::plain(text.to_owned()),
+        on_toggle,
+    )
+}

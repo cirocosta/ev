@@ -1113,12 +1113,7 @@ fn column(body: AnyElement, top: f32, activity: bool, framed: bool) -> AnyElemen
         .max_w(px(theme::READING_MEASURE))
         .mx_auto()
         .when(activity, |column| {
-            column
-                .debug_selector(|| "activity-gutter".into())
-                .mt(px(top))
-                .border_l_1()
-                .border_color(theme::border())
-                .pl(px(19.))
+            ev_view_ui::conversation::activity_gutter(column, top)
         })
         // only framed cards need margin containment; plain rows stay cheap blocks.
         .when(framed, |column| column.flex().flex_col())

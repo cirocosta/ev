@@ -17,7 +17,7 @@ pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub use program::Program;
 pub use sessions::{SessionResult, session_result};
 pub(crate) mod timing;
-pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
+pub use activity_view::{Machine, machines, shell_action, shell_hint};
 
 /// How a call ended, from the result and, for shell, its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -752,31 +752,7 @@ fn in_path(what: &str, path: &str) -> String {
     }
 }
 
-#[derive(Deserialize)]
-struct ShellOutcome<'a> {
-    #[serde(default, borrow)]
-    id: std::borrow::Cow<'a, str>,
-    #[serde(default)]
-    running: bool,
-    exit_code: Option<i64>,
-}
-
-/// grouping needs only failure, without cloning shell output or status labels.
-pub fn failed(call: &ToolCall, result: Option<&ToolResult>) -> bool {
-    let Some(result) = result else { return false };
-    if result.interrupted || result.failed && !result.skipped {
-        return true;
-    }
-    if result.skipped || call.name != "shell" {
-        return false;
-    }
-    if let Some(shell) = facts(result).and_then(|f| f.shell.as_ref()) {
-        return !shell.background && shell.exit_code.is_some_and(|code| code != 0);
-    }
-    serde_json::from_str::<ShellOutcome<'_>>(&result.text).is_ok_and(|exit| {
-        !exit.id.is_empty() && !exit.running && exit.exit_code.is_some_and(|code| code != 0)
-    })
-}
+pub use ev_view_ui::conversation::projection::failed;
 
 pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     let Some(result) = result else {
@@ -864,11 +840,7 @@ pub fn diff_len(call: &ToolCall, result: Option<&ToolResult>) -> usize {
     }
 }
 
-/// The result of a call that finished and took effect: neither failed
-/// nor interrupted.
-pub fn succeeded(result: Option<&ToolResult>) -> Option<&ToolResult> {
-    result.filter(|r| !r.failed && !r.interrupted && !r.skipped)
-}
+pub use ev_view_ui::conversation::projection::succeeded;
 
 /// Whether a call shows as a diff: a file change the server described,
 /// or an edit of an older log, before it failed.
@@ -1072,15 +1044,7 @@ fn lines(n: u64) -> String {
     plural(n, "line", "lines")
 }
 
-/// `n` and its noun, singular for one: `1 file`, `3 files`.
-pub fn plural<N: Copy + std::fmt::Display + PartialEq + From<u8>>(
-    n: N,
-    one: &str,
-    many: &str,
-) -> String {
-    let noun = if n == N::from(1) { one } else { many };
-    format!("{n} {noun}")
-}
+pub use ev_view_ui::conversation::projection::plural;
 
 /// What a search found, such as `14 matches in 6 files`.
 fn search(call: &ToolCall, result: &ToolResult) -> String {
@@ -1125,45 +1089,9 @@ fn count_results(text: &str) -> (u64, u64, bool) {
     (matches, paths.len() as u64, limited)
 }
 
-/// The lines a file call added and removed: the server's count, else one
-/// from the call's arguments that skips common head and tail lines.
-pub fn changes(call: &ToolCall, result: Option<&ToolResult>) -> (u64, u64) {
-    let Some(result) = succeeded(result) else {
-        return (0, 0);
-    };
-    if let Some(edit) = facts(result).and_then(|f| f.edit.as_ref()) {
-        return (edit.added, edit.removed);
-    }
-    match call.name.as_str() {
-        "edit_file" => line_changes(argument(call, "old_string"), argument(call, "new_string")),
-        "write_file" => (argument(call, "content").lines().count() as u64, 0),
-        _ => (0, 0),
-    }
-}
-
-fn line_changes(old: &str, new: &str) -> (u64, u64) {
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
-    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let tail = old[head..]
-        .iter()
-        .rev()
-        .zip(new[head..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    (
-        (new.len() - head - tail) as u64,
-        (old.len() - head - tail) as u64,
-    )
-}
-
-/// The lines a run of calls added and removed, summed.
-pub fn run_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
-    calls.iter().fold((0, 0), |(added, removed), c| {
-        let (a, r) = changes(&c.call, c.result.as_ref());
-        (added + a, removed + r)
-    })
-}
+#[cfg(test)]
+pub use ev_view_ui::conversation::projection::activity_run_tally;
+pub use ev_view_ui::conversation::projection::{changes, run_changes};
 
 /// What a call did, as a past-tense verb; a write that made a new file
 /// created it.

@@ -485,24 +485,7 @@ fn foreground_shell(t: &Transcript, entry: usize, index: usize, item: &Item) -> 
     })
 }
 
-/// Whether an item is an ask call whose questions the turn shows.
-fn shown_as_question(turn: &Turn, item: &Item) -> bool {
-    let Item::Tool(tool) = item else { return false };
-    tool.call.name == ASK
-        && turn.items.iter().any(
-            |i| matches!(i, Item::Question { question, .. } if question.call_id == tool.call.id),
-        )
-}
-
-fn is_plan(item: &Item) -> bool {
-    matches!(item, Item::Tool(tool) if tool.is_plan())
-}
-
-/// The turn's first plan call, where its plan shows; later plan calls
-/// update that plan in place.
-fn first_plan(turn: &Turn) -> Option<usize> {
-    turn.items.iter().position(is_plan)
-}
+use ev_view_ui::conversation::projection::{first_plan, is_plan, shown_as_question};
 
 /// The runs of a turn, as [`each_run`] finds them.
 #[cfg(test)]
@@ -1242,36 +1225,7 @@ pub(super) fn shaped_rows_with_originals(
     activity_rows(t, folds, children, shaped, originals, from, Some(views))
 }
 
-/// source ranges, not rendered rows, define counts and stable first-item keys.
-pub(super) fn activity_ranges(turn: &Turn) -> Vec<(usize, usize)> {
-    let eligible = |item: &Item| activity_eligible(turn, item);
-    let mut ranges = Vec::new();
-    let mut start = None;
-    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    for (i, item) in turn.items.iter().enumerate() {
-        // later plan updates have no row and are transparent to inner runs too.
-        if is_plan(item) && Some(i) != plan {
-            continue;
-        }
-        if eligible(item) {
-            start.get_or_insert(i);
-        } else if let Some(first) = start.take() {
-            ranges.push((first, i));
-        }
-    }
-    if let Some(first) = start {
-        ranges.push((first, turn.items.len()));
-    }
-    ranges
-}
-
-fn activity_eligible(turn: &Turn, item: &Item) -> bool {
-    match item {
-        Item::Thinking { text, .. } => !text.trim().is_empty(),
-        Item::Tool(_) => !is_plan(item) && !shown_as_question(turn, item),
-        _ => false,
-    }
-}
+pub(super) use ev_view_ui::conversation::projection::activity_ranges;
 
 #[cfg(test)]
 fn activity_label(turn: &Turn, start: usize) -> String {
@@ -1284,70 +1238,33 @@ pub(super) fn activity_summary<'a>(
     context: Option<RunContext<'_>>,
     views: Option<&ToolCache>,
 ) -> ActivitySummary<'a> {
-    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    let end = turn.items[start..]
-        .iter()
-        .enumerate()
-        .position(|(n, item)| {
-            !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
-        })
-        .map_or(turn.items.len(), |n| start + n);
-    let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
-    for (index, item) in turn.items[start..end].iter().enumerate() {
-        let index = start + index;
+    ev_view_ui::conversation::projection::activity_summary(turn, start, |index, tool| {
         if context.is_some_and(|c| c.hidden(index)) {
-            continue;
+            return None;
         }
-        match item {
-            Item::Thinking { ended, .. } => {
-                thinking += 1;
-                live |= !ended;
-            }
-            Item::Tool(tool) if !is_plan(item) => {
-                calls.push(tool);
-                let mut tool_failed = match (context, views) {
-                    (Some(context), Some(views)) => views.failed(
-                        Key {
-                            item: index,
-                            ..context.key
-                        },
-                        tool,
-                    ),
-                    _ => tools::failed(&tool.call, tool.result.as_ref()),
-                };
-                let process =
-                    context.and_then(|c| c.transcript.shells.process((c.key.entry, index)));
-                let lifetime = context.and_then(|c| {
-                    process.and_then(|p| c.transcript.state.shell_processes.get(&p.id))
-                });
-                let last = process.and_then(|p| p.observations.last());
-                let running = if let Some(life) = lifetime {
-                    if let Some(ev_protocol::ShellEnd::Exited { exit_code, .. }) = &life.end {
-                        tool_failed |= *exit_code != 0;
-                    }
-                    life.end.is_none()
-                } else if let Some(last) = last {
-                    tool_failed |= last.exit_code.is_some_and(|code| code != 0);
-                    last.running == Some(true)
-                } else {
-                    tool.result.is_none()
-                        || matches!(
-                            tools::status(&tool.call, tool.result.as_ref()),
-                            tools::Status::Background(_)
-                        )
-                };
-                failed += usize::from(tool_failed);
-                live |= running;
-            }
-            _ => {}
-        }
-    }
-    ActivitySummary {
-        calls,
-        thinking,
-        failed,
-        live,
-    }
+        let failed = match (context, views) {
+            (Some(context), Some(views)) => views.failed(
+                Key {
+                    item: index,
+                    ..context.key
+                },
+                tool,
+            ),
+            _ => tools::failed(&tool.call, tool.result.as_ref()),
+        };
+        let running = ev_view_ui::conversation::projection::tool_state(tool).running;
+        Some(context.map_or(
+            ev_view_ui::conversation::projection::ToolState { failed, running },
+            |c| {
+                ev_view_ui::conversation::projection::shell_state(
+                    c.transcript,
+                    (c.key.entry, index),
+                    failed,
+                    running,
+                )
+            },
+        ))
+    })
 }
 
 pub(super) fn activity_group(
@@ -1359,12 +1276,7 @@ pub(super) fn activity_group(
     summary.calls.len() + summary.thinking >= 2
 }
 
-pub(super) struct ActivitySummary<'a> {
-    pub calls: Vec<&'a ev_protocol::ToolCallItem>,
-    pub thinking: usize,
-    pub failed: usize,
-    pub live: bool,
-}
+use ev_view_ui::conversation::projection::ActivitySummary;
 
 #[cfg(test)]
 fn activity_label_with(

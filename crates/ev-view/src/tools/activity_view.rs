@@ -1,7 +1,7 @@
 //! Display-only summaries. Original commands and results remain the quote source.
 
-use super::{argument, display_atom, hint, invisible, plural, succeeded};
-use ev_protocol::{ToolCall, ToolCallItem, ToolResult};
+use super::{argument, display_atom, hint, invisible, succeeded};
+use ev_protocol::{ToolCall, ToolResult};
 use gpui::SharedString;
 
 /// A shell card's action and, for a recognized ssh command, its host.
@@ -241,57 +241,10 @@ fn memory_fact(text: &str) -> bool {
         .is_some_and(decimal)
 }
 
-/// Activity counts exclude calls closed before execution and name them separately.
-pub fn activity_run_tally(calls: &[&ToolCallItem]) -> String {
-    let tally = activity_tally(
-        calls
-            .iter()
-            .filter(|call| !call.result.as_ref().is_some_and(|result| result.skipped))
-            .map(|call| call.call.name.as_str()),
-    );
-    let skipped_calls = calls
-        .iter()
-        .filter(|call| call.result.as_ref().is_some_and(|result| result.skipped))
-        .count();
-    match (tally.is_empty(), skipped_calls) {
-        (_, 0) => tally,
-        (true, n) => format!("{} skipped", plural(n, "call", "calls")),
-        (false, n) => format!("{tally} · {} skipped", plural(n, "call", "calls")),
-    }
-}
-
-/// Noun-based activity counts, ordered by first appearance.
-pub fn activity_tally<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let mut groups: Vec<((&str, &str), usize)> = Vec::new();
-    for name in names {
-        let nouns = match name {
-            "shell" => ("command", "commands"),
-            "read_file" => ("file read", "files read"),
-            "write_file" | "edit_file" => ("edit", "edits"),
-            "machines" => ("machine lookup", "machine lookups"),
-            "glob_files" | "grep_files" => ("search", "searches"),
-            "subagent" => ("subagent", "subagents"),
-            "codemode" => ("program", "programs"),
-            "skill" => ("skill", "skills"),
-            "memory" => ("memory action", "memory actions"),
-            "browser" => ("browser action", "browser actions"),
-            "mcp_search" => ("tool search", "tool searches"),
-            "mcp_select_tool" => ("tool selection", "tool selections"),
-            name if name.starts_with("mcp__") => ("MCP call", "MCP calls"),
-            _ => ("tool call", "tool calls"),
-        };
-        if let Some((_, n)) = groups.iter_mut().find(|(key, _)| *key == nouns) {
-            *n += 1;
-        } else {
-            groups.push((nouns, 1));
-        }
-    }
-    groups
-        .into_iter()
-        .map(|((one, many), n)| plural(n, one, many))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
+#[cfg(test)]
+use ev_protocol::ToolCallItem;
+#[cfg(test)]
+pub use ev_view_ui::conversation::projection::{activity_run_tally, activity_tally};
 
 #[cfg(test)]
 mod tests {

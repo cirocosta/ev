@@ -33,25 +33,13 @@ impl Surfaces {
 }
 
 pub(super) fn consumed(t: &Transcript, folds: &Folds, key: Key, originals: bool) -> bool {
-    let Some(process) = t.shells.process((key.entry, key.item)) else {
-        return false;
-    };
-    if originals
-        || process.origin == (key.entry, key.item)
-        || folds.shells.contains(&Key {
-            entry: process.origin.0,
-            item: process.origin.1,
+    ev_view_ui::conversation::projection::consumed(t, (key.entry, key.item), originals, |origin| {
+        folds.shells.contains(&Key {
+            entry: origin.0,
+            item: origin.1,
             ..key
         })
-    {
-        return false;
-    }
-    // errors, structured tests, and attachments still get their ordinary rows.
-    let Some(Entry::Turn(turn)) = t.entries.get(key.entry) else {
-        return false;
-    };
-    !matches!(turn.items.get(key.item), Some(Item::Tool(tool)) if tool.result.as_ref().is_some_and(|r|
-        r.failed || r.interrupted || r.skipped || r.attachments.as_ref().is_some_and(|a| !a.is_empty()) || r.facts.as_ref().is_some_and(|f| f.tests.is_some())))
+    })
 }
 
 impl SessionView {
