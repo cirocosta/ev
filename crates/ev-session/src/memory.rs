@@ -249,53 +249,22 @@ impl Session {
         let Some(store) = &self.config.memory else {
             return Ok(());
         };
-        let (mut pool, seen, turn, budget) = {
+        // decode after the lock: a copied line record shares its bytes.
+        let (records, session_facts, project, turn, budget) = {
             let owner = lock(&self.inner);
-            let mut seen = BTreeMap::new();
             let start = usize::try_from(owner.state.compact["start"].as_u64().unwrap_or(0))
                 .unwrap_or(usize::MAX);
-            for message in owner.state.memory_records(start) {
-                let message = message.value();
-                if let Some(facts) = message["memory"]["facts"]
-                    .as_array()
-                    .or_else(|| message["facts"]["memory"]["facts"].as_array())
-                {
-                    for value in facts {
-                        if let Ok(fact) = serde_json::from_value::<Fact>(value.clone()) {
-                            if fact.forgotten {
-                                seen.remove(&fact.id);
-                            } else {
-                                seen.insert(fact.id.clone(), fact);
-                            }
-                        }
-                    }
-                }
-                if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
-                    for id in forgotten.iter().filter_map(Value::as_str) {
-                        seen.remove(id);
-                    }
-                }
-            }
-            let facts = owner
-                .state
-                .session_facts()
-                .into_iter()
-                .filter_map(|v| serde_json::from_value(v).ok())
-                .collect();
+            let records: Vec<_> = owner.state.memory_records(start).cloned().collect();
+            let repository = text(&owner.state.session["discovery"], "repository");
+            let project: String = if repository.is_empty() {
+                text(&owner.state.session, "repository").into()
+            } else {
+                repository.into()
+            };
             (
-                Pool {
-                    facts,
-                    project: {
-                        let repository = text(&owner.state.session["discovery"], "repository");
-                        if repository.is_empty() {
-                            text(&owner.state.session, "repository").into()
-                        } else {
-                            repository.into()
-                        }
-                    },
-                    machine: store.machine().to_owned(),
-                },
-                seen,
+                records,
+                owner.state.session_facts(),
+                project,
                 owner.state.turn.clone(),
                 if owner.state.session["parent"].is_object() {
                     memory::CHILD_BUDGET
@@ -303,6 +272,37 @@ impl Session {
                     memory::FIRST_BUDGET
                 },
             )
+        };
+        let mut seen = BTreeMap::new();
+        for message in &records {
+            let message = message.value();
+            if let Some(facts) = message["memory"]["facts"]
+                .as_array()
+                .or_else(|| message["facts"]["memory"]["facts"].as_array())
+            {
+                for value in facts {
+                    if let Ok(fact) = Fact::deserialize(value) {
+                        if fact.forgotten {
+                            seen.remove(&fact.id);
+                        } else {
+                            seen.insert(fact.id.clone(), fact);
+                        }
+                    }
+                }
+            }
+            if let Some(forgotten) = message["memory"]["forgotten"].as_array() {
+                for id in forgotten.iter().filter_map(Value::as_str) {
+                    seen.remove(id);
+                }
+            }
+        }
+        let mut pool = Pool {
+            facts: session_facts
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect(),
+            project,
+            machine: store.machine().to_owned(),
         };
         if !pool.project.is_empty() {
             pool.facts.extend(
