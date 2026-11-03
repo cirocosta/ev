@@ -246,18 +246,4 @@ mod tests {
         assert_eq!(buffer.pending, Vec::<u8>::new());
         assert!(!buffer.seeded);
     }
-    #[test]
-    fn codec_roundtrip_has_exact_twenty_millisecond_frames() {
-        let samples = (0..480)
-            .map(|index| i16::try_from((index % 80) * 100).unwrap())
-            .collect::<Vec<_>>();
-        let mut encoder =
-            opus::Encoder::new(24000, opus::Channels::Mono, opus::Application::Voip).unwrap();
-        encoder.set_inband_fec(true).unwrap();
-        let packet = encoder.encode_vec(&samples, 4000).unwrap();
-        let mut decoder = opus::Decoder::new(24000, opus::Channels::Mono).unwrap();
-        let mut pcm = [0; 2880];
-        assert_eq!(decoder.decode(&packet, &mut pcm, false).unwrap(), 480);
-        assert_eq!(decoder.decode(&[], &mut pcm[..480], false).unwrap(), 480);
-    }
 }

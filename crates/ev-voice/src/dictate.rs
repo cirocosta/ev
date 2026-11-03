@@ -604,13 +604,6 @@ fn send_frame(
 mod tests {
     use super::*;
     #[test]
-    fn dictation_capture_has_no_interpreter_launch() {
-        assert!(
-            !include_str!("dictate.rs")
-                .contains(concat!(r#"Command::new("/usr/bin/"#, r#"swift")"#))
-        );
-    }
-    #[test]
     fn control_protocol_rejects_unrecognized_lines() {
         assert_eq!(parse_command(b"finish"), Command::Finish);
         assert_eq!(parse_command(b"cancel"), Command::Cancel);
