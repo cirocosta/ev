@@ -101,7 +101,7 @@ plus the `WeakEntity<T>` it is for. It derefs to `App` and adds
 entity-scoped services ([context.rs](../../crates/ev-gui/src/app/context.rs)):
 `entity()`, `weak_entity()`, `notify()`, `emit()`, `spawn()`,
 `listener()`, `observe*`, `subscribe*`, `on_release`, `on_app_quit`.
-The `_in` variants (`observe_in`, `subscribe_in`, `spawn_in`, ...)
+The `_in` variants (`subscribe_in`, `observe_release_in`)
 also hand the callback the `Window`.
 
 The `AppContext` trait in [gpui.rs](../../crates/ev-gui/src/gpui.rs)

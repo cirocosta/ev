@@ -86,7 +86,6 @@ async closures (`AsyncFnOnce`).
 | --- | --- | --- |
 | `App::spawn(async move \|cx\| ..)` | foreground | `&mut AsyncApp` |
 | `Context::<T>::spawn(async move \|this, cx\| ..)` | foreground | `WeakEntity<T>`, `&mut AsyncApp` |
-| `Context::<T>::spawn_in(window, async move \|this, cx\| ..)` | foreground | `WeakEntity<T>`, `&mut AsyncWindowContext` |
 | `Window::spawn(cx, async move \|cx\| ..)` | foreground | `&mut AsyncWindowContext` |
 | `AsyncApp::spawn`, `AsyncWindowContext::spawn` | foreground | a clone of the context |
 | `cx.background_spawn(fut)` (`AppContext`) | background | nothing; `fut` must be `Send` |
