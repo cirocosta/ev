@@ -217,6 +217,7 @@ mod tests {
         assert!(native.contains("Code mode:"));
         assert!(native.contains("For computer workflows"));
         assert!(native.contains("never replay the whole program blindly"));
+        assert!(native.contains("inspect a representative file before"));
         assert!(
             compose(&json!({"cwd":"/project","parent":{"session":"p"}}), false)
                 .contains("Code mode:")
