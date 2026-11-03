@@ -4,9 +4,9 @@ mod oauth;
 mod runtime;
 mod transport;
 
-pub use config::{Config, Entry, OAuthConfig, Server, decode, validate_server};
-pub use oauth::{Auth, Credential};
-pub use runtime::{Health, Manager, Match, ToolDefinition, ToolResult, tool_name};
+pub use config::{Config, Entry, OAuthConfig, Server, decode};
+pub use oauth::Auth;
+pub use runtime::{Health, Manager, Match, ToolDefinition, ToolResult};
 
 use std::fmt;
 

@@ -172,14 +172,6 @@ impl Auth {
             login_id: record.login_id,
         })
     }
-    pub fn login(
-        &self,
-        name: &str,
-        cancel: &AtomicBool,
-        present: impl FnMut(&str) -> Result<()>,
-    ) -> Result<()> {
-        self.login_with_redirects(name, cancel, present, None)
-    }
     /// Optional pasted redirect URLs support an execution host reached through SSH.
     pub fn login_with_redirects(
         &self,
