@@ -79,7 +79,8 @@ impl Manager {
         })
     }
 
-    pub fn create_general(
+    #[cfg(test)]
+    pub(crate) fn create_general(
         &self,
         id: &str,
         environment: Vec<String>,

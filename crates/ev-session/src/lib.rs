@@ -30,15 +30,16 @@ mod prompts;
 mod questions;
 mod read_budget;
 mod runtime;
-pub use read_budget::ReadBudget;
+pub(crate) use read_budget::ReadBudget;
 mod side;
 mod summaries;
 mod unload;
 mod voice;
 mod volumes;
-pub use background::{AuditBudget, Background, BackgroundConfig, MemoryPeer, MemoryPeers};
+pub(crate) use background::AuditBudget;
+pub use background::{Background, BackgroundConfig, MemoryPeer, MemoryPeers};
 pub use goals::GoalAuditor;
-pub use unload::UNLOAD_AFTER;
+pub(crate) use unload::UNLOAD_AFTER;
 
 use delegation::ManagerLink;
 pub use error::{ErrorCode, Result, SessionError};
@@ -47,7 +48,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
-pub use pods::{Compute, IMAGE as POD_IMAGE, NAMESPACE as POD_NAMESPACE, PodSettings, Pods};
+pub(crate) use pods::{Compute, Pods};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -87,21 +88,21 @@ pub struct Config {
     pub user_home: PathBuf,
     pub build: String,
     pub annotations: bool,
-    pub claude_executable: Option<PathBuf>,
-    pub bugs: Option<Arc<bugs::BugService>>,
+    pub(crate) claude_executable: Option<PathBuf>,
+    pub(crate) bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
     pub auditor: Option<Arc<dyn GoalAuditor>>,
     pub changed: Option<Changed>,
-    pub audit_budget: Arc<AuditBudget>,
-    pub read_budget: Arc<ReadBudget>,
+    pub(crate) audit_budget: Arc<AuditBudget>,
+    pub(crate) read_budget: Arc<ReadBudget>,
     pub tool_extensions: Option<ToolExtensions>,
     pub remote_children: Option<Arc<dyn RemoteChildren>>,
     pub machine: Option<Arc<dyn Fn() -> String + Send + Sync>>,
     /// Where pod sessions' pods run.
-    pub pods: Arc<dyn Pods>,
+    pub(crate) pods: Arc<dyn Pods>,
     /// How long a loaded session stays idle before the background sweep
     /// unloads it.
-    pub unload_after: Duration,
+    pub(crate) unload_after: Duration,
 }
 impl Config {
     pub fn new(directory: PathBuf) -> Self {
@@ -258,6 +259,7 @@ impl Manager {
     /// Create a session, or return the one `id` already names. Discovery,
     /// `git config`, and the journal's creation and first record run
     /// outside the operation lock, under a reservation of `id`.
+    #[doc(hidden)]
     pub fn create_raw(
         &self,
         mut description: Value,
@@ -1540,7 +1542,7 @@ impl Session {
     pub fn answer(&self, client: &str, answer: ev_protocol::Answer) -> Result<()> {
         self.answer_raw(client, serde_json::to_value(answer)?)
     }
-    pub fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
+    pub(crate) fn answer_raw(&self, client: &str, answer: Value) -> Result<()> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
         let question = text(&answer, "question");
