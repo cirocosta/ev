@@ -337,7 +337,7 @@ mod tests {
         machines.insert(1, machines[1].clone());
         machines[1].server.machine = "down".into();
         machines[1].sessions = Err("unreachable".into());
-        let mut orders = crate::root::Orders::default();
+        let mut orders = crate::root::listing_cache::Orders::default();
         let (recent, created) = orders.both(0, &machines);
         assert_eq!(recent.len(), 90);
         // built once, then read back by address.
