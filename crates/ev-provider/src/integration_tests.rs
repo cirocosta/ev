@@ -160,7 +160,7 @@ fn an_endpoint_that_refuses_breakpoints_gets_requests_without_them() {
     assert!(!requests[2].contains("cache_control"));
 }
 #[test]
-fn actual_http_stream_retries_only_before_output() {
+fn actual_http_stream_retries_report_status() {
     let (address, handle, count) = server(vec![
         (503, "{\"error\":{\"message\":\"busy\"}}".into()),
         (200, finish()),
@@ -177,21 +177,21 @@ fn actual_http_stream_retries_only_before_output() {
     assert_eq!(count.load(Ordering::Acquire), 2);
     let requests = handle.join().unwrap();
     assert!(String::from_utf8_lossy(&requests[0]).contains("Bearer fixture-key"));
-    assert_eq!(progress, vec![Progress::Text("answer".into())]);
+    assert!(matches!(progress[0], Progress::Retry { attempt: 2, .. }));
+    assert_eq!(progress[1], Progress::Text("answer".into()));
 }
 #[test]
-fn truncated_reasoning_stream_does_not_issue_another_request() {
+fn truncated_reasoning_stream_recovers_on_another_request() {
     let body = event(
         json!({"choices":[{"index":0,"delta":{"reasoning":"started"},"finish_reason":null}]}),
     );
-    let (address, handle, count) = server(vec![(200, body)]);
+    let (address, handle, count) = server(vec![(200, body), (200, finish())]);
     let provider = chat(address);
-    assert!(
-        provider
-            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-            .is_err()
-    );
-    assert_eq!(count.load(Ordering::Acquire), 1);
+    let response = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(response.message.text, "answer");
+    assert_eq!(count.load(Ordering::Acquire), 2);
     handle.join().unwrap();
 }
 #[test]
@@ -1125,15 +1125,55 @@ fn codex_terminal_stream_failures_keep_header_request_ids() {
 }
 
 #[test]
-fn codex_completion_still_does_not_retry_after_output() {
+fn codex_symbolic_stream_failures_retry_after_output() {
+    for code in [
+        "server_error",
+        "internal_server_error",
+        "rate_limit_exceeded",
+    ] {
+        let temp = Scratch::new();
+        let failed = event(json!({"type":"response.output_text.delta","delta":"discard"}))
+            + &event(
+                json!({"type":"response.failed","response":{"error":{"code":code,"message":"temporary"}}}),
+            );
+        let done = event(
+            json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+        );
+        let (address, handle, _) = server(vec![(200, failed), (200, done)]);
+        let mut progress = Vec::new();
+        let response = codex_fixture(&temp, &address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+                progress.push(p);
+            })
+            .unwrap();
+        assert_eq!(response.message.text, "done");
+        assert!(matches!(progress[1], Progress::Retry { attempt: 2, .. }));
+        let requests = handle.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+    }
+}
+
+#[test]
+fn codex_completion_retries_after_output() {
     let temp = Scratch::new();
     let body = event(json!({"type":"response.output_text.delta","delta":"started"}));
-    let (address, handle, _) = server(vec![(200, body)]);
-    let error = codex_fixture(&temp, &address)
-        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-        .unwrap_err();
-    assert!(matches!(error.cause(), Error::Transport(_)));
-    assert_eq!(handle.join().unwrap().len(), 1);
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let (address, handle, _) = server(vec![(200, body), (200, done)]);
+    let mut progress = Vec::new();
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+            progress.push(p);
+        })
+        .unwrap();
+    assert_eq!(response.message.text, "done");
+    assert_eq!(response.stats.retries, 1);
+    assert!(matches!(&progress[1], Progress::Retry { attempt: 2, .. }));
+    let requests = handle.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
 }
 #[test]
 fn codex_compaction_idle_timeout_bounds_headers_stream_and_error_body() {

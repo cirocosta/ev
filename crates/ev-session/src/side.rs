@@ -103,13 +103,15 @@ fn complete_side(
             }
         });
         let _completion = Finish(&finished);
-        let result = provider.complete(request, cancel, &mut |progress| {
-            if let ev_provider::Progress::Text(delta) = progress {
+        let result = provider.complete(request, cancel, &mut |progress| match progress {
+            ev_provider::Progress::Retry { .. } => streamed = 0,
+            ev_provider::Progress::Text(delta) => {
                 streamed = streamed.saturating_add(delta.len());
                 if streamed > 64 << 10 {
                     cancel.store(true, Ordering::Release);
                 }
             }
+            _ => {}
         });
         finished.store(true, Ordering::Release);
         result
@@ -158,5 +160,52 @@ struct Finish<'a>(&'a AtomicBool);
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ev_provider::{Error, Progress, Provider, Response};
+
+    struct RetryingSide;
+    impl Provider for RetryingSide {
+        fn model(&self) -> &'static str {
+            "test"
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            cancel: &AtomicBool,
+            progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<Response, Error> {
+            progress(Progress::Text("x".repeat(40 << 10)));
+            progress(Progress::Retry {
+                attempt: 2,
+                delay: Duration::ZERO,
+                error: "busy".into(),
+            });
+            let answer = "y".repeat(40 << 10);
+            progress(Progress::Text(answer.clone()));
+            if cancel.load(Ordering::Acquire) {
+                return Err(Error::Cancelled);
+            }
+            Ok(Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: answer,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+    }
+
+    #[test]
+    fn retry_discards_abandoned_side_answer_bytes() {
+        let cancel = AtomicBool::new(false);
+        let response = complete_side(&RetryingSide, &Request::default(), &cancel).unwrap();
+        assert_eq!(response.message.text, "y".repeat(40 << 10));
+        assert!(!cancel.load(Ordering::Acquire));
     }
 }

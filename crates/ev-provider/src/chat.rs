@@ -149,6 +149,7 @@ impl Chat {
         let key = (self.config.key)()?;
         let mut metrics = Stats::default();
         let start = Instant::now();
+        let mut failed_usage = Usage::default();
         for attempt in 1..=5 {
             let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
             let mut send = self
@@ -184,6 +185,8 @@ impl Chat {
                 Ok(mut response) => {
                     metrics.first_output = response.stats.first_output;
                     response.stats = metrics;
+                    failed_usage.add(response.usage);
+                    response.usage = failed_usage;
                     return Ok(response);
                 }
                 Err(error) => {
@@ -200,13 +203,21 @@ impl Chat {
                         body = self.body_marked(request, false)?;
                         continue;
                     }
-                    if request.single_attempt || observed {
-                        return Err(error.with_usage(usage));
+                    failed_usage.add(usage);
+                    if request.single_attempt {
+                        return Err(error.with_usage(failed_usage));
                     }
                     let Some(delay) = crate::retry_delay(attempt, &error) else {
-                        return Err(error.with_usage(usage));
+                        return Err(error.after_attempts(attempt).with_usage(failed_usage));
                     };
-                    metrics.retry_wait += crate::wait_retry(delay, cancel).await?;
+                    progress(Progress::Retry {
+                        attempt: attempt + 1,
+                        delay,
+                        error: error.to_string(),
+                    });
+                    metrics.retry_wait += crate::wait_retry(delay, cancel)
+                        .await
+                        .map_err(|error| error.with_usage(failed_usage))?;
                     metrics.retries += 1;
                 }
             }

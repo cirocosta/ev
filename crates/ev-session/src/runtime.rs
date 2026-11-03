@@ -1118,6 +1118,30 @@ impl Session {
     }
     fn progress(&self, progress: Progress) {
         match progress {
+            Progress::Retry {
+                attempt,
+                delay,
+                error,
+            } => {
+                let mut owner = lock(&self.inner);
+                if let Err(error) = self.finish_thinking_locked(&mut owner, true) {
+                    self.latch_thinking_error(&mut owner, error);
+                    return;
+                }
+                owner.partial.clear();
+                owner.activity = format!(
+                    "Retrying (attempt {attempt}/5, {:.1}s backoff): {error}",
+                    delay.as_secs_f64()
+                );
+                let live = frame(
+                    "live",
+                    "live",
+                    json!({"controller":owner.controller,"status":{"activity":owner.activity},"text":""}),
+                );
+                self.broadcast(&mut owner, live);
+                self.summary_changed();
+                self.changed.notify_all();
+            }
             Progress::Thinking => self.activity("thinking"),
             Progress::Reasoning(delta) => {
                 let mut owner = lock(&self.inner);
@@ -1562,6 +1586,65 @@ mod compaction_tests {
             lock(&session.inner).state.view.thinking_budget.segments,
             ev_protocol::THINKING_TURN_SEGMENTS
         );
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retry_resets_partial_text_and_interrupts_reasoning() {
+        let root = std::env::temp_dir().join(format!("ev-retry-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.join("sessions"))).unwrap();
+        let session = manager.create_raw(json!({"id":new_id(),"cwd":root,"settings":{"provider":"codex","model":"test","permissions":"full-access"}}), Vec::new()).unwrap();
+        session
+            .append(
+                &mut lock(&session.inner),
+                "turn.start",
+                "turn_start",
+                json!({"id":"t"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let subscription = session.subscribe(0, "").unwrap();
+        session.progress(Progress::Text("discard".into()));
+        session.progress(Progress::Reasoning("interrupted reasoning".into()));
+        session.progress(Progress::Retry {
+            attempt: 2,
+            delay: std::time::Duration::from_secs(2),
+            error: "provider overloaded [request ID: req-123]".into(),
+        });
+        assert_eq!(lock(&session.inner).partial, "");
+        assert!(lock(&session.inner).state.view.thinking.is_none());
+        let reset = subscription
+            .receiver
+            .try_iter()
+            .find(|e| e["type"] == "live")
+            .unwrap();
+        assert_eq!(reset["live"]["text"], "");
+        assert!(
+            reset["live"]["status"]["activity"]
+                .as_str()
+                .unwrap()
+                .contains("attempt 2/5")
+        );
+        let events = session.events();
+        assert!(events.iter().any(|e| e["thinking"]["interrupted"] == true));
+        session.progress(Progress::Text("replacement".into()));
+        assert_eq!(lock(&session.inner).partial, "replacement");
+        // a full subscriber must reconnect rather than miss the offset reset.
+        for _ in 0..1024 {
+            session.broadcast(
+                &mut lock(&session.inner),
+                frame("status", "status", json!({"activity":"busy"})),
+            );
+        }
+        session.progress(Progress::Retry {
+            attempt: 3,
+            delay: std::time::Duration::from_secs(4),
+            error: "overloaded".into(),
+        });
+        assert!(lock(&session.inner).subscribers.is_empty());
+        let reattached = session.subscribe(0, "").unwrap();
+        assert_eq!(reattached.live["live"]["text"], "");
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

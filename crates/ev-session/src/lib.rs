@@ -1855,12 +1855,14 @@ impl Session {
             return;
         }
         let published = Published { event, line };
-        let persisted = published["seq"].as_u64().unwrap_or(0) > 0;
+        // a missed live reset would mix text from different provider attempts.
+        let must_deliver =
+            published["seq"].as_u64().unwrap_or(0) > 0 || published["type"] == "live";
         let subscribers = owner.subscribers.len();
         owner.subscribers.retain(|_, subscriber| {
             match subscriber.sender.try_send(published.clone()) {
                 Ok(()) => true,
-                Err(flume::TrySendError::Full(_)) => !persisted,
+                Err(flume::TrySendError::Full(_)) => !must_deliver,
                 Err(flume::TrySendError::Disconnected(_)) => false,
             }
         });

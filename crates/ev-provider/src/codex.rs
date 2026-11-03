@@ -202,16 +202,13 @@ impl Codex {
                         crate::with_request_id(error, request_id.as_deref()),
                         &credentials.token,
                     );
-                    // compaction has no externally emitted work; discard partial checkpoints.
-                    if state.observed && !compact {
-                        let error = if matches!(error.cause(), Error::ContextLimit(_)) {
-                            Error::Protocol(format!(
-                                "Codex completion failed after output: {error}"
-                            ))
-                        } else {
-                            error
-                        };
-                        return Err(error.with_usage(usage));
+                    // a context refusal after output must not trigger session compaction.
+                    if state.observed && !compact && matches!(error.cause(), Error::ContextLimit(_))
+                    {
+                        return Err(Error::Protocol(format!(
+                            "Codex completion failed after output: {error}"
+                        ))
+                        .with_usage(usage));
                     }
                     let error = if compact && matches!(error.cause(), Error::Transport(_)) {
                         Error::Transport(format!("Codex compaction: {error}"))
@@ -224,11 +221,18 @@ impl Codex {
                         return Err(error.with_usage(usage));
                     }
                     if attempt == max_attempts {
-                        return Err(error.with_usage(usage));
+                        return Err(error.after_attempts(attempt).with_usage(usage));
                     }
                     let Some(delay) = crate::retry_delay(attempt, &error) else {
                         return Err(error.with_usage(usage));
                     };
+                    if !compact {
+                        progress(Progress::Retry {
+                            attempt: attempt + 1,
+                            delay,
+                            error: error.to_string(),
+                        });
+                    }
                     metrics.retry_wait += crate::wait_retry(delay, cancel)
                         .await
                         .map_err(|error| error.with_usage(usage))?;

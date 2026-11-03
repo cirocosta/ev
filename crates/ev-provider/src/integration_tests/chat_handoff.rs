@@ -97,6 +97,7 @@ fn run(
         &AtomicBool::new(false),
         &mut |p| progress.push(p),
     );
+    progress.retain(|p| !matches!(p, Progress::Retry { .. }));
     (result, progress, fixture.finish())
 }
 #[test]
@@ -158,6 +159,11 @@ fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     assert_eq!(
         progress,
         vec![
+            Progress::Retry {
+                attempt: 2,
+                delay: Duration::from_millis(200),
+                error: "provider HTTP 503: busy; the provider failed; retry later".into()
+            },
             Progress::Thinking,
             Progress::Reasoning("thinking".into()),
             Progress::Text("answer".into())
@@ -172,28 +178,97 @@ fn exhaustion_and_single_attempt_keep_last_attempt_usage() {
         let error = result.unwrap_err();
         assert_eq!(requests.len(), attempts);
         assert_eq!(progress, vec![]);
-        assert_eq!(error.usage(), tokens());
+        let mut expected = Usage::default();
+        for _ in 0..attempts {
+            expected.add(tokens());
+        }
+        assert_eq!(error.usage(), expected);
         assert!(
             matches!(error.cause(), Error::Provider { status: 0, code, message, .. }
-            if code == "503" && message == "failed [redacted]")
+            if code == "503" && message.starts_with("failed [redacted]"))
         );
     }
 }
 #[test]
-fn preoutput_read_and_overload_retries_reset_usage() {
+fn preoutput_read_and_overload_retries_accumulate_usage() {
     for body in [metered(), metered() + &fault(json!("server_is_overloaded"))] {
         let (result, progress, requests) = run(vec![(200, body), (200, finish())], false);
         let response = result.unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(response.stats.retries, 1);
-        assert_eq!(response.usage, Usage::default());
+        assert_eq!(response.usage, tokens());
         assert_eq!(progress, vec![Progress::Text("answer".into())]);
     }
     let body = delta(json!({}), json!("stop")) + &metered() + &fault(json!(503));
     let (result, _, requests) = run(vec![(200, body), (200, finish())], false);
     assert_eq!(requests.len(), 2);
-    assert_eq!(result.unwrap().usage, Usage::default());
+    assert_eq!(result.unwrap().usage, tokens());
 }
+#[test]
+fn streamed_overload_recovers_without_replaying_the_turn() {
+    let failed = metered()
+        + &delta(json!({"content":"discard me"}), Value::Null)
+        + &fault(json!("server_is_overloaded"));
+    let (result, _, requests) = run(vec![(200, failed), (200, finish())], false);
+    let response = result.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(response.message.text, "answer");
+    assert_eq!(response.stats.retries, 1);
+    assert_eq!(response.usage, tokens());
+}
+
+#[test]
+fn streamed_transient_failures_reset_every_output_form() {
+    for output in [
+        json!({"content":"partial"}),
+        json!({"reasoning_content":"thinking"}),
+        json!({"tool_calls":[{"index":0,"id":"call","function":{"name":"read","arguments":"{"}}]}),
+    ] {
+        let failed = metered() + &delta(output, Value::Null) + &fault(json!(503));
+        let fixture = Fixture::new(vec![(200, failed), (200, finish())]);
+        let mut progress = Vec::new();
+        let response = chat(fixture.url.clone())
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+                progress.push(p);
+            })
+            .unwrap();
+        assert_eq!(response.message.text, "answer");
+        assert_eq!(response.message.tool_calls.len(), 0);
+        assert_eq!(response.usage, tokens());
+        assert!(
+            progress
+                .iter()
+                .any(|p| matches!(p, Progress::Retry { attempt: 2, .. }))
+        );
+        assert_eq!(fixture.finish().len(), 2);
+    }
+}
+
+#[test]
+fn symbolic_stream_errors_retry_after_partial_output() {
+    for code in [
+        "server_error",
+        "internal_server_error",
+        "rate_limit_exceeded",
+        "overloaded_error",
+    ] {
+        let failed = delta(json!({"content":"discard"}), Value::Null) + &fault(json!(code));
+        let fixture = Fixture::new(vec![(200, failed), (200, finish())]);
+        let mut progress = Vec::new();
+        let response = chat(fixture.url.clone())
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |p| {
+                progress.push(p);
+            })
+            .unwrap();
+        assert_eq!(response.message.text, "answer");
+        assert!(matches!(progress[1], Progress::Retry { attempt: 2, .. }));
+        let requests = fixture.finish();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0], requests[1]);
+    }
+}
+
 #[test]
 fn upstream_metadata_keeps_useful_reason_without_credentials() {
     let body = event(
@@ -215,7 +290,24 @@ fn upstream_metadata_keeps_useful_reason_without_credentials() {
 }
 
 #[test]
-fn each_output_form_fences_retries_and_preserves_partial_usage() {
+fn retry_callback_cancellation_preserves_usage_without_dispatch() {
+    let failed = metered() + &delta(json!({"content":"partial"}), Value::Null) + &fault(json!(503));
+    let fixture = Fixture::new(vec![(200, failed)]);
+    let cancel = AtomicBool::new(false);
+    let error = chat(fixture.url.clone())
+        .complete(&Request::default(), &cancel, &mut |p| {
+            if matches!(p, Progress::Retry { .. }) {
+                cancel.store(true, Ordering::Release);
+            }
+        })
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Cancelled));
+    assert_eq!(error.usage(), tokens());
+    assert_eq!(fixture.finish().len(), 1);
+}
+
+#[test]
+fn single_attempt_preserves_each_partial_output_and_usage() {
     for (output, expected) in [
         (
             json!({"content":"text"}),
@@ -237,7 +329,7 @@ fn each_output_form_fences_retries_and_preserves_partial_usage() {
     ] {
         for code in [json!(503), json!("context_length_exceeded")] {
             let body = metered() + &delta(output.clone(), Value::Null) + &fault(code.clone());
-            let (result, progress, requests) = run(vec![(200, body)], false);
+            let (result, progress, requests) = run(vec![(200, body)], true);
             let error = result.unwrap_err();
             assert_eq!(requests.len(), 1);
             assert_eq!(progress, expected);
@@ -339,7 +431,14 @@ fn one_callback_is_reborrowed_after_failure_success_and_retry() {
     let provider = chat(fixture.url.clone());
     let mut progress = Vec::new();
     let mut callback = |p| progress.push(p);
-    let first = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
+    let first = provider.complete(
+        &Request {
+            single_attempt: true,
+            ..Request::default()
+        },
+        &AtomicBool::new(false),
+        &mut callback,
+    );
     let second = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
     let third = provider.complete(&Request::default(), &AtomicBool::new(false), &mut callback);
     let requests = fixture.finish();
@@ -347,6 +446,12 @@ fn one_callback_is_reborrowed_after_failure_success_and_retry() {
     assert_eq!(second.unwrap().message.text, "answer");
     assert_eq!(third.unwrap().stats.retries, 1);
     assert_eq!(requests.len(), 4);
+    assert!(
+        progress
+            .iter()
+            .any(|p| matches!(p, Progress::Retry { attempt: 2, .. }))
+    );
+    progress.retain(|p| !matches!(p, Progress::Retry { .. }));
     assert_eq!(
         progress,
         vec![

@@ -62,6 +62,12 @@ pub enum Progress {
     Text(String),
     Thinking,
     Reasoning(String),
+    /// Discard the failed attempt's streamed output before retrying.
+    Retry {
+        attempt: usize,
+        delay: Duration,
+        error: String,
+    },
 }
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
@@ -154,6 +160,20 @@ impl Error {
             Self::Partial { source, .. } => source.cause(),
             other => other,
         }
+    }
+    pub(crate) fn after_attempts(mut self, attempts: usize) -> Self {
+        if attempts > 1 && retry_delay(attempts.min(4), &self).is_some() {
+            let suffix = format!(
+                "; automatic recovery stopped after {attempts} attempts; try again shortly"
+            );
+            match &mut self {
+                Self::Provider { message, .. } | Self::Transport(message) => {
+                    message.push_str(&suffix);
+                }
+                _ => {}
+            }
+        }
+        self
     }
     pub(crate) fn with_usage(self, usage: Usage) -> Self {
         if usage == Usage::default() {
@@ -635,6 +655,12 @@ mod retry_tests {
             "provider HTTP 403 (permission_error): Not allowed"
         );
         assert_eq!(retry_delay(1, &typed), None);
+        assert!(
+            error
+                .after_attempts(5)
+                .to_string()
+                .contains("automatic recovery stopped after 5 attempts")
+        );
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-request-id", "req-header".parse().unwrap());
         assert_eq!(
