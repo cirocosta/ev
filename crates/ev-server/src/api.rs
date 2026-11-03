@@ -1735,6 +1735,264 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exercise alias reads, committed versions, and stale saves at the HTTP boundary"
+    )]
+    async fn native_editor_accessible_paths_round_trip() {
+        let (root, app) = fixture(true);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("work")).unwrap();
+        std::fs::write(outside.path().join("note"), "before").unwrap();
+        std::fs::write(root.path().join("parent"), "before").unwrap();
+        std::fs::create_dir(root.path().join("work/.git")).unwrap();
+        std::fs::write(root.path().join("work/.git/fixture"), "before").unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "note"],
+            vec![
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "baseline",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(outside.path())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::os::unix::fs::symlink(outside.path().join("note"), root.path().join("work/alias"))
+            .unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("work/linked")).unwrap();
+        let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let response = request(
+            app.clone(),
+            "POST",
+            "/v1/sessions",
+            &json!({"id":id,"cwd":root.path().join("work")}).to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "").await;
+        let mut paths = vec![
+            outside.path().join("note").to_string_lossy().into_owned(),
+            "../parent".into(),
+            "linked/note".into(),
+            "alias".into(),
+            ".git/fixture".into(),
+            root.path().join("parent").to_string_lossy().into_owned(),
+        ];
+        if outside.path().join("NOTE").exists() {
+            paths.push(outside.path().join("NOTE").to_string_lossy().into_owned());
+        }
+        for path in paths {
+            let url = format!("/v1/sessions/{id}/file?path={path}");
+            let response = request(app.clone(), "GET", &url, "").await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{path}: {}",
+                value(response).await
+            );
+            let mut file = value(response).await;
+            assert_eq!(file["path"], path);
+            if path.to_ascii_lowercase().contains("note") || path == "alias" {
+                assert_eq!(file["git_head"], "before");
+            }
+            let original = file.clone();
+            file["content"] = json!("after");
+            let response = request(
+                app.clone(),
+                "PUT",
+                &format!("/v1/sessions/{id}/file"),
+                &file.to_string(),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{}",
+                value(response).await
+            );
+            let saved = value(response).await;
+            let current = value(request(app.clone(), "GET", &url, "").await).await;
+            assert_eq!(saved["version"], current["version"]);
+            assert_eq!(saved["path"], path);
+            let response = request(
+                app.clone(),
+                "PUT",
+                &format!("/v1/sessions/{id}/file"),
+                &original.to_string(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+        }
+        assert!(
+            std::fs::symlink_metadata(root.path().join("work/alias"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::symlink_metadata(root.path().join("work/linked"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[tokio::test]
+    async fn native_editor_search_only_directories_allow_file_access() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (root, app) = fixture(true);
+        let ancestor = root.path().join("search");
+        let parent = ancestor.join("parent");
+        std::fs::create_dir_all(&parent).unwrap();
+        let target = parent.join("note");
+        std::fs::write(&target, "before").unwrap();
+        let version = ev_session::file_version(&std::fs::metadata(&target).unwrap(), b"before");
+        let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(
+            request(
+                app.clone(),
+                "POST",
+                "/v1/sessions",
+                &json!({"id":id,"cwd":root.path()}).to_string()
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "").await;
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o111)).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let read = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/file?path={}", target.display()),
+            "",
+        )
+        .await;
+        // macOS search descriptors can sync even an unreadable parent; Linux
+        // needs a readable final parent for its directory durability barrier.
+        let mode = if cfg!(target_os = "macos") {
+            0o300
+        } else {
+            0o700
+        };
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+        let save = request(
+            app.clone(),
+            "PUT",
+            &format!("/v1/sessions/{id}/file"),
+            &json!({"path":target,"version":version,"content":"after"}).to_string(),
+        )
+        .await;
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(read.status(), StatusCode::OK, "{}", value(read).await);
+        assert_eq!(value(read).await["content"], "before");
+        assert_eq!(save.status(), StatusCode::OK, "{}", value(save).await);
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "after");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pod_file_http_reads_only_confined_snapshots() {
+        let (root, app) = fixture(true);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("host"), "host fixture").unwrap();
+        let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let body = json!({"id":id,"inputs":[],"settings":{"provider":"codex","model":"m","permissions":"ask"}}).to_string();
+        let response = request(app.clone(), "POST", "/v1/volume-sessions", &body).await;
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let result: Value =
+            serde_json::from_slice(bytes.split(|b| *b == b'\n').rev().nth(1).unwrap()).unwrap();
+        assert_eq!(result["type"], "result", "{result}");
+        let cwd = std::path::PathBuf::from(result["result"]["cwd"].as_str().unwrap());
+        std::fs::write(cwd.join("note"), "snapshot").unwrap();
+        request(app.clone(), "POST", &format!("/v1/sessions/{id}/claim"), "").await;
+        assert_eq!(
+            request(
+                app.clone(),
+                "POST",
+                &format!("/v1/sessions/{id}/close"),
+                "{}"
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        app.sessions.shutdown().unwrap();
+        drop(app);
+        // a closed local snapshot with pod metadata needs no container runtime.
+        let path = root.path().join(format!("state/sessions/{id}.jsonl"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut events: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        events[0]["session"]["pod"] = json!({"provider":"docker","context":"default","pool":"default","name":format!("ev-{id}"), "image":"fixture", "cpu":"1", "memory":"1Gi", "disk":"1Gi"});
+        std::fs::write(
+            &path,
+            events
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let config = crate::Config::new(
+            root.path().join("state"),
+            root.path().join("home"),
+            root.path().into(),
+        );
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let mut app = crate::make_app(
+            config,
+            "secret".into(),
+            shutdown,
+            crate::identity::synthetic(),
+        )
+        .unwrap();
+        app.trusted = true;
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!("/v1/sessions/{id}/file?path=note"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "{}",
+            value(response).await
+        );
+        assert_eq!(value(response).await["content"], "snapshot");
+        let response = request(
+            app.clone(),
+            "GET",
+            &format!(
+                "/v1/sessions/{id}/file?path={}",
+                outside.path().join("host").display()
+            ),
+            "",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        app.sessions.shutdown().unwrap();
+    }
+
+    #[tokio::test]
     async fn native_editor_round_trip_rejects_stale_save() {
         let (root, app) = fixture(true);
         std::fs::write(root.path().join("note.txt"), "before\n").unwrap();

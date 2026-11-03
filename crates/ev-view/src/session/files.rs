@@ -1975,6 +1975,58 @@ mod tests {
     }
 
     #[test]
+    fn outside_file_load_and_save_keep_origin_and_absolute_path() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        let file = FileContent {
+            git_head: None,
+            path: "/outside/a b.rs".into(),
+            content: "remote".into(),
+            version: "remote-v".into(),
+        };
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            v.clients
+                .borrow_mut()
+                .insert("remote-machine".into(), client);
+            let mut child =
+                crate::subagent::Child::new("remote-machine".into(), "child-session".into());
+            child.transcript.state.session.cwd = "/remote".into();
+            v.children.insert((2, 3), child);
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.saved("draft".into(), cx));
+            v.open_file(Key::child((2, 3), 0, 0), "/outside/a b.rs", 1, cx);
+        });
+        cx.run_until_parked();
+        assert!(worker.join().unwrap().starts_with(
+            "GET /v1/sessions/child-session/file?path=%2Foutside%2Fa%20b.rs HTTP/1.1"
+        ));
+        let (client, worker) = server(&file);
+        view.update(&mut cx, |v, cx| {
+            let target = v.files.target.as_mut().unwrap();
+            assert_eq!(target.machine, "remote-machine");
+            assert_eq!(target.session, "child-session");
+            assert_eq!(target.path, "/outside/a b.rs");
+            target.client = client;
+            v.files
+                .editor
+                .as_ref()
+                .unwrap()
+                .update(cx, |e, cx| e.replace("edited".into(), 1, cx));
+            v.save_file(cx);
+        });
+        cx.run_until_parked();
+        let request = worker.join().unwrap();
+        assert!(request.starts_with("PUT /v1/sessions/child-session/file HTTP/1.1"));
+        assert!(request.contains("\"path\":\"/outside/a b.rs\""));
+        assert!(request.contains("\"version\":\"remote-v\""));
+        assert!(request.contains("\"content\":\"edited\""));
+    }
+
+    #[test]
     fn child_file_reference_keeps_remote_machine_and_session_authority() {
         let mut cx = gpui::TestAppContext::single();
         let view = view(&mut cx);

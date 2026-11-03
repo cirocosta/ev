@@ -319,8 +319,8 @@ pub(crate) fn changes(call: &Call) -> Reply {
 
 pub(crate) fn read_file(call: &Call) -> Reply {
     let session = workspace(call)?;
-    Ok(json_response(crate::files::read(
-        &session.cwd(),
+    Ok(json_response(crate::files::read_session(
+        &session,
         call.query("path"),
     )?))
 }

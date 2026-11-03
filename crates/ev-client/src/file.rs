@@ -1,4 +1,4 @@
-//! Session-rooted file reads and optimistic saves. Saves are never retried.
+//! Native text-file access and scoped workspace browsing. Saves are never retried.
 use crate::{Client, Error, decode, escape};
 use ev_protocol::{DirectoryListing, DirectoryStatus, FileContent};
 use std::time::Duration;
@@ -132,10 +132,14 @@ impl Client {
         ))
     }
 
+    /// Read existing server-accessible text; relative paths use the session cwd.
+    /// Pod snapshots retain confined relative paths.
     pub fn file(&self, session: &str, path: &str) -> Result<FileContent, Error> {
         self.get_json_with_timeout(&file_path(session, path), crate::HEAD_TIMEOUT)
     }
 
+    /// Versioned native save, following symlinks without replacing them.
+    /// Pod saves are refused while open.
     pub fn save_file(&self, session: &str, file: &FileContent) -> Result<FileContent, Error> {
         let route = format!("/v1/sessions/{}/file", escape(session));
         decode(

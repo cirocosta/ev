@@ -76,7 +76,14 @@ Input with empty text and no attachments returns `{}` and does nothing when its
 ## Session files and blobs
 
 These routes also start with `/sessions/{id}` and first verify the session
-workspace. `path` is a relative query parameter; absolute paths, `.`, `..`,
+workspace. Native `GET /file` and `PUT /file` accept existing server-accessible
+paths, including absolute paths, `..`, `.git`, and symlinks. Relative paths use
+the session cwd. Symlink saves update the resolved target, not the link. These
+routes are not a workspace sandbox; they still require regular UTF-8 text with
+no NUL bytes, at most 1 MB, and no special permission bits. Pod reads stay
+confined to snapshot-relative paths; saves to open pods are refused.
+
+Directory, image, and skill routes remain confined: absolute paths, `.`, `..`,
 empty components, `.git`, and symlinks are refused. See
 [files.rs](../crates/ev-server/src/files.rs).
 

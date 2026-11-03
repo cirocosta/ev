@@ -22,6 +22,20 @@ pub(crate) fn read(root: &str, path: &str) -> Result<Value, ServerError> {
     Ok(file)
 }
 
+pub(crate) fn read_session(
+    session: &ev_session::Session,
+    path: &str,
+) -> Result<Value, ServerError> {
+    let (mut file, target) = session.read_file(path)?;
+    if let Some((parent, name)) = target.parent().zip(target.file_name())
+        && let Some((parent, name)) = parent.to_str().zip(name.to_str())
+        && let Some(head) = git_head(parent, name)
+    {
+        file["git_head"] = json!(head);
+    }
+    Ok(file)
+}
+
 fn git_head(root: &str, path: &str) -> Option<String> {
     const MAX_TEXT: usize = 1 << 20;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
