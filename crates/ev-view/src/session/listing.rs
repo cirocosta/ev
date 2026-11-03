@@ -401,12 +401,15 @@ impl SessionView {
             &self.streamed,
             &mut self.stream_markdown,
         );
-        let tail = self.tail_start(|row| matches!(row, Row::Compacting(_) | Row::Voice(..)));
-        let start = self
-            .rows
-            .iter()
-            .position(|(row, _)| matches!(row, Row::Stream(..)))
-            .unwrap_or(tail);
+        let tail = tail_start(&self.rows, |row| {
+            matches!(row, Row::Compacting(_) | Row::Voice(..))
+        });
+        let start = tail_start(&self.rows[..tail], |row| matches!(row, Row::Stream(..)));
+        debug_assert!(
+            !self.rows[tail..]
+                .iter()
+                .any(|(row, _)| matches!(row, Row::Stream(..)))
+        );
         self.replace_tail(start, tail, new);
     }
 
@@ -414,16 +417,8 @@ impl SessionView {
     /// grew, one that started, or one whose final words landed.
     pub(super) fn revoice(&mut self) {
         let new = voice_rows(&self.transcript, &self.voice_lines);
-        let start = self.tail_start(|row| matches!(row, Row::Voice(..)));
+        let start = tail_start(&self.rows, |row| matches!(row, Row::Voice(..)));
         self.replace_tail(start, self.rows.len(), new);
-    }
-
-    /// Where the rows that `tail` matches start, at the end of the list.
-    fn tail_start(&self, tail: impl Fn(&Row) -> bool) -> usize {
-        self.rows
-            .iter()
-            .position(|(row, _)| tail(row))
-            .unwrap_or(self.rows.len())
     }
 
     /// Replaces the rows from `start` to `end` with `new`, measuring only
@@ -536,6 +531,23 @@ impl SessionView {
         self.list.scroll_by(by);
         self.panes.redraw_transcript(cx);
     }
+}
+
+/// Where the rows that `tail` matches start, at the end of `rows`.
+/// `layout_from` appends streaming, compacting and voice rows after the
+/// transcript's, so a text batch walks only those, whatever the session's length.
+fn tail_start(rows: &[(Row, u64)], tail: impl Fn(&Row) -> bool) -> usize {
+    let start = rows
+        .iter()
+        .rposition(|(row, _)| !tail(row))
+        .map_or(0, |ix| ix + 1);
+    debug_assert_eq!(
+        start,
+        rows.iter()
+            .position(|(row, _)| tail(row))
+            .unwrap_or(rows.len())
+    );
+    start
 }
 
 #[cfg(test)]
