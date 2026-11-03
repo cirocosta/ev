@@ -1,3 +1,5 @@
+pub mod coordination;
+
 use crate::{Result, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
 use serde::Deserialize;
@@ -63,8 +65,12 @@ pub(crate) fn read_text_limit(path: &Path, limit: u64) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| ToolError(format!("{} is not UTF-8 text", path.display())))
 }
 
-pub(crate) fn read(directory: &Path, a: ReadArgs) -> Result<ToolResult> {
-    read_window(directory, a, false).map(|(result, _)| result)
+pub(crate) fn read(
+    directory: &Path,
+    a: ReadArgs,
+    observations: &std::sync::Mutex<coordination::Observations>,
+) -> Result<ToolResult> {
+    read_window(directory, a, false, observations).map(|(result, _)| result)
 }
 
 /// Also returns the exact, unnumbered window for code mode when `data` is set.
@@ -72,10 +78,39 @@ pub(crate) fn read_window(
     directory: &Path,
     a: ReadArgs,
     data: bool,
+    observations: &std::sync::Mutex<coordination::Observations>,
+) -> Result<(ToolResult, Option<serde_json::Value>)> {
+    let path = resolve(directory, &a.path);
+    let target = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    coordination::coordinate(&target, |key| {
+        let result = read_window_inner(directory, key, a, data)?;
+        // a failed/oversized deferred delivery is not a fresh observation.
+        let has_content = result
+            .0
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.read.as_ref())
+            .is_some_and(|read| read.end > 0 || read.total == 0);
+        if has_content
+            && result.1.as_ref().is_none_or(|value| {
+                crate::prepared_read::encoded_size(value, crate::codemode::MAX_DATA).is_ok()
+            })
+        {
+            coordination::observed(observations, key);
+        }
+        Ok(result)
+    })?
+}
+
+fn read_window_inner(
+    directory: &Path,
+    target: &Path,
+    a: ReadArgs,
+    data: bool,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, a.path);
-    let text = read_text(&path).map_err(|original| {
-        if fs::metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    let text = read_text(target).map_err(|original| {
+        if fs::metadata(target).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             && let Some(hint) = path_hint(&path)
         {
             return ToolError(format!("{original}\n{hint}"));
@@ -181,7 +216,19 @@ fn newlines(bytes: &[u8]) -> usize {
     memchr::memchr_iter(b'\n', bytes).count()
 }
 
-pub(crate) fn write(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
+pub(crate) fn write(
+    directory: &Path,
+    a: WriteArgs,
+    observations: &std::sync::Mutex<coordination::Observations>,
+) -> Result<ToolResult> {
+    let path = resolve(directory, &a.path);
+    coordination::coordinate(&path, |key| {
+        coordination::check(observations, key)?;
+        write_inner(directory, a)
+    })?
+}
+
+fn write_inner(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
     let path = resolve(directory, a.path);
     let before = read_text(&path);
     let created =
@@ -201,13 +248,25 @@ pub(crate) fn write(directory: &Path, a: WriteArgs) -> Result<ToolResult> {
     })
 }
 
-pub(crate) fn edit(directory: &Path, a: EditArgs) -> Result<ToolResult> {
+pub(crate) fn edit(
+    directory: &Path,
+    a: EditArgs,
+    observations: &std::sync::Mutex<coordination::Observations>,
+) -> Result<ToolResult> {
+    let path = resolve(directory, &a.path);
+    let target = fs::canonicalize(&path)?;
+    coordination::coordinate(&target, |key| {
+        coordination::check(observations, key)?;
+        edit_inner(directory, key, a)
+    })?
+}
+
+fn edit_inner(directory: &Path, target: &Path, a: EditArgs) -> Result<ToolResult> {
     if a.old_string.is_empty() {
         return Err(ToolError("old_string must not be empty".into()));
     }
     let path = resolve(directory, a.path);
-    let target = fs::canonicalize(&path)?;
-    let before = read_text(&target)?;
+    let before = read_text(target)?;
     // overlapping occurrences are ambiguous too; str::matches skips them.
     // Two linear searches decide; only an error counts them all.
     let second = |first: usize| {
@@ -239,7 +298,7 @@ pub(crate) fn edit(directory: &Path, a: EditArgs) -> Result<ToolResult> {
         &before[first + a.old_string.len()..],
     ]
     .concat();
-    atomic_write(&target, &after)?;
+    atomic_write(target, &after)?;
     Ok(ToolResult {
         text: format!("edited {}", path.display()),
         facts: Some(edit_facts(&path, &before, &after, false)),

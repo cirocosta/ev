@@ -107,6 +107,7 @@ pub trait ToolExtension: Send + Sync {
 /// Dropping a turn does not drop this session's background processes.
 pub struct ToolSet {
     directory: PathBuf,
+    observations: Arc<std::sync::Mutex<files::coordination::Observations>>,
     shells: shell::Manager,
     extensions: Vec<Arc<dyn ToolExtension>>,
     skills: Vec<ev_protocol::Skill>,
@@ -120,6 +121,7 @@ impl ToolSet {
     pub fn new(directory: PathBuf, environment: BTreeMap<String, String>) -> Self {
         Self {
             directory,
+            observations: files::coordination::observations(),
             shells: shell::Manager::new(environment),
             extensions: Vec::new(),
             skills: Vec::new(),
@@ -409,6 +411,12 @@ impl ToolSet {
         }
     }
 
+    /// Whether the session must order this local mutation with human saves
+    /// through publication of its result. Runner-backed files live elsewhere.
+    pub fn local_file_mutation(&self, call: &ToolCall) -> bool {
+        self.runner.is_none() && matches!(call.name.as_str(), "write_file" | "edit_file")
+    }
+
     pub fn execute(&self, call: &ToolCall, cancelled: &AtomicBool) -> ToolResult {
         if cancelled.load(Ordering::Acquire) {
             return ToolResult::failure("the turn was interrupted before the tool ran");
@@ -441,7 +449,7 @@ impl ToolSet {
         }
         let (mut result, data) = match call.name.as_str() {
             "read_file" => match decode(&call.arguments)
-                .and_then(|a| files::read_window(&self.directory, a, true))
+                .and_then(|a| files::read_window(&self.directory, a, true, &self.observations))
             {
                 Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
                 Ok((result, None)) => (result, codemode::Data::FromText),
@@ -531,9 +539,21 @@ impl ToolSet {
             return runner.run(call, cancelled, false).map(|(result, _)| result);
         }
         match call.name.as_str() {
-            "read_file" => files::read(&self.directory, decode(&call.arguments)?),
-            "write_file" => files::write(&self.directory, decode(&call.arguments)?),
-            "edit_file" => files::edit(&self.directory, decode(&call.arguments)?),
+            "read_file" => files::read(
+                &self.directory,
+                decode(&call.arguments)?,
+                &self.observations,
+            ),
+            "write_file" => files::write(
+                &self.directory,
+                decode(&call.arguments)?,
+                &self.observations,
+            ),
+            "edit_file" => files::edit(
+                &self.directory,
+                decode(&call.arguments)?,
+                &self.observations,
+            ),
             "glob_files" => {
                 search::glob(&self.directory, &decode(&call.arguments)?, cancelled, false)
                     .map(|(result, _)| result)

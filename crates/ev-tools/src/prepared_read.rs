@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Private variants prevent callers from substituting arbitrary tool names.
 pub struct PreparedRead {
     directory: PathBuf,
+    observations: std::sync::Arc<std::sync::Mutex<files::coordination::Observations>>,
     read: Read,
 }
 
@@ -51,6 +52,7 @@ impl ToolSet {
         };
         Ok(PreparedRead {
             directory: self.directory.clone(),
+            observations: self.observations.clone(),
             read,
         })
     }
@@ -68,7 +70,7 @@ impl PreparedRead {
             );
         }
         let result = match self.read {
-            Read::File(args) => files::read_window(&self.directory, args, true),
+            Read::File(args) => files::read_window(&self.directory, args, true, &self.observations),
             Read::Glob(args) => search::prepared_glob(&self.directory, &args, cancel),
             Read::Grep(args) => search::prepared_grep(&self.directory, &args, cancel),
         };
