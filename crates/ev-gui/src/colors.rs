@@ -1,4 +1,4 @@
-use crate::{App, Global, Rgba, Window, WindowAppearance, rgb};
+use crate::{App, Global, Rgba, WindowAppearance, rgb};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -32,14 +32,6 @@ impl Default for Colors {
 }
 
 impl Colors {
-    /// Returns the default colors for the given window appearance.
-    pub fn for_appearance(window: &Window) -> Self {
-        match window.appearance() {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
-        }
-    }
-
     /// Returns the default dark colors.
     pub fn dark() -> Self {
         Self {
@@ -66,11 +58,6 @@ impl Colors {
             separator: rgb(0xe6e6e6),
             container: rgb(0xf4f5f5),
         }
-    }
-
-    /// Get [Colors] from the global state
-    pub fn get_global(cx: &App) -> &Arc<Colors> {
-        &cx.global::<GlobalColors>().0
     }
 }
 

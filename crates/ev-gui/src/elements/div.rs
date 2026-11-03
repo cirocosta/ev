@@ -205,23 +205,6 @@ impl Interactivity {
         ));
     }
 
-    /// Bind the given callback to the mouse up event for any button, during the bubble phase
-    /// the imperative API equivalent to [`Interactivity::on_any_mouse_up`]
-    ///
-    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_any_mouse_up(
-        &mut self,
-        listener: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.handlers().mouse_up_listeners.push(Box::new(
-            move |event, phase, hitbox, window, cx| {
-                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                    (listener)(event, window, cx)
-                }
-            },
-        ));
-    }
-
     /// Bind the given callback to the mouse down event, on any button, during the capture phase,
     /// when the mouse is outside of the bounds of this element.
     /// The imperative API equivalent to [`InteractiveElement::on_mouse_down_out`]
@@ -3176,14 +3159,6 @@ struct ScrollHandleState {
 #[derive(Default, Debug, Clone, Copy)]
 struct ScrollActiveItem {
     index: usize,
-    strategy: ScrollStrategy,
-}
-
-#[derive(Default, Debug, Clone, Copy)]
-enum ScrollStrategy {
-    #[default]
-    FirstVisible,
-    Top,
 }
 
 /// A handle to the scrollable aspects of an element.
@@ -3265,20 +3240,7 @@ impl ScrollHandle {
     /// Update [ScrollHandleState]'s active item for scrolling to in prepaint
     pub fn scroll_to_item(&self, ix: usize) {
         let mut state = self.0.borrow_mut();
-        state.active_item = Some(ScrollActiveItem {
-            index: ix,
-            strategy: ScrollStrategy::default(),
-        });
-    }
-
-    /// Update [ScrollHandleState]'s active item for scrolling to in prepaint
-    /// This scrolls the minimal amount to ensure that the child is the first visible element
-    pub fn scroll_to_top_of_item(&self, ix: usize) {
-        let mut state = self.0.borrow_mut();
-        state.active_item = Some(ScrollActiveItem {
-            index: ix,
-            strategy: ScrollStrategy::Top,
-        });
+        state.active_item = Some(ScrollActiveItem { index: ix });
     }
 
     /// Scrolls the minimal amount to either ensure that the child is
@@ -3295,18 +3257,11 @@ impl ScrollHandle {
             Some(bounds) => {
                 let mut scroll_offset = state.offset.borrow_mut();
 
-                match active_item.strategy {
-                    ScrollStrategy::FirstVisible => {
-                        if state.overflow.y == Overflow::Scroll {
-                            if bounds.top() + scroll_offset.y < state.bounds.top() {
-                                scroll_offset.y = state.bounds.top() - bounds.top();
-                            } else if bounds.bottom() + scroll_offset.y > state.bounds.bottom() {
-                                scroll_offset.y = state.bounds.bottom() - bounds.bottom();
-                            }
-                        }
-                    }
-                    ScrollStrategy::Top => {
+                if state.overflow.y == Overflow::Scroll {
+                    if bounds.top() + scroll_offset.y < state.bounds.top() {
                         scroll_offset.y = state.bounds.top() - bounds.top();
+                    } else if bounds.bottom() + scroll_offset.y > state.bounds.bottom() {
+                        scroll_offset.y = state.bounds.bottom() - bounds.bottom();
                     }
                 }
 
@@ -3351,26 +3306,6 @@ impl ScrollHandle {
         } else {
             (ix, px(0.))
         }
-    }
-
-    /// Get the logical scroll bottom, based on a child index and a pixel offset.
-    pub fn logical_scroll_bottom(&self) -> (usize, Pixels) {
-        let ix = self.bottom_item();
-        let state = self.0.borrow();
-
-        if let Some(child_bounds) = state.child_bounds.get(ix) {
-            (
-                ix,
-                child_bounds.bottom() + state.offset.borrow().y - state.bounds.bottom(),
-            )
-        } else {
-            (ix, px(0.))
-        }
-    }
-
-    /// Get the count of children for scrollable item.
-    pub fn children_count(&self) -> usize {
-        self.0.borrow().child_bounds.len()
     }
 }
 

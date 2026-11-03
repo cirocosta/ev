@@ -362,26 +362,6 @@ pub const fn transparent_black() -> Hsla {
     }
 }
 
-/// Transparent white in [`Hsla`]
-pub const fn transparent_white() -> Hsla {
-    Hsla {
-        h: 0.,
-        s: 0.,
-        l: 1.,
-        a: 0.,
-    }
-}
-
-/// Opaque grey in [`Hsla`], values will be clamped to the range [0, 1]
-pub fn opaque_grey(lightness: f32, opacity: f32) -> Hsla {
-    Hsla {
-        h: 0.,
-        s: 0.,
-        l: lightness.clamp(0., 1.),
-        a: opacity.clamp(0., 1.),
-    }
-}
-
 /// Pure white in [`Hsla`]
 pub const fn white() -> Hsla {
     Hsla {
@@ -433,11 +413,6 @@ pub const fn yellow() -> Hsla {
 }
 
 impl Hsla {
-    /// Converts this HSLA color to an RGBA color.
-    pub fn to_rgb(self) -> Rgba {
-        self.into()
-    }
-
     /// The color red
     pub const fn red() -> Self {
         red()
@@ -730,20 +705,6 @@ impl Default for Background {
             colors: [LinearColorStop::default(), LinearColorStop::default()],
             pad: 0,
         }
-    }
-}
-
-/// Creates a hash pattern background
-pub fn pattern_slash(color: Hsla, width: f32, interval: f32) -> Background {
-    let width_scaled = (width * 255.0) as u32;
-    let interval_scaled = (interval * 255.0) as u32;
-    let height = ((width_scaled * 0xFFFF) + interval_scaled) as f32;
-
-    Background {
-        tag: BackgroundTag::PatternSlash,
-        solid: color,
-        gradient_angle_or_pattern_height: height,
-        ..Default::default()
     }
 }
 

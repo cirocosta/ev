@@ -38,7 +38,7 @@ you scroll down.
   adds the delta and calls `cx.notify(current_view)` when the offset moved.
 
 `ScrollHandle` offers `offset()`, `set_offset()`, `max_offset()`,
-`scroll_to_bottom()`, `scroll_to_item(ix)`, `scroll_to_top_of_item(ix)`, and
+`scroll_to_bottom()`, `scroll_to_item(ix)`, and
 `top_item()`, `bottom_item()`, `logical_scroll_top()`, which binary-search
 last frame's child bounds. `set_offset` takes effect at once; the
 `scroll_to_*` requests apply in the next prepaint. For a
@@ -49,8 +49,7 @@ frame.
 ## uniform_list
 
 [uniform_list.rs](../../crates/ev-gui/src/elements/uniform_list.rs) skips
-taffy for its rows. It renders one row (index 0, or the one named by
-`with_width_from_item`), lays it out, and treats every row as that size:
+taffy for its rows. It renders row 0, lays it out, and treats every row as that size:
 content height is `item_height * item_count` plus padding, and the visible
 range is the scroll offset divided by the row height. Only that range
 reaches your closure.
@@ -67,9 +66,8 @@ let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
 ```
 
 `UniformListScrollHandle::scroll_to_item(ix, ScrollStrategy::Center)`
-scrolls only if the row is not fully visible; `scroll_to_item_strict`
-always moves it. `y_flipped(true)` puts row 0 at the bottom, and
-`with_decoration` paints extras such as indent guides. The measured row
+scrolls only if the row is not fully visible. `y_flipped(true)` puts row 0
+at the bottom. The measured row
 renders in both `request_layout` and `prepaint`, so keep it cheap.
 
 ## list: variable-height rows
@@ -142,9 +140,6 @@ tail, keeps their place. The rest of the API:
   the scroll top), and scrollbar helpers such as `scrollbar_drag_started()`.
 - `measure_all()` measures every row on the first layout: a correct
   scrollbar, at a cost proportional to the row count.
-- `set_scroll_handler` runs while the list's `RefCell` is mutably borrowed,
-  so touching the same `ListState` inside it panics; ev-view's feed uses
-  `cx.defer` ([session.rs](../../crates/ev-view/src/session.rs)).
 
 ## The sum tree
 
@@ -232,8 +227,7 @@ Modals add `.with_priority(10)` so their scrim covers other popovers
 
 In [animation.rs](../../crates/ev-gui/src/elements/animation.rs),
 `Animation::new(duration)` runs once, linearly; `.repeat()` loops;
-`.with_easing(f)` takes any `Fn(f32) -> f32`, such as `ease_in_out`,
-`ease_out_quint()`, `bounce(f)` or `pulsating_between(min, max)`.
+`.with_easing(f)` takes any `Fn(f32) -> f32`, such as `ease_out_quint()`.
 
 `element.with_animation(id, animation, |element, delta| ...)`, from
 `AnimationExt` on every `IntoElement`, wraps the element in an

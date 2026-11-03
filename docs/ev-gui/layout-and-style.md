@@ -217,8 +217,8 @@ convert out with `f32::from(pixels)`.
   `rgba(0x1e1e1eff)`, and convertible both ways with `Hsla`.
 
 Backgrounds are a `Fill`, which wraps a `Background`: a solid color
-(`solid_background`), a two-stop `linear_gradient(angle, from, to)` with
-`linear_color_stop`, or `pattern_slash`. `bg` accepts anything that is
+(`solid_background`) or a two-stop `linear_gradient(angle, from, to)` with
+`linear_color_stop`. `bg` accepts anything that is
 `Into<Fill>`, including `Hsla` and `Rgba`.
 
 ## A flex layout example
