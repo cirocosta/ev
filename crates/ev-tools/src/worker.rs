@@ -216,11 +216,11 @@ fn serve_connection(
             }
             Request::Shells { id } => send(&Reply::Shells {
                 id,
-                shells: tools.shell_manager().list(),
+                shells: tools.shells.list(),
             }),
             Request::Reserve { shell } => tools.reserve_shell_id(&shell),
             Request::Stop { id } => {
-                tools.shell_manager().close();
+                tools.shells.close();
                 send(&Reply::Stopped { id });
             }
         }

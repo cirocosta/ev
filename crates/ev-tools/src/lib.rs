@@ -193,9 +193,6 @@ impl ToolSet {
         self.shells.set_lifecycle_sink(sink);
         self
     }
-    pub(crate) fn shell_manager(&self) -> &shell::Manager {
-        &self.shells
-    }
     pub fn reserve_shell_id(&self, id: &str) {
         match &self.runner {
             Some(runner) => runner.reserve_shell_id(id),
@@ -1297,7 +1294,7 @@ mod tests {
         assert!(result.failed);
         assert!(result.text.contains("8 shell processes"));
         tools.close();
-        assert!(tools.shell_manager().list().iter().all(|p| !p.running));
+        assert!(tools.shells.list().iter().all(|p| !p.running));
         assert!(
             run(
                 &tools,
