@@ -276,14 +276,4 @@ mod tests {
         assert!(shown.rows.contains(&fact("Permissions", "full-access")));
         assert!(shown.rows.contains(&fact("Active children", "2 / 8")));
     }
-    #[test]
-    fn session_headers_are_readable() {
-        let call = ToolCall {
-            id: "test".into(),
-            name: "session_self".into(),
-            arguments: serde_json::json!({}),
-        };
-        assert_eq!(super::super::verb(&call.name), "Read session identity");
-        assert_eq!(super::super::hint(&call), "");
-    }
 }

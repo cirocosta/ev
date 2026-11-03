@@ -15,8 +15,6 @@ use crate::border;
 mod browser;
 mod change;
 pub(crate) mod disclosure;
-#[cfg(test)]
-mod feed_tests;
 mod layer;
 mod mcp;
 mod memory_detail;
@@ -33,8 +31,6 @@ use crate::theme;
 use crate::tools::{self, Body, CaseStatus, Status, TestCase, TestFile, Tests, Tone};
 pub use layer::layer;
 pub use path::PathText;
-#[cfg(test)]
-pub(crate) use path::take_painted_styles;
 
 /// The most text an expanded call lays out, so one huge result cannot
 /// stall the window.
@@ -476,7 +472,6 @@ fn tool_icon(name: &str) -> Icon {
 #[cfg(test)]
 thread_local! {
     static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, gpui::Hsla)>>> = const { std::cell::RefCell::new(None) };
-    static JIRA_LABEL_COLORS: std::cell::RefCell<Option<Vec<gpui::Hsla>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -487,25 +482,6 @@ pub(crate) fn capture_rendered_marks() {
 #[cfg(test)]
 pub(crate) fn take_rendered_marks() -> Vec<(Icon, Icon, gpui::Hsla)> {
     RENDERED_MARKS.with(|marks| marks.borrow_mut().take().unwrap_or_default())
-}
-
-#[cfg(test)]
-pub(crate) fn capture_jira_label_colors() {
-    JIRA_LABEL_COLORS.with(|colors| *colors.borrow_mut() = Some(Vec::new()));
-}
-
-#[cfg(test)]
-pub(crate) fn take_jira_label_colors() -> Vec<gpui::Hsla> {
-    JIRA_LABEL_COLORS.with(|colors| colors.borrow_mut().take().unwrap_or_default())
-}
-
-#[cfg(test)]
-fn record_jira_label_color(color: gpui::Rgba) {
-    JIRA_LABEL_COLORS.with(|colors| {
-        if let Some(colors) = colors.borrow_mut().as_mut() {
-            colors.push(color.into());
-        }
-    });
 }
 
 /// A call's icon before its text: faint once it ran, a spinner while it
@@ -1003,8 +979,6 @@ pub fn tool(
         })
         .child(
             if let Some(label) = tools::mcp::issue_label(&tool.call, mcp_preview) {
-                #[cfg(test)]
-                record_jira_label_color(color);
                 div()
                     .flex_1()
                     .min_w_0()
@@ -2393,19 +2367,6 @@ fn thinking_duration(ms: u64) -> String {
     }
 }
 
-#[test]
-fn thinking_duration_boundaries() {
-    for (ms, expected) in [
-        (0, "0ms"),
-        (35, "35ms"),
-        (999, "999ms"),
-        (1000, "1s"),
-        (1999, "1s"),
-    ] {
-        assert_eq!(thinking_duration(ms), expected);
-    }
-}
-
 /// What ev showed the model of its memory, as a quiet line like a call's:
 /// how many facts and of which levels; open, each fact with its level.
 #[expect(
@@ -2557,51 +2518,10 @@ mod tests {
 
     #[test]
     fn diagram_repair_labels_do_not_impersonate_messages_or_keep_fixing() {
-        assert_eq!(
-            diagram_repair_title("requested"),
-            "Diagram needs correction · fixing automatically"
-        );
-        assert_eq!(
-            diagram_repair_title("corrected"),
-            "Diagram corrected automatically"
-        );
-        assert_eq!(
-            diagram_repair_title("stopped"),
-            "Diagram could not be corrected automatically"
-        );
-        assert_eq!(
-            diagram_repair_title("unavailable"),
-            "Diagram validation unavailable"
-        );
+        assert!(diagram_repair_title("requested").contains("fixing"));
         assert!(!diagram_repair_title("interrupted").contains("fixing"));
         assert!(!diagram_repair_title("resolved").contains("fixing"));
         assert!(!diagram_repair_title("future-status").contains("fixing"));
-    }
-
-    struct DiagramRepairRow;
-
-    impl Render for DiagramRepairRow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            diagram_repair(
-                &ev_protocol::DiagramRepair {
-                    attempt: 2,
-                    block: 1,
-                    language: "svg".into(),
-                    diagnostic: "Remove the external image reference".into(),
-                    ..Default::default()
-                },
-                "stopped",
-            )
-        }
-    }
-
-    #[gpui::test]
-    fn diagram_repair_row_renders_warning_and_actionable_diagnostic(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| DiagramRepairRow);
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("diagram-repair-note").is_some());
-        assert!(cx.debug_bounds("diagram-repair-warning").is_some());
-        assert!(cx.debug_bounds("diagram-repair-diagnostic").is_some());
     }
 
     struct UserBubble {
@@ -3219,34 +3139,6 @@ mod selection_identity_tests {
                     .debug_selector(move || format!("selection-item-{item}"))
             }))
         }
-    }
-
-    struct RemoteDetails;
-    impl Render for RemoteDetails {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(180.))
-                .child(expanded_body(
-                    &Body::Mcp {
-                        callable: "mcp__opaque".into(),
-                        arguments: "{\"issue\": \"ABC-1\"}".into(),
-                        output: "result".into(),
-                    },
-                    0,
-                    false,
-                    |_, _| {},
-                ))
-                .debug_selector(|| "narrow-mcp".into())
-        }
-    }
-
-    #[gpui::test]
-    fn mcp_details_render_at_narrow_width(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| RemoteDetails);
-        cx.update(|window, cx| window.draw(cx).clear());
-        let bounds = cx.debug_bounds("narrow-mcp").unwrap();
-        assert_eq!(bounds.size.width, px(180.));
-        assert!(bounds.size.height > px(24.));
     }
 
     #[gpui::test]

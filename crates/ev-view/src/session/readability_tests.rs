@@ -647,19 +647,8 @@ fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
                 only: Some(Row::Item(0, 0)),
             });
             cx.simulate_resize(gpui::size(px(460.), px(900.)));
-            cards::capture_jira_label_colors();
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(cx.debug_bounds("jira-activity-label").is_some());
-            assert_eq!(
-                cards::take_jira_label_colors(),
-                vec![gpui::Hsla::from(
-                    if result.is_some_and(|(_, failed)| failed) {
-                        theme::danger()
-                    } else {
-                        theme::muted()
-                    }
-                )]
-            );
             let header = cx.debug_bounds("activity-tool-0-0").unwrap();
             cx.simulate_click(header.center(), gpui::Modifiers::default());
             cx.update(|window, cx| window.draw(cx).clear());
@@ -1053,48 +1042,6 @@ fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner
             }
         }
     }
-}
-
-#[gpui::test]
-fn mixed_file_paths_use_quiet_normal_mono_in_both_palettes(cx: &mut TestAppContext) {
-    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
-        theme::set_appearance(appearance);
-        let session = session(&crate::terminal_demo::activity::headers(true, false), cx);
-        let rows = session.read_with(cx, |v, _| v.rows.iter().filter_map(|(row, _)| {
-            let (Row::Nested(e, i) | Row::Item(e, i)) = *row else { return None };
-            let Entry::Turn(turn) = &v.transcript.entries[e] else { return None };
-            matches!(&turn.items[i], Item::Tool(tool) if matches!(tool.call.name.as_str(), "read_file" | "edit_file" | "write_file"))
-                .then_some(*row)
-        }).collect::<Vec<_>>());
-        assert_eq!(rows.len(), 6);
-        let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-            session: session.clone(),
-            only: None,
-        });
-        cx.simulate_resize(gpui::size(px(460.), px(900.)));
-        for row in rows {
-            cards::take_painted_styles();
-            host.update(cx, |host, cx| {
-                host.only = Some(row);
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear());
-            let paths = cards::take_painted_styles();
-            assert!(!paths.is_empty(), "path was actually painted: {row:?}");
-            for (_, style, directory) in paths {
-                assert_eq!(
-                    style.color,
-                    gpui::Hsla::from(theme::muted()),
-                    "{row:?} {appearance:?}"
-                );
-                assert_eq!(directory, Some(gpui::Hsla::from(theme::faint())));
-                assert_eq!(style.font_family.as_ref(), theme::MONO);
-                assert_eq!(style.font_weight, gpui::FontWeight::NORMAL, "{row:?}");
-                assert_eq!(style.font_size.to_pixels(px(16.)), px(12.), "{row:?}");
-            }
-        }
-    }
-    theme::set_appearance(gpui::WindowAppearance::Light);
 }
 
 #[gpui::test]

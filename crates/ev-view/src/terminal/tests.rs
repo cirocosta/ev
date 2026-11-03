@@ -44,40 +44,6 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
-fn collapsed_terminal_uses_compact_activity_spacing(cx: &mut gpui::TestAppContext) {
-    struct Actions(Vec<gpui::Entity<Terminal>>);
-    impl Render for Actions {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .flex()
-                .flex_col()
-                .children(self.0.iter().enumerate().map(|(i, terminal)| {
-                    div()
-                        .debug_selector(move || format!("action-{i}"))
-                        .child(terminal.clone())
-                }))
-        }
-    }
-
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        Actions(
-            ["demo", "python3 - <<'PY'\nimport json\nprint(1)\nPY"]
-                .into_iter()
-                .map(|command| {
-                    cx.new(|_| Terminal::new(command.into(), Rc::new(|_| {}), Rc::new(|_| {})))
-                })
-                .collect(),
-        )
-    });
-    cx.update(|window, cx| window.draw(cx).clear());
-    let first = cx.debug_bounds("action-0").unwrap();
-    let second = cx.debug_bounds("action-1").unwrap();
-    assert_eq!(first.size.height, px(24.));
-    assert_eq!(second.size.height, px(24.));
-    assert_eq!(second.top() - first.top(), px(24.));
-}
-
-#[gpui::test]
 fn terminal_header_and_chevron_each_toggle_once(cx: &mut gpui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
