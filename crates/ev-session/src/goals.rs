@@ -4,6 +4,7 @@ use crate::{
     validate_id,
 };
 use ev_protocol::{Goal, Verdict};
+use serde::Deserialize;
 
 pub trait GoalAuditor: Send + Sync {
     fn audit(&self, events: &[Value], goal: &Goal, cancel: &AtomicBool) -> Result<Verdict>;
@@ -358,8 +359,8 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
             });
             if let Some(original) = original {
                 // compare the command, since edits and audits change the live goal.
-                let original = Goal::set(&serde_json::from_value(original["goal"].clone())?, 0);
-                let requested = Goal::set(&serde_json::from_value(change.clone())?, 0);
+                let original = Goal::set(&Deserialize::deserialize(&original["goal"])?, 0);
+                let requested = Goal::set(&Deserialize::deserialize(change)?, 0);
                 if original.objective == requested.objective && original.budget == requested.budget
                 {
                     return Ok(true);

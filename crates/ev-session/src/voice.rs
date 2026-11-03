@@ -1,5 +1,6 @@
 use crate::journal::AppendClass;
 use crate::{Arc, Inner, Input, Result, Session, SessionError, Value, json, lock, new_id};
+use serde::Deserialize as _;
 
 pub(crate) fn prepare_voice_input(input: &mut Input) -> Result<()> {
     let Some(voice) = input.voice.as_ref() else {
@@ -84,7 +85,7 @@ impl Session {
             return Err(SessionError::invalid("voice event must be an object"));
         }
         value["by"] = client.into();
-        let voice: ev_protocol::Voice = serde_json::from_value(value.clone())?;
+        let voice = ev_protocol::Voice::deserialize(&value)?;
         match voice.action.as_str() {
             "start" | "end" => {}
             "utterance" => {

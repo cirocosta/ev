@@ -268,7 +268,7 @@ impl RemotePool {
             if seq == 0 || seq <= candidate.state.last_seq {
                 continue;
             }
-            let event: Event = serde_json::from_value(raw.clone())
+            let event = Event::deserialize(&raw)
                 .map_err(|e| SessionError::invalid(format!("invalid remote child event: {e}")))?;
             let turn = candidate.state.turn.clone();
             if event.kind == "input"

@@ -4,6 +4,7 @@ use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::{Fact, FactSource, Version};
 use ev_store::memory::{self, Draft, Edit, Pool};
+use serde::Deserialize as _;
 
 impl Session {
     pub fn project(&self) -> String {
@@ -25,7 +26,7 @@ impl Session {
         self.events_mentioning("\"memory\"")
             .iter()
             .filter(|e| text(e, "type") == "memory" && text(&e["memory"], "id") == id)
-            .filter_map(|e| serde_json::from_value(e["memory"].clone()).ok())
+            .filter_map(|e| Version::deserialize(&e["memory"]).ok())
             .collect()
     }
     pub fn memory_add(&self, client: &str, mut request: Value) -> Result<Value> {
@@ -119,7 +120,7 @@ impl Session {
             .memory
             .get(id)
             .ok_or_else(|| SessionError::new(ErrorCode::NotFound, "no such session fact"))
-            .and_then(|v| serde_json::from_value(v.clone()).map_err(Into::into))?;
+            .and_then(|v| Fact::deserialize(v).map_err(Into::into))?;
         if old.level != "session" {
             return Err(SessionError::new(
                 ErrorCode::NotFound,
@@ -404,8 +405,7 @@ impl Session {
                     level: "session".into(),
                     scope,
                     text: text(&call.arguments, "text").into(),
-                    tags: serde_json::from_value(call.arguments["tags"].clone())
-                        .unwrap_or_default(),
+                    tags: Vec::deserialize(&call.arguments["tags"]).unwrap_or_default(),
                     pinned: false,
                 };
                 let mut owner = lock(&self.inner);
@@ -474,8 +474,7 @@ impl Session {
                     level: level.into(),
                     scope: scope.into(),
                     text: text(&call.arguments, "text").into(),
-                    tags: serde_json::from_value(call.arguments["tags"].clone())
-                        .unwrap_or_default(),
+                    tags: Vec::deserialize(&call.arguments["tags"]).unwrap_or_default(),
                     pinned: false,
                 };
                 Ok(json!(vec![
