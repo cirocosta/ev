@@ -357,7 +357,7 @@ impl ToolSet {
 
     pub fn read_policy(&self, call: &ToolCall) -> ReadPolicy {
         match call.name.as_str() {
-            name if ev_protocol::CODEMODE_READ_TOOLS.contains(&name) => ReadPolicy::Independent,
+            name if ev_protocol::READ_ONLY_TOOLS.contains(&name) => ReadPolicy::Independent,
             "skill" if !self.skills.is_empty() => ReadPolicy::Independent,
             "shell" => {
                 let Ok(a) = shell_args(&call.arguments) else {

@@ -123,7 +123,10 @@ pub const CODEMODE_TOOL: &str = "codemode";
 
 pub const CODEMODE_MAX_RECIPES: u32 = 32;
 pub const CODEMODE_MAX_OPEN_READS: usize = 32;
-pub const CODEMODE_READ_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
+/// The tools that only read. Three policies share this list, so a change moves
+/// them all: code mode defers only these, the tool set schedules them
+/// independently, and a pod session's call to one leaves its workspace clean.
+pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
 /// Tools a code-mode program may not call: itself, the plan the person
 /// sees, and tools that interact with people, memory, or other sessions.
 pub const CODEMODE_FORBIDDEN: &[&str] = &[

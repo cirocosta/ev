@@ -2,7 +2,7 @@
 
 use super::value::Value;
 use super::{Budget, DeferredCall, Host, MAX_RECIPE_ARGUMENTS, MAX_RESOLVED_BYTES, vm};
-use ev_protocol::{CODEMODE_MAX_RECIPES, CODEMODE_READ_TOOLS};
+use ev_protocol::{CODEMODE_MAX_RECIPES, READ_ONLY_TOOLS};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -25,7 +25,7 @@ impl Recipes {
         let Value::Str(name) = name else {
             return Err("defer needs a tool name string".into());
         };
-        if !CODEMODE_READ_TOOLS.contains(&name.as_ref()) {
+        if !READ_ONLY_TOOLS.contains(&name.as_ref()) {
             return Err(format!(
                 "defer supports only local builtin reads, not {name:?}"
             ));

@@ -930,7 +930,7 @@ impl AuthoritativeState {
             {
                 return Err("deferred recipe and stage must be below 32".into());
             }
-            if !crate::CODEMODE_READ_TOOLS.contains(&call.name.as_str()) {
+            if !crate::READ_ONLY_TOOLS.contains(&call.name.as_str()) {
                 return Err("deferred calls require an allowlisted read tool".into());
             }
             if self
@@ -958,7 +958,7 @@ impl AuthoritativeState {
             };
             if self.nested.iter().any(|open| {
                 open.parent != c.parent
-                    || !crate::CODEMODE_READ_TOOLS.contains(&open.call.name.as_str())
+                    || !crate::READ_ONLY_TOOLS.contains(&open.call.name.as_str())
                     || open
                         .deferred
                         .as_ref()
