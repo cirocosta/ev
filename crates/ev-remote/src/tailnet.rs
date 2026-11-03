@@ -65,10 +65,6 @@ impl Daemon {
         }
     }
 
-    pub fn available(&self) -> bool {
-        self.connection().is_ok()
-    }
-
     fn connection(&self) -> Result<Connection, Error> {
         self.resolve_connection(discover)
     }

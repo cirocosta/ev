@@ -11,7 +11,7 @@ mod tunnel;
 pub use onboarding::{Onboarding, Operation, Refusal, Request};
 pub use pod::Ssh;
 pub use pool::WorkerPool;
-pub use scan::{Alias, Aliases, scan_aliases};
+pub use scan::{Aliases, scan_aliases};
 pub use tunnel::{Tunnel, Worker, read_workers};
 
 use crate::Error;

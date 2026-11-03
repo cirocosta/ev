@@ -148,7 +148,7 @@ pub(super) fn private_socket(path: &Path) -> bool {
 /// Dropping it terminates the master and removes only its temporary directory.
 pub struct Tunnel {
     process: Process,
-    directory: Arc<TempDir>,
+    _directory: Arc<TempDir>,
     socket: PathBuf,
     info: Value,
 }
@@ -223,7 +223,7 @@ impl Tunnel {
             if forwarded && let Ok(info) = probe(&socket) {
                 return Ok(Self {
                     process,
-                    directory,
+                    _directory: directory,
                     socket,
                     info,
                 });
@@ -242,10 +242,6 @@ impl Tunnel {
 
     pub fn running(&mut self) -> bool {
         self.process.running()
-    }
-
-    pub fn directory(&self) -> &Path {
-        self.directory.path()
     }
 }
 
