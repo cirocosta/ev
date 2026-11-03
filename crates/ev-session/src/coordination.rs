@@ -500,13 +500,11 @@ impl crate::Manager {
                     "tree coordination cancelled or deadline exceeded",
                 ));
             }
-            state
-                .apply_text(
-                    std::str::from_utf8(line)
-                        .map_err(|error| SessionError::invalid(error.to_string()))?,
-                    line,
-                )
-                .map_err(|error| SessionError::invalid(error.to_string()))?;
+            state.apply_text(
+                std::str::from_utf8(line)
+                    .map_err(|error| SessionError::invalid(error.to_string()))?,
+                line,
+            )?;
         }
         let identity = CoordinationIdentity {
             address: PeerAddress {

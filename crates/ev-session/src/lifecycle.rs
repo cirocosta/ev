@@ -388,9 +388,7 @@ impl Manager {
         let mut state = AuthoritativeState::default();
         let mut records = Vec::new();
         Journal::open_with(&path, |event, line| {
-            state
-                .apply_line(&event, line)
-                .map_err(|error| SessionError::invalid(error.to_string()))?;
+            state.apply_line(&event, line)?;
             records.push(event);
             Ok(())
         })
@@ -1224,9 +1222,7 @@ pub(crate) fn hash_json(value: &impl Serialize) -> Result<String> {
 pub(crate) fn validate_history(events: &[Value]) -> Result<AuthoritativeState> {
     let mut state = AuthoritativeState::default();
     for event in events {
-        state
-            .apply(event)
-            .map_err(|error| SessionError::invalid(error.to_string()))?;
+        state.apply(event)?;
     }
     Ok(state)
 }
@@ -1415,9 +1411,7 @@ fn branch_event(
 ) -> Result<()> {
     let mut event = json!({"seq":events.len()+1,"time":time,"type":kind});
     event[key] = payload;
-    state
-        .apply(&event)
-        .map_err(|error| SessionError::invalid(error.to_string()))?;
+    state.apply(&event)?;
     events.push(event);
     Ok(())
 }

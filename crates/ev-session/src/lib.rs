@@ -677,9 +677,7 @@ impl Manager {
         // retained records keep their lines, as a load's do, rather than
         // copies of the decoded messages.
         Journal::fold(&self.path(id), |text, line| {
-            state
-                .apply_text(text, &line)
-                .map_err(|e| SessionError::invalid(e.to_string()))
+            state.apply_text(text, &line).map_err(SessionError::from)
         })?;
         if text(&state.session, "id") != id
             || state.session["companion"].is_object()
@@ -1717,10 +1715,7 @@ impl Session {
         let event = Self::next_event(owner, kind, payload, value);
         let encoded = owner.journal.encode_checked(&event, class)?;
         let line = encoded.line().clone();
-        let prepared = owner
-            .state
-            .prepare_line(&event, &line)
-            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        let prepared = owner.state.prepare_line(&event, &line)?;
         let line = match owner.journal.append_encoded(encoded) {
             Ok(line) => line,
             Err(error) => {
@@ -1728,10 +1723,7 @@ impl Session {
                 return Err(error);
             }
         };
-        owner
-            .state
-            .apply_prepared(prepared)
-            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        owner.state.apply_prepared(prepared)?;
         self.summary_changed();
         self.publish(owner, event, line);
         self.changed.notify_all();
@@ -1785,14 +1777,14 @@ impl Session {
             let prepared = match owner.state.prepare_line(&event, &line) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    refused = Some(SessionError::invalid(error.to_string()));
+                    refused = Some(error.into());
                     break;
                 }
             };
             // later records are admitted against this one's transition, which
             // the owner's mutex hides until the group is durable.
             if let Err(error) = owner.state.apply_prepared(prepared) {
-                refused = Some(SessionError::invalid(error.to_string()));
+                refused = Some(error.into());
                 damaged = true;
                 break;
             }
@@ -1913,10 +1905,7 @@ impl Session {
         let retried = owner.journal.retry()?;
         let mut kinds = Vec::with_capacity(retried.len());
         for (event, line) in retried {
-            owner
-                .state
-                .apply_line(&event, &line)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
+            owner.state.apply_line(&event, &line)?;
             if text(&event, "type") == "message" && text(&event["message"], "role") == "assistant" {
                 owner.partial.clear();
             }
@@ -2098,9 +2087,7 @@ fn frame(kind: &str, key: &str, value: Value) -> Value {
 fn durable_state(journal: &Journal) -> Result<AuthoritativeState> {
     let mut state = AuthoritativeState::default();
     for line in journal.lines() {
-        state
-            .apply_line(&journal::decode(line), line)
-            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        state.apply_line(&journal::decode(line), line)?;
     }
     Ok(state)
 }
@@ -2144,9 +2131,7 @@ fn claimable(owner: &Inner) -> bool {
 fn open_journal(path: &Path) -> Result<(Journal, AuthoritativeState)> {
     let mut state = AuthoritativeState::default();
     let journal = Journal::open_with_lines(path, |text, line| {
-        state
-            .apply_text(text, line)
-            .map_err(|e| SessionError::invalid(e.to_string()))
+        state.apply_text(text, line).map_err(SessionError::from)
     })?;
     Ok((journal, state))
 }

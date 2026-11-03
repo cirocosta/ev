@@ -177,9 +177,7 @@ impl Manager {
         let mut lines = Vec::new();
         let mut state = AuthoritativeState::default();
         Journal::fold(&path, |text, line| {
-            state
-                .apply_text(text, &line)
-                .map_err(|e| SessionError::invalid(e.to_string()))?;
+            state.apply_text(text, &line)?;
             lines.push(line);
             Ok(())
         })?;
@@ -332,9 +330,7 @@ impl Manager {
         self.dormancy.step(id, "mail folded");
         let event =
             json!({"seq":state.last_seq+1,"time":now(),"type":ev_protocol::TYPE_MAIL,"mail":mail});
-        state
-            .validate_event(&event)
-            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        state.validate_event(&event)?;
         if let Err(error) = journal.append(&event, AppendClass::Normal) {
             return Err(if error.code == ErrorCode::Conflict {
                 error

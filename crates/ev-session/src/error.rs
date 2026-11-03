@@ -75,6 +75,11 @@ impl From<std::io::Error> for SessionError {
         Self::new(ErrorCode::Unavailable, e.to_string())
     }
 }
+impl From<ev_protocol::AuthorityError> for SessionError {
+    fn from(error: ev_protocol::AuthorityError) -> Self {
+        Self::invalid(error.to_string())
+    }
+}
 impl From<serde_json::Error> for SessionError {
     fn from(e: serde_json::Error) -> Self {
         Self::invalid(e.to_string())

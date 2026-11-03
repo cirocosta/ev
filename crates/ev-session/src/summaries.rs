@@ -233,12 +233,10 @@ mod tests {
             // listings fold keeping lines; the summary must not tell.
             let mut lined = ev_protocol::authority::AuthoritativeState::default();
             crate::journal::Journal::fold(&path, |text, line| {
-                lined
-                    .apply_text(text, &line)
-                    .map_err(|e| crate::SessionError::invalid(e.to_string()))?;
+                lined.apply_text(text, &line)?;
                 state
                     .apply(&serde_json::from_str(text).unwrap())
-                    .map_err(|e| crate::SessionError::invalid(e.to_string()))
+                    .map_err(crate::SessionError::from)
             })
             .unwrap();
             let name = path.file_stem().unwrap().to_str().unwrap().to_owned();

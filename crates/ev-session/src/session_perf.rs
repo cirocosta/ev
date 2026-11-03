@@ -163,9 +163,7 @@ fn bench_server_session_load() {
             let timer = Timer::start();
             let mut state = AuthoritativeState::default();
             Journal::fold(&path, |text, line| {
-                state
-                    .apply_text(text, &line)
-                    .map_err(|e| SessionError::invalid(e.to_string()))
+                state.apply_text(text, &line).map_err(SessionError::from)
             })
             .unwrap();
             black_box(summarize(&state, "", 0, "", false));

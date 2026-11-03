@@ -490,10 +490,7 @@ impl Background {
                 ));
             }
             for (event, line) in recovered {
-                companion
-                    .state
-                    .apply_line(&event, &line)
-                    .map_err(|error| SessionError::invalid(error.to_string()))?;
+                companion.state.apply_line(&event, &line)?;
             }
             companion.broken = false;
         }
@@ -668,16 +665,12 @@ impl Companion {
         let mut event =
             json!({"seq":self.state.last_seq+1,"time":Utc::now().fixed_offset(),"type":kind});
         event[key] = value;
-        self.state
-            .validate_event(&event)
-            .map_err(|e| SessionError::invalid(e.to_string()))?;
+        self.state.validate_event(&event)?;
         if let Err(error) = self.journal.append(&event, AppendClass::Normal) {
             self.broken = true;
             return Err(error);
         }
-        self.state
-            .apply(&event)
-            .map_err(|e| SessionError::invalid(e.to_string()))
+        self.state.apply(&event).map_err(SessionError::from)
     }
 }
 #[derive(Clone, Serialize)]
@@ -959,10 +952,7 @@ fn proposal(root: &Session, batch: &Batch, text_value: &str) -> Result<Value> {
     let id = text(&owner.state.session, "id");
     let observation = json!({"companion":ev_protocol::companion_id(id),"exchange":exchange,"base":batch.base,"through":batch.through,"label":proposal.label,"milestones":milestones});
     let event = json!({"seq":owner.state.last_seq+1,"time":Utc::now().fixed_offset(),"type":"observation","observation":observation});
-    owner
-        .state
-        .validate_event(&event)
-        .map_err(|e| SessionError::invalid(e.to_string()))?;
+    owner.state.validate_event(&event)?;
     Ok(observation)
 }
 fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
