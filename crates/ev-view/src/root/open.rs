@@ -364,6 +364,8 @@ impl Root {
                         .and_then(|group| group.dock.clone());
                     if let Some(target) = target {
                         root.workbench.open_right(&owner, &target);
+                        root.workbench.group(&owner).dock = None;
+                        root.bind_context_docks(cx);
                         root.select_tab(&target, cx);
                         root.focus_composer(cx);
                         root.reveal_focused_column();
@@ -721,6 +723,9 @@ mod tests {
         source.update(cx, |_, cx| cx.emit(crate::session::OpenContextDock));
         cx.run_until_parked();
         root.update(cx, |root, cx| {
+            assert_eq!(root.workbench.group(&key(5)).dock, None);
+            assert!(root.workbench.visible(&key(6)));
+            assert!(root.retained.contains_key(&key(6)));
             assert_eq!(root.selected, Some(key(6)));
             assert_eq!(
                 root.composer_focus,
