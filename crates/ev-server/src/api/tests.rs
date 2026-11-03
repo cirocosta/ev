@@ -1,5 +1,7 @@
 use super::*;
+use crate::sessions::expand_home;
 use axum::body::to_bytes;
+use ev_protocol::Settings;
 use tower::ServiceExt;
 
 #[tokio::test]

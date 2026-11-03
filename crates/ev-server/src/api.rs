@@ -4,7 +4,6 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ev_protocol::Settings;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -129,51 +128,6 @@ pub(crate) fn activity(call: &Call) -> Reply {
     ))
 }
 
-pub(crate) fn select_model(
-    settings: &mut Settings,
-    catalog: &Value,
-    provider: &str,
-    model: &str,
-) -> Result<(), ServerError> {
-    if !provider.is_empty() && provider != settings.provider {
-        let providers = catalog.get("providers").and_then(Value::as_array);
-        let entry = providers
-            .and_then(|providers| {
-                providers
-                    .iter()
-                    .find(|p| p.get("name").and_then(Value::as_str) == Some(provider))
-            })
-            .ok_or_else(|| ServerError::invalid(format!("unknown provider {provider:?}")))?;
-        settings.provider = provider.into();
-        settings.model = entry
-            .get("models")
-            .and_then(Value::as_array)
-            .and_then(|m| m.first())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .into();
-    }
-    if !model.is_empty() {
-        settings.model = model.into();
-    }
-    if settings.model.is_empty() {
-        return Err(ServerError::invalid(
-            "provider has no default model; specify a model",
-        ));
-    }
-    Ok(())
-}
-pub(crate) fn expand_home(path: &str) -> Result<String, ServerError> {
-    if path != "~" && !path.starts_with("~/") {
-        return Ok(path.into());
-    }
-    let home = std::env::var("HOME")
-        .map_err(|_| ServerError::invalid("cannot resolve execution host home"))?;
-    Ok(std::path::Path::new(&home)
-        .join(path.strip_prefix("~/").unwrap_or(""))
-        .to_string_lossy()
-        .into_owned())
-}
 pub(crate) fn decode<T: DeserializeOwned>(body: &[u8], fields: &[&str]) -> Result<T, ServerError> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|e| ServerError::invalid(format!("invalid request: {e}")))?;
