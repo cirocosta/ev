@@ -18,19 +18,19 @@ pub mod class;
 mod draw;
 pub mod er;
 pub mod eventmodeling;
-pub mod flowchart;
+mod flowchart;
 pub mod gantt;
 mod label;
 pub mod layout;
-pub mod route;
+mod route;
 mod scene;
 mod svg;
 pub use svg::svg;
-pub mod sequence;
-pub mod shapes;
+mod sequence;
+mod shapes;
 pub mod source;
 pub mod state;
-pub mod swimlane;
+mod swimlane;
 
 pub use scene::{
     Anchor, FixedWidth, Font, Item, Measure, Paint, Point, Role, Scene, Seg, Stroke, Weight,
