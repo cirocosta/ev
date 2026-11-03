@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::super::fixture;
 use super::activity::{ActivitySummary, activity_shape};
-use super::shape::{item_shape, plan_shape, run_shape};
+use super::shape::{item_shape, plan_shape};
 use super::*;
 use ev_protocol::Event;
 
@@ -28,14 +28,6 @@ fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     });
 }
 
-fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
-    turn_steps(turn, entry, open, scratch, None, false);
-}
-
-fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
-    super::child_steps(t, folds, call, originals, false)
-}
-
 /// What an explicitly inspected test card shows, from the cache or built once.
 pub(in crate::session) fn inspected_tool_view(
     views: &ToolCache,
@@ -52,18 +44,7 @@ pub(in crate::session) fn rows_with(
     views: &ToolCache,
     from: usize,
 ) -> Vec<Row> {
-    rows_with_originals(t, folds, children, views, from, false)
-}
-
-fn rows_with_originals(
-    t: &Transcript,
-    folds: &Folds,
-    children: &HashMap<(usize, usize), Child>,
-    views: &ToolCache,
-    from: usize,
-    originals: bool,
-) -> Vec<Row> {
-    project_rows(t, folds, children, views, from, originals, false)
+    project_rows(t, folds, children, views, from, false)
 }
 
 pub(in crate::session) fn shape(
@@ -73,6 +54,38 @@ pub(in crate::session) fn shape(
     row: Row,
 ) -> u64 {
     row_shape(t, folds, children, row, None, false)
+}
+
+/// The runs of the turn `key` scopes, as group keys and reveals find them.
+fn runs_at(t: &Transcript, folds: &Folds, key: Key, originals: bool) -> Vec<(usize, usize)> {
+    let Some(Entry::Turn(turn)) = t.entries.get(key.entry) else {
+        return Vec::new();
+    };
+    let mut runs = Vec::new();
+    let context = RunContext {
+        transcript: t,
+        folds,
+        key,
+        originals,
+    };
+    each_run(turn, Some(context), |run| {
+        runs.push(run);
+        ControlFlow::Continue(())
+    });
+    runs
+}
+
+fn run_starts(t: &Transcript, folds: &Folds, key: Key) -> Vec<usize> {
+    runs_at(t, folds, key, false)
+        .into_iter()
+        .map(|run| run.0)
+        .collect()
+}
+
+fn in_run(t: &Transcript, folds: &Folds, key: Key, item: usize) -> bool {
+    runs_at(t, folds, key, false)
+        .iter()
+        .any(|run| run.0 <= item && item < run.1)
 }
 
 fn activity_label(turn: &Turn, start: usize) -> String {
@@ -207,7 +220,7 @@ fn merged_shell_poll_singleton_uses_visible_count_and_search_originals() {
 }
 
 #[test]
-fn fork_receipts_follow_their_message_or_containing_run() {
+fn fork_receipts_follow_their_message() {
     let mut t = separated_tool_groups(1);
     let Entry::Turn(turn) = &mut t.entries[0] else {
         panic!("turn")
@@ -220,32 +233,26 @@ fn fork_receipts_follow_their_message_or_containing_run() {
             anchor: Some(anchor),
         }));
     }
-    let mut scratch = Scratch::default();
-    steps(turn, 0, |_| false, &mut scratch);
-    assert_eq!(
-        scratch.steps,
-        vec![
-            Step::Run(0, 0),
-            Step::Item(0, original),
-            Step::Item(0, original + 1),
-            Step::Item(0, 4),
-            Step::Item(0, original + 2),
-        ]
-    );
-    steps(turn, 0, |_| true, &mut scratch);
-    let anchor = scratch
-        .steps
+    let mut steps = Vec::new();
+    turn_steps(turn, 0, &mut steps);
+    let anchor = steps
         .iter()
-        .position(|step| *step == Step::Nested(0, 1))
+        .position(|step| *step == Step::Item(0, 1))
         .unwrap();
     assert_eq!(
-        &scratch.steps[anchor + 1..anchor + 4],
+        &steps[anchor + 1..anchor + 4],
         &[
             Step::Item(0, original),
             Step::Item(0, original + 1),
-            Step::Nested(0, 2),
+            Step::Item(0, 2),
         ]
     );
+    assert_eq!(steps.last(), Some(&Step::Item(0, original + 2)));
+    let answer = steps
+        .iter()
+        .position(|step| *step == Step::Item(0, 4))
+        .unwrap();
+    assert_eq!(steps[answer + 1], Step::Item(0, original + 2));
     assert_eq!(turn.items.len(), original + 3);
 }
 
@@ -358,11 +365,6 @@ fn activity_nesting_preserves_child_scope_details_and_search_originals() {
             .any(|row| matches!(row, Row::Child(c, Step::Plan(..)) if *c == call))
     );
     assert!(
-        !opened
-            .iter()
-            .any(|row| matches!(row, Row::Run(..) | Row::Child(_, Step::Run(..))))
-    );
-    assert!(
         opened
             .iter()
             .any(|row| matches!(row, Row::Diff(DiffRow { nested: true, .. })))
@@ -409,7 +411,6 @@ fn unified_activity_has_nested_calls_without_inner_run() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     let rows = shaped_rows(&t, &folds, &HashMap::new(), &ToolCache::default(), 0, false);
-    assert!(!rows.iter().any(|(row, _)| matches!(row, Row::Run(..))));
     assert_eq!(
         rows.iter()
             .filter(|(row, _)| matches!(row, Row::Nested(..)))
@@ -675,7 +676,7 @@ fn assert_projection_shapes(
     originals: bool,
 ) {
     let expected_views = ToolCache::default();
-    let expected: Vec<_> = project_rows(t, folds, children, &expected_views, 0, originals, true)
+    let expected: Vec<_> = project_rows(t, folds, children, &expected_views, 0, originals)
         .into_iter()
         .map(|row| {
             (
@@ -731,7 +732,7 @@ fn projection_shapes_start_at_requested_entry() {
     let children = no_children();
     for from in 0..=t.entries.len() {
         let views = ToolCache::default();
-        let expected: Vec<_> = project_rows(&t, &folds, &children, &views, from, false, true)
+        let expected: Vec<_> = project_rows(&t, &folds, &children, &views, from, false)
             .into_iter()
             .map(|row| {
                 (
@@ -747,7 +748,7 @@ fn projection_shapes_start_at_requested_entry() {
 }
 
 #[test]
-fn projection_run_ranges_keep_parent_and_child_scopes_separate() {
+fn projection_keeps_parent_and_child_scopes_separate() {
     let mut t = transcript("subagent");
     let first = subagent_call(&t);
     let Entry::Turn(turn) = &mut t.entries[first.0] else {
@@ -787,24 +788,28 @@ fn projection_run_ranges_keep_parent_and_child_scopes_separate() {
     folds.runs.insert(Key::child(second, 0, 1));
     for originals in [false, true] {
         let views = ToolCache::default();
-        let shown = rows_with_originals(&t, &folds, &children, &views, 0, originals);
-        assert!(shown.iter().any(|row| matches!(row, Row::Run(..))));
-        assert!(shown.contains(&Row::Child(first, Step::Run(0, 0))));
-        assert!(shown.contains(&Row::Child(second, Step::Run(0, 1))));
-        assert!(shown.contains(&Row::Child(second, Step::Run(0, 7))));
+        let shown = project_rows(&t, &folds, &children, &views, 0, originals);
+        assert_ne!(runs_at(&t, &folds, Key::top(first.0, 0), originals), []);
+        let runs = |call| {
+            let source = &children[&call].transcript;
+            runs_at(source, &folds, Key::child(call, 0, 0), originals)
+        };
+        assert!(runs(first).iter().any(|run| run.0 == 0));
+        assert!(runs(second).iter().any(|run| run.0 == 1));
+        assert!(runs(second).iter().any(|run| run.0 == 7));
         assert!(!shown.contains(&Row::Child(second, Step::Item(0, 0))));
         assert!(!shown.contains(&Row::Child(second, Step::Item(0, 6))));
         assert_projection_shapes(&t, &folds, &children, originals);
     }
     children.get_mut(&second).unwrap().transcript = Transcript::default();
     let views = ToolCache::default();
-    let shown = rows_with_originals(&t, &folds, &children, &views, 0, false);
+    let shown = project_rows(&t, &folds, &children, &views, 0, false);
     assert!(shown.contains(&Row::Child(second, Step::Empty)));
     assert_projection_shapes(&t, &folds, &children, false);
 }
 
 #[test]
-fn projection_run_ranges_follow_consumption_and_fold_inputs() {
+fn projection_shapes_follow_consumption_and_fold_inputs() {
     let t = foreground_with_consumed_poll(7, 3);
     let children = no_children();
     let mut folds = Folds::default();
@@ -823,7 +828,7 @@ fn projection_run_ranges_follow_consumption_and_fold_inputs() {
 }
 
 #[test]
-fn projection_run_ranges_expire_between_changed_turns() {
+fn projection_runs_expire_between_changed_turns() {
     let mut t = separated_tool_groups(3);
     let children = no_children();
     let mut folds = Folds::default();
@@ -841,13 +846,8 @@ fn projection_run_ranges_expire_between_changed_turns() {
                 tool.result = None;
             }
         }
-        let views = ToolCache::default();
-        let shown = rows_with_originals(&t, &folds, &children, &views, 0, false);
         assert_eq!(
-            shown
-                .iter()
-                .filter(|row| matches!(row, Row::Run(..)))
-                .count(),
+            runs_at(&t, &folds, Key::top(0, 0), false).len(),
             if phase == 1 { 2 } else { 3 }
         );
         assert_projection_shapes(&t, &folds, &children, false);
@@ -857,33 +857,20 @@ fn projection_run_ranges_expire_between_changed_turns() {
 #[test]
 fn completed_foreground_shells_join_runs() {
     let t = foreground_shells(4);
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
-    assert!(child_steps(&t, &folds, (2, 3), false).contains(&Step::Run(0, 0)));
-    let folded_shape = shape(&t, &folds, &no_children(), Row::Run(0, 0));
-    folds.runs.insert(Key::top(0, 0));
-    folds.runs.insert(Key::child((2, 3), 0, 0));
-    let expanded = rows(&t, &folds, &no_children(), 0);
-    let child = child_steps(&t, &folds, (2, 3), false);
+    let folds = Folds::default();
+    assert!(run_starts(&t, &folds, Key::top(0, 0)).contains(&0));
+    assert!(run_starts(&t, &folds, Key::child((2, 3), 0, 0)).contains(&0));
     for i in 0..4 {
-        assert!(expanded.contains(&Row::Nested(0, i)));
-        assert!(child.contains(&Step::Nested(0, i)));
         let process = t.shells.process((0, i)).unwrap();
         assert_eq!(process.observations[0].output.as_deref(), Some("exact\n"));
     }
-    assert_ne!(
-        folded_shape,
-        shape(&t, &folds, &no_children(), Row::Run(0, 0))
-    );
 }
 
 #[test]
 fn two_completed_commands_form_a_run() {
     let t = foreground_shells(2);
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+    let folds = Folds::default();
+    assert!(run_starts(&t, &folds, Key::top(0, 0)).contains(&0));
 }
 
 #[test]
@@ -900,8 +887,9 @@ fn short_mixed_segments_only_group_the_command_pair() {
     folds.open.insert(0);
     let shown = rows(&t, &folds, &no_children(), 0);
     assert!(shown.contains(&Row::Item(0, 0)));
-    assert!(shown.contains(&Row::Run(0, 1)));
-    assert!(!shown.contains(&Row::Run(0, 0)));
+    let starts = run_starts(&t, &folds, Key::top(0, 0));
+    assert!(starts.contains(&1));
+    assert!(!starts.contains(&0));
 }
 
 #[test]
@@ -914,10 +902,9 @@ fn mixed_foreground_shell_experiment_and_file_calls_share_runs() {
     file["message"]["tool_calls"][0]["name"] = "read_file".into();
     events[6] = serde_json::from_value(file).unwrap();
     let t = Transcript::from_events(&events);
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
-    assert!(child_steps(&t, &folds, (2, 3), false).contains(&Step::Run(0, 0)));
+    let folds = Folds::default();
+    assert!(run_starts(&t, &folds, Key::top(0, 0)).contains(&0));
+    assert!(run_starts(&t, &folds, Key::child((2, 3), 0, 0)).contains(&0));
 }
 
 #[test]
@@ -990,6 +977,11 @@ fn shell_grouping_requires_structured_success_and_origin_evidence() {
             child_steps(&t, &folds, (2, 3), false).contains(&Step::Item(0, 1)),
             "child {scenario}"
         );
+        assert!(!in_run(&t, &folds, Key::top(0, 0), 1), "{scenario}");
+        assert!(
+            !in_run(&t, &folds, Key::child((2, 3), 0, 0), 1),
+            "child {scenario}"
+        );
     }
 }
 
@@ -1019,6 +1011,7 @@ fn observed_running_shells_never_group_even_with_completed_success_facts() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 1)));
+    assert!(!in_run(&t, &folds, Key::top(0, 0), 1));
 }
 
 fn foreground_with_consumed_poll(count: usize, poll: usize) -> Transcript {
@@ -1053,19 +1046,10 @@ fn edit_and_read_groups_merge_across_a_consumed_poll() {
     }
     let mut folds = Folds::default();
     folds.open.insert(0);
-    folds.runs.insert(Key::top(0, 1));
     let shown = rows(&t, &folds, &no_children(), 0);
     assert!(shown.contains(&Row::Item(0, 0)));
-    assert!(shown.contains(&Row::Run(0, 1)));
-    assert!(!shown.contains(&Row::Run(0, 9)));
-    assert_eq!(
-        shown
-            .iter()
-            .filter(|r| matches!(r, Row::Nested(..)))
-            .count(),
-        14
-    );
-    assert!(!shown.contains(&Row::Nested(0, 8)));
+    assert_eq!(runs_at(&t, &folds, Key::top(0, 0), false), [(1, 16)]);
+    assert!(!shown.contains(&Row::Item(0, 8)));
 }
 
 #[test]
@@ -1079,13 +1063,12 @@ fn consumed_polls_are_transparent_to_groups() {
         Key::top(0, 3),
         false
     ));
-    assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Run(0, 0)));
+    assert!(run_starts(&t, &folds, Key::top(0, 0)).contains(&0));
+    assert!(run_starts(&t, &folds, Key::child((2, 3), 0, 0)).contains(&0));
     folds.runs.insert(Key::top(0, 0));
     folds.runs.insert(Key::child((2, 3), 0, 0));
-    assert!(!rows(&t, &folds, &no_children(), 0).contains(&Row::Nested(0, 3)));
-    let child = child_steps(&t, &folds, (2, 3), false);
-    assert!(child.contains(&Step::Run(0, 0)));
-    assert!(!child.contains(&Step::Nested(0, 3)));
+    assert!(!rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 3)));
+    assert!(!child_steps(&t, &folds, (2, 3), false).contains(&Step::Item(0, 3)));
     let turn = t.turns().next().unwrap();
     let cache = ToolCache::default();
     let key = Key::top(0, 0);
@@ -1096,11 +1079,6 @@ fn consumed_polls_are_transparent_to_groups() {
         originals: false,
     };
     assert_eq!(find_run(context, turn, |_| true), Some((0, 7)));
-    assert_eq!(run_end(context, turn), 7);
-    assert_eq!(
-        run_shape(&t, turn, &folds, key, false),
-        (7 << 32) | (6 << 1) | 1
-    );
     assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
     assert!(!cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
     assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, true));
@@ -1115,7 +1093,7 @@ fn consumed_polls_are_transparent_to_groups() {
         ),
         Some((0, 3))
     );
-    let originals = rows_with_originals(&t, &folds, &no_children(), &ToolCache::default(), 0, true);
+    let originals = project_rows(&t, &folds, &no_children(), &ToolCache::default(), 0, true);
     assert!(originals.contains(&Row::Item(0, 3)));
     folds.shells.insert(Key::top(0, 0));
     assert!(rows(&t, &folds, &no_children(), 0).contains(&Row::Item(0, 3)));
@@ -1192,31 +1170,11 @@ fn shell_and_experiment_without_facts_never_group_or_parse_output() {
             ),
             None
         );
-        assert_eq!(
-            run_end(
-                RunContext {
-                    transcript: &t,
-                    folds: &Folds::default(),
-                    key,
-                    originals: false
-                },
-                turn
-            ),
-            0
-        );
         assert!(views.failures.borrow().is_empty());
         let mut folds = Folds::default();
         folds.open.insert(0);
-        assert!(
-            !rows_with(&t, &folds, &no_children(), &views, 0)
-                .iter()
-                .any(|r| matches!(r, Row::Run(..)))
-        );
-        assert!(
-            child_steps(&t, &folds, (2, 3), false)
-                .iter()
-                .all(|s| !matches!(s, Step::Run(..)))
-        );
+        rows_with(&t, &folds, &no_children(), &views, 0);
+        child_steps(&t, &folds, (2, 3), false);
         assert!(views.views.borrow().is_empty());
     }
 }
@@ -1580,45 +1538,19 @@ fn adaptive_density_and_live_growth_keep_parent_child_parity() {
             runs(turn),
             if count >= 4 { vec![(0, count)] } else { vec![] }
         );
-        let mut scratch = Scratch::default();
-        steps(turn, 0, |_| false, &mut scratch);
-        assert_eq!(
-            scratch.steps,
-            if count >= 4 {
-                vec![Step::Run(0, 0)]
-            } else {
-                (0..count).map(|i| Step::Item(0, i)).collect()
-            }
-        );
     }
-    let mut folds = Folds::default();
-    folds.open.insert(0);
-    folds.runs.insert(Key::top(0, 0));
-    folds.runs.insert(Key::child((2, 3), 0, 0));
-    let mut previous = None;
+    let folds = Folds::default();
     for count in 1..=6 {
         let Entry::Turn(turn) = &mut t.entries[0] else {
             panic!("turn")
         };
         turn.items = vec![call.clone(); count];
-        let shown = rows(&t, &folds, &no_children(), 0);
-        let child = child_steps(&t, &folds, (2, 3), false);
-        assert_eq!(shown.contains(&Row::Run(0, 0)), count >= 4);
-        assert_eq!(child.contains(&Step::Run(0, 0)), count >= 4);
-        if count >= 4 {
-            assert_eq!(
-                child
-                    .iter()
-                    .filter(|s| matches!(s, Step::Nested(..)))
-                    .count(),
-                count
-            );
-            let next = shape(&t, &folds, &no_children(), Row::Run(0, 0));
-            if let Some(before) = previous {
-                assert_ne!(before, next);
-            }
-            previous = Some(next);
-        }
+        let expected = if count >= 4 { vec![(0, count)] } else { vec![] };
+        assert_eq!(runs_at(&t, &folds, Key::top(0, 0), false), expected);
+        assert_eq!(
+            runs_at(&t, &folds, Key::child((2, 3), 0, 0), false),
+            expected
+        );
     }
 }
 
@@ -1658,12 +1590,6 @@ fn memory_batches_group_but_failures_and_narrative_split_them() {
         turn.items.push(boundary);
         turn.items.extend(vec![Item::Tool(memory.clone()); 4]);
         assert_eq!(runs(&turn), [(0, 4), (5, 9)]);
-        let mut scratch = Scratch::default();
-        steps(&turn, 0, |_| false, &mut scratch);
-        assert_eq!(
-            scratch.steps,
-            [Step::Run(0, 0), Step::Item(0, 4), Step::Run(0, 5)]
-        );
     }
 }
 
@@ -1691,22 +1617,14 @@ fn first_plan_splits_memory_batches_and_later_plans_do_not_count() {
     assert_eq!(runs(&turn), [(0, 4)], "plan updates are not eligible calls");
     turn.items.push(call);
     assert_eq!(runs(&turn), [(0, 4), (5, 11)]);
-    let mut scratch = Scratch::default();
-    steps(&turn, 0, |_| true, &mut scratch);
+    let mut steps = Vec::new();
+    turn_steps(&turn, 0, &mut steps);
     assert_eq!(
-        scratch
-            .steps
-            .iter()
-            .filter(|s| matches!(s, Step::Plan(..)))
-            .count(),
+        steps.iter().filter(|s| matches!(s, Step::Plan(..))).count(),
         1
     );
     assert_eq!(
-        scratch
-            .steps
-            .iter()
-            .filter(|s| matches!(s, Step::Nested(..)))
-            .count(),
+        steps.iter().filter(|s| matches!(s, Step::Item(..))).count(),
         8
     );
 }
@@ -1745,16 +1663,20 @@ fn no_children() -> HashMap<(usize, usize), Child> {
 fn a_diff_shows_its_lines_under_its_call_until_folded() {
     let t = Transcript::from_events(&fixture::diff_session(4, 3));
     let mut folds = Folds::default();
-    open_all(&t, &mut folds);
     let views = ToolCache::default();
-    let shown = rows_with(&t, &folds, &no_children(), &views, 0);
-    assert!(shown.contains(&Row::Run(0, 1)));
+    let shaped = |folds: &Folds| -> Vec<Row> {
+        shaped_rows(&t, folds, &no_children(), &views, 0, false)
+            .into_iter()
+            .map(|(row, _)| row)
+            .collect()
+    };
+    let shown = shaped(&folds);
     assert!(!shown.iter().any(|r| matches!(r, Row::Diff(_))));
     assert!(views.diff_lens.borrow().is_empty());
     assert!(views.views.borrow().is_empty());
     assert!(views.diff_inside.borrow().is_empty());
-    folds.runs.insert(Key::top(0, 1));
-    let shown = rows_with(&t, &folds, &no_children(), &views, 0);
+    open_all(&t, &mut folds);
+    let shown = shaped(&folds);
     let lines = |rows: &[Row], item: usize| -> Vec<DiffRow> {
         rows.iter()
             .filter_map(|r| match r {
@@ -1779,19 +1701,13 @@ fn a_diff_shows_its_lines_under_its_call_until_folded() {
     // laying out keeps the line counts and builds no diff.
     let counted = views.diff_lens.borrow().len();
     assert!(counted > 0);
-    rows_with(&t, &folds, &no_children(), &views, 0);
+    shaped(&folds);
     assert_eq!(views.diff_lens.borrow().len(), counted);
     assert!(views.views.borrow().is_empty());
     folds.full.insert(Key::top(entry, item));
-    assert_eq!(
-        lines(&rows_with(&t, &folds, &no_children(), &views, 0), item).len(),
-        3 * 24
-    );
+    assert_eq!(lines(&shaped(&folds), item).len(), 3 * 24);
     folds.calls.insert(Key::top(entry, item));
-    assert_eq!(
-        lines(&rows_with(&t, &folds, &no_children(), &views, 0), item),
-        []
-    );
+    assert_eq!(lines(&shaped(&folds), item), []);
 }
 
 #[test]
@@ -1808,10 +1724,10 @@ fn mixed_edits_keep_sequence_results_and_boundaries() {
     command.result = None;
     turn.items[2] = Item::Tool(command);
     assert_eq!(runs(turn), []);
-    let mut scratch = Scratch::default();
-    steps(turn, 0, |_| true, &mut scratch);
+    let mut steps = Vec::new();
+    turn_steps(turn, 0, &mut steps);
     assert_eq!(
-        &scratch.steps[1..4],
+        &steps[1..4],
         &[Step::Item(0, 1), Step::Item(0, 2), Step::Item(0, 3)]
     );
     let Item::Tool(edit) = &mut turn.items[3] else {
@@ -1871,16 +1787,12 @@ fn edits_preserve_message_attachment_and_child_boundaries() {
 fn child_edits_group_without_eager_inline_diffs() {
     let t = Transcript::from_events(&fixture::diff_session(4, 1));
     let call = (2, 3);
-    let mut folds = Folds::default();
-    let collapsed = child_steps(&t, &folds, call, false);
-    assert!(collapsed.contains(&Step::Run(0, 1)));
-    assert!(!collapsed.iter().any(|s| matches!(s, Step::Nested(..))));
-    folds.runs.insert(Key::child(call, 0, 1));
-    let expanded = child_steps(&t, &folds, call, false);
+    let folds = Folds::default();
+    assert!(run_starts(&t, &folds, Key::child(call, 0, 0)).contains(&1));
+    let steps = child_steps(&t, &folds, call, false);
     assert_eq!(
-        expanded
-            .iter()
-            .filter(|s| matches!(s, Step::Nested(..)))
+        (1..5)
+            .filter(|i| steps.contains(&Step::Item(0, *i)))
             .count(),
         4
     );
@@ -2024,7 +1936,7 @@ fn failed_test_runs_open_to_their_failures() {
     // opens to its three cases, and the failed case to its message.
     let (entry, item) = (tests[0].entry, tests[0].item);
     assert!(shown.contains(&Row::Item(entry, item)));
-    assert!(!shown.iter().any(|r| matches!(r, Row::Run(..))));
+    assert!(!in_run(&t, &folds, Key::top(entry, 0), item));
     let cases: Vec<_> = tests.iter().map(|r| (r.file, r.case)).collect();
     assert_eq!(cases, [(0, None), (0, Some(0)), (0, Some(1)), (0, Some(2))]);
     let failed = tests[3];
@@ -2080,7 +1992,7 @@ fn an_ask_call_shows_as_its_questions() {
 }
 
 #[test]
-fn folds_hide_turns_and_runs() {
+fn folds_hide_turns() {
     let t = busy_child();
     let kids = no_children();
     let mut folds = Folds::default();
@@ -2096,30 +2008,7 @@ fn folds_hide_turns_and_runs() {
         Row::Turn(entry) => entry,
         other => panic!("first row: {other:?}"),
     };
-    let Some(Entry::Turn(turn)) = t.entries.get(entry) else {
-        panic!("not a turn")
-    };
-    let Some(&(start, end)) = runs(turn).first() else {
-        panic!("the fixture has a run of calls")
-    };
-    assert!(open.contains(&Row::Run(entry, start)));
-    assert!(
-        !open.contains(&Row::Item(entry, start)),
-        "a run hides its calls"
-    );
-
-    folds.runs.insert(Key::top(entry, start));
-    let unfolded = rows(&t, &folds, &kids, 0);
-    let nested = unfolded
-        .iter()
-        .filter(|r| matches!(r, Row::Nested(..)))
-        .count();
-    assert_eq!(nested, end - start);
-    assert_ne!(
-        shape(&t, &folds, &kids, Row::Run(entry, start)),
-        shape(&t, &Folds::default(), &kids, Row::Run(entry, start)),
-        "opening a run changes its shape, so the list measures it again"
-    );
+    assert!(open.len() > 1);
 
     folds.open.remove(&entry);
     let folded = rows(&t, &folds, &kids, 0);
@@ -2142,7 +2031,7 @@ fn subagent_calls_stand_alone() {
         rows.contains(&Row::Item(call.0, call.1)),
         "a subagent call has its own line, not a place in a run"
     );
-    assert!(!rows.iter().any(|r| matches!(r, Row::Run(..))));
+    assert!(!in_run(&t, &folds, Key::top(call.0, 0), call.1));
 }
 
 #[test]
@@ -2182,33 +2071,13 @@ fn an_open_subagent_call_shows_its_child_under_it() {
     let (start, end) = runs(turn)[0];
     assert_eq!(
         steps,
-        vec![Step::Run(0, start), Step::Item(0, end)],
-        "the child's calls fold into a run, its answer follows, its task does not show"
+        (start..=end).map(|i| Step::Item(0, i)).collect::<Vec<_>>(),
+        "the child's calls show, its answer follows, its task does not show"
     );
     assert_eq!(
         open.len(),
         folded.len() + steps.len(),
         "the child's rows are the only new rows"
-    );
-
-    folds.runs.insert(Key::child(call, 0, start));
-    let nested = rows(&t, &folds, &kids, 0)
-        .into_iter()
-        .filter(|r| matches!(r, Row::Child(_, Step::Nested(..))))
-        .count();
-    assert_eq!(
-        nested,
-        end - start,
-        "an open run in a child lists its calls"
-    );
-    assert_ne!(
-        shape(&t, &folds, &kids, Row::Child(call, Step::Run(0, start))),
-        shape(
-            &t,
-            &Folds::default(),
-            &kids,
-            Row::Child(call, Step::Run(0, start))
-        ),
     );
 }
 
@@ -2227,23 +2096,23 @@ fn a_growing_child_changes_its_rows() {
         "a child with no steps says what it does"
     );
 
-    // the child's calls arrive one at a time; the run that holds them
-    // grows, so its shape changes and the list measures it again.
+    // the child's calls arrive one at a time; each adds a row.
     let mut child_transcript = busy_child();
     let Entry::Turn(turn) = &mut child_transcript.entries[0] else {
         panic!("turn")
     };
     turn.items.pop();
     kids.get_mut(&call).unwrap().transcript = child_transcript.clone();
-    let run = Row::Child(call, Step::Run(0, 1));
-    let before = shape(&t, &folds, &kids, run);
-    assert!(rows(&t, &folds, &kids, 0).contains(&run));
+    let before = rows(&t, &folds, &kids, 0);
+    assert!(before.contains(&Row::Child(call, Step::Item(0, 1))));
     let Entry::Turn(turn) = &mut child_transcript.entries[0] else {
         panic!("turn")
     };
     turn.items.push(turn.items[1].clone());
+    let added = Row::Child(call, Step::Item(0, turn.items.len() - 1));
     kids.get_mut(&call).unwrap().transcript = child_transcript;
-    assert_ne!(before, shape(&t, &folds, &kids, run));
+    assert!(!before.contains(&added));
+    assert!(rows(&t, &folds, &kids, 0).contains(&added));
 }
 
 #[test]
@@ -2650,7 +2519,7 @@ mod regression_tests {
     use super::*;
 
     #[test]
-    fn run_steps_keep_item_order_when_boundaries_advance() {
+    fn runs_keep_item_order_when_boundaries_advance() {
         for count in [0, 1, 2, 1000] {
             let mut transcript = Transcript::from_events(&fixture::diff_session(1, 1));
             let Entry::Turn(turn) = transcript
@@ -2687,18 +2556,8 @@ mod regression_tests {
                     ]
                 })
                 .collect();
-            let mut scratch = Scratch::default();
-            steps(turn, 0, |start| start % 2 == 0, &mut scratch);
-            let mut expected = Vec::new();
-            for group in 0..count {
-                let start = group * 5;
-                expected.push(Step::Run(0, start));
-                if start % 2 == 0 {
-                    expected.extend((start..start + 4).map(|i| Step::Nested(0, i)));
-                }
-                expected.push(Step::Item(0, start + 4));
-            }
-            assert_eq!(scratch.steps, expected);
+            let expected: Vec<_> = (0..count).map(|group| (group * 5, group * 5 + 4)).collect();
+            assert_eq!(runs(turn), expected);
         }
     }
 }

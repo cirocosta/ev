@@ -296,64 +296,27 @@ pub(super) fn run_end(context: RunContext<'_>, turn: &Turn) -> usize {
     find_run(context, turn, |r| r.0 == context.key.item).map_or(context.key.item, |r| r.1)
 }
 
-/// Buffers that the steps of one turn after another reuse.
-#[derive(Default)]
-struct Scratch {
-    steps: Vec<Step>,
-    runs: Vec<(usize, usize)>,
-}
-
-/// The steps of one turn into `scratch.steps`: its items, with runs of
-/// calls as one step and, when `open` says a run is open, its calls
-/// under it.
-fn turn_steps(
-    turn: &Turn,
-    entry: usize,
-    open: impl Fn(usize) -> bool,
-    scratch: &mut Scratch,
-    source: Option<RunContext<'_>>,
-    unified: bool,
-) {
-    let Scratch { steps, runs } = scratch;
-    runs.clear();
-    if !unified {
-        each_run(turn, source, |run| {
-            runs.push(run);
-            ControlFlow::Continue(())
-        });
-    }
+/// The steps of one turn into `steps`, which it clears first: its items,
+/// with the plan at its first call.
+fn turn_steps(turn: &Turn, entry: usize, steps: &mut Vec<Step>) {
     steps.clear();
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    let mut item = 0;
-    let mut run = 0;
-    while item < turn.items.len() {
-        if let Some(&(start, end)) = runs.get(run).filter(|r| r.0 == item) {
-            run += 1;
-            steps.push(Step::Run(entry, start));
-            if open(start) {
-                let calls = (start..end)
-                    .filter(|i| !is_plan(&turn.items[*i]) && !source.is_some_and(|s| s.hidden(*i)));
-                steps.extend(calls.map(|i| Step::Nested(entry, i)));
-            }
-            item = end;
-            continue;
-        }
+    for (item, value) in turn.items.iter().enumerate() {
         if Some(item) == plan {
             steps.push(Step::Plan(entry, item));
-        } else if !is_plan(&turn.items[item])
+        } else if !is_plan(value)
             && !matches!(
-                &turn.items[item],
+                value,
                 Item::Note(ev_protocol::Note::ForkCreated {
                     anchor: Some(_),
                     ..
                 })
             )
-            && !shown_as_question(turn, &turn.items[item])
-            && !matches!(&turn.items[item], Item::Thinking { text, .. } if text.trim().is_empty())
+            && !shown_as_question(turn, value)
+            && !matches!(value, Item::Thinking { text, .. } if text.trim().is_empty())
         {
             steps.push(Step::Item(entry, item));
         }
-        item += 1;
     }
     // receipts keep their append-only item keys, but follow the message they name.
     for (item, value) in turn.items.iter().enumerate().rev() {
@@ -364,12 +327,8 @@ fn turn_steps(
         else {
             continue;
         };
-        let containing_run = runs
-            .iter()
-            .find(|(start, end)| start <= anchor && anchor < end);
         let position = steps.iter().rposition(|step| match step {
-            Step::Item(_, i) | Step::Nested(_, i) | Step::Plan(_, i) => i == anchor,
-            Step::Run(_, i) => containing_run.is_some_and(|(start, _)| start == i),
+            Step::Item(_, i) | Step::Plan(_, i) => i == anchor,
             _ => false,
         });
         if let Some(position) = position {
@@ -382,32 +341,13 @@ fn turn_steps(
 
 /// The steps a child shows under its call: what it did and said, without
 /// the task it was given, which the call already shows.
-fn child_steps(
-    t: &Transcript,
-    folds: &Folds,
-    call: (usize, usize),
-    originals: bool,
-    unified: bool,
-) -> Vec<Step> {
+fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
     let mut all = Vec::new();
-    let mut scratch = Scratch::default();
+    let mut steps = Vec::new();
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
-        let open = |start| folds.runs.contains(&Key::child(call, entry, start));
-        turn_steps(
-            turn,
-            entry,
-            open,
-            &mut scratch,
-            Some(RunContext {
-                transcript: t,
-                folds,
-                key: Key::child(call, entry, 0),
-                originals,
-            }),
-            unified,
-        );
-        for &step in &scratch.steps {
+        turn_steps(turn, entry, &mut steps);
+        for &step in &steps {
             if matches!(step, Step::Item(_, i) if matches!(turn.items[i], Item::User { .. })
                 || super::terminal::consumed(t, folds, Key::child(call, entry, i), originals))
             {
@@ -430,10 +370,9 @@ fn project_rows(
     views: &ToolCache,
     from: usize,
     originals: bool,
-    unified: bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut scratch = Scratch::default();
+    let mut steps = Vec::new();
     let cwd = &t.state.session.cwd;
     for (entry, e) in t.entries.iter().enumerate().skip(from) {
         let turn = match e {
@@ -461,28 +400,9 @@ fn project_rows(
             }
             continue;
         }
-        let open = |start| folds.runs.contains(&Key::top(entry, start));
-        turn_steps(
-            turn,
-            entry,
-            open,
-            &mut scratch,
-            Some(RunContext {
-                transcript: t,
-                folds,
-                key: Key::top(entry, 0),
-                originals,
-            }),
-            unified,
-        );
-        for &step in &scratch.steps {
+        turn_steps(turn, entry, &mut steps);
+        for &step in &steps {
             match step {
-                Step::Activity(e, i) => rows.push(Row::Activity(e, i)),
-                Step::Run(e, i) => rows.push(Row::Run(e, i)),
-                Step::Nested(e, i) => {
-                    rows.push(Row::Nested(e, i));
-                    tool_detail_rows(turn, folds, views, (e, i), cwd, true, &mut rows);
-                }
                 Step::Plan(e, i) => rows.push(Row::Plan(e, i)),
                 Step::Item(e, i) => {
                     if super::terminal::consumed(t, folds, Key::top(e, i), originals) {
@@ -492,12 +412,12 @@ fn project_rows(
                     tool_detail_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let steps =
-                            child_steps(&child.transcript, folds, (e, i), originals, unified);
+                        let steps = child_steps(&child.transcript, folds, (e, i), originals);
                         rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
                     }
                 }
-                Step::Empty => {}
+                // only activity sections open nested rows, after projection.
+                Step::Activity(..) | Step::Run(..) | Step::Nested(..) | Step::Empty => {}
             }
         }
         if turn.end.is_some() {
@@ -682,7 +602,7 @@ pub(super) fn shaped_rows(
     from: usize,
     originals: bool,
 ) -> Vec<(Row, u64)> {
-    let shaped = project_rows(t, folds, children, views, from, originals, true)
+    let shaped = project_rows(t, folds, children, views, from, originals)
         .into_iter()
         .map(|row| {
             let shape = row_shape(t, folds, children, row, Some(views), originals);
