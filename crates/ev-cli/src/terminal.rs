@@ -279,7 +279,7 @@ pub fn run(
     ))?;
     ui.follow();
     if app.local_client(&ui.client) {
-        ui.watch_voice(app.paths.client(&app.id));
+        ui.watch_voice(app.paths.client(&app.client_id));
     }
     ui.redraw()?;
     let mut pacer = Pacer::default();
@@ -1459,7 +1459,7 @@ impl<'a> Ui<'a> {
             return;
         }
         let paths = self.app.paths.clone();
-        let client_id = self.app.id.clone();
+        let client_id = self.app.client_id.clone();
         let machine = self.args.get("remote").to_owned();
         let session = self.session.id.clone();
         let action = action.to_owned();
@@ -1734,7 +1734,7 @@ mod tests {
                 config: "/unused".into(),
                 codex: "/unused".into(),
             },
-            id: "test-client".into(),
+            client_id: "test-client".into(),
         }
     }
     fn accepted_input(ui: &mut Ui<'_>, text: &str) {

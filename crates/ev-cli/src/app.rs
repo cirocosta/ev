@@ -35,7 +35,7 @@ pub fn run(input: &[String]) -> Result<()> {
     }
     let app = App {
         paths: Paths::find()?,
-        id: ev_client::new_client_id().replacen("ev-view-", "ev-cli-", 1),
+        client_id: ev_client::new_client_id().replacen("ev-view-", "ev-cli-", 1),
     };
     let (command, rest) = input
         .split_first()
@@ -50,7 +50,7 @@ pub fn run(input: &[String]) -> Result<()> {
             };
             let args = Args::plain(rest, &[], booleans)?;
             no_words(&args)?;
-            let client = app.paths.client(&app.id);
+            let client = app.paths.client(&app.client_id);
             if command == "restart" {
                 app.paths.restart(&client, args.flag("force"))?;
             } else {
@@ -85,7 +85,7 @@ pub fn run(input: &[String]) -> Result<()> {
 #[derive(Clone)]
 pub struct App {
     pub paths: Paths,
-    pub id: String,
+    pub client_id: String,
 }
 
 /// A session found by reference, with the client that reaches it.
@@ -126,12 +126,12 @@ impl App {
             if directory.is_empty() {
                 return Err(Error::Usage("vm: requires a state directory".into()));
             }
-            let client = crate::vm::client(Path::new(directory), &self.id)?;
+            let client = crate::vm::client(Path::new(directory), &self.client_id)?;
             check(&client)?;
             return Ok(client);
         }
         if remote.is_empty() || remote == "local" {
-            return self.paths.local(&self.id, true);
+            return self.paths.local(&self.client_id, true);
         }
         let profiles = ev_client::remotes::Profiles::load(&self.paths.state.join("remotes.json"))?;
         let name = if remote == "default" {
@@ -143,11 +143,11 @@ impl App {
             return Err(Error::Message("no default remote is configured".into()));
         }
         if let Some(remote) = profiles.remotes.get(name) {
-            let client = Client::remote(&remote.url, &remote.token, &self.id)?;
+            let client = Client::remote(&remote.url, &remote.token, &self.client_id)?;
             check(&client).map_err(|error| Error::Message(format!("remote {name}: {error}")))?;
             return Ok(client);
         }
-        let local = self.paths.local(&self.id, true)?;
+        let local = self.paths.local(&self.client_id, true)?;
         let machine = local
             .machines()?
             .into_iter()
@@ -158,7 +158,7 @@ impl App {
         if machine.this {
             return Ok(local);
         }
-        let client = ev_client::machine_client(&machine, &self.id)?;
+        let client = ev_client::machine_client(&machine, &self.client_id)?;
         check(&client)?;
         Ok(client)
     }
@@ -382,7 +382,7 @@ impl App {
     fn machines(&self, input: &[String]) -> Result<()> {
         let args = Args::plain(input, &[], &[])?;
         no_words(&args)?;
-        let local = self.paths.local(&self.id, true)?;
+        let local = self.paths.local(&self.client_id, true)?;
         for machine in local.refresh_machines()? {
             writeln!(
                 std::io::stdout(),
@@ -676,7 +676,7 @@ impl App {
         if crate::view::needs_server(input) {
             let client = self
                 .paths
-                .local(&self.id, !replace && !crate::view::window(input))?;
+                .local(&self.client_id, !replace && !crate::view::window(input))?;
             if let Some(directory) = launch {
                 let session = crate::view::session(&client, &directory, self.environment(&client))?;
                 writeln!(
