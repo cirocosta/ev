@@ -216,8 +216,8 @@ struct Ui<'a> {
     state: ev_protocol::State,
     retry_input: Option<Input>,
     transition: bool,
-    retry_decision: Option<(String, String)>,
-    retry_reply: Option<(String, String)>,
+    retry_decision: Option<RetryDraft>,
+    retry_reply: Option<RetryDraft>,
     replay: replay::Replay,
     activity: String,
     voice: voice::View,
@@ -234,6 +234,13 @@ struct Ui<'a> {
     tools: compact::Tools,
     grouping: std::cell::RefCell<feed::Grouping>,
     compact: bool,
+}
+
+/// A failed decision or reply, kept until its acknowledgement arrives.
+struct RetryDraft {
+    /// The approval or question it answers.
+    target: String,
+    draft: String,
 }
 
 #[derive(Clone)]
@@ -586,7 +593,10 @@ impl<'a> Ui<'a> {
                 if self.draft.is_empty() {
                     self.draft.set(&draft);
                 }
-                self.retry_decision = Some((approval, draft));
+                self.retry_decision = Some(RetryDraft {
+                    target: approval,
+                    draft,
+                });
             }
             Failure::Reply { question, draft }
                 if self
@@ -598,7 +608,10 @@ impl<'a> Ui<'a> {
                 if self.draft.is_empty() {
                     self.draft.set(&draft);
                 }
-                self.retry_reply = Some((question, draft));
+                self.retry_reply = Some(RetryDraft {
+                    target: question,
+                    draft,
+                });
                 self.print_question()?;
             }
             _ => {}
@@ -774,10 +787,10 @@ impl<'a> Ui<'a> {
             && event.decision.as_ref().is_some_and(|decision| {
                 self.retry_decision
                     .as_ref()
-                    .is_some_and(|(approval, _)| *approval == decision.approval)
+                    .is_some_and(|retry| retry.target == decision.approval)
             })
-            && let Some((_, draft)) = self.retry_decision.take()
-            && draft == *self.draft
+            && let Some(retry) = self.retry_decision.take()
+            && retry.draft == *self.draft
         {
             self.draft.clear();
         }
@@ -785,10 +798,10 @@ impl<'a> Ui<'a> {
             && event.answer.as_ref().is_some_and(|answer| {
                 self.retry_reply
                     .as_ref()
-                    .is_some_and(|(question, _)| *question == answer.question)
+                    .is_some_and(|retry| retry.target == answer.question)
             })
-            && let Some((_, draft)) = self.retry_reply.take()
-            && draft == *self.draft
+            && let Some(retry) = self.retry_reply.take()
+            && retry.draft == *self.draft
         {
             self.draft.clear();
         }
