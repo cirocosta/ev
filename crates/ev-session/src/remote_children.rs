@@ -25,6 +25,10 @@ pub struct RemoteHandle {
     pub session: String,
     pub client: String,
 }
+/// The client identity a parent holds on a remote child session.
+pub(crate) fn parent_client(session: &str) -> String {
+    format!("ev-parent-{session}")
+}
 pub trait RemoteChildren: Send + Sync {
     /// Account-trusted validated tree coordination; unavailable on older servers.
     fn coordinate(
@@ -443,7 +447,7 @@ impl RemoteChildren for RemotePool {
         }
         let handle = RemoteHandle {
             machine: machine.into(),
-            client: format!("ev-parent-{session}"),
+            client: parent_client(&session),
             session,
         };
         let client = self.client(&handle, cancel)?;

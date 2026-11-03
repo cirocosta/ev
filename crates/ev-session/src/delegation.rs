@@ -1,6 +1,7 @@
 //! Durable local child intent and observations; detaching never cancels a child.
 use crate::ErrorCode;
 use crate::journal::AppendClass;
+use crate::remote_children::parent_client;
 mod follow;
 pub(crate) mod task;
 pub(crate) use follow::Followers;
@@ -86,12 +87,7 @@ impl Session {
             .ok_or_else(|| SessionError::unavailable("session manager is shutting down"))
     }
     pub(crate) fn has_delegation_result(owner: &Inner) -> bool {
-        owner
-            .state
-            .view
-            .delegations
-            .iter()
-            .any(|d| d.terminal() && !d.delivered && !d.paused)
+        owner.state.view.delegations.iter().any(undelivered_result)
     }
     pub(crate) fn deliver_delegations(&self, owner: &mut Inner) -> Result<bool> {
         let messages = Self::delegation_messages(owner);
@@ -108,7 +104,7 @@ impl Session {
             .view
             .delegations
             .iter()
-            .filter(|d| d.terminal() && !d.delivered && !d.paused)
+            .filter(|d| undelivered_result(d))
             .map(|delegation| {
                 let machine = if delegation.machine.is_empty() {
                     "this machine"
@@ -206,7 +202,7 @@ impl Session {
                     ));
                 }
                 let mut owner = lock(&self.inner);
-                if owner.closing || owner.stopping || owner.state.closed {
+                if owner.ending() {
                     return Err(SessionError::closed());
                 }
                 let child = ev_protocol::child_id(text(&owner.state.session, "id"), &call.id);
@@ -306,7 +302,7 @@ impl Session {
         let intents =
             {
                 let owner = lock(&self.inner);
-                if owner.closing || owner.stopping || owner.state.closed {
+                if owner.ending() {
                     return;
                 }
                 owner
@@ -381,6 +377,10 @@ impl Session {
         self.manager()?.get(child)?.decide("parent", decision)
     }
 }
+/// A finished delegation whose result the parent is still owed.
+fn undelivered_result(d: &ev_protocol::DelegationState) -> bool {
+    d.terminal() && !d.delivered && !d.paused
+}
 pub(crate) fn derive(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))[..32].into()
 }
@@ -399,7 +399,7 @@ fn remote_handle(machine: &str, child: &str) -> RemoteHandle {
     RemoteHandle {
         machine: machine.into(),
         session: child.into(),
-        client: format!("ev-parent-{child}"),
+        client: parent_client(child),
     }
 }
 impl Session {
@@ -448,7 +448,7 @@ impl Session {
                 };
                 {
                     let owner = lock(&session.inner);
-                    if owner.closing || owner.stopping || owner.state.closed {
+                    if owner.ending() {
                         return;
                     }
                 }
@@ -518,30 +518,21 @@ impl Session {
                     Ok(handle) => break handle,
                     Err(error) => {
                         attempts = attempts.saturating_add(1);
-                        if let Some(session) = weak.upgrade() {
-                            session.update_delegation(
-                                &id,
-                                if matches!(
-                                    error.code,
-                                    ErrorCode::Invalid
-                                        | ErrorCode::Conflict
-                                        | ErrorCode::Forbidden
-                                        | ErrorCode::Closed
-                                ) {
-                                    "error"
-                                } else {
-                                    "unreachable"
-                                },
-                                &error.to_string(),
-                            );
-                        }
-                        if matches!(
+                        let fatal = matches!(
                             error.code,
                             ErrorCode::Invalid
                                 | ErrorCode::Conflict
                                 | ErrorCode::Forbidden
                                 | ErrorCode::Closed
-                        ) {
+                        );
+                        if let Some(session) = weak.upgrade() {
+                            session.update_delegation(
+                                &id,
+                                if fatal { "error" } else { "unreachable" },
+                                &error.to_string(),
+                            );
+                        }
+                        if fatal {
                             return;
                         }
                         let backoff = Duration::from_secs(1) * 2_u32.pow(attempts.min(5));

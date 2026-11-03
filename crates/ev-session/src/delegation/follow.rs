@@ -486,7 +486,7 @@ fn start(mut launch: Launch) -> Started {
     }
     {
         let owner = lock(&session.inner);
-        if owner.closing || owner.stopping || owner.state.closed {
+        if owner.ending() {
             return Started::Over;
         }
     }

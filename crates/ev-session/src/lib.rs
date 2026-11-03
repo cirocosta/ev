@@ -987,6 +987,12 @@ struct Inner {
     /// again; it appends, publishes, and subscribes nothing.
     unloaded: bool,
 }
+impl Inner {
+    /// Whether the session is closing, stopping or closed, and so refuses new work.
+    fn ending(&self) -> bool {
+        self.closing || self.stopping || self.state.closed
+    }
+}
 pub struct Session {
     inner: Mutex<Inner>,
     changed: Condvar,
@@ -1472,7 +1478,7 @@ impl Session {
                     let handle = RemoteHandle {
                         machine,
                         session: delegated.clone(),
-                        client: format!("ev-parent-{delegated}"),
+                        client: remote_children::parent_client(&delegated),
                     };
                     remote.decide(&handle, decision.clone(), self.observer_cancel.flag())
                 }
@@ -2278,7 +2284,7 @@ fn local_parent(description: &Value) -> Option<&str> {
 /// Refuse a child while its parent is closing or closed.
 fn admit_child(parent: &Session) -> Result<()> {
     let parent = lock(&parent.inner);
-    if parent.closing || parent.stopping || parent.state.closed {
+    if parent.ending() {
         return Err(SessionError::closed());
     }
     Ok(())
