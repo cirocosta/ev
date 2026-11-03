@@ -485,19 +485,29 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     }
     match error {
         Error::Transport(_) => Some(Duration::from_millis(200 << (attempt - 1))),
+        Error::Provider { code, .. } if QUOTA_CODES.contains(&code.as_str()) => None,
         Error::Provider {
             status,
             code,
             retry_after,
             ..
-        } if *status == 429 || code.parse::<u16>().is_ok_and(|n| n == 429) => {
-            // an exhausted quota or plan does not come back by waiting
-            if QUOTA_CODES.contains(&code.as_str()) {
-                return None;
-            }
+        } if *status == 429
+            || matches!(code.as_str(), "rate_limit_exceeded" | "rate_limit_error")
+            || code.parse::<u16>().is_ok_and(|n| n == 429) =>
+        {
             // a rate limit lasts seconds to a minute, and agents running in
             // parallel share it: back off long enough to outlast it, and
             // no less than the provider asks
+            let backoff = Duration::from_secs(2 << (attempt - 1));
+            Some(
+                retry_after
+                    .map_or(backoff, |hint| hint.max(backoff))
+                    .min(RATE_LIMIT_MAX_DELAY),
+            )
+        }
+        Error::Provider {
+            code, retry_after, ..
+        } if matches!(code.as_str(), "server_is_overloaded" | "overloaded_error") => {
             let backoff = Duration::from_secs(2 << (attempt - 1));
             Some(
                 retry_after
@@ -511,7 +521,7 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             retry_after,
             ..
         } if (500..600).contains(status)
-            || code == "server_is_overloaded"
+            || matches!(code.as_str(), "server_error" | "internal_server_error")
             || code.parse::<u16>().is_ok_and(|n| (500..600).contains(&n)) =>
         {
             Some(
@@ -592,6 +602,75 @@ mod retry_tests {
             Some(s(10))
         );
         assert_eq!(retry_delay(1, &provider(400, "bad_request", None)), None);
+    }
+
+    #[test]
+    fn overload_backoff_and_diagnostics_are_actionable() {
+        let error = fault(
+            0,
+            &serde_json::json!({"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded."},"request_id":"req-123"}),
+            None,
+        );
+        assert_eq!(
+            error.to_string(),
+            "provider (server_is_overloaded): Our servers are currently overloaded. [request ID: req-123]"
+        );
+        assert_eq!(
+            (1..=5).map(|a| retry_delay(a, &error)).collect::<Vec<_>>(),
+            [
+                Some(Duration::from_secs(2)),
+                Some(Duration::from_secs(4)),
+                Some(Duration::from_secs(8)),
+                Some(Duration::from_secs(16)),
+                None
+            ]
+        );
+        let typed = fault(
+            403,
+            &serde_json::json!({"error":{"code":null,"type":"permission_error","message":"Not allowed"}}),
+            None,
+        );
+        assert_eq!(
+            typed.to_string(),
+            "provider HTTP 403 (permission_error): Not allowed"
+        );
+        assert_eq!(retry_delay(1, &typed), None);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-request-id", "req-header".parse().unwrap());
+        assert_eq!(
+            with_request_id(typed, request_id(&headers).as_deref()).to_string(),
+            "provider HTTP 403 (permission_error): Not allowed [request ID: req-header]"
+        );
+        let secret = "credential-prefix".repeat(30);
+        let echoed = with_request_id(provider(503, "", None), Some(&secret));
+        let masked = crate::chat::mask(echoed, &secret).to_string();
+        assert!(!masked.contains("credential-prefix"));
+        assert!(masked.contains("omitted"));
+    }
+
+    #[test]
+    fn symbolic_transients_do_not_make_permanent_failures_retryable() {
+        for code in ["rate_limit_exceeded", "rate_limit_error"] {
+            assert_eq!(
+                retry_delay(1, &provider(0, code, None)),
+                Some(Duration::from_secs(2))
+            );
+        }
+        for code in [
+            "insufficient_quota",
+            "usage_limit_reached",
+            "invalid_api_key",
+            "authentication_error",
+            "permission_error",
+            "invalid_request_error",
+            "unknown_error",
+        ] {
+            assert_eq!(retry_delay(1, &provider(0, code, None)), None, "{code}");
+        }
+        assert_eq!(
+            retry_delay(1, &provider(503, "insufficient_quota", None)),
+            None
+        );
     }
 
     #[test]
