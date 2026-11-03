@@ -34,9 +34,9 @@ mod wire;
 pub use raw_follow::ConnectionStatus;
 pub use wire::{
     Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
-    LABEL_BLOCKED, Label, Machine, MachineReport, Milestone, Models, PendingApproval, PlanProgress,
-    Project, Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION,
-    SESSION_RUNNING, SessionActivity, SessionInfo, SessionShells, Shell, SideAnswer, Span,
+    LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,
+    Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
+    SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
 pub mod remotes;
 mod ssh;
@@ -54,9 +54,7 @@ use serde::{Deserialize, Serialize};
 pub use follow::{Signal, read_events, read_events_pipelined};
 pub use http::Endpoint;
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
-pub use notify::{
-    Act, Action, Notification, NotifySignal, Target, Verdict, VerdictEvidence, VerdictUsage,
-};
+pub use notify::{Act, Action, Notification, NotifySignal, Target, Verdict};
 pub use voice::*;
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,8 +63,6 @@ const CLOSE: Duration = Duration::from_hours(1);
 // a refresh waits for a model call, maybe behind a scheduled one; the
 // server gives up after 3 minutes and says so.
 const LABEL_TIMEOUT: Duration = Duration::from_secs(200);
-/// A side question's answer: the server gives up after 90 seconds.
-const SIDE_TIMEOUT: Duration = Duration::from_secs(120);
 
 const MAX_RESPONSE: u64 = 16 << 20;
 // one frame cannot exceed a full journal, including its closing headroom.
@@ -272,31 +268,6 @@ impl Client {
             &reset,
         )
         .map(drop)
-    }
-
-    /// Asks a side question from the session's recorded context: the server
-    /// answers without steering the session or writing its log.
-    pub fn side_question(&self, session: &str, question: &str) -> Result<SideAnswer, Error> {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            question: &'a str,
-        }
-        let path = format!("/v1/sessions/{}/side-question", escape(session));
-        let body = encode(&Body { question })?;
-        let response = http::request_with_deadline(
-            &self.endpoint,
-            "POST",
-            &path,
-            &self.id,
-            Some(http::Body {
-                content_type: "application/json",
-                source: http::Source::Bytes(&body),
-                progress: &mut |_| {},
-            }),
-            (SIDE_TIMEOUT, HEAD_TIMEOUT),
-            Some(SIDE_TIMEOUT),
-        )?;
-        decode(&path, &answer(response, &path)?)
     }
 
     /// Regenerates the AI title and summary without changing personal

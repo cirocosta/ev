@@ -76,7 +76,7 @@ pub struct Action {
     pub text: String,
 }
 
-pub use ev_protocol::{Verdict, VerdictEvidence, VerdictUsage};
+pub use ev_protocol::Verdict;
 
 /// An action to run on one state of a notification. `key` is the
 /// client's own id for this attempt; a retry sends the same one.

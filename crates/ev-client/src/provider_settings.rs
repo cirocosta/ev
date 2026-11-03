@@ -3,7 +3,7 @@ use crate::{Client, Error, decode};
 use serde::Serialize;
 
 pub use ev_protocol::providers::{
-    AdapterInfo, Assignment, AuthSource, Config, Connection, Defaults, ProviderInfo, Snapshot,
+    AuthSource, Config, Connection, Defaults, ProviderInfo, Snapshot,
 };
 
 impl Client {

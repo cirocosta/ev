@@ -6,13 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Verdict, provider_settings};
 
-/// A side question's answer; it belongs to no turn of the session.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct SideAnswer {
-    #[serde(default)]
-    pub text: String,
-}
-
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
@@ -390,7 +383,7 @@ impl Models {
     }
 }
 
-pub use ev_protocol::{Label, Milestone};
+pub use ev_protocol::Label;
 
 /// `GET /v1/activity`: what the sessions of a server did after `since`,
 /// by the server's clock.

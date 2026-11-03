@@ -41,14 +41,6 @@ impl Client {
         )
         .map(drop)
     }
-    /// Records a voice lifecycle event on the session's executing server.
-    pub fn record_voice(&self, session: &str, event: &ev_protocol::Voice) -> Result<(), Error> {
-        self.post(
-            &format!("/v1/sessions/{}/voice-events", escape(session)),
-            event,
-        )
-    }
-
     /// Stops a server reached through its trusted local socket.
     pub fn shutdown(&self) -> Result<(), Error> {
         self.post("/v1/shutdown", &serde_json::json!({}))
