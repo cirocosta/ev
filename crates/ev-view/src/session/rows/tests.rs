@@ -1817,48 +1817,23 @@ fn file_edit_diff_rows_follow_workspace_containment_and_overrides() {
         );
     }
 
-    let transcript = edited_transcript("/work/app", "/tmp/file.rs");
-    let mut folds = Folds::default();
-    open_all(&transcript, &mut folds);
+    // an explicit toggle overrides the default either way, and undoing it restores that.
     let key = Key::top(0, 1);
-    assert!(
-        !rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
-    folds.calls.insert(key);
-    assert!(
-        rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
-    folds.calls.remove(&key);
-    assert!(
-        !rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
-
-    let transcript = edited_transcript("/work/app", "/work/app/src/file.rs");
-    let mut folds = Folds::default();
-    open_all(&transcript, &mut folds);
-    assert!(
-        rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
-    folds.calls.insert(key);
-    assert!(
-        !rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
-    folds.calls.remove(&key);
-    assert!(
-        rows(&transcript, &folds, &no_children(), 0)
-            .iter()
-            .any(|row| matches!(row, Row::Diff(_)))
-    );
+    for (path, default) in [("/tmp/file.rs", false), ("/work/app/src/file.rs", true)] {
+        let transcript = edited_transcript("/work/app", path);
+        let mut folds = Folds::default();
+        open_all(&transcript, &mut folds);
+        let shows_diff = |folds: &Folds| {
+            rows(&transcript, folds, &no_children(), 0)
+                .iter()
+                .any(|row| matches!(row, Row::Diff(_)))
+        };
+        assert_eq!(shows_diff(&folds), default, "{path}");
+        folds.calls.insert(key);
+        assert_eq!(shows_diff(&folds), !default, "{path}");
+        folds.calls.remove(&key);
+        assert_eq!(shows_diff(&folds), default, "{path}");
+    }
 }
 
 #[test]
