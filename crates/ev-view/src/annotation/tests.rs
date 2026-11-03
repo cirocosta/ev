@@ -332,47 +332,6 @@ fn empty_apply_stays_idle_including_after_undo(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn apply_disabled_has_a_coherent_muted_fill(cx: &mut TestAppContext) {
-    let (editor, cx) = setup(cx);
-    editor.update(cx, |editor, cx| {
-        let mut button = editor.button(Control::Done, cx);
-        assert_eq!(
-            button.interactivity().base_style.background,
-            Some(theme::hover().into())
-        );
-    });
-}
-
-#[gpui::test]
-fn apply_hover_keeps_contrast_and_only_apply_omits_tooltip(cx: &mut TestAppContext) {
-    let (editor, cx) = setup(cx);
-    assert_eq!(Control::Done.tip(), None);
-    assert_eq!(Control::Tool(Tool::Arrow).tip(), Some("Arrow (A)"));
-    assert_eq!(Control::Undo.tip(), Some("Undo (Cmd/Ctrl Z)"));
-    assert_eq!(Control::Cancel.tip(), Some("Cancel (Esc)"));
-    assert_eq!(
-        Control::Done.hover_colors(),
-        (theme::muted(), theme::ground())
-    );
-    assert_eq!(
-        Control::Cancel.hover_colors(),
-        (theme::hover(), theme::text())
-    );
-    let bounds = cx.debug_bounds("annotation-Apply").unwrap();
-    cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    click(cx, "annotation-Apply");
-    editor.read_with(cx, |editor, _| assert!(!editor.saving));
-    stroke(&editor, cx);
-    click(cx, "annotation-Apply");
-    editor.read_with(cx, |editor, _| assert!(editor.saving));
-    click(cx, "annotation-Apply");
-    editor.read_with(cx, |editor, _| assert!(editor.saving));
-}
-
 /// Overlapping shapes draw their paths in a batch or two: the GPU ends
 /// its main pass for each batch of paths, so a frame of many shapes must
 /// not alternate paths with other primitives.

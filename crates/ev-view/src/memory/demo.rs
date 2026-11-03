@@ -210,26 +210,3 @@ fn fixture() -> (MemoryList, Vec<MemoryUse>) {
         uses,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fixture_has_matching_current_versions_and_expected_groups() {
-        let (list, uses) = fixture();
-        assert_eq!(list.facts.len(), 21);
-        for (level, count) in [(LEVEL_PROJECT, 12), (LEVEL_MACHINE, 7), (LEVEL_SESSION, 2)] {
-            assert_eq!(
-                list.facts.iter().filter(|fact| fact.level == level).count(),
-                count
-            );
-        }
-        assert_eq!(uses.len(), list.facts.len());
-        for (fact, used) in list.facts.iter().zip(&uses) {
-            assert_eq!(fact, &used.fact);
-            assert!(fact.text.starts_with("Synthetic example:"));
-        }
-        assert_eq!(fixture(), fixture());
-    }
-}

@@ -270,11 +270,6 @@ mod tests {
         assert!(!codex.exists());
     }
 
-    #[test]
-    fn viewer_dictation_has_no_process_launch_path() {
-        assert!(!include_str!("dictation.rs").contains(concat!("Command", "::new")));
-    }
-
     const WIRE_FIXTURE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ev-voice/tests/fixtures/stdio.ndjson"

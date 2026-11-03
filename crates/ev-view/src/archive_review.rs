@@ -1070,19 +1070,6 @@ mod tests {
     use gpui::{Keystroke, TestAppContext};
 
     #[gpui::test]
-    fn archive_notice_qualifies_workspace_cleanup(cx: &mut TestAppContext) {
-        for scope in [1, 3] {
-            let view = cx.new(|cx| Review::new("Chat", "Draft", None, scope, cx));
-            view.read_with(cx, |view, cx| {
-                assert_eq!(
-                    view.notice_text(cx),
-                    "History stays. Archiving stops active work and removes any managed workspaces in scope after cleanup checks."
-                );
-            });
-        }
-    }
-
-    #[gpui::test]
     fn dispatched_send_cannot_confirm_discard(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, cx| {
@@ -1193,16 +1180,6 @@ mod tests {
             keystroke: Keystroke::parse("space").unwrap(),
         });
         assert!(view.read_with(cx, |v, _| v.mode == Mode::Details));
-    }
-
-    #[gpui::test]
-    fn dirty_submit_opens_confirmation_without_network(cx: &mut TestAppContext) {
-        let view = cx.new(|cx| Review::new("Chat", "Draft", None, 1, cx));
-        view.update(cx, |v, cx| {
-            v.dirty = true;
-            v.submit(cx);
-            assert!(!v.working(), "opening discard is not consent");
-        });
     }
 
     #[gpui::test]

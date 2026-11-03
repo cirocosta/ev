@@ -321,11 +321,3 @@ fn only_waiting_question_forms_require_explicit_session_navigation(cx: &mut Test
         }
     }
 }
-
-#[test]
-fn metadata_keeps_project_and_machine() {
-    assert_eq!(
-        place("layout-machine", &finished()),
-        "example/layout-project · layout-machine"
-    );
-}

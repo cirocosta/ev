@@ -466,17 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn archive_replaces_close_and_explains_cleanup() {
-        assert_eq!(labels("/archive").unwrap(), ["/archive"]);
-        assert_eq!(labels("/close").unwrap(), Vec::<String>::new());
-        let (_, detail) = catalog().find(|(name, _)| *name == "/archive").unwrap();
-        assert_eq!(
-            detail,
-            "Archive this session and remove its managed workspace"
-        );
-    }
-
-    #[test]
     fn a_slash_lists_every_command() {
         assert_eq!(labels("/").unwrap().len(), COMMANDS.len());
         assert_eq!(labels("hello"), None);

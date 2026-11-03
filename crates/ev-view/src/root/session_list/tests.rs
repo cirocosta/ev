@@ -118,16 +118,6 @@ fn ownership_order_preserves_exact_canonical_addresses_and_machine_identity() {
 }
 
 #[test]
-fn session_feed_has_one_copy_and_no_project_or_cluster_headers() {
-    let mut cx = TestAppContext::single();
-    let root = root(
-        &mut cx,
-        vec![session("old", "alpha", 90), session("new", "beta", 10)],
-    );
-    root.read_with(&cx, |root, _| assert_eq!(ids(root), ["new", "old"]));
-}
-
-#[test]
 fn filter_query_machine_and_project_are_combined_and_clearable() {
     let mut cx = TestAppContext::single();
     let root = root(

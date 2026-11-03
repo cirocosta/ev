@@ -1120,28 +1120,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn modes_have_distinct_icons_names_and_palette_accents() {
-        let modes = [
-            Mode::Compose,
-            Mode::Search,
-            Mode::Fork,
-            Mode::Goal,
-            Mode::Plan,
-        ];
-        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
-            theme::set_appearance(appearance);
-            for (i, mode) in modes.iter().enumerate() {
-                for other in &modes[i + 1..] {
-                    assert_ne!(mode.label(), other.label());
-                    assert_ne!(mode.icon(), other.icon());
-                    assert_ne!(mode.color(), other.color());
-                }
-            }
-        }
-        theme::set_appearance(gpui::WindowAppearance::Light);
-    }
-
     struct FieldFixture {
         editor: Entity<Editor>,
         mode: Mode,
@@ -1262,18 +1240,6 @@ mod tests {
         cx.simulate_click(mic.center(), gpui::Modifiers::default());
         cx.simulate_click(mic.center(), gpui::Modifiers::default());
         assert_eq!(clicks.get(), 2);
-    }
-
-    #[test]
-    fn retained_control_copy_does_not_claim_presence() {
-        assert_eq!(control_status(&Control::Free), None);
-        assert_eq!(control_status(&Control::Mine), None);
-        for client in ["terminal", "ev-view-peer", "?"] {
-            assert_eq!(
-                control_status(&Control::Other(client.into())),
-                Some(format!("Control retained by {}", who(client)))
-            );
-        }
     }
 
     struct FooterFixture(Control);

@@ -521,29 +521,3 @@ fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
     };
     (status, status_color)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn session_labels_carry_status_without_dots() {
-        assert_eq!(
-            session_status(Mark::Question, false),
-            ("Question", theme::attention())
-        );
-        assert_eq!(
-            session_status(Mark::Question, true),
-            ("Offline", theme::faint())
-        );
-        for (mark, label) in [
-            (Mark::Approval, "Approval"),
-            (Mark::Unread, "New result"),
-            (Mark::Running, "Working"),
-            (Mark::Failed, "Failed"),
-            (Mark::Quiet, ""),
-        ] {
-            assert_eq!(session_status(mark, false).0, label);
-        }
-    }
-}

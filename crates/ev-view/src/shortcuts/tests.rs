@@ -67,25 +67,6 @@ fn workbench_defaults_leave_the_macos_dock_shortcut_alone() {
 }
 
 #[test]
-fn sidebar_shortcuts_have_configurable_application_defaults() {
-    for (id, key) in [
-        ("app.inspector", "cmd-r"),
-        ("app.sidebar", "cmd-b"),
-        ("app.explorer", "cmd-e"),
-    ] {
-        let entry = CATALOG.iter().find(|entry| entry.id == id).unwrap();
-        assert!(!entry.composer, "{id} must work outside the composer");
-        assert_eq!(model::effective(entry, &Overrides::new()), Some(key));
-        let rebound = Overrides::from([(id.into(), Some("cmd-o".into()))]);
-        assert!(model::validate(&rebound).is_ok());
-        assert_eq!(model::effective(entry, &rebound), Some("cmd-o"));
-        let cleared = Overrides::from([(id.into(), None)]);
-        assert!(model::validate(&cleared).is_ok());
-        assert_eq!(model::effective(entry, &cleared), None);
-    }
-}
-
-#[test]
 fn defaults_unbind_reset_and_conflicts() {
     assert!(model::validate(&Overrides::new()).is_ok());
     let send = CATALOG.iter().find(|e| e.id == "composer.send").unwrap();

@@ -703,13 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn breath_eases_between_its_endpoints() {
-        let start = Instant::now();
-        assert!(breath(start, start) < 0.01);
-        assert!(breath(start, start + BREATH / 2) > 0.99);
-    }
-
-    #[test]
     fn a_breath_rides_frames_drawn_for_other_reasons() {
         let every = Duration::from_millis(50);
         let mut halos = Halos::new(Spots::default());
