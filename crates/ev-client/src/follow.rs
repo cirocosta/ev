@@ -96,89 +96,6 @@ impl Client {
     }
 }
 
-/// Hands each event of an NDJSON stream after `after` to `handle`,
-/// moving `after` past each persisted one. Returns whether it stopped,
-/// because the handler broke or the session closed, before the stream
-/// ended.
-pub fn read_events(
-    mut body: impl BufRead,
-    after: &mut u64,
-    mut handle: impl FnMut(Signal) -> ControlFlow<()>,
-) -> Result<bool, Error> {
-    let mut line = Vec::new();
-    loop {
-        // the whole lines in the buffer decode where they lie, with one
-        // decoder, which keeps its scratch space from line to line.
-        let buf = body.fill_buf()?;
-        // up to the last newline, so that a cut line is not decoded twice.
-        let buf = buf
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(&buf[..0], |last| &buf[..=last]);
-        if buf.len() > crate::MAX_EVENT_LINE
-            && buf
-                .split_inclusive(|byte| *byte == b'\n')
-                .any(|line| line.len() > crate::MAX_EVENT_LINE)
-        {
-            return Err(Error::Decode("event exceeds the maximum frame size".into()));
-        }
-        // text checked once skips a UTF-8 check per string.
-        let (used, stopped) = match std::str::from_utf8(buf) {
-            Ok(text) => deliver_lines(
-                buf,
-                serde_json::Deserializer::from_str(text).into_iter(),
-                after,
-                &mut handle,
-            )?,
-            Err(_) => deliver_lines(
-                buf,
-                serde_json::Deserializer::from_slice(buf).into_iter(),
-                after,
-                &mut handle,
-            )?,
-        };
-        if stopped {
-            return Ok(true);
-        }
-        if used > 0 {
-            body.consume(used);
-            continue;
-        }
-        // a line that is not whole in the buffer, blank, or not exactly
-        // one event is copied out.
-        line.clear();
-        let read = body
-            .by_ref()
-            .take((crate::MAX_EVENT_LINE + 1) as u64)
-            .read_until(b'\n', &mut line)?;
-        if line.len() > crate::MAX_EVENT_LINE {
-            return Err(Error::Decode("event exceeds the maximum frame size".into()));
-        }
-        if read == 0 {
-            return Ok(false);
-        }
-        if line.trim_ascii().is_empty() {
-            continue;
-        }
-        let stop = match serde_json::from_slice::<Box<Event>>(&line) {
-            Ok(e) => deliver(e, after, &mut handle)?,
-            Err(err) => {
-                // the next event of the log, in a shape this viewer
-                // cannot read: report it and move past it, since
-                // reconnecting would only replay it.
-                let seq = unreadable_seq(&line)
-                    .filter(|seq| *seq == *after + 1)
-                    .ok_or_else(|| Error::Decode(err.to_string()))?;
-                *after = seq;
-                handle(Signal::Unreadable(seq, err.to_string())).is_break()
-            }
-        };
-        if stop {
-            return Ok(true);
-        }
-    }
-}
-
 /// What a block of a stream's lines decodes into, line by line.
 enum Decoded {
     Event(Box<Event>),
@@ -194,7 +111,10 @@ const PARALLEL_BYTES: usize = 256 << 10;
 /// About how many bytes of lines one thread decodes at a time.
 const PART_BYTES: usize = 128 << 10;
 
-/// As [`read_events`], but a thread of its own reads the stream and
+/// Hands each event of an NDJSON stream after `after` to `handle`,
+/// moving `after` past each persisted one. Returns whether it stopped,
+/// because the handler broke or the session closed, before the stream
+/// ended. A thread of its own reads the stream and
 /// another decodes what has arrived meanwhile, on several threads, while
 /// this one delivers what was decoded before. Neither holds a decoded
 /// event while it waits for more: each wait follows the hand-off of
@@ -370,8 +290,8 @@ fn parallelism() -> usize {
     *THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
 }
 
-/// Decodes the lines of `block` as [`read_events`] reads them: with one
-/// decoder while each event sits alone on its line, then line by line.
+/// Decodes the lines of `block`: with one decoder while each event sits
+/// alone on its line, then line by line.
 fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
     if block.len() > crate::MAX_EVENT_LINE
         && block
@@ -403,8 +323,7 @@ fn decode_lines(block: &[u8], out: &mut Vec<Decoded>) {
     }
 }
 
-/// Delivers one decoded line as [`read_events`] does, and returns whether
-/// the follow stops.
+/// Delivers one decoded line, and returns whether the follow stops.
 fn deliver_decoded(
     line: Decoded,
     after: &mut u64,
@@ -421,28 +340,6 @@ fn deliver_decoded(
         }
         Decoded::TooLong => Err(Error::Decode("event exceeds the maximum frame size".into())),
     }
-}
-
-/// Delivers the events of `buf` that `values` decodes, each alone on its
-/// line, until one is not. Returns how many bytes they used and whether the
-/// follow stops.
-fn deliver_lines<'a, R: serde_json::de::Read<'a>>(
-    buf: &[u8],
-    mut values: serde_json::StreamDeserializer<'a, R, Box<Event>>,
-    after: &mut u64,
-    handle: &mut impl FnMut(Signal) -> ControlFlow<()>,
-) -> Result<(usize, bool), Error> {
-    let mut used = 0;
-    while let Some(Ok(e)) = values.next() {
-        let Some(end) = line_end(buf, values.byte_offset()) else {
-            break;
-        };
-        used = end;
-        if deliver(e, after, handle)? {
-            return Ok((used, true));
-        }
-    }
-    Ok((used, false))
 }
 
 /// Where the line ends whose JSON value ends at `end` of `buf`: past its
@@ -604,35 +501,13 @@ mod tests {
     use std::io::BufReader;
     use std::ops::ControlFlow;
 
-    use super::{Signal, read_events, read_events_pipelined, unreadable_seq};
+    use super::{Signal, read_events_pipelined, unreadable_seq};
 
     fn shown(signal: Signal) -> String {
         match signal {
             Signal::Event(e) => format!("{} {}", e.seq, e.kind),
             other => format!("{other:?}"),
         }
-    }
-
-    /// What `read_events` hands over from `body` read through a buffer of
-    /// `capacity` bytes, and how it ends, after checking that the
-    /// pipelined reader hands over the same.
-    fn signals(body: &str, capacity: usize) -> (Vec<String>, String) {
-        let mut seen = Vec::new();
-        let ended = read_events(
-            BufReader::with_capacity(capacity, body.as_bytes()),
-            &mut 0,
-            |signal| {
-                seen.push(shown(signal));
-                ControlFlow::Continue(())
-            },
-        );
-        let serial = (seen, format!("{ended:?}"));
-        assert_eq!(
-            pipelined(body, capacity, usize::MAX),
-            serial,
-            "capacity {capacity}"
-        );
-        serial
     }
 
     /// What `read_events_pipelined` hands over, stopping after `stop`
@@ -653,8 +528,8 @@ mod tests {
     }
 
     /// A replay long enough to be decoded on several threads, with blank
-    /// lines, a ping, and a line this viewer cannot read, matches the
-    /// serial reader, and stops where its handler breaks.
+    /// lines, a ping, and a line this viewer cannot read, is delivered
+    /// whole, and stops where its handler breaks.
     #[test]
     fn a_long_replay_decodes_alike_on_several_threads() {
         use std::fmt::Write as _;
@@ -676,7 +551,7 @@ mod tests {
         }
         assert!(body.len() > 4 * super::PARALLEL_BYTES);
         for capacity in [64 << 10, 1 << 20, 8 << 20] {
-            let (seen, ended) = signals(&body, capacity);
+            let (seen, ended) = pipelined(&body, capacity, usize::MAX);
             assert_eq!(seen.len(), 10_000 + 20, "capacity {capacity}: {ended}");
             assert!(seen.iter().any(|s| s.starts_with("Unreadable(1777")));
             assert_eq!(ended, "Ok(false)");
@@ -689,9 +564,13 @@ mod tests {
     /// What `body` gives through a large buffer, after checking that
     /// every smaller buffer gives the same.
     fn alike(body: &str) -> (Vec<String>, String) {
-        let whole = signals(body, 1 << 20);
+        let whole = pipelined(body, 1 << 20, usize::MAX);
         for capacity in 1..=body.len() {
-            assert_eq!(signals(body, capacity), whole, "capacity {capacity}");
+            assert_eq!(
+                pipelined(body, capacity, usize::MAX),
+                whole,
+                "capacity {capacity}"
+            );
         }
         whole
     }

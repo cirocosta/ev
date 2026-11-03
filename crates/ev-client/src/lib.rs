@@ -51,7 +51,7 @@ use ev_protocol::{Answer, Change, Decision, Input, MetaChange};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-pub use follow::{Signal, read_events, read_events_pipelined};
+pub use follow::{Signal, read_events_pipelined};
 pub use http::Endpoint;
 pub use memory::{FactChange, FactDraft, MemoryList, Proposal, Tidy};
 pub use notify::{Act, Action, Notification, NotifySignal, Target, Verdict};
