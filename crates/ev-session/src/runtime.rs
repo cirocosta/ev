@@ -224,35 +224,22 @@ impl Session {
         })
     }
     pub(crate) fn toolset(self: &Arc<Self>) -> Arc<ev_tools::ToolSet> {
-        let (cwd, environment, id, skills) = {
-            let owner = lock(&self.inner);
-            (
-                PathBuf::from(text(&owner.state.session, "cwd")),
-                owner.environment.clone(),
-                text(&owner.state.session, "id").to_owned(),
-                serde_json::from_value::<Vec<ev_protocol::Skill>>(
-                    owner.state.session["skills"].clone(),
-                )
-                .unwrap_or_default(),
-            )
-        };
         self.tools
             .get_or_init(|| {
-                let description = lock(&self.inner).state.session.clone();
+                let (description, environment) = {
+                    let owner = lock(&self.inner);
+                    (owner.state.session.clone(), owner.environment.clone())
+                };
+                let cwd = PathBuf::from(text(&description, "cwd"));
+                let id = text(&description, "id").to_owned();
+                let skills = serde_json::from_value::<Vec<ev_protocol::Skill>>(
+                    description["skills"].clone(),
+                )
+                .unwrap_or_default();
                 if description["pod"].is_object() {
                     return self.pod_toolset(&description, cwd.clone(), skills.clone());
                 }
-                let weak = Arc::downgrade(self);
-                let blobs: ev_tools::integrations::BlobStore = Arc::new(move |bytes| {
-                    let session = weak
-                        .upgrade()
-                        .ok_or_else(|| ev_tools::ToolError("session closed".into()))?;
-                    let mut description = session
-                        .put_blob(bytes)
-                        .map_err(|e| ev_tools::ToolError(e.to_string()))?;
-                    description["name"] = json!("");
-                    serde_json::from_value(description).map_err(Into::into)
-                });
+                let blobs = self.blob_store();
                 let browser = ev_tools::integrations::BrowserTools::new(
                     ev_browser::Config {
                         directory: cwd.clone(),
@@ -268,31 +255,6 @@ impl Session {
                     },
                     self.config.provider.environment.clone(),
                 );
-                let factory = self.config.provider.clone();
-                let budget = self.config.audit_budget.clone();
-                let credentials = factory.clone();
-                let decide: ev_tools::decisions::Decider = Arc::new(move |request, cancel| {
-                    let store = factory.store();
-                    let (_, assignment) = store
-                        .resolve("decisions")
-                        .map_err(|e| ev_tools::ToolError(e.to_string()))?;
-                    let _slot = budget
-                        .acquire(cancel)
-                        .map_err(|error| ev_tools::ToolError(error.to_string()))?;
-                    if !budget.claim(assignment.budget) {
-                        return Err(ev_tools::ToolError(
-                            "the hourly Decisions budget is exhausted".into(),
-                        ));
-                    }
-                    let value = ev_provider::audit::decide(
-                        &factory,
-                        &json!(request.state),
-                        &request.service_questions(),
-                        cancel,
-                    )
-                    .map_err(|e| ev_tools::ToolError(e.to_string()))?;
-                    ev_tools::decisions::Response::parse(value, request)
-                });
                 let lifecycle = self.shell_lifecycle_sink();
                 // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
@@ -302,10 +264,7 @@ impl Session {
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
                     .with_extension(Arc::new(mcp))
-                    .with_extension(Arc::new(DecisionGate {
-                        factory: credentials,
-                        inner: ev_tools::decisions::DecisionTools::new(decide),
-                    }));
+                    .with_extension(Arc::new(self.decision_tools()));
                 if let Some(factory) = &self.config.tool_extensions {
                     for extension in factory(self) {
                         tools = tools.with_extension(extension);
@@ -317,6 +276,52 @@ impl Session {
                 Arc::new(tools)
             })
             .clone()
+    }
+    /// Stores what browser and computer tools capture as session blobs.
+    fn blob_store(self: &Arc<Self>) -> ev_tools::integrations::BlobStore {
+        let weak = Arc::downgrade(self);
+        Arc::new(move |bytes| {
+            let session = weak
+                .upgrade()
+                .ok_or_else(|| ev_tools::ToolError("session closed".into()))?;
+            let mut description = session
+                .put_blob(bytes)
+                .map_err(|e| ev_tools::ToolError(e.to_string()))?;
+            description["name"] = json!("");
+            serde_json::from_value(description).map_err(Into::into)
+        })
+    }
+    /// The decision tools, drawing on the shared Decisions budget.
+    fn decision_tools(&self) -> DecisionGate {
+        let factory = self.config.provider.clone();
+        let budget = self.config.audit_budget.clone();
+        let credentials = factory.clone();
+        let decide: ev_tools::decisions::Decider = Arc::new(move |request, cancel| {
+            let store = factory.store();
+            let (_, assignment) = store
+                .resolve("decisions")
+                .map_err(|e| ev_tools::ToolError(e.to_string()))?;
+            let _slot = budget
+                .acquire(cancel)
+                .map_err(|error| ev_tools::ToolError(error.to_string()))?;
+            if !budget.claim(assignment.budget) {
+                return Err(ev_tools::ToolError(
+                    "the hourly Decisions budget is exhausted".into(),
+                ));
+            }
+            let value = ev_provider::audit::decide(
+                &factory,
+                &json!(request.state),
+                &request.service_questions(),
+                cancel,
+            )
+            .map_err(|e| ev_tools::ToolError(e.to_string()))?;
+            ev_tools::decisions::Response::parse(value, request)
+        });
+        DecisionGate {
+            factory: credentials,
+            inner: ev_tools::decisions::DecisionTools::new(decide),
+        }
     }
     /// The pod runs the core tools in its workspace; host integrations
     /// would escape it, so a pod session does without them. The session's
@@ -366,6 +371,27 @@ impl Session {
     ) -> Request {
         self.request_snapshot(settings, tools, decoded).0
     }
+    /// The specs a provider call offers; their order is part of the cached prefix.
+    fn tool_specs(&self, session: &Value, tools: &ev_tools::ToolSet) -> Vec<ToolSpec> {
+        let mut specs = tools.fixed_specs();
+        specs.push(ev_tools::codemode::spec());
+        let pod = session["pod"].is_object();
+        if !session["parent"].is_object() {
+            specs.push(question_spec());
+        }
+        if !pod {
+            specs.push(crate::delegation::subagent_spec());
+        }
+        specs.extend(ev_tools::sessions::definitions());
+        if !pod && self.config.bugs.is_some() {
+            specs.push(crate::bugs::spec());
+        }
+        if self.config.memory.is_some() {
+            specs.push(memory_spec());
+        }
+        tools.add_specs(&mut specs);
+        specs
+    }
     fn request_snapshot(
         self: &Arc<Self>,
         settings: &Settings,
@@ -388,29 +414,7 @@ impl Session {
             None => conversation.decode(),
         };
         let instructions = crate::prompts::compose(&session, self.config.annotations);
-        let mut specs = tools.map_or_else(Vec::new, ev_tools::ToolSet::fixed_specs);
-        if tools.is_some() {
-            specs.push(ev_tools::codemode::spec());
-        }
-        let pod = session["pod"].is_object();
-        if tools.is_some() && !session["parent"].is_object() {
-            specs.push(question_spec());
-        }
-        if tools.is_some() && !pod {
-            specs.push(crate::delegation::subagent_spec());
-        }
-        if tools.is_some() {
-            specs.extend(ev_tools::sessions::definitions());
-        }
-        if tools.is_some() && !pod && self.config.bugs.is_some() {
-            specs.push(crate::bugs::spec());
-        }
-        if tools.is_some() && self.config.memory.is_some() {
-            specs.push(memory_spec());
-        }
-        if let Some(tools) = tools {
-            tools.add_specs(&mut specs);
-        }
+        let specs = tools.map_or_else(Vec::new, |tools| self.tool_specs(&session, tools));
         let weak = Arc::downgrade(self);
         (
             Request {
