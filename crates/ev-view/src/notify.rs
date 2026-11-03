@@ -56,7 +56,7 @@ pub struct Inbox {
     answers: HashMap<Key, question::Response>,
     /// An action that takes control from another client, armed by a
     /// first click, and who has control.
-    armed: Option<(String, String)>,
+    armed: Option<Key>,
     /// Why the last action failed.
     pub notice: Option<String>,
 }
@@ -74,7 +74,7 @@ struct Feed {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Focus {
     active: bool,
-    selected: Option<(String, String)>,
+    selected: Option<Key>,
 }
 
 impl EventEmitter<InboxEvent> for Inbox {}
@@ -284,12 +284,7 @@ impl Inbox {
     }
 
     /// Notes where the reader looks; what they now see is read.
-    pub fn set_focus(
-        &mut self,
-        active: bool,
-        selected: Option<(String, String)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_focus(&mut self, active: bool, selected: Option<Key>, cx: &mut Context<Self>) {
         let focus = Focus { active, selected };
         if self.focus == focus {
             return;

@@ -80,6 +80,9 @@ use gpui::{
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// A session by machine name and id.
+type SessionKey = (String, String);
+
 actions!(ev_view, [Quit]);
 
 const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | memory-demo | terminal-demo [--feed] | timeline-demo | activity-demo | program-demo]";

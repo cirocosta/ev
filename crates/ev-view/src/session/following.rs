@@ -637,7 +637,7 @@ impl SessionView {
 
     /// The machine and id of every child the transcript links, whether or
     /// not it is followed.
-    pub(crate) fn direct_child_keys(&self) -> Vec<(String, String)> {
+    pub(crate) fn direct_child_keys(&self) -> Vec<crate::SessionKey> {
         wanted_children(&self.transcript, &self.folds, true, true, true)
             .into_iter()
             .map(|(_, link)| {
@@ -651,7 +651,7 @@ impl SessionView {
 
     pub(crate) fn set_full_surfaces(
         &mut self,
-        mounted: &std::rc::Rc<std::collections::HashSet<(String, String)>>,
+        mounted: &std::rc::Rc<std::collections::HashSet<crate::SessionKey>>,
         cx: &mut Context<Self>,
     ) {
         if &self.full_surfaces == mounted {

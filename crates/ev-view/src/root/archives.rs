@@ -41,7 +41,7 @@ impl Root {
 
     pub(super) fn show_archive(
         &mut self,
-        selected: Option<(String, String)>,
+        selected: Option<crate::SessionKey>,
         cx: &mut Context<Self>,
     ) {
         let records = self.archive_records();

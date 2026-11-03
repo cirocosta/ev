@@ -8,6 +8,7 @@ use gpui::{
     Render, Styled, Subscription, Window, div, list, prelude::*, px,
 };
 
+use crate::SessionKey;
 use crate::cards::{button, clickable, window_bar};
 use crate::editor::Editor;
 use crate::{forms, theme};
@@ -27,12 +28,12 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    fn key(&self) -> (String, String) {
+    fn key(&self) -> SessionKey {
         (self.machine.clone(), self.session.id.clone())
     }
 
     /// Whether `key` names this record, without copying either.
-    fn is(&self, (machine, id): &(String, String)) -> bool {
+    fn is(&self, (machine, id): &SessionKey) -> bool {
         self.machine == *machine && self.session.id == *id
     }
 
@@ -89,29 +90,29 @@ pub(crate) enum Action {
         id: String,
     },
     /// permanently delete these records; the root confirms first.
-    Delete(Vec<(String, String)>),
+    Delete(Vec<SessionKey>),
 }
 
 /// Records chosen for a bulk action, in the order they were picked, with
 /// a set so membership stays cheap for every drawn row.
 #[derive(Default)]
 struct Checked {
-    order: Vec<(String, String)>,
-    set: HashSet<(String, String)>,
+    order: Vec<SessionKey>,
+    set: HashSet<SessionKey>,
 }
 
 impl Checked {
-    fn contains(&self, key: &(String, String)) -> bool {
+    fn contains(&self, key: &SessionKey) -> bool {
         self.set.contains(key)
     }
 
-    fn insert(&mut self, key: (String, String)) {
+    fn insert(&mut self, key: SessionKey) {
         if self.set.insert(key.clone()) {
             self.order.push(key);
         }
     }
 
-    fn toggle(&mut self, key: (String, String)) {
+    fn toggle(&mut self, key: SessionKey) {
         if self.set.remove(&key) {
             self.order.retain(|k| *k != key);
         } else {
@@ -119,7 +120,7 @@ impl Checked {
         }
     }
 
-    fn retain(&mut self, keep: impl Fn(&(String, String)) -> bool) {
+    fn retain(&mut self, keep: impl Fn(&SessionKey) -> bool) {
         self.order.retain(&keep);
         self.set.retain(keep);
     }
@@ -129,7 +130,7 @@ impl Checked {
         self.set.clear();
     }
 
-    fn keys(&self) -> &[(String, String)] {
+    fn keys(&self) -> &[SessionKey] {
         &self.order
     }
 }
@@ -138,10 +139,10 @@ pub(crate) struct Library {
     records: Vec<Record>,
     visible: Vec<usize>,
     search: Entity<Editor>,
-    selected: Option<(String, String)>,
+    selected: Option<SessionKey>,
     checked: Checked,
     /// where a shift-click range starts.
-    anchor: Option<(String, String)>,
+    anchor: Option<SessionKey>,
     list: ListState,
     focus: gpui::FocusHandle,
     needs_focus: bool,
@@ -162,7 +163,7 @@ impl Focusable for Library {
 impl Library {
     pub(crate) fn new(
         records: Vec<Record>,
-        selected: Option<(String, String)>,
+        selected: Option<SessionKey>,
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
@@ -220,7 +221,7 @@ impl Library {
         }
     }
 
-    pub(crate) fn select(&mut self, key: (String, String), cx: &mut Context<Self>) {
+    pub(crate) fn select(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         self.search.update(cx, |e, cx| e.set_text("", cx));
         self.selected = Some(key);
         self.filter(true, cx);
@@ -396,15 +397,15 @@ impl Library {
         self.selected.as_ref().is_some_and(|key| record.is(key))
     }
 
-    fn toggle(&mut self, key: (String, String)) {
+    fn toggle(&mut self, key: SessionKey) {
         self.checked.toggle(key.clone());
         self.anchor = Some(key);
     }
 
     /// Checks every visible record between the anchor and `key`.
-    fn check_range(&mut self, key: &(String, String)) {
+    fn check_range(&mut self, key: &SessionKey) {
         let position =
-            |key: &(String, String)| self.visible.iter().position(|i| self.records[*i].is(key));
+            |key: &SessionKey| self.visible.iter().position(|i| self.records[*i].is(key));
         let Some(end) = position(key) else {
             return;
         };
@@ -942,7 +943,7 @@ mod tests {
         record
     }
 
-    fn key(id: &str) -> (String, String) {
+    fn key(id: &str) -> SessionKey {
         ("remote".into(), id.into())
     }
 
@@ -1000,7 +1001,7 @@ mod tests {
         });
         cx.run_until_parked();
         library.update(cx, |library, cx| {
-            assert_eq!(library.checked.keys(), [] as [(String, String); 0]);
+            assert_eq!(library.checked.keys(), [] as [SessionKey; 0]);
             library.delete_checked(cx);
         });
         assert_eq!(

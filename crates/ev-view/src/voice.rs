@@ -454,7 +454,7 @@ impl Voice {
         &mut self,
         client: Client,
         action: VoiceAction,
-        target: Option<(String, String)>,
+        target: Option<crate::SessionKey>,
         draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
@@ -504,7 +504,7 @@ impl Voice {
 
 // toolbar actions have no receipt and cannot acknowledge a composer draft.
 fn acceptance(
-    target: Option<&(String, String)>,
+    target: Option<&crate::SessionKey>,
     draft: Option<u64>,
     accepted: bool,
 ) -> Option<VoiceEvent> {

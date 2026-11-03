@@ -198,7 +198,7 @@ pub struct SessionView {
     clients: Clients,
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
-    full_surfaces: Rc<HashSet<(String, String)>>,
+    full_surfaces: Rc<HashSet<crate::SessionKey>>,
     editor: Entity<Editor>,
     initial: Option<initial::State>,
     draft: Option<crate::draft_editor::Surface>,

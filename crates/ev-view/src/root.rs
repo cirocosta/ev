@@ -76,8 +76,7 @@ pub use open::OpenTarget;
 use open::{Page, Wanted};
 use sidebar::SideRow;
 
-/// A session by machine name and id.
-type Key = (String, String);
+use crate::SessionKey as Key;
 
 actions!(
     ev_view,

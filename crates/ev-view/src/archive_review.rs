@@ -1,4 +1,5 @@
 //! Review context before removing a managed workspace. Network work belongs to the root helper.
+use crate::SessionKey;
 use crate::{cards::button, editor::Editor, forms::input, theme};
 use ev_client::ArchiveReview;
 use gpui::{
@@ -60,9 +61,9 @@ pub(crate) struct Review {
     activity: Activity,
     pub error: Option<String>,
     pub dirty: bool,
-    pub completed: Vec<(String, String)>,
-    pub dirty_keys: Vec<(String, String)>,
-    pub takeover_keys: Vec<(String, String)>,
+    pub completed: Vec<SessionKey>,
+    pub dirty_keys: Vec<SessionKey>,
+    pub takeover_keys: Vec<SessionKey>,
     scope: usize,
     mode: Mode,
     focus: FocusHandle,

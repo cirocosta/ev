@@ -755,7 +755,7 @@ fn link(
     d: &Details,
     view: &Entity<SessionView>,
     id: &str,
-    (machine, session): (String, String),
+    (machine, session): crate::SessionKey,
     note: &str,
 ) -> AnyElement {
     let view = view.clone();
