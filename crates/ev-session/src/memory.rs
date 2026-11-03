@@ -1,4 +1,5 @@
 use crate::ErrorCode;
+use crate::error::store_error_dirty_invalid;
 use crate::journal::AppendClass;
 use crate::{Arc, BTreeMap, Inner, Result, Session, SessionError, Value, json, lock, text};
 use ev_protocol::{Fact, FactSource, Version};
@@ -531,21 +532,6 @@ fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionErro
             text(&call.arguments, "id")
         ),
     )
-}
-
-pub(crate) fn store_error_dirty_invalid(error: ev_store::Error) -> SessionError {
-    match error {
-        ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
-        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
-        ev_store::Error::Io(error) => SessionError::unavailable(error.to_string()),
-        ev_store::Error::Invalid(message) | ev_store::Error::Dirty(message) => {
-            SessionError::new(ErrorCode::Invalid, message)
-        }
-        ev_store::Error::Json(error) => {
-            SessionError::new(ErrorCode::Invalid, format!("invalid stored JSON: {error}"))
-        }
-        ev_store::Error::Cancelled => SessionError::new(ErrorCode::Invalid, "operation cancelled"),
-    }
 }
 
 fn project_key(session: &Value) -> String {

@@ -4,8 +4,9 @@
 //! pod runs the core tools in a copy of the session's volume, which comes
 //! back after each turn and when the session closes. Plugging in compute
 //! means having a kubeconfig or Docker context, or an SSH host.
+use crate::error::store_error_dirty_conflict;
 use crate::journal::AppendClass;
-use crate::lifecycle::{store_error_dirty_conflict, validate_history};
+use crate::lifecycle::validate_history;
 use crate::{ErrorCode, Manager, PathBuf, Result, Session, SessionError, Value, json, lock, text};
 use ev_remote::compute::{self, Limits, Pod, Provider, Providers, SSH, Started, Worker};
 use ev_tools::worker::Link;

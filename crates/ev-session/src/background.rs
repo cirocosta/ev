@@ -1,4 +1,5 @@
 //! Explicitly started background observation.
+use crate::error::store_error_unavailable;
 use crate::journal::AppendClass;
 mod audits;
 mod consolidate;
@@ -1006,14 +1007,6 @@ fn clip(text: &str, limit: usize) -> &str {
 fn provider_error(error: ev_provider::Error) -> SessionError {
     SessionError::unavailable(error.to_string())
 }
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "adapts owned errors for Result::map_err"
-)]
-fn store_error_unavailable(error: ev_store::Error) -> SessionError {
-    SessionError::unavailable(error.to_string())
-}
-
 /// Shared Decisions quota for goal checks and scheduled completion audits.
 #[derive(Default)]
 pub struct AuditBudget {

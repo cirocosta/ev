@@ -81,3 +81,39 @@ impl From<serde_json::Error> for SessionError {
     }
 }
 pub type Result<T> = std::result::Result<T, SessionError>;
+
+pub(crate) fn store_error_dirty_invalid(error: ev_store::Error) -> SessionError {
+    match error {
+        ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
+        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
+        ev_store::Error::Io(error) => SessionError::unavailable(error.to_string()),
+        ev_store::Error::Invalid(message) | ev_store::Error::Dirty(message) => {
+            SessionError::new(ErrorCode::Invalid, message)
+        }
+        ev_store::Error::Json(error) => {
+            SessionError::new(ErrorCode::Invalid, format!("invalid stored JSON: {error}"))
+        }
+        ev_store::Error::Cancelled => SessionError::new(ErrorCode::Invalid, "operation cancelled"),
+    }
+}
+
+pub(crate) fn store_error_dirty_conflict(error: ev_store::Error) -> SessionError {
+    match error {
+        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
+        ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
+            SessionError::conflict(message)
+        }
+        ev_store::Error::Invalid(message) => SessionError::invalid(message),
+        ev_store::Error::Json(error) => SessionError::invalid(error.to_string()),
+        ev_store::Error::Io(error) => error.into(),
+        ev_store::Error::Cancelled => SessionError::unavailable("operation cancelled"),
+    }
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "adapts owned errors for Result::map_err"
+)]
+pub(crate) fn store_error_unavailable(error: ev_store::Error) -> SessionError {
+    SessionError::unavailable(error.to_string())
+}

@@ -1,5 +1,6 @@
 //! Journal-driven creation, independent history branches and resource retirement.
 use crate::ErrorCode;
+use crate::error::store_error_dirty_conflict;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Journal, Manager, MutexGuard, Ordering,
@@ -1535,18 +1536,6 @@ fn normalize_review(review: Value) -> Result<Value> {
 
 fn review_content(review: &Value) -> Value {
     json!({"summary":text(review,"summary"),"draft":text(review,"draft"),"labels":review["labels"]})
-}
-pub(crate) fn store_error_dirty_conflict(error: ev_store::Error) -> SessionError {
-    match error {
-        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
-        ev_store::Error::Conflict(message) | ev_store::Error::Dirty(message) => {
-            SessionError::conflict(message)
-        }
-        ev_store::Error::Invalid(message) => SessionError::invalid(message),
-        ev_store::Error::Json(error) => SessionError::invalid(error.to_string()),
-        ev_store::Error::Io(error) => error.into(),
-        ev_store::Error::Cancelled => SessionError::unavailable("operation cancelled"),
-    }
 }
 
 pub(crate) fn run_project<T>(

@@ -5,10 +5,9 @@
 //! the resolved spec, then composes the volume and records readiness. A retry
 //! with the same id and inputs finds the recorded spec and only finishes what
 //! is missing; it never follows a newer commit or resets a ready volume.
+use crate::error::store_error_dirty_conflict;
 use crate::journal::AppendClass;
-use crate::lifecycle::{
-    RequestSettings, hash_json, run_project, store_error_dirty_conflict, validate_history,
-};
+use crate::lifecycle::{RequestSettings, hash_json, run_project, validate_history};
 use crate::{
     Arc, Duration, ErrorCode, Manager, Path, PathBuf, Result, Session, SessionError, Value, fs,
     json, lock, now, text, valid_id, validate_id,
