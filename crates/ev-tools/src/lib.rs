@@ -1,12 +1,17 @@
 //! Native tools with explicit session directories and resource ownership.
 
 pub mod bug;
+mod cap;
 pub mod codemode;
 pub mod decisions;
 pub mod files;
 pub mod integrations;
+mod plan;
 mod prepared_read;
 mod search;
+pub use cap::cap_at;
+use cap::{cap, cap_observation, cut};
+use plan::plan;
 pub use prepared_read::PreparedRead;
 pub mod sessions;
 pub mod shell;
@@ -495,42 +500,6 @@ impl ToolSet {
     }
 }
 
-/// A shell observation within [`MAX_OUTPUT`], its output cut rather than
-/// its JSON, so that viewers still read it as an observation; `None` when
-/// `text` is not one. `written` is the bytes the command wrote, when known.
-fn cap_observation(text: &str, written: Option<u64>) -> Option<String> {
-    let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
-    let output = observation.get("output")?.as_str()?.to_owned();
-    observation.insert("truncated".into(), Value::Bool(true));
-    // escaping lengthens the output by an amount known only once written.
-    let mut budget = MAX_OUTPUT;
-    for _ in 0..8 {
-        let capped = cap_output(&output, budget, written);
-        observation.insert("output".into(), Value::String(capped));
-        let capped = serde_json::to_string(&observation).ok()?;
-        if capped.len() <= MAX_OUTPUT {
-            return Some(capped);
-        }
-        budget = budget.checked_sub(capped.len() - MAX_OUTPUT + 64)?;
-    }
-    None
-}
-
-fn cap(mut result: ToolResult) -> ToolResult {
-    if result.text.len() > MAX_OUTPUT {
-        let shell = result.facts.as_ref().and_then(|f| f.shell.as_ref());
-        result.text = shell
-            .and_then(|s| cap_observation(&result.text, Some(s.output_bytes)))
-            .unwrap_or_else(|| cap_at(&result.text, MAX_OUTPUT));
-        if let Some(f) = &mut result.facts
-            && let Some(s) = &mut f.shell
-        {
-            s.truncated = true;
-        }
-    }
-    result
-}
-
 impl ToolSet {
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
         if let Some(runner) = &self.runner
@@ -653,6 +622,13 @@ impl Drop for ToolSet {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillArgs {
+    location: String,
+    #[serde(default)]
+    resource: String,
+}
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ShellArgs {
@@ -732,77 +708,6 @@ impl ExperimentArgs {
         Ok(())
     }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlanArgs {
-    title: String,
-    #[serde(default)]
-    goal: String,
-    steps: Vec<PlanStep>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PlanStep {
-    text: String,
-    status: String,
-}
-fn plan(mut a: PlanArgs) -> Result<ToolResult> {
-    a.title = a.title.trim().into();
-    a.goal = a.goal.trim().into();
-    if a.title.is_empty() || a.steps.is_empty() || a.steps.len() > 30 {
-        return Err(ToolError("plan needs a title and 1 to 30 steps".into()));
-    }
-    if a.title.chars().count() > 500 || a.goal.chars().count() > 500 {
-        return Err(ToolError(
-            "title and goal have at most 500 characters".into(),
-        ));
-    }
-    let mut running = 0;
-    let mut steps = Vec::new();
-    for step in a.steps {
-        let text = step.text.trim();
-        if text.is_empty() || text.chars().count() > 500 {
-            return Err(ToolError("each plan step needs 1 to 500 characters".into()));
-        }
-        match step.status.as_str() {
-            "pending" | "done" => {}
-            "in_progress" => running += 1,
-            _ => {
-                return Err(ToolError(
-                    "step status must be pending, in_progress, or done".into(),
-                ));
-            }
-        }
-        steps.push(ev_protocol::Step {
-            text: text.into(),
-            status: step.status,
-        });
-    }
-    if running > 1 {
-        return Err(ToolError("at most one step can be in_progress".into()));
-    }
-    let plan = ev_protocol::Plan {
-        title: a.title,
-        goal: a.goal,
-        steps,
-    };
-    let mut text = format!(
-        "Plan recorded: {} of {} done.",
-        plan.done(),
-        plan.steps.len()
-    );
-    if let Some(step) = plan.current() {
-        let _ = write!(text, " Current step: {}", step.text);
-    }
-    Ok(ToolResult {
-        text,
-        facts: Some(Facts {
-            plan: Some(plan),
-            ..Facts::default()
-        }),
-        ..ToolResult::default()
-    })
-}
 fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> Tool {
     let mut parameters = json!({"type":"object","required":required,"additionalProperties":false});
     parameters["properties"] = properties;
@@ -842,59 +747,6 @@ pub fn resolve(directory: &Path, path: impl AsRef<Path>) -> PathBuf {
         }
     }
     normalized
-}
-
-pub fn cap_at(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.into();
-    }
-    if limit < 64 {
-        return cut(text, limit).into();
-    }
-    let half = (limit - 64) / 2;
-    let head = cut(text, half);
-    let mut tail = text.len() - half;
-    while tail < text.len() && !text.is_char_boundary(tail) {
-        tail += 1;
-    }
-    format!(
-        "{head}\n[{} bytes omitted]\n{}",
-        tail - head.len(),
-        &text[tail..]
-    )
-}
-/// [`cap_at`] for a shell's output, cut at line boundaries where that
-/// keeps at least half of each end. The shell may already have dropped
-/// output; the omission counts against `written`, the bytes the command
-/// wrote, as both kept ends lie within what the shell kept of each end.
-fn cap_output(text: &str, limit: usize, written: Option<u64>) -> String {
-    if text.len() <= limit || limit < 64 {
-        return cap_at(text, limit);
-    }
-    let half = (limit - 64) / 2;
-    let mut head = cut(text, half);
-    if let Some(end) = head.rfind('\n').filter(|end| *end >= head.len() / 2) {
-        head = &head[..=end];
-    }
-    let mut start = text.len() - half;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    let mut tail = &text[start..];
-    if let Some(end) = tail.find('\n').filter(|end| *end < tail.len() / 2) {
-        tail = &tail[end + 1..];
-    }
-    let kept = (head.len() + tail.len()) as u64;
-    let omitted = written.unwrap_or(text.len() as u64).saturating_sub(kept);
-    let gap = if head.ends_with('\n') { "" } else { "\n" };
-    format!("{head}{gap}[{omitted} bytes omitted]\n{tail}")
-}
-fn cut(text: &str, mut limit: usize) -> &str {
-    limit = limit.min(text.len());
-    while !text.is_char_boundary(limit) {
-        limit -= 1;
-    }
-    &text[..limit]
 }
 
 #[cfg(test)]
@@ -1387,22 +1239,22 @@ mod tests {
             "invalid arguments: unknown field `extra`, expected one of `action`, `command`, `cwd`, `id`, `yield_ms`, `force`",
         ),
         (
-            error::<PlanArgs>,
+            error::<plan::PlanArgs>,
             r#"{"title":"t","steps":"none"}"#,
             "invalid arguments: invalid type: string \"none\", expected a sequence",
         ),
         (
-            error::<PlanArgs>,
+            error::<plan::PlanArgs>,
             r#"{"title":"t","steps":[{"text":"a"}]}"#,
             "invalid arguments: missing field `status`",
         ),
         (
-            error::<PlanArgs>,
+            error::<plan::PlanArgs>,
             r#"{"title":"t","steps":[{"text":"a","status":1}]}"#,
             "invalid arguments: invalid type: number, expected a string",
         ),
         (
-            error::<PlanArgs>,
+            error::<plan::PlanArgs>,
             r#"{"title":"t","steps":[{"text":"a","status":"done","x":1}]}"#,
             "invalid arguments: unknown field `x`, expected `text` or `status`",
         ),
@@ -1783,12 +1635,4 @@ mod tests {
         assert_eq!(data["content"], "line 19999\nline 20000\n");
         assert_eq!(data["truncated"], false);
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SkillArgs {
-    location: String,
-    #[serde(default)]
-    resource: String,
 }
