@@ -25,6 +25,7 @@ struct Applied {
     failures: Vec<String>,
     completed: Vec<Key>,
     dirty_keys: Vec<Key>,
+    takeover_keys: Vec<Key>,
     stored_review: Option<ArchiveReview>,
     owner_known: bool,
 }
@@ -34,8 +35,16 @@ impl Applied {
         if error.code() == Some("workspace_dirty") {
             self.dirty_keys.push(key.clone());
         }
-        self.failures
-            .push(format!("{} / {}: {error}", key.0, key.1));
+        if error.code() == Some("not_controller") {
+            self.takeover_keys.push(key.clone());
+            self.failures.push(format!(
+                "{} / {}: Another client has control. Click the archive button again to take control and archive.",
+                key.0, key.1
+            ));
+        } else {
+            self.failures
+                .push(format!("{} / {}: {error}", key.0, key.1));
+        }
     }
 }
 
@@ -448,11 +457,15 @@ impl Root {
 
     fn send_archive_review(
         view: Entity<Review>,
-        targets: Vec<Target>,
+        mut targets: Vec<Target>,
         review: ArchiveReview,
         force: bool,
         cx: &mut Context<Self>,
     ) {
+        let takeover_keys = view.update(cx, |v, _| std::mem::take(&mut v.takeover_keys));
+        for target in &mut targets {
+            target.claim |= takeover_keys.contains(&target.key);
+        }
         let owner = targets.last().map(|target| target.key.clone());
         let completed = view.read(cx).completed.clone();
         let discard_key = force
@@ -490,6 +503,7 @@ impl Root {
                         v.dirty = !applied.dirty_keys.is_empty();
                         v.completed.extend(applied.completed);
                         v.dirty_keys = applied.dirty_keys;
+                        v.takeover_keys = applied.takeover_keys;
                         if let Some(stored) = applied.stored_review {
                             v.approved = Some(stored);
                         }
@@ -557,6 +571,64 @@ pub(super) mod tests {
             bodies
         });
         (client, task)
+    }
+
+    #[gpui::test]
+    fn archive_control_conflict_arms_takeover_retry(cx: &mut gpui::TestAppContext) {
+        let session = super::super::fixture::session(5);
+        let key = (String::from("mac"), session.id.clone());
+        let (client, task) = stub(vec![
+            (
+                409,
+                serde_json::json!({"code":"not_controller", "error":"another client controls this session"}),
+            ),
+            (200, serde_json::json!([])),
+            (200, serde_json::json!({})),
+            (200, serde_json::json!({})),
+        ]);
+        let (_, rx) = async_channel::bounded(1);
+        let root = cx.new(|cx| {
+            Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
+                cx,
+            )
+        });
+        let view = cx.new(|cx| Review::new("Session", "Keep this summary", None, 1, cx));
+        let targets = vec![Target {
+            key: key.clone(),
+            client,
+            claim: false,
+            cleanup_only: false,
+        }];
+        root.update(cx, |root, cx| {
+            root.archive_review = Some(view.clone());
+            root.archive_review_key = Some(key.clone());
+            cx.subscribe(&view, move |root, view, event, cx| {
+                root.archive_review_event(&view, &key, &targets, event, cx);
+            })
+            .detach();
+            view.update(cx, Review::submit);
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert!(!v.working());
+            assert!(
+                v.error
+                    .as_deref()
+                    .unwrap()
+                    .contains("again to take control and archive")
+            );
+            assert_eq!(v.summary.read(cx).text(), "Keep this summary");
+        });
+        view.update(cx, Review::submit);
+        cx.run_until_parked();
+        let bodies = task.join().unwrap();
+        assert_eq!(bodies.len(), 4);
+        assert_eq!(bodies[0]["review"]["summary"], "Keep this summary");
+        assert_eq!(bodies[3], bodies[0]);
+        root.update(cx, |root, _| assert!(root.archive_review.is_none()));
     }
 
     #[gpui::test]
