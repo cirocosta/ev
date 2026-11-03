@@ -484,10 +484,16 @@ impl<'a> Ui<'a> {
         }
         self.erase_composer(&mut out)?;
         let layout = editor::Layout::new(&self.draft, prompt, &preview, usize::from(columns));
+        if !layout.status.is_empty() {
+            write!(
+                out,
+                "\r\n{}\r\n",
+                feed::paint(&layout.status, "90", self.color()),
+            )?;
+        }
         write!(
             out,
-            "{}\r\n{}{}",
-            feed::paint(&layout.status, "90", self.color()),
+            "\r\n{}{}",
             feed::paint(&layout.prompt, "36", self.color()),
             layout.draft,
         )?;

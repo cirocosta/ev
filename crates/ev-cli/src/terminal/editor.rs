@@ -225,12 +225,13 @@ pub(super) struct Footprint {
 impl Footprint {
     pub fn rows_above_cursor(self, columns: usize) -> usize {
         let columns = columns.max(1);
+        let padding = if self.status.is_empty() { 0 } else { 2 };
         if columns == self.columns {
-            return 1;
+            return 1 + padding;
         }
         let (status_row, _) = reflow(&self.status, columns, usize::MAX);
         let (draft_row, cursor_row) = reflow(&self.draft, columns, self.cursor);
-        status_row + 1 + cursor_row.min(draft_row)
+        status_row + 1 + padding + cursor_row.min(draft_row)
     }
 }
 
@@ -355,6 +356,16 @@ impl Layout {
 mod tests {
     use super::*;
     #[test]
+    fn activity_has_blank_lines_above_and_below_but_idle_stays_compact() {
+        let draft = Draft::default();
+        let active = Layout::new(&draft, "> ", "[thinking]", 80);
+        assert_eq!(active.footprint(80).rows_above_cursor(80), 3);
+        assert_eq!(active.footprint(80).rows_above_cursor(100), 3);
+        let idle = Layout::new(&draft, "> ", "", 80);
+        assert_eq!(idle.footprint(80).rows_above_cursor(80), 1);
+    }
+
+    #[test]
     fn contracted_sequences_are_indivisible_for_resize_clipping_and_cursor() {
         let ligature = "\u{2d4f}\u{2d7f}\u{2d3e}";
         assert_eq!(ligature.graphemes(true).next().unwrap().width(), 2);
@@ -470,9 +481,9 @@ mod tests {
             draft: "d".repeat(60),
             cursor: 35,
         };
-        assert_eq!(footprint.clone().rows_above_cursor(80), 1);
-        assert_eq!(footprint.clone().rows_above_cursor(10), 10);
-        assert_eq!(footprint.rows_above_cursor(100), 1);
+        assert_eq!(footprint.clone().rows_above_cursor(80), 3);
+        assert_eq!(footprint.clone().rows_above_cursor(10), 12);
+        assert_eq!(footprint.rows_above_cursor(100), 3);
         let empty = Footprint {
             columns: 80,
             status: String::new(),
@@ -486,7 +497,7 @@ mod tests {
             draft: "d".repeat(20),
             cursor: 20,
         };
-        assert_eq!(boundary.rows_above_cursor(10), 3);
+        assert_eq!(boundary.rows_above_cursor(10), 5);
         // six wide glyphs take three five-column rows, not ceil(12 / 5).
         let wide = Footprint {
             columns: 80,
@@ -494,7 +505,7 @@ mod tests {
             draft: "draft".into(),
             cursor: 5,
         };
-        assert_eq!(wide.rows_above_cursor(5), 3);
+        assert_eq!(wide.rows_above_cursor(5), 5);
     }
 
     #[test]

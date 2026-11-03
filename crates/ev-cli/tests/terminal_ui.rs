@@ -212,7 +212,7 @@ try:
         assert 'program' in plain, plain
         assert '(call "read_file"' not in plain, plain
     # Snapshot only committed rows, excluding the live status and composer.
-    committed = [''.join(row) for row in rows[:max(0, y-1)]]
+    committed = [''.join(row) for row in rows[:max(0, y-3)]]
     def assert_committed():
         assert [''.join(row) for row in rows[:len(committed)]] == committed, 'committed rows changed'
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 32, 60, 0, 0))
@@ -222,10 +222,11 @@ try:
     assert line().strip() == '> draft-marker', repr(line())
     assert x == len(line()), ('cursor must follow input', x, line())
     assert 'fixture-visible' not in line(), 'streaming preview overlaps input'
-    assert y > 0 and 'fixture-visible' in ''.join(rows[y-1]), 'preview must occupy its own row'
+    assert y >= 3 and 'fixture-visible' in ''.join(rows[y-2]), 'preview must occupy its own row'
+    assert not ''.join(rows[y-1]).strip() and not ''.join(rows[y-3]).strip(), 'preview must have blank lines above and below'
     assert_committed()
     release.set()
-    wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and 'fixture-visible' not in ''.join(rows[y-1]), 'completed output preserves draft')
+    wait_for(lambda: b'\x1b[31m unsafe' not in raw and sum('fixture-visible' in ''.join(row) for row in rows) >= 1 and 'draft-marker' in line() and '[fixture-visible' not in ''.join(rows[y-2]), 'completed output preserves draft')
     assert_committed()
     os.write(master, b'\x03')
     wait_for(lambda: line().strip() == '>', 'Ctrl-C clears draft')
@@ -270,7 +271,7 @@ try:
         else:
             assert style not in raw
     request('POST', '/v1/sessions/'+session_id+'/claim')
-    wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe another controller')
+    wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe another controller')
     assert controller() == 'observer-qa'
     for command, marker in [('model', b'ev: model: fixture-model'), ('provider', b'ev: provider: fixture'),
                             ('effort', b'ev: effort: provider default'), ('help', b'Commands:')]:
@@ -279,7 +280,7 @@ try:
         wait_for(lambda: marker in raw[start:] and line().strip() == '>', 'read-only /' + command)
         assert b'usage:' not in raw[start:] and b'taking control' not in raw[start:], bytes(raw[start:])
         assert controller() == 'observer-qa', 'local query took control: /' + command
-        assert y > 0 and 'observing' in ''.join(rows[y-1]), 'local query left observing mode'
+        assert y >= 2 and 'observing' in ''.join(rows[y-2]), 'local query left observing mode'
     start = len(raw)
     os.write(master, b'ordinary observer prompt\r')
     wait_for(lambda: b'taking control' in raw[start:] and line().strip() == '> ordinary observer prompt', 'ordinary prompt claims and keeps draft')
@@ -288,7 +289,7 @@ try:
     wait_for(lambda: line().strip() == '>', 'clear unsent ordinary prompt')
     if detach != 'ctrl-d':
         request('POST', '/v1/sessions/'+session_id+'/claim')
-        wait_for(lambda: y > 0 and 'observing' in ''.join(rows[y-1]), 'observe before '+detach)
+        wait_for(lambda: y >= 2 and 'observing' in ''.join(rows[y-2]), 'observe before '+detach)
         before_exit = session_info()
         assert before_exit['controller'] == 'observer-qa'
     start = len(raw)
