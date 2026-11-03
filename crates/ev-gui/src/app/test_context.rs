@@ -700,11 +700,6 @@ impl VisualTestContext {
         self.cx.dispatch_action(self.window, action)
     }
 
-    /// Read the title off the window (set by `Window#set_window_title`)
-    pub fn window_title(&mut self) -> Option<String> {
-        self.cx.test_window(self.window).0.lock().title.clone()
-    }
-
     /// Simulate a sequence of keystrokes `cx.simulate_keystrokes("cmd-p escape")`
     /// Automatically runs until parked.
     pub fn simulate_keystrokes(&mut self, keystrokes: &str) {

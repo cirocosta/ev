@@ -24,7 +24,7 @@ flowchart LR
     F --> W["WrappedLine"]
     G --> H["paint_line: one layer per line"]
     W --> H
-    H --> I["paint_glyph: RenderGlyphParams"]
+    H --> I["paint_glyph_born: RenderGlyphParams"]
     I --> J["atlas tile, rasterized once"]
     J --> K["MonochromeSprite in the Scene"]
 ```

@@ -18,8 +18,6 @@ pub(crate) struct TestWindowState {
     screen_mouse_position: Point<Pixels>,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
-    pub(crate) title: Option<String>,
-    pub(crate) edited: bool,
     platform: Weak<TestPlatform>,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     pub(crate) should_close_handler: Option<Box<dyn FnMut() -> bool>>,
@@ -77,8 +75,6 @@ impl TestWindow {
             platform,
             handle,
             sprite_atlas,
-            title: Default::default(),
-            edited: false,
             should_close_handler: None,
             hit_test_window_control_callback: None,
             input_callback: None,
@@ -271,21 +267,9 @@ impl PlatformWindow for TestWindow {
         false
     }
 
-    fn set_title(&mut self, title: &str) {
-        self.0.lock().title = Some(title.to_owned());
-    }
-
     fn set_app_id(&mut self, _app_id: &str) {}
 
     fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {}
-
-    fn set_edited(&mut self, edited: bool) {
-        self.0.lock().edited = edited;
-    }
-
-    fn show_character_palette(&self) {
-        unimplemented!()
-    }
 
     fn minimize(&self) {
         unimplemented!()
@@ -366,8 +350,6 @@ impl PlatformWindow for TestWindow {
     fn start_window_move(&self) {
         unimplemented!()
     }
-
-    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         None

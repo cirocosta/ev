@@ -197,8 +197,7 @@ All in [geometry.rs](../../crates/ev-gui/src/geometry.rs):
 
 Style fields use the narrowest type that makes sense: `padding` is
 `DefiniteLength` (no auto), `border_widths` is `AbsoluteLength` (no
-percentages), `size` and `margin` are `Length`. `Window::set_rem_size` and
-`with_rem_size` change the rem, which scales every rem-based length.
+percentages), `size` and `margin` are `Length`.
 
 The containers are generic: `Point<T>` (`point(x, y)`), `Size<T>`
 (`size(w, h)`), `Bounds<T>` (origin plus size, with `contains`, `intersect`,

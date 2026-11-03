@@ -878,7 +878,6 @@ pub struct Window {
     ///
     /// This is used by `with_rem_size` to allow rendering an element tree with
     /// a given rem size.
-    rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<LayoutEngine>,
     pub(crate) root: Option<AnyView>,
@@ -931,7 +930,6 @@ pub struct Window {
     /// The focus before it moved during a draw, as a view that takes it
     /// as it renders moves it: its readers draw again once the draw ends.
     focus_moved_while_drawing: Option<Option<FocusId>>,
-    focus_enabled: bool,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
     pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
@@ -1244,7 +1242,6 @@ impl Window {
             glyph_tiles: FxHashMap::default(),
             text_system,
             rem_size: px(16.),
-            rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(LayoutEngine::new()),
             root: None,
@@ -1287,7 +1284,6 @@ impl Window {
             focus: None,
             focus_readers: RefCell::default(),
             focus_moved_while_drawing: None,
-            focus_enabled: true,
             pending_input: None,
             pending_modifier: ModifierState::default(),
             pending_input_observers: SubscriberSet::new(),
@@ -1439,7 +1435,7 @@ impl Window {
 
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle) {
-        if !self.focus_enabled || self.focus == Some(handle.id) {
+        if self.focus == Some(handle.id) {
             return;
         }
 
@@ -1450,10 +1446,6 @@ impl Window {
 
     /// Remove focus from all elements within this context's window.
     pub fn blur(&mut self) {
-        if !self.focus_enabled {
-            return;
-        }
-
         let previous = self.focus.take();
         self.focus_changed(previous);
     }
@@ -1483,18 +1475,8 @@ impl Window {
         self.invalidator.set_dirty(true);
     }
 
-    /// Blur the window and don't allow anything in it to be focused again.
-    pub fn disable_focus(&mut self) {
-        self.blur();
-        self.focus_enabled = false;
-    }
-
     /// Move focus to next tab stop.
     pub fn focus_next(&mut self) {
-        if !self.focus_enabled {
-            return;
-        }
-
         if let Some(handle) = self.rendered_frame.tab_stops.next(self.focus.as_ref()) {
             self.focus(&handle)
         }
@@ -1502,10 +1484,6 @@ impl Window {
 
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self) {
-        if !self.focus_enabled {
-            return;
-        }
-
         if let Some(handle) = self.rendered_frame.tab_stops.prev(self.focus.as_ref()) {
             self.focus(&handle)
         }
@@ -1838,11 +1816,6 @@ impl Window {
         }
     }
 
-    /// Toggle zoom on the window.
-    pub fn zoom_window(&self) {
-        self.platform_window.zoom();
-    }
-
     /// Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
     pub fn show_window_menu(&self, position: Point<Pixels>) {
         self.platform_window.show_window_menu(position)
@@ -1876,11 +1849,6 @@ impl Window {
         self.platform_window.window_controls()
     }
 
-    /// Updates the window's title at the platform level.
-    pub fn set_window_title(&mut self, title: &str) {
-        self.platform_window.set_title(title);
-    }
-
     /// Sets the application identifier.
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);
@@ -1892,22 +1860,12 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
-    /// Mark the window as dirty at the platform level.
-    pub fn set_window_edited(&mut self, edited: bool) {
-        self.platform_window.set_edited(edited);
-    }
-
     /// Determine the display on which the window is visible.
     pub fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
         cx.platform
             .displays()
             .into_iter()
             .find(|display| Some(display.id()) == self.display_id)
-    }
-
-    /// Show the platform character palette.
-    pub fn show_character_palette(&self) {
-        self.platform_window.show_character_palette();
     }
 
     /// The scale factor of the display associated with the window. For example, it could
@@ -1920,16 +1878,7 @@ impl Window {
     /// The size of an em for the base font of the application. Adjusting this value allows the
     /// UI to scale, just like zooming a web page.
     pub fn rem_size(&self) -> Pixels {
-        self.rem_size_override_stack
-            .last()
-            .copied()
-            .unwrap_or(self.rem_size)
-    }
-
-    /// Sets the size of an em for the base font of the application. Adjusting this value allows the
-    /// UI to scale, just like zooming a web page.
-    pub fn set_rem_size(&mut self, rem_size: impl Into<Pixels>) {
-        self.rem_size = rem_size.into();
+        self.rem_size
     }
 
     /// Acquire a globally unique identifier for the given ElementId.
@@ -1944,25 +1893,6 @@ impl Window {
         let result = f(&global_id, self);
         self.element_id_stack.pop();
         result
-    }
-
-    /// Executes the provided function with the specified rem size.
-    ///
-    /// This method must only be called as part of element drawing.
-    pub fn with_rem_size<F, R>(&mut self, rem_size: Option<impl Into<Pixels>>, f: F) -> R
-    where
-        F: FnOnce(&mut Self) -> R,
-    {
-        self.invalidator.debug_assert_paint_or_prepaint();
-
-        if let Some(rem_size) = rem_size {
-            self.rem_size_override_stack.push(rem_size.into());
-            let result = f(self);
-            self.rem_size_override_stack.pop();
-            result
-        } else {
-            f(self)
-        }
     }
 
     /// The line height associated with the current text style.
@@ -2686,19 +2616,6 @@ impl Window {
             })
     }
 
-    /// Provide elements in the called function with a new namespace in which their identifiers must be unique.
-    /// This can be used within a custom element to distinguish multiple sets of child elements.
-    pub fn with_element_namespace<R>(
-        &mut self,
-        element_id: impl Into<ElementId>,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        self.element_id_stack.push(element_id.into());
-        let result = f(self);
-        self.element_id_stack.pop();
-        result
-    }
-
     /// Use a piece of state that exists as long this element is being rendered in consecutive frames.
     pub fn use_keyed_state<S: 'static>(
         &mut self,
@@ -2721,29 +2638,6 @@ impl Window {
                 }
             })
         })
-    }
-
-    /// Immediately push an element ID onto the stack. Useful for simplifying IDs in lists
-    pub fn with_id<R>(&mut self, id: impl Into<ElementId>, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.with_global_id(id.into(), |_, window| f(window))
-    }
-
-    /// Use a piece of state that exists as long this element is being rendered in consecutive frames, without needing to specify a key
-    ///
-    /// NOTE: This method uses the location of the caller to generate an ID for this state.
-    ///       If this is not sufficient to identify your state (e.g. you're rendering a list item),
-    ///       you can provide a custom ElementID using the `use_keyed_state` method.
-    #[track_caller]
-    pub fn use_state<S: 'static>(
-        &mut self,
-        cx: &mut App,
-        init: impl FnOnce(&mut Self, &mut Context<S>) -> S,
-    ) -> Entity<S> {
-        self.use_keyed_state(
-            ElementId::CodeLocation(*core::panic::Location::caller()),
-            cx,
-            init,
-        )
     }
 
     /// Updates or initializes state for an element with the given id that lives across multiple
@@ -3060,25 +2954,6 @@ impl Window {
         });
     }
 
-    /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
-    ///
-    /// The y component of the origin is the baseline of the glyph.
-    /// You should generally prefer to use the [`ShapedLine::paint`](crate::ShapedLine::paint) or
-    /// [`WrappedLine::paint`](crate::WrappedLine::paint) methods in the [`TextSystem`](crate::TextSystem).
-    /// This method is only useful if you need to paint a single glyph that has already been shaped.
-    ///
-    /// This method should only be called as part of the paint phase of element drawing.
-    pub fn paint_glyph(
-        &mut self,
-        origin: Point<Pixels>,
-        font_id: FontId,
-        glyph_id: GlyphId,
-        font_size: Pixels,
-        color: Hsla,
-    ) -> Result<()> {
-        self.paint_glyph_born(origin, font_id, glyph_id, font_size, color, 0)
-    }
-
     /// When the glyph at byte `index` of the line being painted appeared,
     /// for it to fade in, or 0: text painted without a [`crate::Reveal`]
     /// shows whole. A glyph still fading keeps the window presenting until
@@ -3103,8 +2978,9 @@ impl Window {
         self.glyph_reveal = reveal;
     }
 
-    /// Paints a glyph as [`Window::paint_glyph`] does, that appeared at
-    /// `born` by [`crate::animation_clock`] and fades in from then.
+    /// Paints a monochrome glyph at the current scale factor, with the origin's
+    /// y on its baseline. It appeared at `born` by [`crate::animation_clock`]
+    /// and fades in from then. Call this only in the paint phase.
     pub(crate) fn paint_glyph_born(
         &mut self,
         origin: Point<Pixels>,
@@ -3717,21 +3593,6 @@ impl Window {
         false
     }
 
-    /// Return a key binding string for an action, to display in the UI. Uses the highest precedence
-    /// binding for the action (last binding added to the keymap).
-    pub fn keystroke_text_for(&self, action: &dyn Action) -> String {
-        self.highest_precedence_binding_for_action(action)
-            .map(|binding| {
-                binding
-                    .keystrokes()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_else(|| action.name().to_string())
-    }
-
     /// Dispatch a mouse or keyboard event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -4072,20 +3933,8 @@ impl Window {
         }
     }
 
-    /// Determine whether a potential multi-stroke key binding is in progress on this window.
-    pub fn has_pending_keystrokes(&self) -> bool {
-        self.pending_input.is_some()
-    }
-
     pub(crate) fn clear_pending_keystrokes(&mut self) {
         self.pending_input.take();
-    }
-
-    /// Returns the currently pending input keystrokes that might result in a multi-stroke key binding.
-    pub fn pending_input_keystrokes(&self) -> Option<&[Keystroke]> {
-        self.pending_input
-            .as_ref()
-            .map(|pending_input| pending_input.keystrokes.as_slice())
     }
 
     fn replay_pending_input(&mut self, replays: SmallVec<[Replay; 1]>, cx: &mut App) {
@@ -4269,18 +4118,6 @@ impl Window {
         self.platform_window.toggle_fullscreen();
     }
 
-    /// Updates the IME panel position suggestions for languages like japanese, chinese.
-    pub fn invalidate_character_coordinates(&self) {
-        self.on_next_frame(|window, cx| {
-            if let Some(mut input_handler) = window.platform_window.take_input_handler() {
-                if let Some(bounds) = input_handler.selected_bounds(window, cx) {
-                    window.platform_window.update_ime_position(bounds);
-                }
-                window.platform_window.set_input_handler(input_handler);
-            }
-        });
-    }
-
     /// Present a platform dialog.
     /// The provided message will be presented, along with buttons for each answer.
     /// When a button is clicked, the returned Receiver will receive the index of the clicked button.
@@ -4352,93 +4189,6 @@ impl Window {
             )
     }
 
-    /// Returns the key bindings for an action in a context.
-    pub fn bindings_for_action_in_context(
-        &self,
-        action: &dyn Action,
-        context: KeyContext,
-    ) -> Vec<KeyBinding> {
-        let dispatch_tree = &self.rendered_frame.dispatch_tree;
-        dispatch_tree.bindings_for_action(action, &[context])
-    }
-
-    /// Returns the highest precedence key binding for an action in a context. This is more
-    /// efficient than getting the last result of `bindings_for_action_in_context`.
-    pub fn highest_precedence_binding_for_action_in_context(
-        &self,
-        action: &dyn Action,
-        context: KeyContext,
-    ) -> Option<KeyBinding> {
-        let dispatch_tree = &self.rendered_frame.dispatch_tree;
-        dispatch_tree.highest_precedence_binding_for_action(action, &[context])
-    }
-
-    /// Returns any bindings that would invoke an action on the given focus handle if it were
-    /// focused. Bindings are returned in the order they were added. For display, the last binding
-    /// should take precedence.
-    pub fn bindings_for_action_in(
-        &self,
-        action: &dyn Action,
-        focus_handle: &FocusHandle,
-    ) -> Vec<KeyBinding> {
-        let dispatch_tree = &self.rendered_frame.dispatch_tree;
-        let Some(context_stack) = self.context_stack_for_focus_handle(focus_handle) else {
-            return vec![];
-        };
-        dispatch_tree.bindings_for_action(action, &context_stack)
-    }
-
-    /// Returns the highest precedence key binding that would invoke an action on the given focus
-    /// handle if it were focused. This is more efficient than getting the last result of
-    /// `bindings_for_action_in`.
-    pub fn highest_precedence_binding_for_action_in(
-        &self,
-        action: &dyn Action,
-        focus_handle: &FocusHandle,
-    ) -> Option<KeyBinding> {
-        let dispatch_tree = &self.rendered_frame.dispatch_tree;
-        let context_stack = self.context_stack_for_focus_handle(focus_handle)?;
-        dispatch_tree.highest_precedence_binding_for_action(action, &context_stack)
-    }
-
-    fn context_stack_for_focus_handle(
-        &self,
-        focus_handle: &FocusHandle,
-    ) -> Option<Vec<KeyContext>> {
-        let dispatch_tree = &self.rendered_frame.dispatch_tree;
-        let node_id = dispatch_tree.focusable_node_id(focus_handle.id)?;
-        let context_stack: Vec<_> = dispatch_tree
-            .dispatch_path(node_id)
-            .into_iter()
-            .filter_map(|node_id| dispatch_tree.node(node_id).context.clone())
-            .collect();
-        Some(context_stack)
-    }
-
-    /// Returns a generic event listener that invokes the given listener with the view and context associated with the given view handle.
-    pub fn listener_for<V: Render, E>(
-        &self,
-        view: &Entity<V>,
-        f: impl Fn(&mut V, &E, &mut Window, &mut Context<V>) + 'static,
-    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
-        let view = view.downgrade();
-        move |e: &E, window: &mut Window, cx: &mut App| {
-            view.update(cx, |view, cx| f(view, e, window, cx)).ok();
-        }
-    }
-
-    /// Returns a generic handler that invokes the given handler with the view and context associated with the given view handle.
-    pub fn handler_for<E: 'static, Callback: Fn(&mut E, &mut Window, &mut Context<E>) + 'static>(
-        &self,
-        entity: &Entity<E>,
-        f: Callback,
-    ) -> impl Fn(&mut Window, &mut App) + 'static {
-        let entity = entity.downgrade();
-        move |window: &mut Window, cx: &mut App| {
-            entity.update(cx, |entity, cx| f(entity, window, cx)).ok();
-        }
-    }
-
     /// Register a callback that can interrupt the closing of the current window based the returned boolean.
     /// If the callback returns false, the window won't be closed.
     pub fn on_window_should_close(
@@ -4466,25 +4216,6 @@ impl Window {
         self.next_frame
             .dispatch_tree
             .on_action(action_type, Rc::new(listener));
-    }
-
-    /// Register an action listener on the window for the next frame if the condition is true.
-    /// The type of action is determined by the first parameter of the given listener.
-    /// When the next frame is rendered the listener will be cleared.
-    ///
-    /// This is a fairly low-level method, so prefer using action handlers on elements unless you have
-    /// a specific need to register a global listener.
-    pub fn on_action_when(
-        &mut self,
-        condition: bool,
-        action_type: TypeId,
-        listener: impl Fn(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static,
-    ) {
-        if condition {
-            self.next_frame
-                .dispatch_tree
-                .on_action(action_type, Rc::new(listener));
-        }
     }
 
     /// Read information about the GPU backing this window.
@@ -4782,12 +4513,7 @@ pub enum ElementId {
     NamedChild(Box<ElementId>, SharedString),
 }
 
-impl ElementId {
-    /// Constructs an `ElementId::NamedInteger` from a name and `usize`.
-    pub fn named_usize(name: impl Into<SharedString>, integer: usize) -> ElementId {
-        Self::NamedInteger(name.into(), integer as u64)
-    }
-}
+impl ElementId {}
 
 impl Display for ElementId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -90,7 +90,7 @@ Elements opt in with `.track_focus(&handle)`, which during prepaint calls
 keystrokes and refreshes. Focus events and styles wait for the next draw,
 which compares old and new focus paths (focus ids from root to focus).
 `Context::on_blur` fires when the handle itself loses focus; `on_focus_out`
-when focus leaves it or its descendants. `Window::disable_focus` blurs for good.
+when focus leaves it or its descendants.
 
 `is_focused` compares with `window.focus`. `contains_focused` (the
 focused node is inside this one) and `within_focused` (the reverse) read
@@ -217,8 +217,8 @@ Precedence comes from `bindings_for_input` in
    matches below it, which disables a key; other `NoAction`s are skipped.
 5. A pending prefix is ignored when a later-added binding matches exactly.
 
-For hints and menus, `Window::bindings_for_action` and
-`keystroke_text_for` answer "which keys run this here".
+For hints and menus, `Window::bindings_for_action` answers
+"which keys run this here".
 
 ## Text input and IME
 

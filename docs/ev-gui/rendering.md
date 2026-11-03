@@ -46,7 +46,7 @@ surfaces, applies the current element opacity before inserting.
 | `Quad` | `paint_quad` | background (color or gradient), border widths and color, corner radii, solid or dashed `BorderStyle` |
 | `Path` | `paint_path` | a triangle list with a fill `Background` |
 | `Underline` | `paint_underline`, `paint_strikethrough` | a straight or wavy line |
-| `MonochromeSprite` | `paint_glyph`, `paint_svg` | an alpha-only atlas tile tinted with a color, with a 2D `TransformationMatrix` |
+| `MonochromeSprite` | `paint_glyph_born`, `paint_svg` | an alpha-only atlas tile tinted with a color, with a 2D `TransformationMatrix` |
 | `PolychromeSprite` | `paint_emoji`, `paint_image` | a BGRA atlas tile with opacity, grayscale and corner radii |
 | `PaintSurface` | `paint_surface` | a CoreVideo `CVPixelBuffer` (YCbCr) |
 

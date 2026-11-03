@@ -150,8 +150,7 @@ and stores the `S` that `f` returns. The window looks in `next_frame`, then
 That is how a scroll offset or pressed state follows an element while it keeps
 appearing. `window.use_keyed_state(key, cx, init)` builds on it: it returns an
 `Entity<S>` kept in element state and notifies the current view when that
-entity changes. `window.use_state(cx, init)` keys the same by the caller's
-source location (`#[track_caller]`), so do not call it in a loop.
+entity changes.
 
 ## Div in depth
 

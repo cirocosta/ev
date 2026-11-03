@@ -545,6 +545,17 @@ unsafe impl Send for MacWindowState {}
 pub(crate) struct MacWindow(Arc<Mutex<MacWindowState>>);
 
 impl MacWindow {
+    fn set_title(&mut self, title: &str) {
+        unsafe {
+            let app = NSApplication::sharedApplication(nil);
+            let window = self.0.lock().native_window;
+            let title = ns_string(title);
+            let _: () = msg_send![app, changeWindowsItem:window title:title filename:false];
+            let _: () = msg_send![window, setTitle: title];
+            self.0.lock().move_traffic_light();
+        }
+    }
+
     pub fn open(
         handle: AnyWindowHandle,
         WindowParams {
@@ -1074,17 +1085,6 @@ impl PlatformWindow for MacWindow {
         false
     }
 
-    fn set_title(&mut self, title: &str) {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            let window = self.0.lock().native_window;
-            let title = ns_string(title);
-            let _: () = msg_send![app, changeWindowsItem:window title:title filename:false];
-            let _: () = msg_send![window, setTitle: title];
-            self.0.lock().move_traffic_light();
-        }
-    }
-
     fn get_title(&self) -> String {
         unsafe {
             let title: id = msg_send![self.0.lock().native_window, title];
@@ -1152,30 +1152,6 @@ impl PlatformWindow for MacWindow {
                 }
             }
         }
-    }
-
-    fn set_edited(&mut self, edited: bool) {
-        unsafe {
-            let window = self.0.lock().native_window;
-            msg_send![window, setDocumentEdited: edited as BOOL]
-        }
-
-        // Changing the document edited state resets the traffic light position,
-        // so we have to move it again.
-        self.0.lock().move_traffic_light();
-    }
-
-    fn show_character_palette(&self) {
-        let this = self.0.lock();
-        let window = this.native_window;
-        this.executor
-            .spawn(async move {
-                unsafe {
-                    let app = NSApplication::sharedApplication(nil);
-                    let _: () = msg_send![app, orderFrontCharacterPalette: window];
-                }
-            })
-            .detach();
     }
 
     fn minimize(&self) {
@@ -1286,22 +1262,6 @@ impl PlatformWindow for MacWindow {
 
     fn gpu_specs(&self) -> Option<crate::GpuSpecs> {
         None
-    }
-
-    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
-        let executor = self.0.lock().executor.clone();
-        executor
-            .spawn(async move {
-                unsafe {
-                    let input_context: id =
-                        msg_send![class!(NSTextInputContext), currentInputContext];
-                    if input_context.is_null() {
-                        return;
-                    }
-                    let _: () = msg_send![input_context, invalidateCharacterCoordinates];
-                }
-            })
-            .detach()
     }
 
     fn titlebar_double_click(&self) {
