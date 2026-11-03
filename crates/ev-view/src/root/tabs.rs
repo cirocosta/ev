@@ -31,6 +31,26 @@ pub(super) struct Strip {
     pub(super) renders: usize,
 }
 
+impl Strip {
+    /// A strip not drawn yet: its digest differs from `shown`, so the first
+    /// sync notifies it.
+    fn unsynced(
+        root: WeakEntity<Root>,
+        shown: u64,
+        column: Option<u64>,
+        reveal_active: bool,
+    ) -> Self {
+        Self {
+            root,
+            shown: !shown,
+            column,
+            reveal_active,
+            #[cfg(test)]
+            renders: 0,
+        }
+    }
+}
+
 impl Render for Strip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -78,16 +98,14 @@ impl Root {
             .tab_view
             .get_or_insert_with(|| {
                 let root = cx.entity().downgrade();
-                cx.new(|_| Strip {
-                    root,
-                    shown: !shown,
-                    column: None,
-                    reveal_active: false,
-                    #[cfg(test)]
-                    renders: 0,
-                })
+                cx.new(|_| Strip::unsynced(root, shown, None, false))
             })
             .clone();
+        Self::sync_strip(view, shown, cx)
+    }
+
+    /// Redraws `view` only when the digest of what it shows changed.
+    fn sync_strip(view: gpui::Entity<Strip>, shown: u64, cx: &mut Context<Self>) -> AnyView {
         if view.read(cx).shown != shown {
             view.update(cx, |strip, cx| {
                 strip.shown = shown;
@@ -113,10 +131,7 @@ impl Root {
             .filter(|key| column.tabs.contains(key))
             .hash(&mut hash);
         for key in &column.tabs {
-            key.hash(&mut hash);
-            self.tab_title(key).hash(&mut hash);
-            self.tab_mark(key).hash(&mut hash);
-            self.tab_file(key).hash(&mut hash);
+            self.hash_tab(key, &mut hash);
         }
         let shown = hash.finish();
         let view = self
@@ -124,23 +139,10 @@ impl Root {
             .entry(column.id)
             .or_insert_with(|| {
                 let root = cx.weak_entity();
-                cx.new(|_| Strip {
-                    root,
-                    shown: !shown,
-                    column: Some(column.id),
-                    reveal_active: true,
-                    #[cfg(test)]
-                    renders: 0,
-                })
+                cx.new(|_| Strip::unsynced(root, shown, Some(column.id), true))
             })
             .clone();
-        if view.read(cx).shown != shown {
-            view.update(cx, |strip, cx| {
-                strip.shown = shown;
-                cx.notify();
-            });
-        }
-        AnyView::from(view)
+        Self::sync_strip(view, shown, cx)
     }
 
     /// A digest of everything the strip draws, so that other root frames
@@ -150,12 +152,18 @@ impl Root {
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
         for key in self.workbench.local_tabs() {
-            key.hash(&mut hash);
-            self.tab_title(key).hash(&mut hash);
-            self.tab_mark(key).hash(&mut hash);
-            self.tab_file(key).hash(&mut hash);
+            self.hash_tab(key, &mut hash);
         }
         hash.finish()
+    }
+
+    /// Adds what one tab draws to a strip's digest. a borrowed file tab
+    /// hashes as an owned one, so nothing is cloned to hash it.
+    fn hash_tab(&self, key: &Key, hash: &mut std::collections::hash_map::DefaultHasher) {
+        key.hash(hash);
+        self.tab_title(key).hash(hash);
+        self.tab_mark(key).hash(hash);
+        self.file_tabs.get(key).hash(hash);
     }
 
     pub(super) fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
@@ -492,6 +500,11 @@ impl Root {
         };
         let key = tabs[index].clone();
         self.select_tab(&key, cx);
+        self.focus_selected_composer();
+    }
+
+    /// Asks the box of the session now selected to take the keys.
+    pub(super) fn focus_selected_composer(&mut self) {
         self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
     }
 
@@ -607,7 +620,7 @@ impl Root {
             }
             if self.client_for(&key.0).is_some() {
                 self.select_tab(&key, cx);
-                self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+                self.focus_selected_composer();
                 return;
             }
         }
@@ -621,7 +634,7 @@ impl Root {
             return;
         };
         self.select_tab(&key, cx);
-        self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+        self.focus_selected_composer();
     }
 
     /// Closes the top page or overlay: Settings, a page such as the
@@ -655,7 +668,7 @@ impl Root {
         if let Some(session) = &self.session {
             session.update(cx, crate::session::SessionView::leave_feed_search);
         }
-        self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+        self.focus_selected_composer();
         cx.notify();
     }
 
@@ -911,12 +924,10 @@ impl Root {
     fn valid_file_path_menu(&self) -> bool {
         self.file_path_menu.as_ref().is_some_and(|menu| {
             self.tabs.contains(&menu.key)
-                && self.tab_file(&menu.key).is_some_and(|file| {
-                    file.machine == menu.file.machine
-                        && file.session == menu.file.session
-                        && file.path == menu.file.path
-                        && file.absolute_path == menu.file.absolute_path
-                })
+                && self
+                    .file_tabs
+                    .get(&menu.key)
+                    .is_some_and(|file| file.same_file(&menu.file))
         })
     }
 

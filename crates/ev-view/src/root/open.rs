@@ -482,7 +482,7 @@ impl Root {
             && self.session.as_ref().is_some_and(|view| view == source);
         if active {
             self.open_new(request, cx);
-            self.composer_focus = self.session.as_ref().map(Entity::entity_id);
+            self.focus_selected_composer();
         } else if let Some(client) = self.client_for(&request.machine) {
             self.ensure_tab(
                 (request.machine.clone(), request.session.clone()),

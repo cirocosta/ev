@@ -152,6 +152,16 @@ pub(crate) struct FileTab {
     pub absolute_path: Option<String>,
 }
 
+impl FileTab {
+    /// Whether both name one file, however unsaved either copy is.
+    pub(crate) fn same_file(&self, other: &Self) -> bool {
+        self.machine == other.machine
+            && self.session == other.session
+            && self.path == other.path
+            && self.absolute_path == other.absolute_path
+    }
+}
+
 impl SessionView {
     pub(crate) fn file_tab(&self, cx: &gpui::App) -> Option<FileTab> {
         if !self.files.visible {
