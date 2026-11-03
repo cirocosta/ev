@@ -724,11 +724,8 @@ fn negation_and_reverse() {
 }
 
 #[test]
-fn the_advertised_example_runs() {
-    let source = DESCRIPTION
-        .lines()
-        .find_map(|line| line.strip_prefix("Example: "))
-        .unwrap();
+fn paid_order_aggregation_example_runs() {
+    let source = r#"(let rows (json (get (call "read_file" (object "path" "rows.json")) "data" "content")) paid (filter r rows (= (get r "status") "paid")) groups (group-by r paid (get r "customer")) (map c (keys groups) [c (round (sum r (get groups c) (get r "amount")) 2)]))"#;
     let rows = r#"[{"status":"paid","customer":"a","amount":1.005},{"status":"open","customer":"a","amount":5},{"status":"paid","customer":"b","amount":2}]"#;
     let mut host = Fake {
         replies: vec![Ok(Reply {
@@ -739,6 +736,31 @@ fn the_advertised_example_runs() {
     };
     let out = eval_with(source, &Limits::default(), &mut host).unwrap();
     assert_eq!(out, r#"[["a",1],["b",2]]"#);
+}
+
+#[test]
+fn advertised_compute_before_write_example_runs() {
+    let source = DESCRIPTION
+        .lines()
+        .find_map(|line| line.strip_prefix("Example: "))
+        .unwrap();
+    assert!(DESCRIPTION.contains("Known numeric-array input [2,4,7] gives"));
+    assert!(DESCRIPTION.contains(r#"gives {"count":3,"sum":13}"#));
+    let mut host = Fake {
+        replies: vec![Ok(Reply {
+            text: String::new(),
+            data: Data::Value(json!({"content":"[2,4,7]"})),
+        })],
+        ..Fake::default()
+    };
+    assert_eq!(
+        eval_with(source, &Limits::default(), &mut host).unwrap(),
+        r#"{"count":3,"sum":13}"#
+    );
+    assert_eq!(
+        host.calls,
+        [("read_file".into(), r#"{"path":"rows.json"}"#.into())]
+    );
 }
 
 #[test]
