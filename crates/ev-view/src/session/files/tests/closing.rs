@@ -209,7 +209,7 @@ fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn file_failures_keep_drafts_and_share_recovery_controls(cx: &mut gpui::TestAppContext) {
+fn file_failures_keep_drafts_and_offer_operation_specific_recovery(cx: &mut gpui::TestAppContext) {
     for failure in ["load", "save", "claim"] {
         let view = view(cx);
         view.update(cx, |v, cx| v.surface_mode(true, true, cx));
@@ -237,16 +237,20 @@ fn file_failures_keep_drafts_and_share_recovery_controls(cx: &mut gpui::TestAppC
             assert_eq!(v.files.version, "v1");
             match failure {
                 "load" => assert!(v.files.notice.starts_with("Could not open a.rs:")),
-                "save" => assert!(
-                    v.files
-                        .notice
-                        .ends_with("Copy the draft before reloading to recover your text.")
-                ),
+                "save" => {
+                    assert!(v.files.notice.contains("save outcome is unknown"));
+                    assert!(v.files.notice.contains("Your draft is kept"));
+                }
                 _ => assert_eq!(v.files.notice, claim_error),
             }
         });
         assert!(cx.debug_bounds("file-reload").is_some(), "{failure}");
-        assert!(cx.debug_bounds("file-claim").is_some(), "{failure}");
+        assert!(cx.debug_bounds("file-copy-draft").is_some(), "{failure}");
+        assert_eq!(
+            cx.debug_bounds("file-claim").is_some(),
+            failure == "claim",
+            "{failure}"
+        );
         view.update(cx, |v, cx| {
             v.files.operation = Operation::Save;
             cx.notify();
@@ -314,7 +318,8 @@ fn connection_recovery_depends_on_pending_operation(cx: &mut gpui::TestAppContex
             assert_eq!(v.files.version, "v1");
         });
         assert_eq!(cx.debug_bounds("file-reload").is_some(), pending);
-        assert_eq!(cx.debug_bounds("file-claim").is_some(), pending);
+        assert_eq!(cx.debug_bounds("file-copy-draft").is_some(), pending);
+        assert!(cx.debug_bounds("file-claim").is_none());
         view.update(cx, |v, cx| {
             v.loaded_file(
                 FileContent {
@@ -347,7 +352,14 @@ fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) 
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
     cx.run_until_parked();
     assert!(cx.debug_bounds("file-more").is_none());
-    assert!(cx.debug_bounds("file-claim").is_some());
+    assert!(cx.debug_bounds("file-claim").is_none());
+    click(cx, "file-copy-draft");
+    assert_eq!(
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .as_deref(),
+        Some("draft")
+    );
     click(cx, "file-reload");
     view.read_with(cx, |v, _| {
         assert!(matches!(v.files.discard, Some(Discard::Reload)));

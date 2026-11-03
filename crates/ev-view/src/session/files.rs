@@ -117,6 +117,7 @@ enum Recovery {
     #[default]
     Unavailable,
     Available,
+    Control,
 }
 
 #[derive(Default)]
@@ -766,12 +767,12 @@ impl SessionView {
                 }
                 view.files.operation = Operation::Idle;
                 view.files.recovery = if result.is_err() {
-                    Recovery::Available
+                    Recovery::Control
                 } else {
                     Recovery::Unavailable
                 };
                 view.files.notice = match result {
-                    Ok(()) => "Control claimed. Save when the session is idle.".into(),
+                    Ok(()) => "Control claimed. Your draft is kept; save when ready.".into(),
                     Err(error) => error.to_string(),
                 };
                 cx.notify();
@@ -838,11 +839,7 @@ impl SessionView {
                         view.file_saved(file, close, closing_focus, cx);
                     }
                     Err(error) => {
-                        view.files.recovery = Recovery::Available;
-                        view.files.notice = format!(
-                            "{}: {error}. Copy the draft before reloading to recover your text.",
-                            error.code().unwrap_or("save failed")
-                        );
+                        view.file_save_failed(error.code(), &error.to_string());
                     }
                 }
                 cx.notify();
@@ -850,6 +847,30 @@ impl SessionView {
         })
         .detach();
         cx.notify();
+    }
+
+    fn file_save_failed(&mut self, code: Option<&str>, error: &str) {
+        self.files.recovery = if code == Some("not_controller") {
+            Recovery::Control
+        } else {
+            Recovery::Available
+        };
+        let advice = match code {
+            Some("not_controller") => "Your draft is kept. Take control before saving again.",
+            Some("conflict" | "file_conflict") => {
+                "The save conflicted with another change or operation. Your draft is kept. Check the disk version; copy the draft before reloading and reconciling."
+            }
+            Some("saved_uncertain") => {
+                "The file was replaced, but confirmation failed. Your draft is kept. Copy it and verify the disk version before retrying; do not blindly save again."
+            }
+            None => {
+                "The save outcome is unknown. Your draft is kept. Copy it and verify the disk version before retrying."
+            }
+            _ => {
+                "Your draft is kept. Resolve the error before retrying, or copy the draft before reloading."
+            }
+        };
+        self.files.notice = format!("{}: {error}. {advice}", code.unwrap_or("save failed"));
     }
 
     fn file_saved(
@@ -933,7 +954,7 @@ impl SessionView {
                     .child(self.files.notice.clone()),
             );
         }
-        if self.files.recovery == Recovery::Available
+        if self.files.recovery != Recovery::Unavailable
             && self.files.discard.is_none()
             && self.files.operation == Operation::Idle
         {
@@ -948,9 +969,22 @@ impl SessionView {
                         ),
                     )
                     .child(
-                        file_button("file-claim", "Take control to save", false)
-                            .on_click(cx.listener(|v, _, _, cx| v.claim_file_control(cx))),
-                    ),
+                        file_button("file-copy-draft", "Copy draft", false).on_click(cx.listener(
+                            |v, _, _, cx| {
+                                if let Some(editor) = &v.files.editor {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        editor.read(cx).text().to_owned(),
+                                    ));
+                                }
+                            },
+                        )),
+                    )
+                    .when(self.files.recovery == Recovery::Control, |row| {
+                        row.child(
+                            file_button("file-claim", "Take control to save", false)
+                                .on_click(cx.listener(|v, _, _, cx| v.claim_file_control(cx))),
+                        )
+                    }),
             );
         }
         if let Some(action) = self.files.discard {

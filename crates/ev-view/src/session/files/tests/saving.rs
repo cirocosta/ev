@@ -448,3 +448,45 @@ fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::Tes
     });
     input.read_with(cx, |input, _| assert_eq!(input.text(), "local query"));
 }
+
+#[gpui::test]
+fn save_failure_recovery_keeps_draft_and_only_offers_control_when_needed(
+    cx: &mut gpui::TestAppContext,
+) {
+    let view = view(cx);
+    view.update(cx, |v, cx| {
+        v.surface_mode(true, true, cx);
+        v.files.editor.as_ref().unwrap().update(cx, |e, cx| {
+            e.replace(DRAFT.into(), 1, cx);
+            e.saved("original".into(), cx);
+        });
+    });
+    let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
+    for (code, advice, control) in [
+        (Some("conflict"), "conflicted", false),
+        (Some("not_controller"), "Take control", true),
+        (Some("saved_uncertain"), "do not blindly save again", false),
+        (None, "outcome is unknown", false),
+        (Some("invalid"), "Resolve the error", false),
+    ] {
+        view.update(cx, |v, cx| {
+            v.file_save_failed(code, "fixture error");
+            assert!(v.dirty_file(cx));
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), DRAFT);
+            assert_eq!(v.files.version, "v1");
+            assert!(v.files.notice.contains(advice), "{}", v.files.notice);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("file-copy-draft").is_some());
+        assert_eq!(cx.debug_bounds("file-claim").is_some(), control);
+        // recovery reload still asks before destroying the dirty draft.
+        view.update(cx, |v, cx| {
+            v.finish_file(Discard::Reload, false, cx);
+            assert!(matches!(v.files.discard, Some(Discard::Reload)));
+            assert_eq!(v.files.editor.as_ref().unwrap().read(cx).text(), DRAFT);
+            v.files.discard = None;
+        });
+    }
+}
