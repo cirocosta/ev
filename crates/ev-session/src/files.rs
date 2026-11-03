@@ -2,7 +2,7 @@
 use crate::ErrorCode;
 use crate::journal::AppendClass;
 use crate::{
-    Arc, BTreeMap, Mutex, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
+    Arc, BTreeMap, Path, Result, Session, SessionError, Value, fs, json, lock, new_id, text,
 };
 use rustix::fs::{AtFlags, Mode, OFlags, open, openat, renameat, unlinkat};
 use sha2::{Digest as _, Sha256};
@@ -13,7 +13,6 @@ use std::{
 };
 
 const MAX_FILE: usize = 1 << 20;
-static SAVES: Mutex<()> = Mutex::new(());
 
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
@@ -188,10 +187,6 @@ impl Session {
         }
         self.save_file_at(client, request, None)
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep atomic replacement and its uncertainty boundary together"
-    )]
     fn save_file_at(
         self: &Arc<Self>,
         client: &str,
@@ -209,113 +204,33 @@ impl Session {
                 "file content must be UTF-8 text of at most 1 MB",
             ));
         }
+        components(&path)?;
         let cwd = {
             let mut owner = lock(&self.inner);
             self.action(&owner, client)?;
-            if owner.state.turn.is_some() || owner.saving {
-                return Err(SessionError::conflict("file saves require an idle session"));
+            if owner.saving {
+                return Err(SessionError::conflict("another file save is in progress"));
             }
             owner.saving = true;
             text(&owner.state.session, "cwd").to_owned()
         };
         let cwd = root.unwrap_or(cwd);
         let outcome = (|| {
-            let _save = lock(&SAVES);
-            let mut opened = OpenFile::open(&cwd, &path)?;
-            let before = opened.read()?;
-            if version.is_empty() || text(&before, "version") != version {
-                return Err(SessionError::conflict(
-                    "file changed; reload it before saving",
-                ));
-            }
-            let temporary = format!(".ev-save-{}", new_id());
-            let mut temporary_file: File = openat(
-                &opened.parent,
-                temporary.as_str(),
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::RUSR | Mode::WUSR,
-            )
-            .map_err(io_error)?
-            .into();
-            let write = (|| -> Result<()> {
-                temporary_file.set_permissions(opened.file.metadata()?.permissions())?;
-                temporary_file.write_all(content.as_bytes())?;
-                temporary_file.sync_all()?;
-                let mut current: File = openat(
-                    &opened.parent,
-                    opened.name.as_str(),
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )
-                .map_err(io_error)?
-                .into();
-                let metadata = current.metadata()?;
-                check_metadata(&metadata)?;
-                let mut bytes = Vec::new();
-                Read::by_ref(&mut current)
-                    .take((MAX_FILE + 1) as u64)
-                    .read_to_end(&mut bytes)?;
-                if file_version(&metadata, &bytes) != version {
-                    return Err(SessionError::conflict(
-                        "file changed; reload it before saving",
-                    ));
-                }
-                renameat(
-                    &opened.parent,
-                    temporary.as_str(),
-                    &opened.parent,
-                    opened.name.as_str(),
-                )
-                .map_err(io_error)?;
-                Ok(())
-            })();
-            if write.is_err() {
-                let _ = unlinkat(&opened.parent, temporary.as_str(), AtFlags::empty());
-            }
-            write?;
-            // rename committed; failures from here must tell the editor to reload.
-            let before_content = text(&before, "content");
+            let _publication = ev_tools::files::coordination::publication();
             let absolute = Path::new(&cwd).join(&path);
-            let mut facts = ev_tools::files::edit_facts(&absolute, before_content, &content, false)
-                .edit
-                .expect("edit facts");
-            let mut owner = lock(&self.inner);
-            if owner
-                .state
-                .touched
-                .contains(absolute.to_str().unwrap_or(""))
-            {
-                facts.before.clear();
-            }
-            let event = json!({"client":client,"edit":facts});
-            if let Err(error) = self.append(
-                &mut owner,
-                "file.edit",
-                "file_edit",
-                event,
-                AppendClass::Normal,
-            ) {
-                return Err(SessionError::new(
-                    ErrorCode::SavedUncertain,
-                    format!(
-                        "file saved, but its session record failed; reload before retrying: {error}"
-                    ),
-                ));
-            }
-            drop(owner);
-            let parent_file: File = opened.parent.into();
-            parent_file.sync_all().map_err(|e| {
-                SessionError::new(
-                    ErrorCode::SavedUncertain,
-                    format!("file saved, but directory sync failed; reload before retrying: {e}"),
-                )
-            })?;
-            read_file(&cwd, &path).map_err(|e| {
-                SessionError::new(
-                    ErrorCode::SavedUncertain,
-                    format!("file saved, but reread failed; reload before retrying: {e}"),
+            ev_tools::files::coordination::coordinate(&absolute, |key| {
+                self.replace_file_at(
+                    client,
+                    &cwd,
+                    SaveRequest {
+                        path,
+                        content,
+                        version,
+                    },
+                    key,
                 )
             })
+            .map_err(|error| SessionError::unavailable(error.to_string()))?
         })();
         {
             let mut owner = lock(&self.inner);
@@ -325,6 +240,126 @@ impl Session {
         self.start_turn();
         outcome
     }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep atomic replacement and its uncertainty boundary together"
+    )]
+    fn replace_file_at(
+        &self,
+        client: &str,
+        cwd: &str,
+        request: SaveRequest,
+        key: &Path,
+    ) -> Result<Value> {
+        let SaveRequest {
+            path,
+            content,
+            version,
+        } = request;
+        let mut opened = OpenFile::open(cwd, &path)?;
+        let before = opened.read()?;
+        if version.is_empty() || text(&before, "version") != version {
+            return Err(SessionError::conflict(
+                "file changed; reload it before saving",
+            ));
+        }
+        let temporary = format!(".ev-save-{}", new_id());
+        let mut temporary_file: File = openat(
+            &opened.parent,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(io_error)?
+        .into();
+        let write = (|| -> Result<()> {
+            temporary_file.set_permissions(opened.file.metadata()?.permissions())?;
+            temporary_file.write_all(content.as_bytes())?;
+            temporary_file.sync_all()?;
+            let mut current: File = openat(
+                &opened.parent,
+                opened.name.as_str(),
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io_error)?
+            .into();
+            let metadata = current.metadata()?;
+            check_metadata(&metadata)?;
+            let mut bytes = Vec::new();
+            Read::by_ref(&mut current)
+                .take((MAX_FILE + 1) as u64)
+                .read_to_end(&mut bytes)?;
+            if file_version(&metadata, &bytes) != version {
+                return Err(SessionError::conflict(
+                    "file changed; reload it before saving",
+                ));
+            }
+            renameat(
+                &opened.parent,
+                temporary.as_str(),
+                &opened.parent,
+                opened.name.as_str(),
+            )
+            .map_err(io_error)?;
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = unlinkat(&opened.parent, temporary.as_str(), AtFlags::empty());
+        }
+        write?;
+        ev_tools::files::coordination::human_saved(key);
+        // return the committed snapshot, never a later writer's version.
+        let metadata = temporary_file.metadata().map_err(|error| {
+            SessionError::new(
+                ErrorCode::SavedUncertain,
+                format!(
+                    "file saved, but version confirmation failed; reload before retrying: {error}"
+                ),
+            )
+        })?;
+        let saved_version = file_version(&metadata, content.as_bytes());
+        let saved = json!({"path":path,"content":content,"version":saved_version});
+        // rename committed; failures from here must tell the editor to reload.
+        let before_content = text(&before, "content");
+        let absolute = key;
+        let mut facts = ev_tools::files::edit_facts(absolute, before_content, &content, false)
+            .edit
+            .expect("edit facts");
+        let mut owner = lock(&self.inner);
+        if owner
+            .state
+            .touched
+            .contains(absolute.to_str().unwrap_or(""))
+        {
+            facts.before.clear();
+        }
+        let event = json!({"client":client,"edit":facts});
+        if let Err(error) = self.append(
+            &mut owner,
+            "file.edit",
+            "file_edit",
+            event,
+            AppendClass::Normal,
+        ) {
+            return Err(SessionError::new(
+                ErrorCode::SavedUncertain,
+                format!(
+                    "file saved, but its session record failed; reload before retrying: {error}"
+                ),
+            ));
+        }
+        drop(owner);
+        let parent_file: File = opened.parent.into();
+        parent_file.sync_all().map_err(|e| {
+            SessionError::new(
+                ErrorCode::SavedUncertain,
+                format!("file saved, but directory sync failed; reload before retrying: {e}"),
+            )
+        })?;
+        Ok(saved)
+    }
+
     pub fn changes(&self) -> Result<Value> {
         // file edits and tool results with edit facts both name an "edit".
         let events = self.events_mentioning("\"edit\"");

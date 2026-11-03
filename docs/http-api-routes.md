@@ -83,7 +83,7 @@ empty components, `.git`, and symlinks are refused. See
 | Route | Purpose |
 | --- | --- |
 | `GET /file?path=` | read text (at most 1 MB) with `version` and, in Git, `git_head` |
-| `PUT /file` | ctl; save `{path, content, version}`; idle session and existing file only |
+| `PUT /file` | ctl; versioned save `{path, content, version}` to an existing file, including during an active turn |
 | `GET /files?path=&git=defer` | a directory's entries (at most 2000); `defer` skips Git status |
 | `GET /files/status?path=` | Git status of a directory's entries |
 | `GET /files/all` | workspace paths, at most 50,000 |

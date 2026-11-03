@@ -575,6 +575,130 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn human_save_during_inference_preserves_active_turn() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("editable"), "before\n").unwrap();
+    let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
+    save["content"] = json!("human\n");
+    {
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "turn.start",
+                "turn_start",
+                json!({"id":"active-save"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+    }
+    let result = session.save_file("editor", save);
+    let turn = lock(&session.inner).state.turn.clone();
+    manager.shutdown().unwrap();
+    let content = fs::read_to_string(root.join("editable")).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(result.unwrap()["content"], "human\n");
+    assert_eq!(content, "human\n");
+    assert_eq!(turn.as_deref(), Some("active-save"));
+}
+
+#[test]
+fn human_save_blocks_an_inflight_models_stale_write_and_keeps_tool_context_adjacent() {
+    let script = Script::new(vec![Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: "stale-write".into(),
+            name: "write_file".into(),
+            arguments: json!({"path":"editable","content":"stale model text"}),
+        }],
+        ..Message::default()
+    }]);
+    script.release.store(false, Ordering::Release);
+    let (root, manager, session) = fixture(&script);
+    fs::write(root.join("editable"), "before").unwrap();
+    session.submit("editor", input("edit this file")).unwrap();
+    wait(|| !lock(&script.requests).is_empty());
+    let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
+    save["content"] = json!("human text");
+    let saved = session.save_file("editor", save).unwrap();
+    assert_eq!(saved["content"], "human text");
+    assert_eq!(
+        saved["version"],
+        read_file(root.to_str().unwrap(), "editable").unwrap()["version"]
+    );
+    script.release.store(true, Ordering::Release);
+    done(&session);
+    assert_eq!(
+        fs::read_to_string(root.join("editable")).unwrap(),
+        "human text"
+    );
+    let requests = lock(&script.requests);
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !requests[0]
+            .messages
+            .iter()
+            .any(|message| message.text.contains("native file editor"))
+    );
+    let messages = &requests[1].messages;
+    let call = messages
+        .iter()
+        .position(|message| !message.tool_calls.is_empty())
+        .unwrap();
+    assert_eq!(messages[call + 1].role, "tool");
+    assert!(messages[call + 1].text.contains("native human editor"));
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.text.contains("native file editor"))
+    );
+    drop(requests);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn human_save_uncertain_record_still_invalidates_tools_and_releases_reservation() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    let tools = session.toolset();
+    fs::write(root.join("editable"), "before").unwrap();
+    let mut save = read_file(root.to_str().unwrap(), "editable").unwrap();
+    save["content"] = json!("human");
+    lock(&session.inner).journal.fail_next_sync();
+    assert_eq!(
+        session.save_file("editor", save).unwrap_err().code,
+        ErrorCode::SavedUncertain
+    );
+    assert!(!lock(&session.inner).saving);
+    assert_eq!(fs::read_to_string(root.join("editable")).unwrap(), "human");
+    let result = tools.execute(
+        &ToolCall {
+            id: "stale".into(),
+            name: "write_file".into(),
+            arguments: json!({"path":"editable","content":"stale"}),
+        },
+        &AtomicBool::new(false),
+    );
+    assert!(result.failed, "{}", result.text);
+    assert!(result.text.contains("native human editor"));
+    // no leaked publication/target guard may block another versioned save.
+    let mut next = read_file(root.to_str().unwrap(), "editable").unwrap();
+    next["content"] = json!("second human save");
+    assert_eq!(
+        session.save_file("editor", next).unwrap_err().code,
+        ErrorCode::SavedUncertain
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("editable")).unwrap(),
+        "second human save"
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn human_save_rejects_stale_version_and_records_context() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);

@@ -296,6 +296,7 @@ impl codemode::Host for Host<'_> {
         self.started += 1;
         let start = chrono::Utc::now();
         let clock = Instant::now();
+        let mut publication = None;
         let (result, data) = match self.tools.effect(&call) {
             Err(error) => (ToolResult::failure(error), Data::FromText),
             Ok(effect) => {
@@ -314,6 +315,9 @@ impl codemode::Host for Host<'_> {
                         }
                     };
                 if allowed {
+                    if self.tools.local_file_mutation(&call) {
+                        publication = Some(ev_tools::files::coordination::publication());
+                    }
                     self.tools.execute_structured(&call, self.cancel)
                 } else {
                     (ToolResult::failure(super::DECLINED), Data::FromText)
@@ -331,6 +335,7 @@ impl codemode::Host for Host<'_> {
             "codemode_result",
             json!({"parent":self.parent,"call":call.id,"text":text,"failed":failed,"facts":facts,"attachments":attachments,"run":{"start":start,"duration_ms":clock.elapsed().as_millis()}}),
         )?;
+        drop(publication);
         if failed {
             return Err(format!("{name} failed: {}", ev_tools::cap_at(&text, 2048)));
         }
