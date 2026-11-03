@@ -994,32 +994,34 @@ impl Transcript {
             return;
         };
         let (_, segment) = thinking.identity();
-        if matches!(thinking, crate::Thinking::Delta { .. })
-            && !turn
-                .items
-                .iter()
-                .any(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment))
-        {
-            turn.items.push(Item::Thinking {
-                segment: segment.into(),
-                text: String::new(),
-                duration_ms: None,
-                ended: false,
-                truncated: false,
-                interrupted: false,
-            });
-        }
-        if let Some(Item::Thinking {
+        // this is the only place that adds a segment, so at most one matches.
+        let found = turn
+            .items
+            .iter()
+            .rposition(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment));
+        let index = match found {
+            Some(index) => index,
+            None if matches!(thinking, crate::Thinking::Delta { .. }) => {
+                turn.items.push(Item::Thinking {
+                    segment: segment.into(),
+                    text: String::new(),
+                    duration_ms: None,
+                    ended: false,
+                    truncated: false,
+                    interrupted: false,
+                });
+                turn.items.len() - 1
+            }
+            None => return,
+        };
+        if let Item::Thinking {
             text,
             duration_ms,
             ended,
             truncated,
             interrupted,
             ..
-        }) = turn
-            .items
-            .iter_mut()
-            .find(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment))
+        } = &mut turn.items[index]
         {
             match thinking {
                 crate::Thinking::Delta { delta, .. } => text.push_str(delta),
