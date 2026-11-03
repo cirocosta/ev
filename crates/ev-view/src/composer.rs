@@ -254,7 +254,7 @@ pub struct Composer<'a> {
     pub context: Option<AnyElement>,
     pub surface_height: f32,
     pub closed: bool,
-    pub empty: bool,
+    pub send_disabled: bool,
     /// Whether a dictation holds the box: nothing sends until it ends.
     pub dictation: Dictation,
 }
@@ -278,7 +278,7 @@ impl Composer<'_> {
                 )
                 .into(),
             _ => crate::shortcuts::hints::composer(
-                self.empty,
+                self.send_disabled,
                 self.voice.is_some(),
                 self.dictation == Dictation::Recording,
                 cx,
@@ -360,7 +360,7 @@ impl Composer<'_> {
             cx,
             action_row(
                 stop,
-                submit_button(&self.control, self.empty, send, self.submit_label)
+                submit_button(&self.control, self.send_disabled, send, self.submit_label)
                     .when_some(self.send_focus.as_ref(), |button, focus| {
                         button.track_focus(focus)
                     }),
@@ -795,12 +795,12 @@ enum Hint {
 
 fn submit_button(
     control: &Control,
-    empty: bool,
+    send_disabled: bool,
     send: OnClick,
     label: Option<&'static str>,
 ) -> gpui::Stateful<gpui::Div> {
     let taking = matches!(*control, Control::Other(_));
-    let arrow = if empty {
+    let arrow = if send_disabled {
         theme::faint()
     } else {
         theme::accent()
@@ -835,12 +835,12 @@ fn submit_button(
             b.min_h(px(30.))
                 .px_3()
                 .gap_1p5()
-                .bg(if empty {
+                .bg(if send_disabled {
                     theme::hover()
                 } else {
                     theme::accent()
                 })
-                .text_color(if empty {
+                .text_color(if send_disabled {
                     theme::faint()
                 } else {
                     theme::raised()
@@ -849,22 +849,26 @@ fn submit_button(
                 .child(icons::icon(
                     Icon::ArrowUp,
                     14.,
-                    if empty { arrow } else { theme::raised() },
+                    if send_disabled {
+                        arrow
+                    } else {
+                        theme::raised()
+                    },
                 ))
         })
-        .when((taking || label.is_some()) && empty, |b| {
+        .when((taking || label.is_some()) && send_disabled, |b| {
             b.bg(theme::hover()).text_color(theme::faint())
         })
-        .when((taking || label.is_some()) && !empty, |b| {
+        .when((taking || label.is_some()) && !send_disabled, |b| {
             b.bg(theme::accent())
                 .text_color(theme::raised())
                 .hover(|b| b.opacity(0.9))
         })
-        .when(label.is_none() && !taking && !empty, |b| {
+        .when(label.is_none() && !taking && !send_disabled, |b| {
             b.hover(|b| b.opacity(0.9))
         })
         .on_key_down(ev_view_ui::controls::tab_navigation)
-        .when(!empty, |b| b.on_click(send))
+        .when(!send_disabled, |b| b.on_click(send))
 }
 
 fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui::Div {
@@ -970,7 +974,7 @@ fn metadata(
 #[cfg(test)]
 fn footer(
     control: &Control,
-    empty: bool,
+    send_disabled: bool,
     send: OnClick,
     pickers: gpui::Div,
     hint: Hint,
@@ -979,7 +983,7 @@ fn footer(
         control,
         pickers,
         hint,
-        action_row(None, submit_button(control, empty, send, None)),
+        action_row(None, submit_button(control, send_disabled, send, None)),
         None,
     )
 }

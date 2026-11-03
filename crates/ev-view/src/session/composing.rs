@@ -1013,7 +1013,7 @@ impl SessionView {
             context: self.context_dock(view, surface_height, cx),
             surface_height,
             closed: self.transcript.state.closed,
-            empty: (empty && self.fork_composer.is_none())
+            send_disabled: (empty && self.fork_composer.is_none())
                 || self.fork_composer_pending()
                 || self.dictation.is_some()
                 || self.submitting.is_some()

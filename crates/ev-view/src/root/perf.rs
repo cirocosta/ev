@@ -205,7 +205,7 @@ fn root_with(cx: &mut App, machines: Vec<MachineSessions>, unfolded: bool) -> gp
         // half the finished turns ended before the record started.
         let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
         root.machines = Ok(hosted(machines));
-        root.replace();
+        root.replace_projects();
         if unfolded {
             unfold(&mut root);
         }

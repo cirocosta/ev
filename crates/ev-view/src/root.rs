@@ -251,7 +251,7 @@ pub struct Root {
     sending: HashSet<(Key, card::Act)>,
     /// The fastest frame interval the dots drawn last asked for, and the
     /// timer that redraws them; none when no drawn dot moves.
-    frames: Cell<Option<Duration>>,
+    dot_interval: Cell<Option<Duration>>,
     breath: Option<(Duration, Task<()>)>,
     /// Where the moving dots are, and the view that animates them.
     spots: Spots,
@@ -361,7 +361,7 @@ impl Root {
         self.forget_renamed_titles();
         self.tell_voice(cx);
         self.follow_notifications(cx);
-        self.replace();
+        self.replace_projects();
         self.mark_shown(cx);
         self.sync_label(cx);
         self.refresh_machine_page(cx);
@@ -460,9 +460,9 @@ impl Root {
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
-        let mut inbox_events = Self::inbox_events(&inbox, cx);
+        let mut window_subscriptions = Self::window_subscriptions(&inbox, cx);
         let session_filters = cx.new(session_filters::Controls::new);
-        inbox_events.push(cx.subscribe(&session_filters, |root, _, event, cx| {
+        window_subscriptions.push(cx.subscribe(&session_filters, |root, _, event, cx| {
             root.session_filter_event(event, cx);
         }));
         Self {
@@ -547,7 +547,7 @@ impl Root {
             armed: None,
             deletion: None,
             sending: HashSet::new(),
-            frames: Cell::new(None),
+            dot_interval: Cell::new(None),
             breath: None,
             spots,
             halos,
@@ -557,7 +557,7 @@ impl Root {
             toasts,
             bell,
             center,
-            subscriptions: inbox_events,
+            subscriptions: window_subscriptions,
             voice: None,
             #[cfg(test)]
             probe: None,
@@ -568,7 +568,7 @@ impl Root {
 
     /// What the root hears from the inbox, and from the panes as an edge
     /// is dragged.
-    fn inbox_events(inbox: &Entity<Inbox>, cx: &mut Context<Self>) -> Vec<Subscription> {
+    fn window_subscriptions(inbox: &Entity<Inbox>, cx: &mut Context<Self>) -> Vec<Subscription> {
         vec![
             cx.subscribe(inbox, |root, _, event: &InboxEvent, cx| {
                 root.inbox_event(event, cx);
@@ -591,7 +591,7 @@ impl Root {
                     if sidebar && now[0] <= 0. {
                         // the cached sidebar will not draw to retire its last dots.
                         root.spots.borrow_mut().clear();
-                        root.frames.set(None);
+                        root.dot_interval.set(None);
                         root.sync_breath(cx);
                     }
                     let external = root.workbench.columns.len() > 1;

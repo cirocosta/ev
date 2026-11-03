@@ -54,7 +54,7 @@ impl Root {
                 {
                     m.work_projects = Ok(changed.projects.clone());
                 }
-                root.replace();
+                root.replace_projects();
                 cx.notify();
             },
         )];

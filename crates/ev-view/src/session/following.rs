@@ -174,7 +174,7 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let batch = Followed::flatten(batch);
-        if self.prefolding.is_some() || !self.unfolded() {
+        if self.prefolding.is_some() || !self.pristine() {
             self.apply(batch, cx);
             return;
         }
@@ -194,7 +194,7 @@ impl SessionView {
             waiting.push(batch);
             return;
         }
-        if !self.unfolded() {
+        if !self.pristine() {
             self.apply_with(batch, Fold::Here, cx);
             return;
         }
@@ -225,7 +225,7 @@ impl SessionView {
     #[cfg(feature = "perf")]
     pub(crate) fn apply_sync(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let (replay, rest) = replay_prefix(Followed::flatten(batch));
-        if self.prefolding.is_none() && self.unfolded() && replay.len() >= PREFOLD_FROM {
+        if self.prefolding.is_none() && self.pristine() && replay.len() >= PREFOLD_FROM {
             self.apply_prefolded(prefold(replay), cx);
             self.apply(rest, cx);
         } else {
@@ -237,7 +237,7 @@ impl SessionView {
 
     /// Whether nothing has reached the transcript yet, so a folded
     /// replay can take its place.
-    fn unfolded(&self) -> bool {
+    fn pristine(&self) -> bool {
         !self.replayed && self.transcript.state.last_seq == 0 && self.transcript.entries.is_empty()
     }
 
@@ -258,7 +258,7 @@ impl SessionView {
             folded,
             summary_memo,
         } = prefolded;
-        if !self.unfolded() {
+        if !self.pristine() {
             // something reached the transcript meanwhile; fold it here.
             self.apply_with(batch, Fold::Here, cx);
             return;

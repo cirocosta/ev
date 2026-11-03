@@ -20,7 +20,7 @@ impl Root {
     /// Redraws the dots as often as the moving ones drawn last ask, and
     /// not at all when none moves.
     pub(super) fn sync_breath(&mut self, cx: &mut Context<Self>) {
-        let want = self.frames.get();
+        let want = self.dot_interval.get();
         if self.breath.as_ref().map(|(every, _)| *every) == want {
             return;
         }
@@ -129,14 +129,14 @@ impl Root {
         let at = match self.side_built {
             // a place to scroll to is found as the rows are built.
             Some((inputs, frames)) if inputs == built && scroll_to.is_none() => {
-                self.frames.set(frames);
+                self.dot_interval.set(frames);
                 None
             }
             _ => {
                 self.sync_session_filters(cx);
                 let (rows, at) = self.session_list_rows(scroll_to);
                 self.splice_side(rows);
-                self.side_built = Some((built, self.frames.get()));
+                self.side_built = Some((built, self.dot_interval.get()));
                 at
             }
         };
@@ -458,7 +458,7 @@ impl Root {
         let _trace = crate::perf::span(c"sidebar");
         let scroll_to = self.scroll_to.take();
         self.spots.borrow_mut().clear();
-        self.frames.set(None);
+        self.dot_interval.set(None);
         let sidebar = self.sidebar(scroll_to.as_ref(), cx);
         self.sync_breath(cx);
         sidebar
