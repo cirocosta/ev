@@ -16,7 +16,7 @@ use gpui::{
 
 use super::{
     Key, Row, SessionView,
-    rows::find_run_with,
+    rows::find_run,
     search::{DocumentId, Hit, Kind},
 };
 use crate::{cards, markdown, selection, theme};
@@ -161,7 +161,7 @@ impl SessionView {
         self.folds.open.insert(hit.document.entry);
         let key = Key::top(hit.document.entry, hit.document.item);
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry) {
-            if let Some((start, _)) = find_run_with(
+            if let Some((start, _)) = find_run(
                 super::rows::RunContext {
                     transcript: &self.transcript,
                     folds: &self.folds,

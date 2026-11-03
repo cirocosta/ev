@@ -575,7 +575,7 @@ const BUTTON: f32 = 29.;
 mod tests {
     use super::*;
     use crate::session::Key;
-    use crate::session::rows::tool_view;
+    use crate::session::rows::inspected_tool_view;
     use gpui::px;
     use serde_json::json;
 
@@ -1069,7 +1069,7 @@ mod tests {
                 let Some(ev_protocol::Item::Tool(tool)) = turn.items.last() else {
                     panic!("no call in turn {entry}");
                 };
-                tool_view(
+                inspected_tool_view(
                     &view.tool_views,
                     Key::top(entry, turn.items.len() - 1),
                     tool,

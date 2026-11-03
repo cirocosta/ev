@@ -12,7 +12,7 @@ impl ToolCache {
     }
 }
 
-/// The runs of a turn, as [`each_run`] finds them.
+/// The runs of a turn, as `each_run` finds them.
 fn runs(turn: &Turn) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
     runs_into(turn, &mut runs);
@@ -22,31 +22,27 @@ fn runs(turn: &Turn) -> Vec<(usize, usize)> {
 /// The runs of a turn into `runs`, which it clears first.
 fn runs_into(turn: &Turn, runs: &mut Vec<(usize, usize)>) {
     runs.clear();
-    each_run(turn, |run| {
+    each_run(turn, None, |run| {
         runs.push(run);
         ControlFlow::Continue(())
     });
 }
 
-fn each_run(turn: &Turn, mut f: impl FnMut((usize, usize)) -> ControlFlow<()>) {
-    each_run_with(turn, None, &mut f);
-}
-
 fn steps(turn: &Turn, entry: usize, open: impl Fn(usize) -> bool, scratch: &mut Scratch) {
-    steps_with(turn, entry, open, scratch, None, false);
+    turn_steps(turn, entry, open, scratch, None, false);
 }
 
 fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: bool) -> Vec<Step> {
-    child_steps_with_ranges(t, folds, call, originals, false)
+    super::child_steps(t, folds, call, originals, false)
 }
 
 /// What an explicitly inspected test card shows, from the cache or built once.
-pub(in crate::session) fn tool_view(
+pub(in crate::session) fn inspected_tool_view(
     views: &ToolCache,
     key: Key,
     tool: &ev_protocol::ToolCallItem,
 ) -> Rc<ToolView> {
-    tool_view_with(views, key, tool, true)
+    tool_view(views, key, tool, true)
 }
 
 pub(in crate::session) fn rows_with(
@@ -67,7 +63,7 @@ fn rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<Row> {
-    rows_with_ranges(t, folds, children, views, from, originals, false)
+    project_rows(t, folds, children, views, from, originals, false)
 }
 
 pub(in crate::session) fn shape(
@@ -76,17 +72,7 @@ pub(in crate::session) fn shape(
     children: &HashMap<(usize, usize), Child>,
     row: Row,
 ) -> u64 {
-    shape_with(t, folds, children, row, None)
-}
-
-fn shape_with(
-    t: &Transcript,
-    folds: &Folds,
-    children: &HashMap<(usize, usize), Child>,
-    row: Row,
-    views: Option<&ToolCache>,
-) -> u64 {
-    shape_with_originals(t, folds, children, row, views, false)
+    row_shape(t, folds, children, row, None, false)
 }
 
 fn activity_label(turn: &Turn, start: usize) -> String {
@@ -137,14 +123,7 @@ fn singleton_primary_items_are_direct_despite_activity_fold() {
         let mut folds = Folds::default();
         folds.open.insert(0);
         folds.activities.insert(Key::top(0, 0));
-        let rows = shaped_rows_with_originals(
-            &t,
-            &folds,
-            &HashMap::new(),
-            &ToolCache::default(),
-            0,
-            false,
-        );
+        let rows = shaped_rows(&t, &folds, &HashMap::new(), &ToolCache::default(), 0, false);
         assert!(
             rows.iter().any(|r| r.0 == Row::Item(0, 0)),
             "{name}: {rows:?}"
@@ -176,7 +155,7 @@ fn thinking_singleton_promotes_and_demotes_without_changing_source_key() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     let project = |t: &Transcript, folds: &Folds| {
-        shaped_rows_with_originals(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+        shaped_rows(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
             .into_iter()
             .map(|r| r.0)
             .collect::<Vec<_>>()
@@ -210,7 +189,7 @@ fn merged_shell_poll_singleton_uses_visible_count_and_search_originals() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     let project = |originals| {
-        shaped_rows_with_originals(
+        shaped_rows(
             &t,
             &folds,
             &HashMap::new(),
@@ -360,7 +339,7 @@ fn activity_nesting_preserves_child_scope_details_and_search_originals() {
     folds.open.insert(0);
     folds.calls.insert(Key::top(call.0, call.1));
     let project = |folds: &Folds, originals| {
-        shaped_rows_with_originals(&t, folds, &children, &ToolCache::default(), 0, originals)
+        shaped_rows(&t, folds, &children, &ToolCache::default(), 0, originals)
             .into_iter()
             .map(|r| r.0)
             .collect::<Vec<_>>()
@@ -429,8 +408,7 @@ fn unified_activity_has_nested_calls_without_inner_run() {
     }
     let mut folds = Folds::default();
     folds.open.insert(0);
-    let rows =
-        shaped_rows_with_originals(&t, &folds, &HashMap::new(), &ToolCache::default(), 0, false);
+    let rows = shaped_rows(&t, &folds, &HashMap::new(), &ToolCache::default(), 0, false);
     assert!(!rows.iter().any(|(row, _)| matches!(row, Row::Run(..))));
     assert_eq!(
         rows.iter()
@@ -467,7 +445,7 @@ fn activity_plan_updates_stay_transparent_to_nested_runs() {
     assert_eq!(activity_ranges(turn), [(1, 6)]);
     assert_eq!(activity_label(turn, 1), "Activity · 4 tools");
     let project = |folds: &Folds| {
-        shaped_rows_with_originals(&t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+        shaped_rows(&t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
             .into_iter()
             .map(|r| r.0)
             .collect::<Vec<_>>()
@@ -572,7 +550,7 @@ fn activity_chronology_boundaries_counts_and_sticky_folds() {
     let mut folds = Folds::default();
     folds.open.insert(0);
     let project = |t: &Transcript, folds: &Folds| {
-        shaped_rows_with_originals(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
+        shaped_rows(t, folds, &HashMap::new(), &ToolCache::default(), 0, false)
             .into_iter()
             .map(|r| r.0)
             .collect::<Vec<_>>()
@@ -697,18 +675,17 @@ fn assert_projection_shapes(
     originals: bool,
 ) {
     let expected_views = ToolCache::default();
-    let expected: Vec<_> =
-        rows_with_ranges(t, folds, children, &expected_views, 0, originals, true)
-            .into_iter()
-            .map(|row| {
-                (
-                    row,
-                    shape_with_originals(t, folds, children, row, Some(&expected_views), originals),
-                )
-            })
-            .collect();
+    let expected: Vec<_> = project_rows(t, folds, children, &expected_views, 0, originals, true)
+        .into_iter()
+        .map(|row| {
+            (
+                row,
+                row_shape(t, folds, children, row, Some(&expected_views), originals),
+            )
+        })
+        .collect();
     let views = ToolCache::default();
-    let actual = shaped_rows_with_originals(t, folds, children, &views, 0, originals);
+    let actual = shaped_rows(t, folds, children, &views, 0, originals);
     let expected = activity_rows(
         t,
         folds,
@@ -754,17 +731,16 @@ fn projection_shapes_start_at_requested_entry() {
     let children = no_children();
     for from in 0..=t.entries.len() {
         let views = ToolCache::default();
-        let expected: Vec<_> = rows_with_ranges(&t, &folds, &children, &views, from, false, true)
+        let expected: Vec<_> = project_rows(&t, &folds, &children, &views, from, false, true)
             .into_iter()
             .map(|row| {
                 (
                     row,
-                    shape_with_originals(&t, &folds, &children, row, Some(&views), false),
+                    row_shape(&t, &folds, &children, row, Some(&views), false),
                 )
             })
             .collect();
-        let actual =
-            shaped_rows_with_originals(&t, &folds, &children, &ToolCache::default(), from, false);
+        let actual = shaped_rows(&t, &folds, &children, &ToolCache::default(), from, false);
         let expected = activity_rows(&t, &folds, &children, expected, false, from, Some(&views));
         assert_eq!(actual, expected, "from entry {from}");
     }
@@ -1119,8 +1095,8 @@ fn consumed_polls_are_transparent_to_groups() {
         key,
         originals: false,
     };
-    assert_eq!(find_run_with(context, turn, |_| true), Some((0, 7)));
-    assert_eq!(run_end_with(context, turn), 7);
+    assert_eq!(find_run(context, turn, |_| true), Some((0, 7)));
+    assert_eq!(run_end(context, turn), 7);
     assert_eq!(
         run_shape(&t, turn, &folds, key, false),
         (7 << 32) | (6 << 1) | 1
@@ -1129,7 +1105,7 @@ fn consumed_polls_are_transparent_to_groups() {
     assert!(!cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, false));
     assert!(cache.grouping_changed(&t, &no_children(), &folds, Some(key), 0, true));
     assert_eq!(
-        find_run_with(
+        find_run(
             RunContext {
                 originals: true,
                 ..context
@@ -1204,7 +1180,7 @@ fn shell_and_experiment_without_facts_never_group_or_parse_output() {
         let views = ToolCache::default();
         let key = Key::top(0, 0);
         assert_eq!(
-            find_run_with(
+            find_run(
                 RunContext {
                     transcript: &t,
                     folds: &Folds::default(),
@@ -1217,7 +1193,7 @@ fn shell_and_experiment_without_facts_never_group_or_parse_output() {
             None
         );
         assert_eq!(
-            run_end_with(
+            run_end(
                 RunContext {
                     transcript: &t,
                     folds: &Folds::default(),
@@ -1276,20 +1252,17 @@ fn program_results_replace_pending_cache_and_keep_individual_rows() {
     };
     let cache = ToolCache::default();
     let key = Key::top(0, 2);
-    let before = tool_view_with(&cache, key, &pending, false);
+    let before = tool_view(&cache, key, &pending, false);
     assert_eq!(before.status, tools::Status::Running);
     transcript.push(&events[5]);
     let Item::Tool(done) = &transcript.turns().next().unwrap().items[2] else {
         panic!("program")
     };
-    let after = tool_view_with(&cache, key, done, false);
+    let after = tool_view(&cache, key, done, false);
     assert!(!Rc::ptr_eq(&before, &after));
     assert_eq!(after.status, tools::Status::Done);
     assert!(matches!(&after.body, tools::Body::Program(p) if !p.inline.is_empty()));
-    assert!(Rc::ptr_eq(
-        &after,
-        &tool_view_with(&cache, key, done, false)
-    ));
+    assert!(Rc::ptr_eq(&after, &tool_view(&cache, key, done, false)));
     let mut turn = transcript.turns().next().unwrap().clone();
     turn.items = vec![Item::Tool(done.clone()); 8];
     assert!(
@@ -1316,29 +1289,26 @@ fn mcp_inspection_is_lazy_cached_and_changes_on_result() {
     };
     let cache = ToolCache::default();
     let key = Key::top(0, 3);
-    let collapsed = tool_view_with(&cache, key, &pending, false);
+    let collapsed = tool_view(&cache, key, &pending, false);
     assert!(matches!(&collapsed.body, tools::Body::Text(text) if text.is_empty()));
-    let expanded = tool_view_with(&cache, key, &pending, true);
+    let expanded = tool_view(&cache, key, &pending, true);
     assert!(matches!(&expanded.body, tools::Body::Mcp { output, .. } if output.is_empty()));
     assert!(Rc::ptr_eq(
         &expanded,
-        &tool_view_with(&cache, key, &pending, true)
+        &tool_view(&cache, key, &pending, true)
     ));
     transcript.push(&events[call_at + 1]);
     let Item::Tool(done) = &transcript.turns().next().unwrap().items[3] else {
         panic!("MCP call");
     };
-    let result = tool_view_with(&cache, key, done, true);
+    let result = tool_view(&cache, key, done, true);
     assert!(!Rc::ptr_eq(&expanded, &result));
     assert!(matches!(&result.body, tools::Body::Mcp { output, .. }
         if !output.is_empty() && output.len() <= 32 * 1024));
-    assert!(Rc::ptr_eq(
-        &result,
-        &tool_view_with(&cache, key, done, true)
-    ));
+    assert!(Rc::ptr_eq(&result, &tool_view(&cache, key, done, true)));
     assert!(Rc::ptr_eq(
         &collapsed,
-        &tool_view_with(&cache, key, &pending, false)
+        &tool_view(&cache, key, &pending, false)
     ));
 }
 

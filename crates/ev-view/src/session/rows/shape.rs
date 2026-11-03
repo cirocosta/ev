@@ -6,14 +6,14 @@ use std::collections::HashMap;
 use ev_protocol::{Entry, Item, Transcript, Turn};
 
 use super::activity::activity_shape;
-use super::{Folds, Row, RunContext, Step, ToolCache, row_entry, run_end_with, test_facts};
+use super::{Folds, Row, RunContext, Step, ToolCache, row_entry, run_end, test_facts};
 use crate::session::Key;
 use crate::subagent::Child;
 
 /// What can change in a row once it is shown: a turn ends or folds, a
 /// run grows or opens, a call gets its result or shows it, an approval
 /// gets its decision.
-pub(in crate::session) fn shape_with_originals(
+pub(in crate::session) fn row_shape(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
@@ -148,7 +148,7 @@ pub(super) fn run_shape(
         key,
         originals,
     };
-    let end = run_end_with(context, turn);
+    let end = run_end(context, turn);
     let done = turn.items[key.item..end]
         .iter()
         .enumerate()

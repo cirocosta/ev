@@ -9,7 +9,7 @@ use std::rc::Rc;
 use ev_protocol::{Entry, Transcript};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Folds, RunContext, each_run_with};
+use super::{Folds, RunContext, each_run};
 use crate::session::Key;
 use crate::subagent::Child;
 use crate::tools;
@@ -66,7 +66,7 @@ impl ToolCache {
                 continue;
             };
             let mut runs = Vec::new();
-            each_run_with(
+            each_run(
                 turn,
                 source.map(|transcript| RunContext {
                     transcript,
@@ -143,7 +143,7 @@ pub(in crate::session) struct ToolView {
 }
 
 /// Collapsed MCP cards keep only status; inspection is built on demand.
-pub(in crate::session) fn tool_view_with(
+pub(in crate::session) fn tool_view(
     views: &ToolCache,
     key: Key,
     tool: &ev_protocol::ToolCallItem,

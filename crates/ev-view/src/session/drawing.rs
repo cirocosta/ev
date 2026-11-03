@@ -9,8 +9,8 @@ use gpui::{
 };
 
 use super::rows::{
-    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end_with, step_quiet,
-    stream_key, tool_view_with,
+    DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, run_end, step_quiet, stream_key,
+    tool_view,
 };
 use super::{Key, SessionView};
 use crate::border;
@@ -254,7 +254,7 @@ impl SessionView {
             key,
             originals: self.feed_search.is_some(),
         };
-        let end = run_end_with(context, turn);
+        let end = run_end(context, turn);
         let mut failed = 0;
         let calls: Vec<_> = turn.items[key.item..end]
             .iter()
@@ -908,7 +908,7 @@ impl SessionView {
     }
 
     pub(super) fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
-        tool_view_with(&self.tool_views, key, tool, self.folds.calls.contains(&key))
+        tool_view(&self.tool_views, key, tool, self.folds.calls.contains(&key))
     }
 
     pub(super) fn blocks(&self, key: Key, text: &str) -> Rc<Vec<Block>> {

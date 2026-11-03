@@ -8,8 +8,7 @@ use gpui::{Context, ListOffset, Pixels, px};
 #[cfg(test)]
 use super::rows::shape;
 use super::rows::{
-    Folds, Row, Step, TestRow, ToolCache, find_run_with, row_entry, shaped_rows_with_originals,
-    stream_rows, voice_rows,
+    Folds, Row, Step, TestRow, ToolCache, find_run, row_entry, shaped_rows, stream_rows, voice_rows,
 };
 use super::{Connection, Key, SessionView, common_ends, flip};
 use crate::tools;
@@ -173,7 +172,7 @@ impl SessionView {
             );
         }
         let originals = self.feed_search.is_some();
-        let mut rows: Vec<(Row, u64)> = shaped_rows_with_originals(
+        let mut rows: Vec<(Row, u64)> = shaped_rows(
             &self.transcript,
             &self.folds,
             &self.children,
@@ -354,7 +353,7 @@ impl SessionView {
             if !matches!(row, Row::Activity(..)) {
                 continue;
             }
-            let shape = super::rows::shape_with_originals(
+            let shape = super::rows::row_shape(
                 &self.transcript,
                 &self.folds,
                 &self.children,
@@ -799,7 +798,7 @@ impl SessionView {
                     continue;
                 }
                 let Entry::Turn(turn) = value else { continue };
-                find_run_with(
+                find_run(
                     super::rows::RunContext {
                         transcript: source,
                         folds: &self.folds,
@@ -835,7 +834,7 @@ impl SessionView {
         let Entry::Turn(turn) = source.entries.get(key.entry)? else {
             return None;
         };
-        let (start, _) = find_run_with(
+        let (start, _) = find_run(
             super::rows::RunContext {
                 transcript: source,
                 folds: &self.folds,
@@ -882,7 +881,7 @@ impl SessionView {
             self.folds.full.insert(Key::top(key.0, key.1));
         }
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
-            && let Some((start, _)) = find_run_with(
+            && let Some((start, _)) = find_run(
                 super::rows::RunContext {
                     transcript: &self.transcript,
                     folds: &self.folds,
@@ -1091,7 +1090,7 @@ fn protect_regrouping(
                     )
             })
             .collect();
-        find_run_with(
+        find_run(
             super::rows::RunContext {
                 transcript: source.expect("source turn"),
                 folds,

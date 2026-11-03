@@ -23,12 +23,12 @@ use activity::activity_rows;
 pub(super) use activity::{
     activity_group, activity_header, activity_key, activity_ranges, activity_summary,
 };
-pub(super) use cache::{ToolCache, ToolView, tool_view_with};
+pub(super) use cache::{ToolCache, ToolView, tool_view};
 pub(crate) use folds::Folds;
-pub(super) use shape::shape_with_originals;
+pub(super) use shape::row_shape;
 
 #[cfg(test)]
-pub(super) use tests::{rows_with, shape, tool_view};
+pub(super) use tests::{inspected_tool_view, rows_with, shape};
 
 /// A row inside one turn: an item, a run of calls, or a call inside an
 /// open run.
@@ -223,7 +223,7 @@ impl RunContext<'_> {
 /// Calls `f` with each run of four or more tool calls in a row, as an
 /// item range, in order, until it breaks. The first plan call stands
 /// apart, and later ones neither join nor end a run.
-fn each_run_with(
+fn each_run(
     turn: &Turn,
     source: Option<RunContext<'_>>,
     mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
@@ -275,13 +275,13 @@ fn each_run_with(
 }
 
 /// The lookup for rendering and reveal paths; `key` scopes the turn.
-pub(super) fn find_run_with(
+pub(super) fn find_run(
     context: RunContext<'_>,
     turn: &Turn,
     pick: impl Fn((usize, usize)) -> bool,
 ) -> Option<(usize, usize)> {
     let mut found = None;
-    each_run_with(turn, Some(context), |run| {
+    each_run(turn, Some(context), |run| {
         if pick(run) {
             found = Some(run);
             ControlFlow::Break(())
@@ -292,8 +292,8 @@ pub(super) fn find_run_with(
     found
 }
 
-pub(super) fn run_end_with(context: RunContext<'_>, turn: &Turn) -> usize {
-    find_run_with(context, turn, |r| r.0 == context.key.item).map_or(context.key.item, |r| r.1)
+pub(super) fn run_end(context: RunContext<'_>, turn: &Turn) -> usize {
+    find_run(context, turn, |r| r.0 == context.key.item).map_or(context.key.item, |r| r.1)
 }
 
 /// Buffers that the steps of one turn after another reuse.
@@ -306,7 +306,7 @@ struct Scratch {
 /// The steps of one turn into `scratch.steps`: its items, with runs of
 /// calls as one step and, when `open` says a run is open, its calls
 /// under it.
-fn steps_with(
+fn turn_steps(
     turn: &Turn,
     entry: usize,
     open: impl Fn(usize) -> bool,
@@ -317,7 +317,7 @@ fn steps_with(
     let Scratch { steps, runs } = scratch;
     runs.clear();
     if !unified {
-        each_run_with(turn, source, |run| {
+        each_run(turn, source, |run| {
             runs.push(run);
             ControlFlow::Continue(())
         });
@@ -382,7 +382,7 @@ fn steps_with(
 
 /// The steps a child shows under its call: what it did and said, without
 /// the task it was given, which the call already shows.
-fn child_steps_with_ranges(
+fn child_steps(
     t: &Transcript,
     folds: &Folds,
     call: (usize, usize),
@@ -394,7 +394,7 @@ fn child_steps_with_ranges(
     for (entry, e) in t.entries.iter().enumerate() {
         let Entry::Turn(turn) = e else { continue };
         let open = |start| folds.runs.contains(&Key::child(call, entry, start));
-        steps_with(
+        turn_steps(
             turn,
             entry,
             open,
@@ -423,7 +423,7 @@ fn child_steps_with_ranges(
 }
 
 /// The rows of the entries from `from` on, with the diffs of `views`.
-fn rows_with_ranges(
+fn project_rows(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
@@ -462,7 +462,7 @@ fn rows_with_ranges(
             continue;
         }
         let open = |start| folds.runs.contains(&Key::top(entry, start));
-        steps_with(
+        turn_steps(
             turn,
             entry,
             open,
@@ -492,13 +492,8 @@ fn rows_with_ranges(
                     tool_detail_rows(turn, folds, views, (e, i), cwd, false, &mut rows);
                     let child = children.get(&(e, i));
                     if let Some(child) = child.filter(|_| folds.calls.contains(&Key::top(e, i))) {
-                        let steps = child_steps_with_ranges(
-                            &child.transcript,
-                            folds,
-                            (e, i),
-                            originals,
-                            unified,
-                        );
+                        let steps =
+                            child_steps(&child.transcript, folds, (e, i), originals, unified);
                         rows.extend(steps.into_iter().map(|s| Row::Child((e, i), s)));
                     }
                 }
@@ -679,7 +674,7 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
 }
 
 /// display projection uses a single activity disclosure, independent of raw runs.
-pub(super) fn shaped_rows_with_originals(
+pub(super) fn shaped_rows(
     t: &Transcript,
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
@@ -687,10 +682,10 @@ pub(super) fn shaped_rows_with_originals(
     from: usize,
     originals: bool,
 ) -> Vec<(Row, u64)> {
-    let shaped = rows_with_ranges(t, folds, children, views, from, originals, true)
+    let shaped = project_rows(t, folds, children, views, from, originals, true)
         .into_iter()
         .map(|row| {
-            let shape = shape_with_originals(t, folds, children, row, Some(views), originals);
+            let shape = row_shape(t, folds, children, row, Some(views), originals);
             (row, shape)
         })
         .collect();
