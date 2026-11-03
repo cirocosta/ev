@@ -498,7 +498,7 @@ struct MetaRequest {
     if_title: Option<ev_protocol::Edited>,
 }
 
-pub(crate) fn select_model(
+fn select_model(
     settings: &mut Settings,
     catalog: &Value,
     provider: &str,

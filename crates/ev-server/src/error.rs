@@ -7,11 +7,11 @@ use serde_json::json;
 
 #[derive(Debug)]
 pub struct ServerError {
-    pub status: StatusCode,
-    pub code: String,
-    pub message: String,
+    pub(crate) status: StatusCode,
+    pub(crate) code: String,
+    pub(crate) message: String,
     /// The `Allow` header of a 405.
-    pub allow: Option<String>,
+    pub(crate) allow: Option<String>,
 }
 impl ServerError {
     pub(crate) fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
