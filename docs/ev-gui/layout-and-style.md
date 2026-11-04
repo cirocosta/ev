@@ -65,9 +65,9 @@ about 1.618 times the font size, the golden ratio.
 
 An element does not store a `Style`; it stores a `StyleRefinement`, the same
 struct with every field optional. `#[derive(Refineable)]` from
-[derive_refineable.rs](../../crates/ev-gui-derive-refineable/src/derive_refineable.rs)
+[ev-gui-derive-refineable](../../crates/ev-gui-derive-refineable/src/lib.rs)
 generates it. The trait in
-[refineable.rs](../../crates/ev-gui-refineable/src/refineable.rs) is:
+[ev-gui-refineable](../../crates/ev-gui-refineable/src/lib.rs) is:
 
 - `refine(&mut self, &Self::Refinement)` overwrites only the fields the
   refinement sets.

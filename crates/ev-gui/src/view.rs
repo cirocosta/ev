@@ -5,7 +5,7 @@ use crate::{
 };
 use crate::{Empty, Window};
 use anyhow::Result;
-use refineable::Refineable;
+use ev_gui_refineable::Refineable;
 use rustc_hash::FxHashSet;
 use std::mem;
 use std::rc::Rc;

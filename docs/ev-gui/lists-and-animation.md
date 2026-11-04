@@ -147,7 +147,7 @@ i?", and edits replace ranges of rows. A `Vec` of heights answers in O(n); a
 prefix-sum array answers fast but is rebuilt after a middle insert. A sum
 tree does both in time proportional to its height.
 
-`SumTree<T>` ([sum_tree.rs](../../crates/ev-gui-sum-tree/src/sum_tree.rs),
+`SumTree<T>` ([ev-gui-sum-tree](../../crates/ev-gui-sum-tree/src/lib.rs),
 vendored from Zed's `gpui_sum_tree` 0.2.2) is a B+ tree. Leaves hold items,
 and every node stores the `Summary` of its subtree: its items' summaries
 added up. A node holds up to `2 * TREE_BASE` children (`TREE_BASE` is 6; 2

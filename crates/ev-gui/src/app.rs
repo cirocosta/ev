@@ -24,7 +24,7 @@ use crate::util::{ResultExt, debug_panic};
 pub use async_context::*;
 pub use context::*;
 pub use entity_map::*;
-use http_client::{HttpClient, Url};
+use ev_gui_http_client::{HttpClient, Url};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use std::collections::VecDeque;
@@ -1675,10 +1675,10 @@ struct NullHttpClient;
 impl HttpClient for NullHttpClient {
     fn send(
         &self,
-        _req: http_client::Request<http_client::AsyncBody>,
+        _req: ev_gui_http_client::Request<ev_gui_http_client::AsyncBody>,
     ) -> futures::future::BoxFuture<
         'static,
-        anyhow::Result<http_client::Response<http_client::AsyncBody>>,
+        anyhow::Result<ev_gui_http_client::Response<ev_gui_http_client::AsyncBody>>,
     > {
         async move {
             anyhow::bail!("No HttpClient available");
@@ -1686,7 +1686,7 @@ impl HttpClient for NullHttpClient {
         .boxed()
     }
 
-    fn user_agent(&self) -> Option<&http_client::http::HeaderValue> {
+    fn user_agent(&self) -> Option<&ev_gui_http_client::http::HeaderValue> {
         None
     }
 

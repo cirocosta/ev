@@ -12,7 +12,7 @@ doctest = false
 
 [features]
 default = []
-test-support = ["leak-detection", "rand", "http_client/test-support"]
+test-support = ["leak-detection", "rand", "ev-gui-http-client/test-support"]
 leak-detection = ["backtrace"]
 runtime_shaders = []
 
@@ -20,14 +20,16 @@ runtime_shaders = []
 anyhow = { version = "1.0.86" }
 async-task = { version = "4.7" }
 backtrace = { version = "0.3", optional = true }
+ev-gui-http-client = { path = "../ev-gui-http-client" }
 ev-gui-layout = { path = "../ev-gui-layout" }
 ev-gui-macros = { path = "../ev-gui-macros" }
+ev-gui-refineable = { path = "../ev-gui-refineable" }
+ev-gui-sum-tree = { path = "../ev-gui-sum-tree" }
 ctor = { version = "0.4.0" }
 derive_more = { version = "0.99.17" }
 etagere = { version = "0.2" }
 futures = { version = "0.3" }
 hashbrown = { version = "0.17", default-features = false }
-http_client = { path = "../ev-gui-http-client", package = "ev-gui-http-client" }
 image = { version = "0.25.1" }
 inventory = { version = "0.3.19" }
 itertools = { version = "0.14.0" }
@@ -41,7 +43,6 @@ postage = { version = "0.5", features = ["futures-traits"] }
 profiling = { version = "1" }
 rand = { version = "0.9", optional = true }
 raw-window-handle = { version = "0.6" }
-refineable = { path = "../ev-gui-refineable", package = "ev-gui-refineable" }
 resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rustc-hash = { version = "2.1.0" }
 schemars = { version = "1.0", features = ["indexmap2"] }
@@ -53,7 +54,6 @@ smallvec = { version = "1.6", features = ["union"] }
 smol = { version = "2.0" }
 stacksafe = { version = "0.1" }
 strum = { version = "0.27.2", features = ["derive"] }
-sum_tree = { path = "../ev-gui-sum-tree", package = "ev-gui-sum-tree" }
 thiserror = { version = "2.0.12" }
 usvg = { version = "0.45.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
@@ -61,7 +61,7 @@ waker-fn = { version = "1.2.0" }
 
 [dev-dependencies]
 backtrace = { version = "0.3" }
-http_client = { path = "../ev-gui-http-client", package = "ev-gui-http-client", features = ["test-support"] }
+ev-gui-http-client = { path = "../ev-gui-http-client", features = ["test-support"] }
 lyon = { version = "1.0", features = ["extra"] }
 rand = { version = "0.9" }
 
