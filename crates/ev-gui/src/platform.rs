@@ -180,7 +180,7 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     ) -> oneshot::Receiver<usize>;
     fn activate(&self);
     fn is_active(&self) -> bool;
-    fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
+    fn set_opaque_background(&self);
     fn minimize(&self);
     fn zoom(&self);
     fn toggle_fullscreen(&self);
@@ -724,25 +724,6 @@ pub struct WindowOptions {
     /// Whether the window should be shown when created
     pub show: bool,
 
-    /// The kind of window to create
-    pub kind: WindowKind,
-
-    /// Whether the window should be movable by the user
-    pub is_movable: bool,
-
-    /// Whether the window should be resizable by the user
-    pub is_resizable: bool,
-
-    /// Whether the window should be minimized by the user
-    pub is_minimizable: bool,
-
-    /// The display to create the window on, if this is None,
-    /// the window will be created on the main display
-    pub display_id: Option<DisplayId>,
-
-    /// The appearance of the window background.
-    pub window_background: WindowBackgroundAppearance,
-
     /// Window minimum size
     pub window_min_size: Option<Size<Pixels>>,
 }
@@ -756,23 +737,9 @@ pub(crate) struct WindowParams {
     /// The titlebar configuration of the window
     pub titlebar: Option<TitlebarOptions>,
 
-    /// The kind of window to create
-    pub kind: WindowKind,
-
-    /// Whether the window should be movable by the user
-    pub is_movable: bool,
-
-    /// Whether the window should be resizable by the user
-    pub is_resizable: bool,
-
-    /// Whether the window should be minimized by the user
-    pub is_minimizable: bool,
-
     pub focus: bool,
 
     pub show: bool,
-
-    pub display_id: Option<DisplayId>,
 
     pub window_min_size: Option<Size<Pixels>>,
 }
@@ -823,12 +790,6 @@ impl Default for WindowOptions {
             }),
             focus: true,
             show: true,
-            kind: WindowKind::Normal,
-            is_movable: true,
-            is_resizable: true,
-            is_minimizable: true,
-            display_id: None,
-            window_background: WindowBackgroundAppearance::default(),
             window_min_size: None,
         }
     }
@@ -845,20 +806,6 @@ pub struct TitlebarOptions {
 
     /// The position of the macOS traffic light buttons
     pub traffic_light_position: Option<Point<Pixels>>,
-}
-
-/// The kind of window to create
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum WindowKind {
-    /// A normal application window
-    Normal,
-
-    /// A window that appears above all other windows, usually used for alerts or popups
-    /// use sparingly!
-    PopUp,
-
-    /// A floating window that appears on top of its parent window
-    Floating,
 }
 
 /// The appearance of the window, as defined by the operating system.
@@ -892,27 +839,6 @@ impl Default for WindowAppearance {
     fn default() -> Self {
         Self::Light
     }
-}
-
-/// The appearance of the background of the window itself, when there is
-/// no content or the content is transparent.
-#[derive(Copy, Clone, Debug, Default, PartialEq)]
-pub enum WindowBackgroundAppearance {
-    /// Opaque.
-    ///
-    /// This lets the window manager know that content behind this
-    /// window does not need to be drawn.
-    ///
-    /// Actual color depends on the system and themes should define a fully
-    /// opaque background color instead.
-    #[default]
-    Opaque,
-    /// Plain alpha transparency.
-    Transparent,
-    /// Transparency, but the contents behind the window are blurred.
-    ///
-    /// Not always supported.
-    Blurred,
 }
 
 /// The options that can be configured for a file dialog prompt

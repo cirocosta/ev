@@ -1,8 +1,8 @@
 use crate::util::Deferred;
 use crate::{
     AnyView, AnyWindowHandle, AppContext, AsyncApp, DispatchPhase, Effect, EntityId, EventEmitter,
-    FocusHandle, FocusOutEvent, Global, Reservation, Subscription, Task, WeakEntity,
-    WeakFocusHandle, Window, WindowHandle,
+    FocusHandle, FocusOutEvent, Subscription, Task, WeakEntity, WeakFocusHandle, Window,
+    WindowHandle,
 };
 use anyhow::Result;
 use futures::FutureExt;
@@ -126,31 +126,6 @@ impl<'a, T: 'static> Context<'a, T> {
             Box::new(move |this, cx| {
                 let this = this.downcast_mut().expect("invalid entity type");
                 on_release(this, cx);
-            }),
-        );
-        activate();
-        subscription
-    }
-
-    /// Register a callback to be run on the release of another entity
-    pub fn observe_release<T2>(
-        &self,
-        entity: &Entity<T2>,
-        on_release: impl FnOnce(&mut T, &mut T2, &mut Context<T>) + 'static,
-    ) -> Subscription
-    where
-        T: Any,
-        T2: 'static,
-    {
-        let entity_id = entity.entity_id();
-        let this = self.weak_entity();
-        let (subscription, activate) = self.app.release_listeners.insert(
-            entity_id,
-            Box::new(move |entity, cx| {
-                let entity = entity.downcast_mut().expect("invalid entity type");
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |this, cx| on_release(this, entity, cx));
-                }
             }),
         );
         activate();
@@ -439,18 +414,6 @@ impl<T> AppContext for Context<'_, T> {
         self.app.new(build_entity)
     }
 
-    fn reserve_entity<U: 'static>(&mut self) -> Reservation<U> {
-        self.app.reserve_entity()
-    }
-
-    fn insert_entity<U: 'static>(
-        &mut self,
-        reservation: Reservation<U>,
-        build_entity: impl FnOnce(&mut Context<U>) -> U,
-    ) -> Self::Result<Entity<U>> {
-        self.app.insert_entity(reservation, build_entity)
-    }
-
     fn update_entity<U: 'static, R>(
         &mut self,
         handle: &Entity<U>,
@@ -493,20 +456,6 @@ impl<T> AppContext for Context<'_, T> {
         U: 'static,
     {
         self.app.read_window(window, read)
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.app.background_executor.spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> Self::Result<R>
-    where
-        G: Global,
-    {
-        self.app.read_global(callback)
     }
 }
 

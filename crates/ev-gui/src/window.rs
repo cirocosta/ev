@@ -14,8 +14,8 @@ use crate::{
     RenderImageParams, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS, ScaledPixels,
     Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet, Subscription,
     TabStopMap, Task, TextStyle, TextStyleRefinement, TransformationMatrix, Underline,
-    UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowOptions,
-    WindowParams, WindowTextSystem, point, prelude::*, px, size, transparent_black,
+    UnderlineStyle, WindowAppearance, WindowBounds, WindowOptions, WindowParams, WindowTextSystem,
+    point, prelude::*, px, size, transparent_black,
 };
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(target_os = "macos")]
@@ -461,15 +461,6 @@ impl<V: Focusable> Focusable for Entity<V> {
     }
 }
 
-/// ManagedView is a view (like a Modal, Popover, Menu, etc.)
-/// where the lifecycle of the view is handled by another view.
-pub trait ManagedView: Focusable + EventEmitter<DismissEvent> + Render {}
-
-impl<M: Focusable + EventEmitter<DismissEvent> + Render> ManagedView for M {}
-
-/// Emitted by implementers of [`ManagedView`] to indicate the view should be dismissed, such as when a view is presented as a modal.
-pub struct DismissEvent;
-
 type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub(crate) type AnyMouseListener =
@@ -888,7 +879,7 @@ pub(crate) struct ElementStateBox {
     pub(crate) type_name: &'static str,
 }
 
-fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> Bounds<Pixels> {
+fn default_bounds(cx: &mut App) -> Bounds<Pixels> {
     const DEFAULT_WINDOW_OFFSET: Point<Pixels> = point(px(0.), px(35.));
 
     // TODO, BUG: if you open a window with the currently active window
@@ -901,11 +892,7 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> Bounds<Pixels>
             bounds
         })
         .unwrap_or_else(|| {
-            let display = display_id
-                .map(|id| cx.find_display(id))
-                .unwrap_or_else(|| cx.primary_display());
-
-            display
+            cx.primary_display()
                 .map(|display| display.default_bounds())
                 .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), DEFAULT_WINDOW_SIZE))
         })
@@ -922,30 +909,19 @@ impl Window {
             titlebar,
             focus,
             show,
-            kind,
-            is_movable,
-            is_resizable,
-            is_minimizable,
-            display_id,
-            window_background,
             window_min_size,
         } = options;
 
         let bounds = window_bounds
             .map(|bounds| bounds.get_bounds())
-            .unwrap_or_else(|| default_bounds(display_id, cx));
+            .unwrap_or_else(|| default_bounds(cx));
         let mut platform_window = cx.platform.open_window(
             handle,
             WindowParams {
                 bounds,
                 titlebar,
-                kind,
-                is_movable,
-                is_resizable,
-                is_minimizable,
                 focus,
                 show,
-                display_id,
                 window_min_size,
             },
         )?;
@@ -974,7 +950,7 @@ impl Window {
         let last_input_timestamp = Rc::new(Cell::new(Instant::now()));
         let last_draw_timestamp = Rc::new(Cell::new(Instant::now()));
 
-        platform_window.set_background_appearance(window_background);
+        platform_window.set_opaque_background();
 
         if let Some(ref window_open_state) = window_bounds {
             match window_open_state {
@@ -1497,29 +1473,6 @@ impl Window {
         )
     }
 
-    /// Register a callback to be invoked when the given `Entity` is released.
-    pub fn observe_release<T>(
-        &self,
-        entity: &Entity<T>,
-        cx: &mut App,
-        mut on_release: impl FnOnce(&mut T, &mut Window, &mut App) + 'static,
-    ) -> Subscription
-    where
-        T: 'static,
-    {
-        let entity_id = entity.entity_id();
-        let window_handle = self.handle;
-        let (subscription, activate) = cx.release_listeners.insert(
-            entity_id,
-            Box::new(move |entity, cx| {
-                let entity = entity.downcast_mut().expect("invalid entity type");
-                let _ = window_handle.update(cx, |_, window, cx| on_release(entity, window, cx));
-            }),
-        );
-        activate();
-        subscription
-    }
-
     /// Creates an [`AsyncWindowContext`], which has a static lifetime and can be held across
     /// await points in async code.
     pub fn to_async(&self, cx: &App) -> AsyncWindowContext {
@@ -1636,12 +1589,6 @@ impl Window {
     /// Asks the platform to move the window with the mouse. macOS does nothing here.
     pub fn start_window_move(&self) {
         self.platform_window.start_window_move()
-    }
-
-    /// Sets the window background appearance.
-    pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
-        self.platform_window
-            .set_background_appearance(background_appearance);
     }
 
     /// Determine the display on which the window is visible.

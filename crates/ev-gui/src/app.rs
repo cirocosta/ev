@@ -27,13 +27,12 @@ use std::collections::VecDeque;
 pub use test_context::*;
 
 use crate::{
-    Action, Any, AnyView, AnyWindowHandle, AppContext, AssetSource, BackgroundExecutor, Bounds,
+    Action, Any, AnyView, AnyWindowHandle, AppContext, AssetSource, BackgroundExecutor,
     ClipboardItem, CursorStyle, DispatchPhase, DisplayId, EventEmitter, FocusHandle, FocusMap,
     ForegroundExecutor, Global, KeyBinding, Keymap, Keystroke, LayoutId, Menu, PathPromptOptions,
     Pixels, Platform, PlatformAtlas, PlatformDisplay, Point, Render, RenderImage,
-    RenderImageParams, Reservation, SubscriberSet, Subscription, SvgRenderer, Task, TextSystem,
-    Window, WindowAppearance, WindowHandle, WindowId, WindowInvalidator, current_platform,
-    init_app_menus,
+    RenderImageParams, SubscriberSet, Subscription, SvgRenderer, Task, TextSystem, Window,
+    WindowAppearance, WindowHandle, WindowId, WindowInvalidator, current_platform, init_app_menus,
 };
 
 mod async_context;
@@ -1238,22 +1237,6 @@ impl AppContext for App {
         })
     }
 
-    fn reserve_entity<T: 'static>(&mut self) -> Self::Result<Reservation<T>> {
-        Reservation(self.entities.reserve())
-    }
-
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: Reservation<T>,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>> {
-        self.update(|cx| {
-            let slot = reservation.0;
-            let entity = build_entity(&mut Context::new_context(cx, slot.downgrade()));
-            cx.entities.insert(slot, entity)
-        })
-    }
-
     /// Updates the entity referenced by the given handle. The function is passed a mutable reference to the
     /// entity along with a `Context` for the entity.
     fn update_entity<T: 'static, R>(
@@ -1319,21 +1302,6 @@ impl AppContext for App {
             .map_err(|_| anyhow!("root view's type has changed"))?;
 
         Ok(read(view, self))
-    }
-
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static,
-    {
-        self.background_executor.spawn(future)
-    }
-
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> Self::Result<R>
-    where
-        G: Global,
-    {
-        let mut g = self.global::<G>();
-        callback(g, self)
     }
 }
 
