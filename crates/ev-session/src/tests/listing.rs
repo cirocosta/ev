@@ -272,3 +272,83 @@ fn listings_share_the_summaries_that_did_not_change() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let directory = root.join("sessions");
+    let healthy = text(&session.info(), "id").to_owned();
+    let damaged = text(
+        &manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap()
+            .info(),
+        "id",
+    )
+    .to_owned();
+    manager.shutdown().unwrap();
+    let path = directory.join(format!("{damaged}.jsonl"));
+    let whole = fs::read(&path).unwrap();
+    let mut broken = b"not a record\n".to_vec();
+    broken.extend_from_slice(&whole);
+    fs::write(&path, &broken).unwrap();
+
+    let reopened = Manager::open(private_config(directory.clone())).unwrap();
+    let listed = reopened.list().unwrap();
+    assert_eq!(listed.len(), 2);
+    let row = listed.iter().find(|info| info["id"] == damaged.as_str());
+    let row = row.unwrap();
+    assert!(text(row, "damaged").contains("line 1"));
+    // clients decode rows; this one must take a place in their lists.
+    let info: ev_client::SessionInfo = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!(info.status, "closed");
+    assert!(listed.iter().any(|info| info["id"] == healthy.as_str()));
+
+    // a listing is no way into the session: both stay strict.
+    assert_eq!(
+        reopened.get(&damaged).err().unwrap().code,
+        ErrorCode::Invalid
+    );
+    assert_eq!(
+        reopened.describe(&damaged).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    let peers = reopened.peer_list(0, 10).unwrap();
+    assert_eq!(peers.sessions.len(), 1);
+
+    // the fold repeats only for a journal that changed.
+    let kept = reopened.summaries().map[&damaged].1.clone();
+    lock(&reopened.stamped).at = None;
+    reopened.list().unwrap();
+    assert!(Arc::ptr_eq(&reopened.summaries().map[&damaged].1, &kept));
+    fs::write(&path, &whole).unwrap();
+    lock(&reopened.stamped).at = None;
+    assert!(
+        reopened
+            .list()
+            .unwrap()
+            .iter()
+            .all(|info| info.get("damaged").is_none())
+    );
+    reopened.shutdown().unwrap();
+
+    // the row is never saved: another build may read the journal.
+    fs::write(&path, &broken).unwrap();
+    fs::remove_file(directory.join(".summaries.json")).unwrap();
+    let again = Manager::open(private_config(directory.clone())).unwrap();
+    again.list().unwrap();
+    again.shutdown().unwrap();
+    let saved = fs::read_to_string(directory.join(".summaries.json")).unwrap();
+    assert!(saved.contains(&healthy));
+    assert!(!saved.contains(&damaged));
+    fs::remove_dir_all(root).unwrap();
+}

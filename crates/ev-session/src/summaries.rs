@@ -97,7 +97,11 @@ pub(crate) fn snapshot(kept: &mut KeptSummaries, ids: &[String]) -> Option<Snaps
         .iter()
         .filter_map(|id| {
             let (stamp, summary) = kept.map.get(id)?;
-            Some((id.clone(), stamp.clone(), summary.clone()))
+            // another build may read a journal this one calls damaged.
+            summary
+                .get("damaged")
+                .is_none()
+                .then(|| (id.clone(), stamp.clone(), summary.clone()))
         })
         .collect();
     Some(Snapshot {
