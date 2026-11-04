@@ -11,6 +11,8 @@ use std::sync::Weak;
 struct Recording {
     replies: Arc<Mutex<VecDeque<Message>>>,
     requests: Arc<Mutex<Vec<Request>>>,
+    /// The next request is over the provider's context limit.
+    overflow: Arc<AtomicBool>,
 }
 impl Provider for Recording {
     fn model(&self) -> &'static str {
@@ -23,10 +25,16 @@ impl Provider for Recording {
         _progress: &mut dyn FnMut(Progress),
     ) -> std::result::Result<Response, Error> {
         // every image here is this one, and the session may have unloaded
-        // by the time a check renders the request.
-        let mut kept = request.clone();
-        kept.blobs = Some(Arc::new(|_: &str| Ok(GIF.to_vec())));
-        lock(&self.requests).push(kept);
+        // by the time a check renders the request. A compaction's summary
+        // is a side request, in no session's prompt.
+        if !request.single_attempt {
+            let mut kept = request.clone();
+            kept.blobs = Some(Arc::new(|_: &str| Ok(GIF.to_vec())));
+            lock(&self.requests).push(kept);
+        }
+        if self.overflow.swap(false, Ordering::AcqRel) {
+            return Err(Error::ContextLimit("too long".into()));
+        }
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
                 role: "assistant".into(),
@@ -50,16 +58,26 @@ const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!
 struct Camera(Weak<Session>);
 impl ev_tools::ToolExtension for Camera {
     fn specs(&self) -> Vec<ev_protocol::model::ToolSpec> {
-        vec![ev_protocol::model::ToolSpec {
-            name: "snap".into(),
-            description: "Take a picture.".into(),
-            parameters: json!({"type":"object","properties":{}}),
-        }]
+        ["snap", "interrupted"]
+            .map(|name| ev_protocol::model::ToolSpec {
+                name: name.into(),
+                description: "Take a picture.".into(),
+                parameters: json!({"type":"object","properties":{}}),
+            })
+            .to_vec()
     }
     fn effect(&self, call: &ToolCall) -> Option<ev_tools::Result<Option<String>>> {
-        (call.name == "snap").then_some(Ok(None))
+        ["snap", "interrupted"]
+            .contains(&call.name.as_str())
+            .then_some(Ok(None))
     }
     fn execute(&self, call: &ToolCall, _: &AtomicBool) -> Option<ev_tools::ToolResult> {
+        // the user steers the turn while this call runs.
+        if call.name == "interrupted" {
+            let session = self.0.upgrade()?;
+            session.submit("client", input("steered")).unwrap();
+            return Some(ev_tools::ToolResult::text("taken"));
+        }
         if call.name != "snap" {
             return None;
         }
@@ -161,7 +179,7 @@ fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
         vec![calls(&[snap()]), reply("saw five")],
         vec![reply("done")],
     ];
-    let mut scene = Scene::new(|_| {});
+    let mut scene = Scene::new();
     mcp_server(&scene.root);
     let mut starts = Vec::new();
     for (index, replies) in turns.into_iter().enumerate() {
@@ -189,7 +207,10 @@ struct Scene {
     turns: usize,
 }
 impl Scene {
-    fn new(setup: impl FnOnce(&mut Config)) -> Self {
+    fn new() -> Self {
+        Self::with(|_, _| {})
+    }
+    fn with(setup: impl FnOnce(&mut Config, &Path)) -> Self {
         let recording = Recording::default();
         let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
         fs::create_dir(&root).unwrap();
@@ -198,7 +219,7 @@ impl Scene {
         config.tool_extensions = Some(Arc::new(|session: &Session| {
             vec![Arc::new(Camera(session.me.clone())) as Arc<dyn ev_tools::ToolExtension>]
         }));
-        setup(&mut config);
+        setup(&mut config, &root);
         let manager = Manager::open(config).unwrap();
         let session = manager
             .create(
@@ -246,6 +267,12 @@ impl Scene {
         wait(|| self.manager.unload_idle(std::time::Duration::ZERO).len() == 1);
         let session = self.manager.get(&id).unwrap();
         Self { session, ..self }
+    }
+    fn record(&self, kind: &str, value: Value) {
+        let mut owner = lock(&self.session.inner);
+        self.session
+            .append(&mut owner, kind, kind, value, AppendClass::Normal)
+            .unwrap();
     }
     /// Every request so far; every reply was used.
     fn requests(&self) -> Vec<Request> {
@@ -405,7 +432,7 @@ fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
 
 #[test]
 fn a_first_mcp_server_mid_session_leaves_the_tool_list_alone() {
-    let mut scene = Scene::new(|_| {});
+    let mut scene = Scene::new();
     scene.turn(input("before"), vec![reply("one")]);
     mcp_server(&scene.root);
     scene.turn(input("after"), vec![reply("two")]);
@@ -476,4 +503,153 @@ fn extends_the_previous_prompt(requests: &[Request], starts: &[usize]) {
             "{index}: {previous:?} {next:?}"
         );
     }
+}
+
+/// Each adapter that renders every request finds these breaks.
+fn assert_breaks(requests: &[Request], check: impl Fn(&[Rendered], &[(usize, usize, Break)])) {
+    for render in [chat as fn(&Request) -> Rendered, chat_marked, codex] {
+        let rendered: Vec<_> = requests.iter().map(render).collect();
+        check(&rendered, &breaks(&rendered));
+    }
+}
+fn assert_no_breaks(requests: &[Request]) {
+    assert_breaks(requests, |_, found| assert_eq!(found, []));
+}
+fn mentions(request: &Request, text: &str) -> bool {
+    request.messages.iter().any(|m| m.text.contains(text))
+}
+
+#[test]
+fn steering_adds_to_the_end() {
+    let mut scene = Scene::new();
+    scene.turn(
+        input("start"),
+        vec![calls(&[("interrupted", json!({}))]), reply("done")],
+    );
+    let requests = scene.requests();
+    assert!(mentions(requests.last().unwrap(), "steered"));
+    assert_no_breaks(&requests);
+    scene.end();
+}
+
+#[test]
+fn memory_recall_adds_to_the_end() {
+    let mut scene = Scene::with(|config, root| {
+        config.memory = Some(Arc::new(
+            ev_store::memory::Store::open(root.join("memory"), "here").unwrap(),
+        ));
+    });
+    let id = text(&scene.session.info(), "id").to_owned();
+    let fact = |key: &str, text: &str| json!({"id":key,"level":"session","scope":id,"text":text});
+    scene.record("memory", fact("a", "alpha note"));
+    scene.turn(input("alpha"), vec![reply("one")]);
+    scene.record("memory", fact("b", "bravo note"));
+    scene.turn(input("bravo"), vec![reply("two")]);
+    let requests = scene.requests();
+    assert!(mentions(&requests[0], "alpha note"));
+    assert!(mentions(&requests[1], "bravo note"));
+    assert_no_breaks(&requests);
+    scene.end();
+}
+
+#[test]
+fn planning_adds_to_the_end() {
+    let mut scene = Scene::new();
+    scene.turn(input("one"), vec![reply("one")]);
+    scene.record("planning", json!({"enabled":true,"client":"human"}));
+    scene.turn(input("two"), vec![reply("two")]);
+    scene.record("planning", json!({"enabled":false,"client":"human"}));
+    scene.turn(input("three"), vec![reply("three")]);
+    let requests = scene.requests();
+    assert!(mentions(requests.last().unwrap(), "Planning mode is off"));
+    assert_no_breaks(&requests);
+    scene.end();
+}
+
+#[test]
+fn compaction_keeps_tools_and_instructions_and_breaks_history_once() {
+    let mut scene = Scene::new();
+    scene.turn(input("one"), vec![reply("one")]);
+    scene.turn(input("two"), vec![reply("two")]);
+    scene.recording.overflow.store(true, Ordering::Release);
+    scene.turn(input("three"), vec![reply("summary"), reply("three")]);
+    let requests = scene.requests();
+    assert!(mentions(requests.last().unwrap(), "summary"));
+    assert_breaks(&requests, |rendered, found| {
+        let [(index, at, Break::Other)] = found else {
+            panic!("{found:?}")
+        };
+        // the request after the one over the limit, past the instructions.
+        assert_eq!(*index, requests.len() - 1);
+        assert!(*at > rendered[*index].tools, "{found:?}");
+    });
+    scene.end();
+}
+
+#[test]
+fn a_fork_repeats_its_source_under_the_source_key() {
+    let mut scene = Scene::new();
+    mcp_server(&scene.root);
+    scene.turn(
+        input("one"),
+        vec![
+            calls(&[("mcp_select_tool", json!({"server":"local","tool":"zulu"}))]),
+            reply("one"),
+        ],
+    );
+    let source = text(&scene.session.info(), "id").to_owned();
+    for _ in 0..2 {
+        let boundary = scene
+            .session
+            .events()
+            .iter()
+            .rfind(|event| text(event, "type") == "message")
+            .and_then(|event| event["seq"].as_u64())
+            .unwrap();
+        let from = text(&scene.session.info(), "id").to_owned();
+        let target = new_id();
+        scene.session = scene.manager.fork(&from, &target, boundary).unwrap();
+        scene.turns = scene
+            .session
+            .events()
+            .iter()
+            .filter(|e| text(e, "type") == "turn.end")
+            .count();
+        let before = scene.requests().len();
+        scene.turn(input("next"), vec![reply("next")]);
+        let requests = scene.requests();
+        assert_eq!(requests.len(), before + 1);
+        let request = requests.last().unwrap();
+        // a fork's fork still reads its first source's cache; a transport
+        // names the session itself, the codex session-id header among them.
+        assert_eq!(request.cache_key, source);
+        assert_eq!(request.session, target);
+        assert_eq!(codex(request).fixed["prompt_cache_key"], source.as_str());
+    }
+    // the selection is the only break: its forks list its tool too.
+    assert_breaks(&scene.requests(), |_, found| {
+        assert!(matches!(found, [(1, _, Break::ToolsAdded)]), "{found:?}");
+    });
+    scene.end();
+}
+
+/// Every request repeats these, so their growth costs every session. Set
+/// about 5% above their size; raise one only for growth worth that cost.
+const MAX_INSTRUCTIONS: usize = 29_300;
+const MAX_TOOLS: usize = 25_600;
+
+#[test]
+fn instructions_and_tools_stay_within_their_ceilings() {
+    let mut scene = Scene::with(|config, _| config.tool_extensions = None);
+    scene.turn(input("one"), vec![reply("one")]);
+    let requests = scene.requests();
+    let request = &requests[0];
+    let tools = serde_json::to_string(&request.tools).unwrap().len();
+    assert!(
+        request.instructions.len() <= MAX_INSTRUCTIONS,
+        "{}",
+        request.instructions.len()
+    );
+    assert!(tools <= MAX_TOOLS, "{tools}");
+    scene.end();
 }
