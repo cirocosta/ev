@@ -731,7 +731,7 @@ pub struct Message {
     /// When a tool call ran, from servers that record it.
     #[serde(default)]
     pub run: Option<Run>,
-    /// The refs and file links of an answer, from servers with
+    /// The refs and file links of an answer, from journals recorded with
     /// annotations on; dropped when malformed.
     #[serde(default, deserialize_with = "lenient_vec")]
     pub marks: Vec<Mark>,

@@ -4,14 +4,13 @@ use serde_json::Value;
 const SYSTEM: &str = include_str!("../prompts/system.md");
 const NATIVE: &str = include_str!("../prompts/native.md");
 const QUESTIONS: &str = include_str!("../prompts/questions.md");
-const REFERENCES: &str = include_str!("../prompts/references.md");
 const SUBAGENTS: &str = include_str!("../prompts/subagents.md");
 const CHILD: &str = include_str!("../prompts/child.md");
 const MEMORY: &str = include_str!("../prompts/memory.md");
 const CODEMODE: &str = include_str!("../prompts/codemode.md");
 const SESSIONS: &str = include_str!("../prompts/sessions.md");
 
-pub(crate) fn compose(session: &Value, annotations: bool) -> String {
+pub(crate) fn compose(session: &Value) -> String {
     let mut result = SYSTEM.trim_end().to_owned();
     section(&mut result, NATIVE);
     // a pod session's tools work in the pod's workspace.
@@ -24,9 +23,6 @@ pub(crate) fn compose(session: &Value, annotations: bool) -> String {
         section(&mut result, CHILD);
     } else {
         section(&mut result, QUESTIONS);
-        if annotations {
-            section(&mut result, REFERENCES);
-        }
     }
     // native children can delegate too; human questions remain root-only.
     if !session["pod"].is_object() {
@@ -133,9 +129,9 @@ mod tests {
         let mut pod = root.clone();
         pod["pod"] = json!({"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"});
         for (runtime, policy) in [
-            ("native root", compose(&root, false)),
-            ("native child", compose(&child, false)),
-            ("native pod root", compose(&pod, false)),
+            ("native root", compose(&root)),
+            ("native child", compose(&child)),
+            ("native pod root", compose(&pod)),
             ("hosted Claude root", compose_claude(&root)),
             ("hosted Claude child", compose_claude(&child)),
         ] {
@@ -180,7 +176,7 @@ mod tests {
             json!({"cwd":"/project"}),
             json!({"cwd":"/project","parent":{"session":"parent"}}),
         ] {
-            assert!(compose(&session, false).contains(CODEMODE.trim()));
+            assert!(compose(&session).contains(CODEMODE.trim()));
         }
     }
     #[test]
@@ -189,7 +185,7 @@ mod tests {
             json!({"cwd":"/project"}),
             json!({"cwd":"/project","parent":{"session":"parent"}}),
         ] {
-            let native = compose(&session, false);
+            let native = compose(&session);
             assert_eq!(native.matches(NATIVE.trim()).count(), 1);
             let hosted = compose_claude(&session);
             assert!(hosted.contains("Use those native tools"));
@@ -204,16 +200,15 @@ mod tests {
     #[test]
     fn children_return_decisions_to_parent_but_pod_roots_can_ask() {
         let child = json!({"cwd":"/project","parent":{"session":"parent"}});
-        for policy in [compose(&child, false), compose_claude(&child)] {
+        for policy in [compose(&child), compose_claude(&child)] {
             assert!(policy.contains(CHILD.trim()));
             assert!(policy.contains("Do not ask the user questions."));
             assert!(!policy.contains(QUESTIONS.trim()));
         }
-        assert!(compose(&child, false).contains(SUBAGENTS.trim()));
+        assert!(compose(&child).contains(SUBAGENTS.trim()));
         assert!(!compose_claude(&child).contains(SUBAGENTS.trim()));
         let pod = compose(
             &json!({"cwd":"/project","pod":{"provider":"docker","image":"rust:1","cpu":"2","memory":"4Gi"}}),
-            false,
         );
         assert!(pod.contains(QUESTIONS.trim()));
         assert!(!pod.contains(SUBAGENTS.trim()));
@@ -224,7 +219,6 @@ mod tests {
     fn child_policy_offers_delegation_but_not_user_questions() {
         let policy = compose(
             &json!({"cwd":"/project","parent":{"session":"parent"},"instructions":"Project rule","skills":[{"name":"review","location":"/skills/review/SKILL.md"}]}),
-            false,
         );
         assert!(policy.contains("You are a subagent"));
         assert!(policy.contains(SUBAGENTS.trim()));
@@ -238,31 +232,27 @@ mod tests {
     fn pod_sessions_learn_where_their_tools_run() {
         let pod = compose(
             &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi"}}),
-            false,
         );
         assert!(pod.contains("from image rust:1, limited to 8 CPUs and 12Gi of memory"));
         assert!(pod.contains("run in a Kubernetes pod of your own"));
         let container = compose(
             &json!({"cwd":"/w","pod":{"provider":"docker","image":"rust:1","cpu":"8","memory":"12Gi"}}),
-            false,
         );
         assert!(container.contains("run in a Docker container of your own"));
         assert!(container.contains("nothing outside the container changes"));
         assert!(!pod.contains(SUBAGENTS.trim()));
-        assert!(compose(&json!({"cwd":"/w"}), false).contains(SUBAGENTS.trim()));
+        assert!(compose(&json!({"cwd":"/w"})).contains(SUBAGENTS.trim()));
         assert!(pod.contains("\n\nWorking directory: /w\n"));
         // a pod with a workspace of its own names that one.
         let own = compose(
             &json!({"cwd":"/w","pod":{"provider":"kubernetes","image":"rust:1","cpu":"8","memory":"12Gi",
                 "workspace":"/home/dev/.ev/s/work"}}),
-            false,
         );
         assert!(own.contains("\n\nWorking directory: /home/dev/.ev/s/work\n"));
         // a machine over SSH promises no isolation and no limits.
         let machine = compose(
             &json!({"cwd":"/w","pod":{"provider":"ssh","image":"rust:1","cpu":"8",
                 "memory":"12Gi","workspace":"/home/dev/.cache/ev/pods/ev-s/work"}}),
-            false,
         );
         assert!(machine.contains("run on a Linux machine reached over SSH"));
         assert!(machine.contains("Nothing isolates you"));

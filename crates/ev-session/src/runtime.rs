@@ -6,10 +6,9 @@ use crate::{
     Arc, AtomicBool, Duration, Inner, Input, OpenThinking, Ordering, PathBuf, Result, Session,
     SessionError, Settings, Value, frame, json, lock, new_id, text,
 };
-use ev_protocol::authority::{DecodedMessages, MessageRecord};
+use ev_protocol::authority::DecodedMessages;
 use ev_protocol::model::{Message, ToolCall, ToolSpec, Usage};
 use ev_provider::{Progress, Provider, Request};
-use std::borrow::Cow;
 use std::{
     collections::BTreeSet,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -414,7 +413,7 @@ impl Session {
             Some(decoded) => conversation.decode_reusing(decoded),
             None => conversation.decode(),
         };
-        let instructions = crate::prompts::compose(&session, self.config.annotations);
+        let instructions = crate::prompts::compose(&session);
         let specs = tools.map_or_else(Vec::new, |tools| self.tool_specs(&session, tools));
         let weak = Arc::downgrade(self);
         (
@@ -559,7 +558,6 @@ impl Session {
             if let Err(error) = self.capture_prompt(&request, "system") {
                 return (usage, Some(error.to_string()));
             }
-            let annotation_sources = self.annotation_sources(settings);
             self.activity(&format!("waiting for {}", provider.model()));
             let start = Instant::now();
             let response =
@@ -617,9 +615,6 @@ impl Session {
             }
             empty = 0;
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
-            if self.config.annotations && message.tool_calls.is_empty() {
-                recorded["marks"] = json!(crate::marks::find(&message.text, &annotation_sources));
-            }
             recorded["call"] = json!({"start":chrono::Utc::now().checked_sub_signed(chrono::Duration::from_std(start.elapsed()).unwrap_or_default()),"duration_ms":start.elapsed().as_millis(),"usage":response.usage,"model":provider.model()});
             let message_seq = match self.record_with_sequence(recorded) {
                 Ok(seq) => seq,
@@ -701,40 +696,6 @@ impl Session {
             .expect("constructed prompt object")
             .insert("tools".into(), tools);
         self.append(&mut owner, "prompt", "prompt", prompt, AppendClass::Normal)
-    }
-    fn annotation_sources(&self, settings: &Settings) -> Vec<Value> {
-        if !self.config.annotations {
-            return Vec::new();
-        }
-        let owner = lock(&self.inner);
-        let compact = &owner.state.compact;
-        let provider = if settings.provider.is_empty() {
-            "codex"
-        } else {
-            settings.provider.as_str()
-        };
-        let compatible = !compact["replay"].is_object()
-            || (text(&compact["replay"], "provider") == provider
-                && text(&compact["replay"], "model") == settings.model);
-        let start = if compatible {
-            usize::try_from(compact["start"].as_u64().unwrap_or(0)).unwrap_or(usize::MAX)
-        } else {
-            0
-        };
-        owner
-            .state
-            .message_records
-            .iter()
-            .skip(start)
-            .map(MessageRecord::value)
-            .filter(|message| {
-                message["facts"]["shell"].is_object()
-                    || message["tool_calls"]
-                        .as_array()
-                        .is_some_and(|calls| calls.iter().any(|call| text(call, "name") == "shell"))
-            })
-            .map(Cow::into_owned)
-            .collect()
     }
     fn compact(
         &self,

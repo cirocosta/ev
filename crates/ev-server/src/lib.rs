@@ -356,10 +356,6 @@ fn make_app(
             callback.changed(id);
         }
     }));
-    session_config.annotations = setting(&config, "annotations")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-        || std::env::var("EV_ANNOTATIONS").as_deref() == Ok("on");
     // the background's first pass resumes pending bug reports, so
     // listeners need not wait for it.
     let sessions = Arc::new(ev_session::Manager::open(session_config)?);

@@ -1,13 +1,12 @@
 //! Claude owns its native tool loop; ev owns admission, recorded context and turns.
 use super::{
     Arc, AtomicBool, Message, Ordering, PathBuf, Progress, Session, Settings, ToolCall, Usage,
-    Value, json, lock, text,
+    json, lock, text,
 };
 
 struct ClaudeHost<'a> {
     session: &'a Arc<Session>,
     settings: &'a Settings,
-    sources: Vec<Value>,
     /// The turn's cancel, which an interrupt sets and signals before the
     /// adapter sets an approval's own flag.
     turn: &'a AtomicBool,
@@ -24,18 +23,7 @@ impl ev_provider::claude::Host for ClaudeHost<'_> {
         message: Message,
         failed: bool,
     ) -> std::result::Result<(), ev_provider::Error> {
-        let marks = if self.session.config.annotations
-            && message.role == "assistant"
-            && message.tool_calls.is_empty()
-        {
-            Some(crate::marks::find(&message.text, &self.sources))
-        } else {
-            None
-        };
         let mut value = serde_json::to_value(message)?;
-        if let Some(marks) = marks {
-            value["marks"] = json!(marks);
-        }
         value["failed"] = json!(failed);
         self.session
             .record(value)
@@ -89,7 +77,6 @@ impl Session {
         let mut host = ClaudeHost {
             session: self,
             settings,
-            sources: Vec::new(),
             turn: cancel,
         };
         let mut usage = Usage::default();
@@ -105,7 +92,6 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             let mut request = self.request_for(settings, None, None);
-            host.sources = self.annotation_sources(settings);
             let session = lock(&self.inner).state.session.clone();
             request.instructions = crate::prompts::compose_claude(&session);
             if let Err(error) = self.capture_prompt(&request, "claude-system") {
@@ -172,7 +158,6 @@ mod tests {
         let mut host = ClaudeHost {
             session: &session,
             settings: &settings,
-            sources: Vec::new(),
             turn: &cancel,
         };
         host.progress(Progress::Reasoning("readable".into()));
