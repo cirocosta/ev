@@ -1159,24 +1159,36 @@ fn codex_skips_an_unreadable_event_and_retries_a_lost_terminal_one() {
     }
 }
 
-/// Connections that end before any answer, as in an outage of a few seconds.
 #[test]
-fn a_short_outage_does_not_end_the_call() {
+fn a_refused_connection_is_told_apart_from_one_that_sent() {
+    let request = Request {
+        single_attempt: true,
+        ..Request::default()
+    };
+    let error = chat("http://127.0.0.1:1/chat".into())
+        .complete(&request, &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Connect(_)), "{error:?}");
+}
+/// A connection that ends after the request went out may have been billed.
+#[test]
+fn a_dropped_connection_counts_against_the_attempt_limit() {
+    let temp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/chat", listener.local_addr().unwrap());
+    let address = format!("http://{}/responses", listener.local_addr().unwrap());
     std::thread::spawn(move || {
-        for _ in 0..5 {
-            drop(listener.accept().unwrap());
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
         }
         let (mut stream, _) = listener.accept().unwrap();
         read_request(&mut stream);
-        reply(&mut stream, 200, &finish());
+        reply(&mut stream, 200, &checkpoint());
     });
-    let response = chat(address)
-        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-        .unwrap();
-    assert_eq!(response.message.text, "answer");
-    assert_eq!(response.stats.retries, 5);
+    let error = codex_fixture(&temp, &address)
+        .compact(&Request::default(), &AtomicBool::new(false))
+        .unwrap_err();
+    assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
 
 #[test]
@@ -1264,35 +1276,36 @@ fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
             }
             .unwrap_err();
             handle.join().unwrap();
-            assert!(matches!(error.cause(), Error::Stalled(_)), "{error:?}");
+            assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
             assert!(error.to_string().contains("timed out"), "{error}");
         }
     }
 }
-/// A stalled attempt is a billed rerun of a whole reply, so it gets one more.
+/// A stalled attempt may be a billed reply, like any other that went out.
 #[test]
-fn codex_stall_is_retried_once() {
+fn a_stall_counts_against_the_attempt_limit() {
     let temp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/responses", listener.local_addr().unwrap());
-    let handle = std::thread::spawn(move || {
-        let mut held = Vec::new();
-        for _ in 0..2 {
+    std::thread::spawn(move || {
+        let (mut stalled, _) = listener.accept().unwrap();
+        read_request(&mut stalled);
+        for (status, body) in [
+            (503, "{}".to_owned()),
+            (503, "{}".to_owned()),
+            (200, checkpoint()),
+        ] {
             let (mut stream, _) = listener.accept().unwrap();
             read_request(&mut stream);
-            held.push(stream);
+            reply(&mut stream, status, &body);
         }
-        listener.set_nonblocking(true).unwrap();
-        std::thread::sleep(Duration::from_millis(600));
-        assert!(listener.accept().is_err(), "a third attempt arrived");
     });
     let mut provider = codex_fixture(&temp, &address);
     provider.set_read_timeout(Duration::from_millis(100));
     let error = provider
-        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .compact(&Request::default(), &AtomicBool::new(false))
         .unwrap_err();
-    handle.join().unwrap();
-    assert!(matches!(error.cause(), Error::Stalled(_)), "{error:?}");
+    assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
 #[test]
 fn codex_read_timeout_resets_on_heartbeats() {

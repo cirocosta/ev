@@ -89,8 +89,8 @@ pub enum Error {
     Credentials(String),
     Protocol(String),
     Transport(String),
-    /// A live peer sent nothing for the idle window.
-    Stalled(String),
+    /// No connection formed, so nothing was sent.
+    Connect(String),
     Provider {
         status: u16,
         code: String,
@@ -116,7 +116,7 @@ impl fmt::Display for Error {
             | Self::Credentials(s)
             | Self::Protocol(s)
             | Self::Transport(s)
-            | Self::Stalled(s) => f.write_str(s),
+            | Self::Connect(s) => f.write_str(s),
             Self::Provider {
                 status,
                 code,
@@ -170,7 +170,7 @@ impl Error {
             match &mut self {
                 Self::Provider { message, .. }
                 | Self::Transport(message)
-                | Self::Stalled(message) => {
+                | Self::Connect(message) => {
                     message.push_str(&suffix);
                 }
                 _ => {}
@@ -206,11 +206,11 @@ impl From<reqwest::Error> for Error {
             return Self::Protocol("invalid provider HTTP request configuration".into());
         }
         // request URLs can contain secrets; only expose the error category.
-        // a connect timeout reached no one; only a later silence is a stall.
-        let kind = if e.is_connect() {
-            "provider connection failed"
-        } else if e.is_timeout() {
-            return Self::Stalled("provider transport timed out".into());
+        if e.is_connect() {
+            return Self::Connect("provider connection failed".into());
+        }
+        let kind = if e.is_timeout() {
+            "provider transport timed out"
         } else if e.is_body() {
             "provider stream read failed"
         } else {
@@ -485,51 +485,38 @@ const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const TRANSPORT_MAX_DELAY: Duration = Duration::from_secs(30);
 /// How many attempts a provider may answer in one ordinary call.
 pub(crate) const MAX_ATTEMPTS: usize = 5;
-/// What one call may still retry. An attempt the provider answered may be
-/// billed, so `limit` counts those. One that got no answer costs only time, so
-/// an outage is bounded by `RETRY_BUDGET`. A stall may rerun a whole reply and
-/// waits out the idle window each time, so it gets one more try.
+/// What one call may still retry. An attempt that reached the provider may be
+/// billed, so `limit` counts those. A connection that never formed sent nothing
+/// and costs only time, so an outage is bounded by `RETRY_BUDGET`.
 pub(crate) struct Retries {
     limit: usize,
-    answered: usize,
-    unanswered: usize,
-    stalled: bool,
+    sent: usize,
+    unsent: usize,
     started: Option<Instant>,
 }
 impl Retries {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             limit,
-            answered: 0,
-            unanswered: 0,
-            stalled: false,
+            sent: 0,
+            unsent: 0,
             started: None,
         }
     }
     /// The wait before another attempt after `error`, if one should follow.
-    /// `answered` says whether this attempt got a response.
-    pub(crate) fn next(&mut self, error: &Error, answered: bool) -> Option<Duration> {
+    pub(crate) fn next(&mut self, error: &Error) -> Option<Duration> {
         if self.limit <= 1 {
             return None;
         }
-        let attempt = match error {
-            Error::Stalled(_) => {
-                if std::mem::replace(&mut self.stalled, true) {
-                    return None;
-                }
-                1
+        let attempt = if let Error::Connect(_) = error {
+            self.unsent += 1;
+            self.unsent
+        } else {
+            self.sent += 1;
+            if self.sent >= self.limit {
+                return None;
             }
-            Error::Transport(_) if !answered => {
-                self.unanswered += 1;
-                self.unanswered
-            }
-            _ => {
-                self.answered += 1;
-                if self.answered >= self.limit {
-                    return None;
-                }
-                self.answered
-            }
+            self.sent
         };
         let delay = retry_delay(attempt, error)?;
         let started = *self.started.get_or_insert_with(Instant::now);
@@ -545,7 +532,7 @@ fn jitter(delay: Duration) -> Duration {
     delay + Duration::from_millis(random % spread.saturating_add(1))
 }
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
-    if let Error::Transport(_) | Error::Stalled(_) = error {
+    if let Error::Transport(_) | Error::Connect(_) = error {
         return Some(Duration::from_millis(200 << (attempt - 1).min(8)).min(TRANSPORT_MAX_DELAY));
     }
     if attempt >= 5 {
@@ -768,12 +755,13 @@ mod retry_tests {
     }
 
     #[test]
-    fn answered_attempts_are_counted_and_an_outage_is_timed() {
+    fn sent_attempts_are_counted_and_an_outage_is_timed() {
         let transport = || Error::Transport(String::new());
+        let connect = || Error::Connect(String::new());
         let drops = |limit| {
             let mut retries = Retries::new(limit);
             (0..9)
-                .take_while(|_| retries.next(&transport(), true).is_some())
+                .take_while(|_| retries.next(&transport()).is_some())
                 .count()
         };
         // 5 attempts make 4 retries.
@@ -782,23 +770,16 @@ mod retry_tests {
         assert_eq!(drops(1), 0);
 
         let mut outage = Retries::new(MAX_ATTEMPTS);
-        let waits: Vec<_> = (0..12)
-            .map(|_| outage.next(&transport(), false).unwrap())
-            .collect();
+        let waits: Vec<_> = (0..12).map(|_| outage.next(&connect()).unwrap()).collect();
         let s = Duration::from_secs;
         assert!(waits[0] < Duration::from_millis(251), "{waits:?}");
         assert!(waits[11] >= s(30) && waits[11] <= s(38), "{waits:?}");
-        // answers after an outage still have their own attempts.
-        assert!(outage.next(&provider(503, "", None), true).is_some());
+        // sent attempts after an outage still have their own count.
+        assert!(outage.next(&provider(503, "", None)).is_some());
         // the budget ends the outage, whatever it counted.
         outage.started = Instant::now().checked_sub(RETRY_BUDGET);
-        assert_eq!(outage.next(&transport(), false), None);
-        assert_eq!(Retries::new(1).next(&transport(), false), None);
-
-        let stalled = || Error::Stalled(String::new());
-        let mut stalls = Retries::new(MAX_ATTEMPTS);
-        assert!(stalls.next(&stalled(), false).is_some());
-        assert_eq!(stalls.next(&stalled(), true), None);
+        assert_eq!(outage.next(&connect()), None);
+        assert_eq!(Retries::new(1).next(&connect()), None);
     }
 
     #[test]
@@ -893,7 +874,7 @@ pub(crate) fn with_request_id(mut error: Error, id: Option<&str>) -> Error {
             | Error::ContextLimit(message)
             | Error::Protocol(message)
             | Error::Transport(message)
-            | Error::Stalled(message) => Some(message),
+            | Error::Connect(message) => Some(message),
             _ => None,
         };
         if let Some(message) = message
