@@ -759,9 +759,8 @@ mod retry_tests {
 
         let mut outage = Retries::of(&Request::default(), MAX_ATTEMPTS);
         let waits: Vec<_> = (0..12).map(|_| outage.next(&connect()).unwrap()).collect();
-        let s = Duration::from_secs;
-        assert!(waits[0] < Duration::from_millis(251), "{waits:?}");
-        assert!(waits[11] >= s(30) && waits[11] <= s(38), "{waits:?}");
+        assert_eq!(waits[0], Duration::from_millis(200));
+        assert_eq!(waits[11], TRANSPORT_MAX_DELAY);
         // the budget ends the outage, whatever it counted.
         outage.started = Instant::now().checked_sub(RETRY_BUDGET);
         assert_eq!(outage.next(&connect()), None);
