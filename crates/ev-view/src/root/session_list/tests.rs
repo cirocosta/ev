@@ -11,9 +11,8 @@ fn session(id: &str, project: &str, age: i64) -> ev_client::SessionInfo {
     .unwrap()
 }
 fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> ev_gui::Entity<Root> {
-    let (_, rx) = async_channel::bounded(1);
     cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root
     })
@@ -246,9 +245,8 @@ fn feed_window(
     cx: &mut TestAppContext,
     sessions: Vec<ev_client::SessionInfo>,
 ) -> (ev_gui::Entity<Root>, &mut ev_gui::VisualTestContext) {
-    let (_, rx) = async_channel::bounded(1);
     cx.add_window_view(|_, cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root
     })

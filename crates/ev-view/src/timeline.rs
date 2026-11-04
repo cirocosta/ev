@@ -1276,12 +1276,6 @@ mod tests {
     fn resizing_active_brush_cancels_preview_without_committing_history(
         cx: &mut ev_gui::TestAppContext,
     ) {
-        fn draw(cx: &mut ev_gui::VisualTestContext) {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
-        }
         let (tx, rx) = async_channel::unbounded();
         for line in include_str!("../../ev-protocol/tests/fixtures/timeline-study.jsonl").lines() {
             tx.try_send(crate::feed::Followed::Signal(ev_client::Signal::Event(
@@ -1303,14 +1297,14 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_resize(size(px(1120.), px(620.)));
         view.update(cx, SessionView::show_timeline);
-        draw(cx);
+        cx.redraw();
         let b = cx.debug_bounds("flame-surface").unwrap();
         let from = b.origin + point(b.size.width * 0.1, px(9.));
         let to = b.origin + point(b.size.width * 0.4, px(9.));
         cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
-        draw(cx);
+        cx.redraw();
         let history = view.read_with(cx, |v, _| v.panel.zoom.clone());
         assert_eq!(history.len(), 1);
         let b = cx.debug_bounds("flame-surface").unwrap();
@@ -1318,16 +1312,16 @@ mod tests {
         let to = b.origin + point(b.size.width * 0.8, px(9.));
         cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |v, _| {
             assert!(v.panel.gesture.as_ref().unwrap().preview.is_some());
         });
         cx.simulate_resize(size(px(580.), px(620.)));
-        draw(cx);
+        cx.redraw();
         let at = cx.debug_bounds("flame-scroll").unwrap().center();
         cx.simulate_mouse_move(at, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_mouse_up(at, MouseButton::Left, ev_gui::Modifiers::default());
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |v, _| {
             assert!(v.panel.gesture.is_none());
             assert_eq!(v.panel.zoom, history);

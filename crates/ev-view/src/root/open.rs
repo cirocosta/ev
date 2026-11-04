@@ -690,9 +690,8 @@ mod tests {
     fn context_dock_creation_hide_and_fork_route_independently(cx: &mut TestAppContext) {
         use super::super::{Seen, fixture};
         let key = |id| (String::from("mac"), format!("{id:032x}"));
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -772,11 +771,8 @@ mod tests {
 
     #[ev_gui::test]
     fn listing_reconnects_remote_inline_child_of_local_parent(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -851,11 +847,8 @@ mod tests {
 
     #[ev_gui::test]
     fn listing_reconnects_retained_tabs_without_replacing_them(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -902,11 +895,8 @@ mod tests {
 
     #[ev_gui::test]
     fn operation_feedback_stays_in_the_center_after_navigation(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -938,11 +928,8 @@ mod tests {
 
     #[ev_gui::test]
     fn local_startup_never_selects_a_remote_copy_or_prefix(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -1042,11 +1029,8 @@ mod tests {
     }
     #[ev_gui::test]
     fn pending_launches_are_bounded_and_overflow_is_visible(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )

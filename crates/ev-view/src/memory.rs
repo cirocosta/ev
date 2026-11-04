@@ -2203,10 +2203,7 @@ mod tests {
             assert!(panel.busy.is_empty());
             assert!(panel.uncertain_writes);
         });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(cx.debug_bounds("memory-connection-warning").is_some());
     }
 
@@ -2258,10 +2255,7 @@ mod tests {
                 "The build runs with make build always."
             );
         });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let why = cx
             .debug_bounds("memory-refusal")
             .expect("the refusal shows");

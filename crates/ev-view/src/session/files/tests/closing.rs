@@ -2,10 +2,7 @@ use super::*;
 use ev_gui::Focusable as _;
 
 fn click(cx: &mut ev_gui::VisualTestContext, selector: &'static str) {
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, ev_gui::Modifiers::default());
     cx.run_until_parked();
@@ -385,10 +382,7 @@ fn recovery_actions_replace_the_removed_overflow(cx: &mut ev_gui::TestAppContext
         cx.notify();
     });
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     view.read_with(cx, |v, _| {
         assert!(
             v.files.recovery == Recovery::Unavailable,

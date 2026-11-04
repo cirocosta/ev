@@ -330,10 +330,7 @@ fn wheel(cx: &mut VisualTestContext, position: ev_gui::Point<ev_gui::Pixels>, de
         modifiers: ev_gui::Modifiers::default(),
         touch_phase: ev_gui::TouchPhase::Moved,
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
 }
 
 #[ev_gui::test]
@@ -391,10 +388,7 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
         assert_eq!(clicks.get(), 1, "the card must block the pane below");
         // The scroll region owns wheels even in a gutter and at either limit.
         // A click on the ordinary card closes it, so redraw before measuring.
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let stack = cx.debug_bounds("toasts").unwrap();
         let question = cx.debug_bounds("toast-card/question").unwrap();
         let before = question.top();

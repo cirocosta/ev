@@ -187,9 +187,9 @@ mod tests {
     fn embedded_settings_recorder_captures_before_root_key_listeners(cx: &mut TestAppContext) {
         use crate::shortcuts::tests::{candidate, install_owner, platform_key, record};
         cx.update(install_owner);
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.settings.view = Some(cx.new(|cx| Settings::test_embedded(window, cx)));
             root
         });
@@ -266,9 +266,9 @@ mod tests {
         use ev_gui::Focusable as _;
         cx.update(install_owner);
         let input = cx.new(|cx| crate::editor::Editor::new("Background fixture", cx));
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.probe = Some(input.clone().into());
             root.settings.view = Some(cx.new(|cx| Settings::test_embedded(window, cx)));
             root
@@ -322,9 +322,9 @@ mod tests {
     fn settings_immediately_cancels_every_dictation_phase(cx: &mut TestAppContext) {
         let voice = cx.new(crate::voice::Voice::offline);
         cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.watch_window(window, cx);
             root.voice = Some(voice.clone());
             root.machines = Ok(super::super::fixture::listing(std::iter::once(
@@ -392,9 +392,9 @@ mod tests {
 
     #[ev_gui::test]
     fn tab_navigation_leaves_settings_without_recreating_sessions(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.machines = Ok(super::super::fixture::listing(
                 (5..7).map(super::super::fixture::session),
             ));
@@ -422,9 +422,9 @@ mod tests {
 
     #[ev_gui::test]
     fn hidden_creation_retains_settings_and_selection(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.take_listing(
                 Ok(super::super::fixture::listing(std::iter::once(
                     super::super::fixture::session(5),
@@ -455,9 +455,8 @@ mod tests {
 
     #[ev_gui::test]
     fn settings_retains_content_and_restores_its_focus(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx)
+            super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx)
         });
         root.update(cx, Root::show_work_projects);
         cx.run_until_parked();
@@ -482,9 +481,8 @@ mod tests {
 
     #[ev_gui::test]
     fn settings_suppresses_background_composer_focus(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx)
+            super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx)
         });
         root.update(cx, Root::request_settings);
         cx.run_until_parked();
@@ -500,9 +498,8 @@ mod tests {
 
     #[ev_gui::test]
     fn user_navigation_hides_settings_but_keeps_the_entity(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx)
+            super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx)
         });
         root.update(cx, Root::request_settings);
         cx.run_until_parked();
@@ -517,9 +514,9 @@ mod tests {
 
     #[ev_gui::test]
     fn quit_dispatch_on_watched_root_is_not_reentrant(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx);
+            let mut root =
+                super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx);
             root.watch_window(window, cx);
             window.focus(&root.focus);
             root
@@ -541,9 +538,8 @@ mod tests {
         &mut ev_gui::VisualTestContext,
         ev_client::Client,
     ) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(super::super::fixture::at(150)), cx)
+            super::super::fixture::root(Seen::new(super::super::fixture::at(150)), cx)
         });
         let machine = super::super::fixture::listing(std::iter::empty()).remove(0);
         let client = machine.server.client;

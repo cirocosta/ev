@@ -274,9 +274,8 @@ mod tests {
     #[test]
     fn history_traverses_visits_without_replacing_tabs() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root
         });
@@ -309,9 +308,8 @@ mod tests {
     #[test]
     fn explicit_archive_reentry_reuses_its_action_handlers() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
             root
         });
@@ -330,9 +328,8 @@ mod tests {
     #[test]
     fn directory_visits_return_to_the_live_page() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
             root
         });
@@ -371,8 +368,7 @@ mod tests {
         history.back.push(setup());
         history.forward.push(setup());
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx));
+        let root = cx.new(|cx| fixture::root(Seen::new(fixture::at(150)), cx));
         root.update(&mut cx, |root, _| {
             root.history = history;
             let key = ("mac".into(), "session".into());

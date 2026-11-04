@@ -122,7 +122,6 @@ mod tests {
 
     #[ev_gui::test]
     fn archived_owner_keeps_delegated_history_reachable(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let parent = super::super::fixture::session(5);
         let mut child = super::super::fixture::session(7);
         child.parent = Some(ev_protocol::Parent {
@@ -141,9 +140,7 @@ mod tests {
         parent.status = "closed".into();
         let child_id = child.id.clone();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -175,11 +172,8 @@ mod tests {
 
     #[ev_gui::test]
     fn full_record_closes_timeline_and_discards_review(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -208,11 +202,8 @@ mod tests {
     fn navigation_discards_pending_review_and_next_archive_is_fresh(
         cx: &mut ev_gui::TestAppContext,
     ) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -255,11 +246,8 @@ mod tests {
 
     #[ev_gui::test]
     fn navigation_cannot_detach_inflight_archive(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -297,11 +285,8 @@ mod tests {
     #[ev_gui::test]
     fn background_tab_eviction_preserves_archive_review(cx: &mut ev_gui::TestAppContext) {
         for working in [false, true] {
-            let (_, rx) = async_channel::bounded(1);
             let root = cx.new(|cx| {
-                Root::with_feed(
-                    None,
-                    rx,
+                crate::root::fixture::root(
                     crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                     cx,
                 )
@@ -353,11 +338,8 @@ mod tests {
 
     #[ev_gui::test]
     fn archive_review_allows_quit_unless_request_is_inflight(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )

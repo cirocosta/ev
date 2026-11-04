@@ -618,10 +618,7 @@ fn long_question_toasts_fit_a_short_window() {
         modifiers: Modifiers::default(),
         touch_phase: ev_gui::TouchPhase::Moved,
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let after = cx
         .debug_bounds("toast/mac/long-question-0/0")
         .expect("scrolled answer");
@@ -997,10 +994,7 @@ fn maximum_question_copy_keeps_all_answers_stationary() {
     cx.run_until_parked();
     std::thread::sleep(Duration::from_millis(300));
     toasts.update(cx, |_, cx| cx.notify());
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let selectors = [
         "toast/mac/maximum-question/0",
         "toast/mac/maximum-question/1",
@@ -1019,10 +1013,7 @@ fn maximum_question_copy_keeps_all_answers_stationary() {
     cx.simulate_mouse_move(text.center(), None, Modifiers::default());
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert!(cx.debug_bounds("context-trigger").is_none());
     assert!(cx.debug_bounds("context-panel").is_none());
     for (id, before) in selectors.iter().zip(before) {
@@ -1135,10 +1126,7 @@ fn advance_context(cx: &mut VisualTestContext, millis: u64) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(millis));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
 }
 
 /// Deferred context panels own the pointer independently of their sidebar card.
@@ -1286,10 +1274,7 @@ fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
         assert_eq!(root.retained.len(), super::tabs::MAX_TABS);
     });
     // cached paint reuses scene commands, not debug selectors. sample a fresh paint.
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let strip = cx.debug_bounds("conversation-tabs").unwrap();
     let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
     let bar = cx.debug_bounds("session-bar").unwrap();
@@ -1313,10 +1298,7 @@ fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     let edge = ev_gui::point(close.left() + ev_gui::px(2.), close.center().y);
     cx.simulate_mouse_move(edge, None, Modifiers::default());
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("conversation-tab-11"),
         Some(last),
@@ -1374,10 +1356,7 @@ fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
         let settled = root.read_with(cx, |root, _| root.tab_scroll.offset());
         // cached paint can omit debug selectors. a fresh sampling paint must
         // not repair a scroll that failed to settle during ordinary frames.
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.tab_scroll.offset()),
             settled,
@@ -1532,10 +1511,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| open_conversation(root, 5, cx));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("session-bar").unwrap().top(),
         ev_gui::px(0.)
@@ -1547,10 +1523,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     );
     root.update(cx, |root, cx| open_conversation(root, 6, cx));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let bar = cx.debug_bounds("session-bar").unwrap();
     let tabs = cx.debug_bounds("conversation-tabs").unwrap();
     assert_eq!(tabs.top(), bar.bottom());
@@ -1561,10 +1534,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     for _ in 0..2 {
         root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let bar = cx.debug_bounds("session-bar").unwrap();
         let tabs = cx.debug_bounds("conversation-tabs").unwrap();
         let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
@@ -1582,10 +1552,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     }
     root.update(cx, |root, cx| root.show_machine("mac", cx));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_machine_page_fills_height(cx);
     root.read_with(cx, |root, _| {
         assert_eq!(root.tabs.len(), 2);
@@ -1599,10 +1566,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
         root.select_tab(&("mac".into(), format!("{:032x}", 5)), cx);
     });
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("conversation-tabs").unwrap().top(),
         cx.debug_bounds("session-bar").unwrap().bottom()
@@ -1611,10 +1575,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
         root.close_tab(&("mac".into(), format!("{:032x}", 6)), cx);
     });
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     // debug bounds survive removal; body geometry proves the row freed its space.
     let bar = cx.debug_bounds("session-bar").unwrap();
     let body = cx.debug_bounds("session-body").unwrap();
@@ -1643,10 +1604,7 @@ fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAp
         assert!(super::settings::open(cx));
     });
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     root.read_with(cx, |root, _| {
         assert!(root.settings.visible);
         assert!(root.settings.view.is_some());
@@ -1661,10 +1619,7 @@ fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAp
     );
     root.update(cx, Root::hide_settings);
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("conversation-tabs").unwrap().top(),
         cx.debug_bounds("session-bar").unwrap().bottom()
@@ -1727,10 +1682,7 @@ fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     // cached paint does not copy debug bounds into the next frame.
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert!(
         cx.debug_bounds("directory-path").is_some(),
         "discovery refreshes the open form"

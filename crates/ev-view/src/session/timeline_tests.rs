@@ -1,13 +1,6 @@
 use super::*;
-use ev_gui::{TestAppContext, VisualTestContext};
+use ev_gui::TestAppContext;
 use serde_json::json;
-
-fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
-}
 
 fn populated(view: &mut SessionView, cx: &mut Context<SessionView>) {
     let mut seq = 0;
@@ -62,7 +55,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
     });
     cx.simulate_resize(ev_gui::size(px(1200.), px(2200.)));
     view.update(cx, populated);
-    draw(cx);
+    cx.redraw();
     for selector in [
         "timeline-row-0",
         "timeline-row-1",
@@ -79,14 +72,14 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
     assert!(summary.bottom() <= newest.top());
     let expand = cx.debug_bounds("timeline-expand").unwrap();
     cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("timeline-row-5").is_some());
     view.read_with(cx, |view, _| {
         assert!(view.closed_sections.contains("Timeline expanded"));
     });
     let collapse = cx.debug_bounds("timeline-expand").unwrap();
     cx.simulate_click(collapse.center(), ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         assert!(!view.closed_sections.contains("Timeline expanded"));
         assert_eq!(
@@ -118,7 +111,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
     });
     cx.simulate_resize(ev_gui::size(px(1000.), px(2200.)));
     view.update(cx, populated);
-    draw(cx);
+    cx.redraw();
     let inspector = cx.debug_bounds("inspector-details").unwrap();
     for selector in [
         "timeline-row-0",
@@ -134,7 +127,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
         view.label.as_mut().unwrap().timeline.clear();
         cx.notify();
     });
-    draw(cx);
+    cx.redraw();
     // ev-gui retains old debug selectors after a row is removed; inspect the
     // authoritative input to rendering rather than those stale bounds.
     view.read_with(cx, |view, _| {
@@ -155,7 +148,7 @@ fn summary_discloses_newer_activity_while_companion_catches_up(cx: &mut TestAppC
         view.label.as_mut().unwrap().through = 2;
         cx.notify();
     });
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("companion-stale").is_some());
     assert!(cx.debug_bounds("plan-summary").is_some());
 }

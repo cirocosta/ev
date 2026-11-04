@@ -9,7 +9,7 @@ use ev_gui::{AppContext as _, Entity, TestAppContext};
 use ev_protocol::Input;
 use serde_json::{Value, json};
 
-use super::super::super::{Root, Seen};
+use super::super::super::Seen;
 use super::super::{Plan, State};
 use crate::session::{SessionView, initial};
 
@@ -125,9 +125,8 @@ impl Drop for Server {
 #[allow(clippy::too_many_lines)] // one end-to-end retry and ownership scenario.
 fn partial_upload_retry_keeps_one_composer_and_one_first_input(cx: &mut TestAppContext) {
     let server = Server::new();
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
-        Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
+        crate::root::fixture::root(Seen::new(chrono::Utc::now().fixed_offset()), cx)
     });
     let source: Entity<SessionView> = cx.new(|cx| {
         SessionView::empty(
@@ -292,9 +291,8 @@ fn partial_upload_retry_keeps_one_composer_and_one_first_input(cx: &mut TestAppC
 
 #[ev_gui::test]
 fn discarding_a_listed_origin_binds_it_without_losing_the_next_draft(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
-        Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
+        crate::root::fixture::root(Seen::new(chrono::Utc::now().fixed_offset()), cx)
     });
     let client = Client::new(ev_client::Endpoint::Socket("/nonexistent".into()), "test");
     let source = cx.new(|cx| SessionView::empty("mac".into(), client.clone(), cx));

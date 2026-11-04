@@ -1,13 +1,6 @@
 use crate::session::SessionView;
 use ev_gui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
-fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
-}
-
 fn populate(view: &mut SessionView, cx: &mut ev_gui::Context<SessionView>) {
     let events = include_str!("../../../ev-protocol/tests/fixtures/timeline-study.jsonl")
         .lines()
@@ -144,7 +137,7 @@ fn tall_default_timeline_stays_capped_above_composer(cx: &mut TestAppContext) {
         v.show_timeline(cx);
     });
     cx.simulate_resize(size(px(580.), px(620.)));
-    draw(cx);
+    cx.redraw();
     let surface = cx.debug_bounds("flame-surface").unwrap();
     let viewport = cx.debug_bounds("flame-scroll").unwrap();
     assert!(
@@ -175,7 +168,7 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
         v.apply(events, cx);
         v.show_timeline(cx);
     });
-    draw(cx);
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("flame-surface").unwrap().size.height,
         px(crate::timeline::ROW * 2.)
@@ -190,7 +183,7 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
     let wide = usable_panel(cx);
     controls_inside_panel(cx);
     cx.simulate_resize(size(px(580.), px(620.)));
-    draw(cx);
+    cx.redraw();
     let natural = usable_panel(cx);
     assert_eq!(natural.size.width, px(300.));
     assert!(
@@ -216,11 +209,11 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
         MouseButton::Left,
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     let to = grip + point(px(0.), px(100.));
     cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let grown = usable_panel(cx);
     assert!(grown.size.height >= natural.size.height + px(90.));
     controls_inside_panel(cx);
@@ -232,14 +225,14 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
         ..Default::default()
     });
     cx.simulate_mouse_up(grip, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert_eq!(usable_panel(cx), natural);
     controls_inside_panel(cx);
     view.read_with(cx, |v, _| {
         assert_eq!(v.panel.range(), Some(selected));
     });
     cx.simulate_resize(size(px(1120.), px(620.)));
-    draw(cx);
+    cx.redraw();
     assert_eq!(usable_panel(cx), wide);
     controls_inside_panel(cx);
 }
@@ -248,7 +241,7 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
 fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     cx.simulate_resize(size(px(1120.), px(620.)));
-    draw(cx);
+    cx.redraw();
     let b = cx.debug_bounds("flame-surface").unwrap();
     drag(
         cx,
@@ -259,7 +252,7 @@ fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppCo
     assert!(first.0 > 1_700_000_000_000);
     for width in [1120., 760., 580.] {
         cx.simulate_resize(size(px(width), px(620.)));
-        draw(cx);
+        cx.redraw();
         assert_eq!(
             cx.debug_bounds("flame-panel").unwrap().size.width,
             px(width - 280.)
@@ -281,11 +274,11 @@ fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppCo
         }
     }
     cx.update(|_, cx| crate::layout::Panes::toggle(cx));
-    draw(cx);
+    cx.redraw();
     assert_eq!(cx.debug_bounds("flame-panel").unwrap().size.width, px(580.));
     controls_inside_panel(cx);
     cx.update(|_, cx| crate::layout::Panes::toggle(cx));
-    draw(cx);
+    cx.redraw();
     let b = cx.debug_bounds("flame-surface").unwrap();
     drag(
         cx,
@@ -310,14 +303,14 @@ fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
-    draw(cx);
+    cx.redraw();
     let overview = cx.debug_bounds("flame-surface").unwrap();
     let from = overview.origin + point(overview.size.width * 0.1, overview.size.height / 2.);
     let to = overview.origin + point(overview.size.width * 0.4, overview.size.height / 2.);
     cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let selected = view.read_with(cx, |v, _| v.panel.range().unwrap());
     assert!(
         selected.0 > 1_700_000_000_000,
@@ -326,14 +319,14 @@ fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     assert!(selected.1 > selected.0);
     let button = cx.debug_bounds("flame-graph").unwrap().center();
     cx.simulate_click(button, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |v, _| {
         assert!(v.panel.graph);
         assert_eq!(v.panel.range(), Some(selected));
     });
     let button = cx.debug_bounds("flame-all").unwrap().center();
     cx.simulate_click(button, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |v, _| assert!(v.panel.range().is_none()));
 }
 
@@ -345,7 +338,7 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
-    draw(cx);
+    cx.redraw();
     let before = cx.debug_bounds("flame-panel").unwrap();
     let grip = cx.debug_bounds("flame-resize").unwrap().center();
     let to = grip + point(px(0.), px(140.));
@@ -355,10 +348,10 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
         MouseButton::Left,
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let after = cx.debug_bounds("flame-panel").unwrap();
     assert!(
         after.size.height > before.size.height + px(100.),
@@ -373,14 +366,14 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
         ..Default::default()
     });
     cx.simulate_mouse_up(grip, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert_eq!(
         cx.debug_bounds("flame-panel").unwrap().size.height,
         before.size.height
     );
 
     cx.simulate_resize(size(px(620.), px(620.)));
-    draw(cx);
+    cx.redraw();
     let panel = cx.debug_bounds("flame-panel").unwrap();
     let grip = cx.debug_bounds("flame-resize").unwrap();
     assert!(panel.right() <= px(620.));
@@ -395,7 +388,7 @@ fn setup(cx: &mut TestAppContext) -> (ev_gui::Entity<SessionView>, &mut VisualTe
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
-    draw(cx);
+    cx.redraw();
     (view, cx)
 }
 
@@ -407,13 +400,13 @@ fn drag(
     cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
 }
 
 fn button(cx: &mut VisualTestContext, selector: &'static str) {
     let at = cx.debug_bounds(selector).unwrap().center();
     cx.simulate_click(at, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
 }
 
 #[ev_gui::test]
@@ -424,13 +417,13 @@ fn nested_reverse_brush_commits_on_release_and_back_restores_the_range(cx: &mut 
     assert!(cx.debug_bounds("flame-all").is_none());
     cx.simulate_mouse_down(at(0.1), MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_none(),
         "preview does not change the viewport"
     );
     cx.simulate_mouse_up(at(0.5), MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let first = view.read_with(cx, |v, _| v.panel.range().unwrap());
     drag(cx, at(0.8), at(0.2));
     let nested = view.read_with(cx, |v, _| v.panel.range().unwrap());
@@ -479,7 +472,7 @@ fn durable_growth_mid_brush_does_not_change_the_gesture_clock(cx: &mut TestAppCo
         }).collect();
         v.apply(batch,cx);
     });
-    draw(cx);
+    cx.redraw();
     cx.simulate_mouse_move(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
     let actual = view.read_with(cx, |v, _| v.panel.range().unwrap());
@@ -509,7 +502,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
         );
     let before = view.read_with(cx, |v, _| v.list.logical_scroll_top());
     cx.simulate_click(at, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let after = view.read_with(cx, |v, _| v.list.logical_scroll_top());
     assert_eq!(
         (after.item_ix, after.offset_in_item),
@@ -529,7 +522,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
         b.origin + point(b.size.width / 2., px(30.)),
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     button(cx, "flame-chart");
     button(cx, "flame-back");
     button(cx, "flame-graph");
@@ -571,7 +564,7 @@ fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
         v.show_timeline(cx);
         v.at_tail.set(true);
     });
-    draw(cx);
+    cx.redraw();
     let model = view.read_with(cx, |v, _| v.flame_model().unwrap());
     let span = model
         .chart
@@ -588,7 +581,7 @@ fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
             px(span.row as f32 * crate::timeline::ROW + crate::timeline::ROW / 2.),
         );
     cx.simulate_click(at, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     button(cx, "flame-source");
     view.read_with(cx, |v, _| {
         assert!(!v.at_tail.get());
@@ -609,7 +602,7 @@ fn initially_empty_timeline_keeps_full_width_during_incremental_replay(cx: &mut 
     });
     cx.simulate_resize(size(px(1120.), px(900.)));
     view.update(cx, SessionView::show_timeline);
-    draw(cx);
+    cx.redraw();
     for line in include_str!("../../../ev-protocol/tests/fixtures/timeline-study.jsonl").lines() {
         view.update(cx, |v, cx| {
             v.apply(
@@ -619,7 +612,7 @@ fn initially_empty_timeline_keeps_full_width_during_incremental_replay(cx: &mut 
                 cx,
             );
         });
-        draw(cx);
+        cx.redraw();
         let panel = cx.debug_bounds("flame-panel").unwrap();
         let surface = cx.debug_bounds("flame-surface").unwrap();
         assert!(
@@ -649,7 +642,7 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
         MouseButton::Left,
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     assert!(view.read_with(cx, |v, _| v.panel.range()).is_none());
     let selected = view.read_with(cx, |v, _| {
         v.panel
@@ -664,7 +657,7 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
     );
     cx.simulate_mouse_move(from, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(from, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_some(),
         "returning to the anchor remains a brush, not a click"
@@ -689,7 +682,7 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
         ..Default::default()
     });
     cx.simulate_mouse_up(from, MouseButton::Left, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_some(),
         "double click focuses the operation"
@@ -700,13 +693,13 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
 fn popover_stays_in_small_window_and_graph_drag_is_not_a_time_brush(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx);
     cx.simulate_resize(size(px(620.), px(620.)));
-    draw(cx);
+    cx.redraw();
     let b = cx.debug_bounds("flame-surface").unwrap();
     cx.simulate_click(
         b.origin + point(b.size.width * 0.1, px(9.)),
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     let popup = cx.debug_bounds("flame-popover").unwrap();
     assert!(popup.left() >= px(0.) && popup.right() <= px(620.));
     assert!(popup.top() >= px(0.) && popup.bottom() <= px(620.));
@@ -750,7 +743,7 @@ fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestA
         }).collect();
         v.apply(batch,cx);
     });
-    draw(cx);
+    cx.redraw();
     cx.simulate_mouse_up(at, MouseButton::Left, ev_gui::Modifiers::default());
     let actual = view.read_with(cx, |v, _| {
         v.panel
@@ -792,7 +785,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
         v.strip.drop_model();
         cx.notify();
     });
-    draw(cx);
+    cx.redraw();
     let model = view.read_with(cx, |v, _| v.flame_model().unwrap());
     let b = cx.debug_bounds("flame-surface").unwrap();
     #[allow(clippy::cast_precision_loss)]
@@ -801,7 +794,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
         b.origin + point(px(30.), px(heading_y)),
         ev_gui::Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |v, _| {
         assert!(v.panel.detail(&model, |_| "span".into()).is_none());
     });
@@ -818,7 +811,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
             px(marker.row as f32 * crate::timeline::ROW + 9.),
         );
     cx.simulate_click(at, ev_gui::Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |v, _| {
         assert!(
             v.panel

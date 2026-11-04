@@ -979,11 +979,10 @@ mod attention_tests {
 
     fn notifications_from_independent_file(cx: &mut ev_gui::TestAppContext, closed: bool) {
         use workbench::Surface;
-        let (_, rx) = async_channel::bounded(1);
         let owner: Key = ("mac".into(), format!("{:032x}", 5));
         let other: Key = ("mac".into(), format!("{:032x}", 6));
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&owner, cx);
             root.session.as_ref().unwrap().update(cx, |view, cx| {
@@ -1075,7 +1074,6 @@ mod attention_tests {
     #[test]
     fn reviewed_parent_leaves_no_subagent_completion_badge() {
         let mut cx = ev_gui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let parent = fixture::session(5);
             let mut child = fixture::session(7);
@@ -1085,7 +1083,7 @@ mod attention_tests {
                 }))
                 .unwrap(),
             );
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.seen.mark("mac", &parent);
             root.machines = Ok(fixture::listing([parent, child].into_iter()));
             root
@@ -1118,9 +1116,8 @@ mod file_retention_tests {
     #[test]
     fn switching_and_pages_retain_open_conversation_views() {
         let mut cx = ev_gui::TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root
         });

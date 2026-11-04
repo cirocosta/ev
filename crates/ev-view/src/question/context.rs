@@ -294,10 +294,7 @@ mod tests {
         });
         cx.simulate_resize(size(px(400.), px(240.)));
         let draw = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         draw(cx);
         let before = cx.debug_bounds("context-trigger").unwrap();

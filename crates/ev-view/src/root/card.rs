@@ -1429,8 +1429,7 @@ mod tests {
 
     #[ev_gui::test]
     fn copy_session_id_is_local_and_targets_the_clicked_inactive_session(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        let root = cx.new(|cx| crate::root::fixture::root(Seen::new(at(150)), cx));
         root.update(cx, |root, cx| {
             let key = ("offline".into(), "0123456789abcdef0123456789abcdef".into());
             root.selected = Some(("other".into(), "ffffffffffffffffffffffffffffffff".into()));
@@ -1462,9 +1461,8 @@ mod tests {
 
     #[ev_gui::test]
     fn archived_managed_session_can_retry_or_choose_workspace_disposition(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
+            let mut root = crate::root::fixture::root(Seen::new(at(150)), cx);
             let mut s = session(2);
             s.status = SESSION_CLOSED.into();
             s.workspace = Some(ev_protocol::WorkspaceIntent::default());
@@ -1497,8 +1495,7 @@ mod tests {
 
     #[ev_gui::test]
     fn archive_retry_targets_only_owner_but_ordinary_archive_keeps_tree(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        let root = cx.new(|cx| crate::root::fixture::root(Seen::new(at(150)), cx));
         root.update(cx, |root, _| {
             let key = ("mac".into(), format!("{:032x}", 2));
             for status in [SESSION_CLOSED, "idle"] {
@@ -1541,8 +1538,7 @@ mod tests {
 
     #[ev_gui::test]
     fn archive_cleanup_menu_follows_folded_lifecycle(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
+        let root = cx.new(|cx| crate::root::fixture::root(Seen::new(at(150)), cx));
         root.update(cx, |root, _| {
             let key = ("mac".into(), format!("{:032x}", 2));
             for keep_workspace in [false, true] {
@@ -1588,9 +1584,8 @@ mod tests {
     }
 
     fn fixture(cx: &mut TestAppContext, s: SessionInfo, armed: bool) -> &mut VisualTestContext {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
+            let mut root = crate::root::fixture::root(Seen::new(at(150)), cx);
             root.machines = Ok(listing(std::iter::once(s)));
             if armed {
                 root.armed = Some((("mac".into(), format!("{:032x}", 2)), Act::Archive));
@@ -1713,10 +1708,7 @@ mod tests {
         );
         let cx = fixture(cx, s, false);
         cx.simulate_resize(ev_gui::size(px(780.), px(180.)));
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let panel = cx.debug_bounds("session-card").expect("card");
         let before = cx.debug_bounds("card-location").expect("location");
         assert!(before.bottom() > panel.bottom());
@@ -1726,10 +1718,7 @@ mod tests {
             modifiers: ev_gui::Modifiers::default(),
             touch_phase: ev_gui::TouchPhase::Moved,
         });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let after = cx
             .debug_bounds("card-location")
             .expect("location after scroll");
@@ -1934,8 +1923,7 @@ mod tests {
     #[test]
     fn subagent_menus_offer_no_read_toggle() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
-        let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(0)), cx));
+        let root = cx.new(|cx| crate::root::fixture::root(Seen::new(at(0)), cx));
         let reads = |s: &SessionInfo, cx: &mut TestAppContext| {
             root.update(cx, |root, _| {
                 root.menu_actions(&("mac".into(), s.id.clone()), Some(s))

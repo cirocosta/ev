@@ -488,6 +488,15 @@ impl VisualTestContext {
             .unwrap()
     }
 
+    /// Draws every view again: ev-gui records debug bounds only for views
+    /// it paints, not for cached views it reuses.
+    pub fn redraw(&mut self) {
+        self.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
+    }
+
     /// Creates a new VisualTestContext. You would typically shadow the passed in
     /// TestAppContext with this, as this is typically more useful.
     /// `let cx = VisualTestContext::from_window(window, cx);`

@@ -517,14 +517,8 @@ mod tests {
 
     #[ev_gui::test]
     fn readonly_paragraph_reserves_wrapped_height_before_notice(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
-                crate::attention::Seen::new(super::super::fixture::at(1)),
-                cx,
-            );
+            let mut root = super::super::fixture::root(crate::attention::Seen::new(super::super::fixture::at(1)), cx);
             root.archive_review = Some(cx.new(|cx| {
                 let approved = ev_client::ArchiveReview {
                     summary: "The terminal tool-row alignment fix uses shared disclosure and icon columns, keeps status and menu controls fixed, and adds regression coverage for narrow layouts and long commands. Tests and strict Clippy passed; PR #512 was merged with rebase into main, and a confirming screenshot was captured and shared.".into(),
@@ -563,12 +557,9 @@ mod tests {
 
     #[ev_gui::test]
     fn archive_review_does_not_route_shortcuts_to_hidden_session(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let key = ("mac".into(), format!("{:032x}", 5));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(1)),
                 cx,
             );
@@ -607,14 +598,11 @@ mod tests {
 
     #[ev_gui::test]
     fn command_brackets_select_adjacent_tabs_and_wrap(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let keys: Vec<super::super::Key> = (5..8)
             .map(|id| ("mac".into(), format!("{id:032x}")))
             .collect();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -665,14 +653,11 @@ mod tests {
 
     #[ev_gui::test]
     fn command_brackets_cross_panes_in_visual_tab_order(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let keys: Vec<super::super::Key> = (5..9)
             .map(|id| ("mac".into(), format!("{id:032x}")))
             .collect();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -761,14 +746,11 @@ mod tests {
 
     #[ev_gui::test]
     fn independent_file_only_tabs_cycle_from_root_and_editor(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let keys: Vec<super::super::Key> = (5..7)
             .map(|id| ("mac".into(), format!("{id:032x}")))
             .collect();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -846,11 +828,8 @@ mod tests {
 
     #[ev_gui::test]
     fn files_shortcut_dispatches_from_root_focus(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -874,11 +853,8 @@ mod tests {
 
     #[ev_gui::test]
     fn pane_shortcuts_dispatch_with_real_root_focus(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let root = Root::with_feed(
-                None,
-                rx,
+            let root = super::super::fixture::root(
                 crate::attention::Seen::new(super::super::fixture::at(150)),
                 cx,
             );

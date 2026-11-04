@@ -924,10 +924,7 @@ mod tests {
             cx.simulate_resize(ev_gui::size(px(width), px(650.)));
             view.update(cx, |view, cx| view.set_box("ordinary message", cx));
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             let normal = cx.debug_bounds("composer-text").unwrap();
             for (text, mode) in [
                 ("/fork", "Fork"),
@@ -940,10 +937,7 @@ mod tests {
             ] {
                 view.update(cx, |view, cx| view.set_box(text, cx));
                 cx.run_until_parked();
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear();
-                });
+                cx.redraw();
                 let indicator_selector = match mode {
                     "Fork" => "composer-mode-indicator-Fork",
                     "Plan" => "composer-mode-indicator-Plan",
@@ -973,10 +967,7 @@ mod tests {
             }
             view.update(cx, |view, cx| view.set_box("ordinary message", cx));
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             view.read_with(cx, |view, cx| {
                 assert_eq!(
                     crate::composer::Mode::of(view.editor.read(cx).text(), false, false),
@@ -1000,19 +991,13 @@ mod tests {
         for width in [360., 800.] {
             cx.simulate_resize(ev_gui::size(px(width), px(650.)));
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             let normal = cx.debug_bounds("composer-text").unwrap();
             view.update(cx, |view, cx| {
                 assert!(view.open_fork_composer("/plan keep this draft literal".into(), cx));
             });
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             let field = cx.debug_bounds("composer-field").unwrap();
             let text = cx.debug_bounds("composer-text").unwrap();
             let footer = cx.debug_bounds("composer-footer").unwrap();
@@ -1057,10 +1042,7 @@ mod tests {
             view.create_composed_fork(cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(cx.debug_bounds("fork-destination").is_some());
         assert!(
             cx.debug_bounds("fork-composer").is_none(),
@@ -1171,10 +1153,7 @@ mod tests {
             view.open_fork_composer("Keep this fork draft".into(), cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let stop = cx.debug_bounds("composer-stop-button").unwrap();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let shell = cx.debug_bounds("composer-field").unwrap();
@@ -1227,10 +1206,7 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(600.), px(500.)));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let footer = cx.debug_bounds("composer-footer").unwrap();
         let composer = cx.debug_bounds("session-composer").unwrap();

@@ -15,9 +15,8 @@ pub(super) fn setup_with_client(
     cx: &mut TestAppContext,
     client: Option<ev_client::Client>,
 ) -> (ev_gui::Entity<Root>, &mut VisualTestContext) {
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|window, cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         let mut machines = fixture::listing((5..8).map(fixture::session));
         if let Some(client) = client {
             machines[0].server.client = client;
@@ -232,10 +231,7 @@ fn recovery_dimmer_shields_background_horizontal_scroll(cx: &mut TestAppContext)
         root.workbench_scroll
             .set_offset(ev_gui::point(px(0.), px(0.)));
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let bounds = cx.debug_bounds("workbench-columns").unwrap();
     let position = bounds.origin + ev_gui::point(px(20.), px(80.));
     root.update(cx, Root::show_recovery_drafts);

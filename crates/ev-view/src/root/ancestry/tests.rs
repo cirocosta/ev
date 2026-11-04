@@ -212,9 +212,8 @@ fn cache_keeps_aliased_places_unchanged_for_old_forests() {
 
 #[ev_gui::test]
 fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut root = crate::root::fixture::root(seen(), cx);
         root.machines = Ok(fixture::listing(family().into_iter()));
         root
     });
@@ -239,9 +238,8 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
 fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
     cx: &mut TestAppContext,
 ) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut root = crate::root::fixture::root(seen(), cx);
         let mut sessions = family();
         sessions.push(session("other", None, None));
         let mut closed = session("archive", None, None);
@@ -435,9 +433,8 @@ fn folded_branches_carry_their_most_pressing_mark() {
 }
 
 fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> ev_gui::Entity<Root> {
-    let (_, rx) = async_channel::bounded(1);
     cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut root = crate::root::fixture::root(seen(), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root
     })
@@ -543,9 +540,8 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
     let mut grandchild = session("grandchild", Some("child-5"), None);
     grandchild.status = "question".into();
     sessions.push(grandchild);
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
-        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut root = crate::root::fixture::root(seen(), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root.selected = Some(("mac".into(), "root".into()));
         root.unfolded.insert(("mac".into(), "root".into()));
@@ -592,9 +588,8 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
 fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContext) {
     let mut sessions = family();
     sessions[2].status = "question".into();
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
-        let mut root = Root::with_feed(None, rx, seen(), cx);
+        let mut root = crate::root::fixture::root(seen(), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root.selected = Some(("mac".into(), "deep".into()));
         root.reveal("mac", "deep");
@@ -757,9 +752,8 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         serde_json::from_value(serde_json::json!({"time": AT, "status": "done"})).unwrap();
     sessions[4].status = "closed".into();
     let since = chrono::DateTime::parse_from_rfc3339("2025-01-01T00:00:00Z").unwrap();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(since), cx);
+        let mut root = crate::root::fixture::root(Seen::new(since), cx);
         root.machines = Ok(fixture::listing(sessions.into_iter()));
         root.reveal("mac", "deep");
         root

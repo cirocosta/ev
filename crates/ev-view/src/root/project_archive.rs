@@ -278,11 +278,8 @@ mod tests {
                 }),
             ),
         ]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -345,11 +342,8 @@ mod tests {
                 ));
             }
             let (client, task) = super::super::archive_review::tests::stub(responses);
-            let (_, rx) = async_channel::bounded(1);
             let root = cx.new(|cx| {
-                let mut root = Root::with_feed(
-                    None,
-                    rx,
+                let mut root = crate::root::fixture::root(
                     crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                     cx,
                 );
@@ -403,11 +397,8 @@ mod tests {
             (200, serde_json::json!([])),
             (200, serde_json::json!([project])),
         ]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );

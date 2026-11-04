@@ -889,8 +889,7 @@ mod tests {
         let recoveries = secondary.recovery_files().unwrap();
         assert_eq!(recoveries.len(), 1);
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.finish_workbench_load(Ok((secondary.clone(), restored, recoveries)), cx);
             root
         });
@@ -930,8 +929,7 @@ mod tests {
             let error = secondary.load().err().expect("record must be unreadable");
             let detail = error.to_string();
             let root = cx.new(|cx| {
-                let (_, rx) = async_channel::bounded(1);
-                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
                 root.finish_workbench_load(Err(error), cx);
                 root
             });
@@ -981,8 +979,7 @@ mod tests {
         );
         drop(crate::fork_intents::Attempt::begin(&intents, &saved).unwrap());
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.fork_recovery.directory = Some(intents.clone());
             root.finish_workbench_load(Err(error), cx);
             root.refresh_fork_intents(cx);
@@ -1017,8 +1014,7 @@ mod tests {
         ));
         let store = Arc::new(Store::<Snapshot>::open(directory).unwrap());
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.persistence.store = Some(store.clone());
             root
         });
@@ -1049,9 +1045,8 @@ mod tests {
 
     #[ev_gui::test]
     fn unavailable_restoration_offers_cancel_and_quit_anyway(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.watch_window(window, cx);
             root.persistence.status = Status::Unavailable;
             root.persistence.pending.insert(
@@ -1084,9 +1079,8 @@ mod tests {
 
     #[ev_gui::test]
     fn quit_confirmation_is_cancelable_and_not_duplicated(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.watch_window(window, cx);
             root.persistence.status = Status::Unavailable;
             root.persistence.pending.insert(
@@ -1129,8 +1123,7 @@ mod tests {
     fn late_restore_never_overwrites_a_new_draft_and_explicit_recovery_merges_it() {
         let mut cx = TestAppContext::single();
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
             root
         });
@@ -1167,8 +1160,7 @@ mod tests {
     fn conflicting_uncertain_forks_are_both_retained_and_can_be_resumed() {
         let mut cx = TestAppContext::single();
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
             root
         });
@@ -1233,8 +1225,7 @@ mod tests {
         let store = Arc::new(Store::<Snapshot>::open(directory.path().to_path_buf()).unwrap());
         let key = ("mac".into(), format!("{:032x}", 5));
         let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
             root.persistence.store = Some(store.clone());
             root.select_tab(&key, cx);
@@ -1268,8 +1259,7 @@ mod tests {
             matches!(restored.drafts.get(&serde_json::to_string(&key).unwrap()), Some(Draft::Inline(text)) if text == "unsent composer")
         );
         let restarted = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
             root.restore_record(restored, cx);
             assert_eq!(
@@ -1292,10 +1282,7 @@ mod tests {
     #[test]
     fn unavailable_restored_slots_keep_identity_and_bind_when_the_machine_returns() {
         let mut cx = TestAppContext::single();
-        let root = cx.new(|cx| {
-            let (_, rx) = async_channel::bounded(1);
-            Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx)
-        });
+        let root = cx.new(|cx| fixture::root(Seen::new(fixture::at(150)), cx));
         let key = ("mac".into(), format!("{:032x}", 5));
         let mut workbench = Workbench::default();
         workbench.focus(&key);

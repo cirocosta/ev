@@ -5,9 +5,8 @@ use ev_gui::TestAppContext;
 #[ev_gui::test]
 fn independent_file_tab_name_stays_on_one_line(cx: &mut TestAppContext) {
     let key: Key = ("mac".into(), format!("{:032x}", 5));
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         let mut session = fixture::session(5);
         session.title = "Distinguish secondary viewer ownership".into();
         root.machines = Ok(fixture::listing(std::iter::once(session)));
@@ -29,10 +28,7 @@ fn independent_file_tab_name_stays_on_one_line(cx: &mut TestAppContext) {
             cx.run_until_parked();
         }
         // cached strips reuse scene commands; measure a fresh paint.
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let tab = cx
             .debug_bounds("file-tab-00000000000000000000000000000005")
             .unwrap();
@@ -127,9 +123,8 @@ fn delayed_fork_server() -> (
 fn closed_source_keeps_delayed_fork_completion_and_retry_identity() {
     let (client, release, worker) = delayed_fork_server();
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
         root.persistence.status = super::super::persistence::Status::Unavailable;
         root
@@ -187,9 +182,8 @@ fn closed_source_keeps_delayed_fork_completion_and_retry_identity() {
 #[test]
 fn keyboard_closes_reopens_and_numbers_tabs() {
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
         root
     });
@@ -228,9 +222,8 @@ fn keyboard_closes_reopens_and_numbers_tabs() {
 #[test]
 fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
         root
     });
@@ -254,9 +247,8 @@ fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
 #[test]
 fn new_session_opens_prompt_without_reusing_the_open_sessions_directory() {
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
         root
     });
@@ -273,9 +265,8 @@ fn new_session_opens_prompt_without_reusing_the_open_sessions_directory() {
 #[test]
 fn closing_tabs_only_hides_conversations_and_releases_listeners() {
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
         root
     });
@@ -305,9 +296,8 @@ fn closing_tabs_only_hides_conversations_and_releases_listeners() {
 #[test]
 fn inactive_creation_is_subscribed_without_taking_selection() {
     let mut cx = TestAppContext::single();
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
         root
     });
@@ -338,9 +328,8 @@ fn inactive_creation_is_subscribed_without_taking_selection() {
 }
 #[ev_gui::test]
 fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root
     });
@@ -362,9 +351,8 @@ fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut T
 
 #[ev_gui::test]
 fn close_tab_intercepts_clean_file_before_closing_session(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root
     });
@@ -390,9 +378,8 @@ fn close_tab_intercepts_clean_file_before_closing_session(cx: &mut TestAppContex
 
 #[ev_gui::test]
 fn close_tab_keeps_dirty_independent_file_and_session(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root
     });
@@ -424,9 +411,8 @@ fn close_tab_keeps_dirty_independent_file_and_session(cx: &mut TestAppContext) {
 
 #[ev_gui::test]
 fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|window, cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root.watch_window(window, cx);
         root
@@ -463,9 +449,8 @@ fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContex
 
 #[ev_gui::test]
 fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppContext) {
-    let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
-        let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.take_listing(
             Ok(fixture::listing(std::iter::once(fixture::session(5)))),
             cx,

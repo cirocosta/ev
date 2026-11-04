@@ -56,10 +56,7 @@ fn visible(panel: &MemoryPanel) -> Vec<String> {
 
 fn click(cx: &mut VisualTestContext, key: &GroupKey, control: &str) {
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let bounds = cx
         .debug_bounds(key.id(control).leak())
         .expect("visible group control");
