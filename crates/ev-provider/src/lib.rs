@@ -475,8 +475,9 @@ const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const TRANSPORT_MAX_DELAY: Duration = Duration::from_secs(30);
 /// How many attempts a provider may answer in one ordinary call.
 pub(crate) const MAX_ATTEMPTS: usize = 5;
-/// How many sent attempts a call may make once one times out: each can wait
-/// out the whole idle timeout, and a peer this silent rarely recovers soon.
+/// How many sent attempts a call may have made for a timeout to be retried, so
+/// a second timeout ends it: each can wait out the whole idle timeout, and a
+/// peer this silent rarely recovers soon.
 const TIMED_OUT_ATTEMPTS: usize = 2;
 /// What one call may still retry. An attempt that reached the provider may be
 /// billed, so `limit` counts those. A connection that never formed sent nothing
