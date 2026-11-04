@@ -296,7 +296,7 @@ fn live_frames_are_ignored() {
 }
 
 #[test]
-fn child_ids_match_go() {
+fn child_ids_are_stable() {
     assert_eq!(
         child_id(
             "21df190f70c233c7560ce9e5e2c9aa22",
@@ -746,7 +746,7 @@ fn meta_edits_fold_one_field_at_a_time() {
         t.state.meta.description.as_ref().map(|e| e.text.as_str()),
         Some("For tabs.")
     );
-    // an empty change is refused and noted, as Go refuses it.
+    // an empty change is refused and noted.
     assert!(t.entries.iter().any(|e| matches!(e, Entry::Note(_))));
     assert_eq!(t.state.last_seq, 5);
 }
