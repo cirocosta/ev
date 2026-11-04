@@ -476,7 +476,7 @@ fn project_result(value: &Value) -> Result<ToolResult> {
             .unwrap_or(false),
     })
 }
-pub fn tool_name(server: &str, remote: &str) -> String {
+fn tool_name(server: &str, remote: &str) -> String {
     let prefix = format!("mcp__{server}__");
     let room = 64usize.saturating_sub(prefix.len());
     if !remote.is_empty()

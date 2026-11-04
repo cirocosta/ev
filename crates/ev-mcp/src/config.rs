@@ -463,7 +463,7 @@ fn variable(name: &str) -> bool {
 fn valid_header_value(value: &str) -> bool {
     value.len() <= 64 << 10 && value.bytes().all(|b| b >= 32 && b != 127 || b == b'\t')
 }
-pub fn validate_server(name: &str, server: &Server) -> Result<()> {
+fn validate_server(name: &str, server: &Server) -> Result<()> {
     if !safe_name(name) {
         return Err(err(
             "MCP server name must be 1-32 ASCII letters and digits, joined by single hyphens or underscores",

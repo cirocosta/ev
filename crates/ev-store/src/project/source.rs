@@ -48,7 +48,7 @@ impl Definition {
     }
 }
 
-pub fn valid_alias(alias: &str) -> bool {
+fn valid_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias.len() <= 64
         && alias.as_bytes()[0].is_ascii_alphanumeric()
@@ -58,7 +58,7 @@ pub fn valid_alias(alias: &str) -> bool {
 }
 
 #[allow(clippy::case_sensitive_file_extension_comparisons)] // git ref rules are case-sensitive.
-pub fn valid_branch(branch: &str) -> bool {
+fn valid_branch(branch: &str) -> bool {
     !branch.is_empty()
         && branch != "@"
         && !branch.starts_with('-')
@@ -74,7 +74,7 @@ pub fn valid_branch(branch: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
-pub fn valid_endpoint(endpoint: &str) -> bool {
+fn valid_endpoint(endpoint: &str) -> bool {
     if endpoint.is_empty() || endpoint.starts_with('-') || endpoint.chars().any(char::is_control) {
         return false;
     }

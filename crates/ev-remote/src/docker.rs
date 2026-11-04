@@ -390,7 +390,7 @@ fn threads(pod: &Pod) -> Result<u64> {
 
 /// The `docker run` arguments of a pod: hardened as a pod is, with its
 /// limits, named volumes, and the variables in `variables`, a file.
-pub fn arguments(pod: &Pod, variables: &str) -> Result<Vec<String>> {
+fn arguments(pod: &Pod, variables: &str) -> Result<Vec<String>> {
     let workspace = pod
         .workspace
         .to_str()

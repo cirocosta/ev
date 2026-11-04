@@ -1,8 +1,8 @@
 use crate::{Error, transcription::Credentials};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub const DEFAULT_MODEL: &str = "gpt-live-1-codex";
-pub const DEFAULT_BASE: &str = "https://chatgpt.com/backend-api/codex";
+const DEFAULT_MODEL: &str = "gpt-live-1-codex";
+const DEFAULT_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub trait TokenSource: Send + Sync {
     fn credentials(&self, force: bool) -> Result<Credentials, Error>;
     /// returns promptly when cancellation is requested, including lock admission and refresh.
@@ -79,7 +79,7 @@ fn endpoint(raw: &str, production: Option<&str>, schemes: &[&str]) -> Result<(),
     }
     Ok(())
 }
-pub fn resolve_voice(name: &str) -> Result<String, Error> {
+fn resolve_voice(name: &str) -> Result<String, Error> {
     let voice = name.trim().to_ascii_lowercase();
     let voice = if voice == "cov" {
         "cove"
