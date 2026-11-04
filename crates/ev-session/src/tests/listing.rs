@@ -330,6 +330,9 @@ fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
     lock(&reopened.stamped).at = None;
     reopened.list().unwrap();
     assert!(Arc::ptr_eq(&reopened.summaries().map[&damaged].1, &kept));
+    // describe answers with the error the row keeps, not by folding.
+    reopened.summaries().map.get_mut(&damaged).unwrap().1 = Arc::new(json!({"damaged":"kept"}));
+    assert_eq!(reopened.describe(&damaged).unwrap_err().message, "kept");
     fs::write(&path, &whole).unwrap();
     lock(&reopened.stamped).at = None;
     assert!(
