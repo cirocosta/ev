@@ -7,11 +7,8 @@
 
 mod common;
 
-use common::{Element, elements};
-use ev_mermaid::{Diagram, FixedWidth, Seg};
-use serde_json::Value;
-
-const CLOSE: f64 = 0.02;
+use common::Element;
+use ev_mermaid::{Diagram, FixedWidth};
 
 /// Where Pele put each node: its center, or a composite's box.
 fn pele_nodes(els: &[Element]) -> Vec<(String, f64, f64)> {
@@ -58,78 +55,18 @@ fn pele_paths(els: &[Element]) -> Vec<Vec<f64>> {
     out
 }
 
-fn numbers(segs: &[Seg]) -> Vec<f64> {
-    segs.iter()
-        .flat_map(|s| match *s {
-            Seg::Move(p) | Seg::Line(p) => vec![p.x, p.y],
-            Seg::Cubic(a, b, c) => vec![a.x, a.y, b.x, b.y, c.x, c.y],
-            Seg::Close => vec![],
-        })
-        .map(f64::from)
-        .collect()
-}
-
 #[test]
 fn lays_out_state_diagrams_as_pele_does() {
-    let cases: Vec<Value> =
-        serde_json::from_str(include_str!("pele/state.json")).expect("fixture parses");
-    let mut failures = Vec::new();
-    for (n, case) in cases.iter().enumerate() {
-        let source = case["source"].as_str().expect("a source");
-        let els = elements(case["svg"].as_str().expect("an svg"));
-        let Ok(Diagram::State(diagram)) = ev_mermaid::parse(source) else {
-            failures.push(format!("case {n}: does not parse:\n{source}"));
-            continue;
-        };
-        let laid = ev_mermaid::state::layout(&diagram, &FixedWidth(0.6));
-        let mut got: Vec<(String, f64, f64)> = laid
-            .nodes
-            .iter()
-            .map(|(id, x, y, _, _)| (id.clone(), *x, *y))
-            .collect();
-        got.sort_by(|a, b| a.0.cmp(&b.0));
-        let want = pele_nodes(&els);
-        let same_nodes = got.len() == want.len()
-            && got
-                .iter()
-                .zip(&want)
-                .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < CLOSE && (a.2 - b.2).abs() < CLOSE);
-        if !same_nodes {
-            failures.push(format!(
-                "case {n}: nodes {got:.2?}\nwant {want:?}\n{source}"
-            ));
-            continue;
-        }
-        let want = pele_paths(&els);
-        if want.len() != laid.paths.len() {
-            failures.push(format!(
-                "case {n}: {} paths, want {}",
-                laid.paths.len(),
-                want.len()
-            ));
-            continue;
-        }
-        for (k, (path, want)) in laid.paths.iter().zip(&want).enumerate() {
-            let got = numbers(path);
-            let same =
-                got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < CLOSE);
-            if !same {
-                failures.push(format!(
-                    "case {n} path {k}: {got:.2?}\nwant {want:?}\n{source}"
-                ));
-            }
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} of {} cases differ; first:\n{}",
-        failures.len(),
-        cases.len(),
-        failures
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n\n")
+    common::matches_pele(
+        include_str!("pele/state.json"),
+        |source| {
+            let Ok(Diagram::State(diagram)) = ev_mermaid::parse(source) else {
+                return None;
+            };
+            let laid = ev_mermaid::state::layout(&diagram, &FixedWidth(0.6));
+            Some((laid.nodes, laid.paths))
+        },
+        pele_nodes,
+        pele_paths,
     );
 }
