@@ -610,17 +610,6 @@ impl Lcg {
     }
 }
 
-fn sort_keys(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            map.sort_keys();
-            map.values_mut().for_each(sort_keys);
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(sort_keys),
-        _ => {}
-    }
-}
-
 #[test]
 fn parser_matches_serde_json_on_generated_documents() {
     let mut rng = Lcg(7);
@@ -635,9 +624,6 @@ fn parser_matches_serde_json_on_generated_documents() {
         let parsed = json::parse(&text, &mut budget).unwrap_or_else(|e| panic!("{text}: {e}"));
         let mut ours = String::new();
         value::encode(&parsed, &mut ours);
-        // other crates can enable preserve_order; compare with sorted keys.
-        let mut document = document;
-        sort_keys(&mut document);
         let expected = serde_json::to_string(&document).unwrap();
         assert_eq!(ours, expected);
     }

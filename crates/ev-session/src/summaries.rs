@@ -184,8 +184,7 @@ mod tests {
         // an older snapshot that gets to its write later does not replace
         // the newer file.
         older.write(directory);
-        // what a value of the summaries holds; key order may differ, as
-        // serde_json's preserve_order feature decides it for values.
+        // what a value of the summaries holds.
         let saved: Value =
             serde_json::from_slice(&fs::read(directory.join(FILE)).unwrap()).unwrap();
         let summaries: Map<String, Value> = ["a", "b"]

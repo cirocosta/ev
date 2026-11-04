@@ -200,8 +200,7 @@ fn float_free() {
 
 /// Whether `json`, one JSON value, is written as `serde_json` writes the
 /// `Value` it decodes to: no blank between tokens; each object's keys in
-/// order, without repeats or escapes, which a `Value` writes so whether
-/// or not `preserve_order` keeps its keys as they came; strings escaped
+/// order, without repeats or escapes; strings escaped
 /// as `serde_json` escapes them; and exponents as `e` and a sign. A
 /// `Value` keeps the other digits of a number as written.
 fn canonical(json: &str) -> bool {
@@ -674,8 +673,7 @@ mod tests {
             ),
             ("[true,false,null]", true),
             (r#"{"a":"\/"}"#, false),
-            // a Value with preserve_order, which workspace builds enable, keeps
-            // these keys as written; one without sorts them.
+            // a Value sorts these keys.
             (r#"{"b":1,"a":2}"#, false),
             (r#"{"a":1,"a":1}"#, false),
             ("[1E+5]", false),
