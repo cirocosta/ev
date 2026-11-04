@@ -127,6 +127,8 @@ impl Key {
 pub struct SessionView {
     pub machine: String,
     pub id: String,
+    /// synthetic presentation never starts external work.
+    showcase: showcase::Mode,
     transcript: Transcript,
     /// The rows the list shows, each with its shape when last measured.
     rows: Vec<(Row, u64)>,
@@ -438,6 +440,20 @@ impl SessionView {
         rx: async_channel::Receiver<Followed>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_feed_mode(machine, id, client, clients, rx, showcase::Mode::Live, cx)
+    }
+
+    // initialization keeps the session-owned fields together.
+    #[allow(clippy::too_many_lines)]
+    fn with_feed_mode(
+        machine: String,
+        id: String,
+        client: Client,
+        clients: Clients,
+        rx: async_channel::Receiver<Followed>,
+        showcase: showcase::Mode,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(false));
         let scroll_intent_generation = Cell::new(0);
@@ -445,16 +461,26 @@ impl SessionView {
         let stream_anchor = Rc::new(Cell::new(None));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);
-        let reviewing = reviewing::Reviewing::new(&machine, &id, cx);
-        Self::fetch_models(client.clone(), 0, cx);
-        Self::fetch_goal_support(client.clone(), 0, cx);
-        if !id.is_empty() {
-            Self::fetch_verdicts(client.clone(), id.clone(), cx);
+        let reviewing = reviewing::Reviewing::with_drafts(
+            if showcase.offline() {
+                crate::review::Drafts::default()
+            } else {
+                crate::review::Drafts::load(&machine, &id)
+            },
+            cx,
+        );
+        if !showcase.offline() {
+            Self::fetch_models(client.clone(), 0, cx);
+            Self::fetch_goal_support(client.clone(), 0, cx);
+            if !id.is_empty() {
+                Self::fetch_verdicts(client.clone(), id.clone(), cx);
+            }
         }
         let voice = Self::voice_events(cx);
         Self {
             machine,
             id,
+            showcase,
             transcript: Transcript::default(),
             rows: Vec::new(),
             list,
@@ -856,3 +882,5 @@ mod timeline_tests;
 
 #[cfg(test)]
 mod milestones;
+
+mod showcase;

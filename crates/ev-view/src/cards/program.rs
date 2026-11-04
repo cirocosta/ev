@@ -67,6 +67,7 @@ fn header(
                         .max_w(ev_gui::relative(0.35))
                         .min_w_0()
                         .truncate()
+                        .text_color(super::colors::action(theme::text()))
                         .debug_selector(|| "activity-action".into())
                         .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
                 )
@@ -90,7 +91,7 @@ fn header(
                         .truncate()
                         .font_family(theme::MONO)
                         .text_xs()
-                        .text_color(color)
+                        .text_color(super::colors::target(color))
                         .child(inline.to_string()),
                 ),
         );

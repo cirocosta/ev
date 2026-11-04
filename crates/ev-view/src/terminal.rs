@@ -133,6 +133,7 @@ pub(crate) struct Terminal {
     timing: Option<String>,
     metadata: Option<String>,
     experiment: bool,
+    target_color: Option<ev_gui::Rgba>,
     title: String,
     id: String,
     seen: usize,
@@ -157,6 +158,7 @@ impl Terminal {
             timing: None,
             metadata: None,
             experiment: false,
+            target_color: None,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -166,6 +168,19 @@ impl Terminal {
             copy,
             originals,
             resize: Rc::new(|_| {}),
+        }
+    }
+
+    /// the showcase host resets list measurements after a batch disclosure.
+    pub(crate) fn show_output(&mut self, open: bool) {
+        self.collapsed = !open;
+    }
+
+    pub(crate) fn set_semantic_colors(&mut self, semantic: bool, cx: &mut Context<Self>) {
+        let color = semantic.then(theme::text);
+        if self.target_color != color {
+            self.target_color = color;
+            cx.notify();
         }
     }
 
@@ -394,6 +409,18 @@ impl Terminal {
         } else {
             theme::muted()
         };
+        let title = self.action_title();
+        let start = title.len() - self.title.len();
+        let title =
+            ev_gui::StyledText::new(title).with_highlights(self.target_color.map(|color| {
+                (
+                    start..start + self.title.len(),
+                    ev_gui::HighlightStyle {
+                        color: Some(color.into()),
+                        ..Default::default()
+                    },
+                )
+            }));
         div()
             .id("terminal-header")
             .debug_selector(|| "terminal-header".into())
@@ -434,7 +461,7 @@ impl Terminal {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(self.action_title()),
+                            .child(title),
                     ),
             )
             .child(

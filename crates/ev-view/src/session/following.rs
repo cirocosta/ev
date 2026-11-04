@@ -674,6 +674,9 @@ impl SessionView {
     /// or open, and every child while Changes shows; says whether the
     /// followed set changed or a child restarted.
     pub(super) fn sync_children(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.showcase.offline() {
+            return false;
+        }
         let mut wanted = wanted_children(
             &self.transcript,
             &self.folds,
