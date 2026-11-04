@@ -199,12 +199,19 @@ pub fn describe_remote(
     }
     let cache = LIVE.get_or_init(Mutex::default);
     let find = |models: &[Model]| models.iter().find(|m| m.id == model_id).cloned();
-    let (cached, due) = crate::lock(cache).get(base).map_or((None, true), |live| {
-        let cached = find(&live.models);
-        let now = Instant::now();
-        let due = now >= live.refresh_at || (cached.is_none() && now >= live.retry_at);
-        (cached, due)
-    });
+    let (cached, due) = crate::lock(cache)
+        .get_mut(base)
+        .map_or((None, true), |live| {
+            let cached = find(&live.models);
+            let now = Instant::now();
+            let due = now >= live.refresh_at || (cached.is_none() && now >= live.retry_at);
+            if due {
+                // this turn fetches; others use the listing rather than fetch too.
+                live.refresh_at = now + RETRY;
+                live.retry_at = now + RETRY;
+            }
+            (cached, due)
+        });
     if !due {
         return Ok(cached.map_or_else(fallback, localize));
     }
@@ -469,6 +476,42 @@ mod live_tests {
         assert_eq!(window("old"), 900_000);
         assert_eq!(window("new"), 700_000);
         assert_eq!(server.join().unwrap().len(), 2);
+    }
+    #[test]
+    fn turns_during_a_refresh_use_the_cached_listing() {
+        // never answers, so the refreshing turn holds its fetch open.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let now = Instant::now();
+        crate::lock(LIVE.get_or_init(Mutex::default)).insert(
+            base.clone(),
+            Live {
+                models: vec![model("m", 900_000, None)],
+                refresh_at: now,
+                retry_at: now,
+            },
+        );
+        let describe = |cancel: &AtomicBool| {
+            describe_remote(
+                Path::new("/nonexistent"),
+                "openrouter",
+                "openrouter",
+                "m",
+                &base,
+                cancel,
+            )
+        };
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let refreshing = scope.spawn(|| describe(&cancel));
+            let _fetch = listener.accept().unwrap();
+            let other = describe(&AtomicBool::new(false)).unwrap();
+            assert_eq!(other.context_tokens, 900_000);
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err(), "a second turn fetched too");
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            assert!(matches!(refreshing.join().unwrap(), Err(Error::Cancelled)));
+        });
     }
     #[test]
     fn failed_model_discovery_waits_before_it_is_tried_again() {
