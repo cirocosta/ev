@@ -603,6 +603,13 @@ impl Manager {
     /// journal's metadata when nothing is kept for it.
     fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
         let summary = self.describe_kept_as(id, false, None)?;
+        // a damaged journal's row is for listings; a fold reports the damage.
+        if summary
+            .as_ref()
+            .is_ok_and(|summary| summary.get("damaged").is_some())
+        {
+            return None;
+        }
         Some(summary.map(Arc::unwrap_or_clone))
     }
     /// [`Self::describe_kept`], taking the kept summary as it stands when
@@ -731,7 +738,11 @@ impl Manager {
         for described in self.describe_journals_with(fresh)?.1 {
             match described {
                 Ok(summary) => list.push(summary),
-                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => {}
+                // an invalid entry here is no regular file, so not a journal.
+                Err(e)
+                    if e.code == ErrorCode::NotFound
+                        || e.code == ErrorCode::Closed
+                        || e.code == ErrorCode::Invalid => {}
                 Err(e) => return Err(e),
             }
         }
@@ -860,12 +871,34 @@ impl Manager {
         if let Some(session) = lock(&self.sessions).get(id).cloned() {
             return Ok((None, Arc::new(session.info())));
         }
-        let (stamp, summary) = self.fold_summary(id)?;
+        let (stamp, summary) = match self.fold_summary(id) {
+            Err(error) if error.code == ErrorCode::Invalid => self.keep_damaged(id, &error)?,
+            folded => folded?,
+        };
         let source = Source::Kept {
             stamp,
             watchers: summary["watchers"].as_u64().unwrap_or(0),
         };
         Ok((Some(source), summary))
+    }
+    /// Keep a row for a journal that does not fold, so that one damaged
+    /// session does not fail every listing. Until the journal changes,
+    /// listings neither fold it again nor repeat the log line. The row
+    /// closes the session to whatever acts on listed sessions.
+    fn keep_damaged(&self, id: &str, error: &SessionError) -> Result<(String, Arc<Value>)> {
+        let path = self.path(id);
+        let stamp = journal_stamp(&path)?;
+        let updated: chrono::DateTime<chrono::Utc> =
+            fs::symlink_metadata(&path)?.modified()?.into();
+        eprintln!("ev: session {id} has a damaged journal: {error}");
+        let row = Arc::new(
+            json!({"id":id,"cwd":"","status":"closed","title":"Damaged journal",
+            "updated":updated,"damaged":error.to_string()}),
+        );
+        self.summaries()
+            .map
+            .insert(id.to_owned(), (stamp.clone(), row.clone()));
+        Ok((stamp, row))
     }
     /// The kept summaries, read from their file on first use rather than
     /// at open: parsing them there delayed startup by about 6 ms per

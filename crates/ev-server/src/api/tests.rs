@@ -2221,3 +2221,31 @@ async fn explicitly_disabled_memory_refuses_snapshot_and_watch() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_damaged_journal_fails_no_listing() {
+    let (_root, app) = fixture(true);
+    let id = "a".repeat(32);
+    std::fs::write(
+        app.config
+            .state_dir
+            .join("sessions")
+            .join(format!("{id}.jsonl")),
+        "not a record\n",
+    )
+    .unwrap();
+    for path in [
+        "/v1/sessions",
+        "/v1/activity",
+        "/v1/server/machine",
+        "/v1/compute-pools",
+    ] {
+        let response = request(app.clone(), "GET", path, "").await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        if path == "/v1/sessions" {
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let listed: Vec<ev_client::SessionInfo> = serde_json::from_slice(&body).unwrap();
+            assert_eq!(listed[0].id, id);
+        }
+    }
+}

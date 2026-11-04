@@ -246,8 +246,15 @@ impl Manager {
         for (index, id) in ids.iter().enumerate().skip(start) {
             let info = match self.describe(id) {
                 Ok(info) => info,
-                // companions, deletions, and sessions gone since the read.
-                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::Closed => continue,
+                // companions, deletions, sessions gone since the read, and
+                // damaged journals, which a listing reports.
+                Err(e)
+                    if e.code == ErrorCode::NotFound
+                        || e.code == ErrorCode::Closed
+                        || e.code == ErrorCode::Invalid =>
+                {
+                    continue;
+                }
                 Err(e) => return Err(e),
             };
             let peer = info_summary(&info);
