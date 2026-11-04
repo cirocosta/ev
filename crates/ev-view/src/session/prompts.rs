@@ -1,4 +1,5 @@
 //! Recorded instructions, never reconstructed from the current workspace.
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use ev_gui::{
@@ -133,13 +134,27 @@ impl SessionView {
             .turns()
             .position(|candidate| Some(candidate.id.as_str()) == turn)
             .map_or(0, |n| n + 1);
-        let records = self
-            .transcript
-            .prompts
+        let prompts = &self.transcript.prompts;
+        let mut records = prompts
             .iter()
             .filter(|(_, _, prompt)| Some(prompt.turn.as_str()) == turn)
             .cloned()
             .collect::<Vec<_>>();
+        // an unchanged prompt is recorded only once, by an earlier turn.
+        if records.is_empty() {
+            let earlier: HashSet<&str> = self
+                .transcript
+                .turns()
+                .take(turn_number.saturating_sub(1))
+                .map(|turn| turn.id.as_str())
+                .collect();
+            records.extend(
+                prompts
+                    .iter()
+                    .rfind(|(_, _, prompt)| earlier.contains(prompt.turn.as_str()))
+                    .cloned(),
+            );
+        }
         let (instructions, instruction_sources) = self.transcript.instructions();
         let (_, skills) = self.transcript.skills();
         let sources = sources_text(instruction_sources, instructions, skills);
@@ -555,6 +570,8 @@ mod tests {
                 json!({"type":"turn.end", "turn_end":{"id":"old", "status":"completed"}}),
                 json!({"type":"turn.start", "turn_start":{"id":"new"}}),
                 json!({"type":"prompt", "prompt":{"turn":"new", "scope":"system", "instructions":"different current capture"}}),
+                json!({"type":"turn.end", "turn_end":{"id":"new", "status":"completed"}}),
+                json!({"type":"turn.start", "turn_start":{"id":"unchanged"}}),
             ];
             let batch = events.into_iter().enumerate().map(|(i, mut event)| {
                 event["seq"] = (i as u64 + 1).into();
@@ -566,6 +583,26 @@ mod tests {
             view.editor.update(cx, |editor, cx| editor.set_text("retained draft", cx));
             view
         })
+    }
+
+    #[ev_gui::test]
+    fn a_turn_without_a_capture_shows_the_latest_before_it(cx: &mut ev_gui::TestAppContext) {
+        let view = fixture(cx, "old");
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let entry = view
+                    .transcript
+                    .entries
+                    .iter()
+                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == "unchanged"))
+                    .unwrap();
+                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                let inspector = view.prompt_inspector.as_ref().unwrap();
+                assert_eq!(inspector.text, "different current capture");
+                assert_eq!(inspector.turn_number, 3);
+            });
+        });
     }
 
     #[ev_gui::test]

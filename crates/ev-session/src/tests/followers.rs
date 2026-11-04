@@ -638,8 +638,9 @@ fn children_observed_together_record_their_results_in_one_write() {
         delivered(&parent) == 5 && text(&parent.info(), "status") == "idle"
     });
     // the five results in one write, then the turn that delivers them:
-    // its opening, prompt, answer, and end. One write per result made 13.
-    assert_eq!(syncs(&parent) - before, 5);
+    // its opening, answer, and end, the prompt being unchanged. One write
+    // per result made 12.
+    assert_eq!(syncs(&parent) - before, 4);
     f.close();
 }
 
