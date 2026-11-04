@@ -252,7 +252,10 @@ fn follow_hints(tools: &ToolSet, path: &str) -> (Vec<u64>, Vec<String>) {
         let Some(next) = next else {
             return (numbers, pages);
         };
-        start = next.parse().unwrap();
+        let next: u64 = next.parse().unwrap();
+        // a page that does not advance would loop here forever.
+        assert!(next > start, "{next} after {start}");
+        start = next;
     }
 }
 
