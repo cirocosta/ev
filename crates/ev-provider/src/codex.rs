@@ -166,7 +166,6 @@ impl Codex {
                 }
             };
             let mut request_id = None;
-            let mut answered = false;
             let result=async {
                 let zstd = compressed.is_some() && COMPRESS.load(std::sync::atomic::Ordering::Relaxed);
                 let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
@@ -179,7 +178,6 @@ impl Codex {
                         COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                answered = true;
                 let status=response.status().as_u16();
                 request_id=crate::request_id(response.headers());
                 if status!=200 {
@@ -218,9 +216,6 @@ impl Codex {
                         Error::Transport(_) if compact => {
                             Error::Transport(format!("Codex compaction: {error}"))
                         }
-                        Error::Stalled(_) if compact => {
-                            Error::Stalled(format!("Codex compaction: {error}"))
-                        }
                         error => error,
                     };
                     if matches!(&error, Error::Provider { status: 401, .. }) {
@@ -228,7 +223,7 @@ impl Codex {
                         let error = auth.credentials(true, cancel).err().unwrap_or(error);
                         return Err(error.with_usage(usage));
                     }
-                    let Some(delay) = retries.next(&error, answered) else {
+                    let Some(delay) = retries.next(&error) else {
                         return Err(error.after_attempts(attempt).with_usage(usage));
                     };
                     if !compact {

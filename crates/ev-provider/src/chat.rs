@@ -173,10 +173,8 @@ impl Chat {
                 send = send.header(name, value);
             }
             let mut request_id = None;
-            let mut answered = false;
             let result=async{
                 let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
-                answered = true;
                 request_id=crate::request_id(response.headers());
                 if response.status().as_u16()!=200{
                     let status=response.status().as_u16();let delay=crate::retry_after(response.headers());
@@ -213,7 +211,7 @@ impl Chat {
                         continue;
                     }
                     failed_usage.add(usage);
-                    let Some(delay) = retries.next(&error, answered) else {
+                    let Some(delay) = retries.next(&error) else {
                         return Err(error.after_attempts(attempt).with_usage(failed_usage));
                     };
                     progress(Progress::Retry {
@@ -357,7 +355,7 @@ pub(crate) fn mask(error: Error, key: &str) -> Error {
         Error::ContextLimit(s) => Error::ContextLimit(s.replace(key, "[redacted]")),
         Error::Credentials(s) => Error::Credentials(s.replace(key, "[redacted]")),
         Error::Transport(s) => Error::Transport(s.replace(key, "[redacted]")),
-        Error::Stalled(s) => Error::Stalled(s.replace(key, "[redacted]")),
+        Error::Connect(s) => Error::Connect(s.replace(key, "[redacted]")),
         other => other,
     }
 }
