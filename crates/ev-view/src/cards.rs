@@ -2253,19 +2253,12 @@ pub fn peer_sent(
         .to_owned();
     let compact_status = peer_delivery_label(&status);
     let toggle = view.clone();
-    let keyboard = view.clone();
     let line = call_line(hashed("peer-sent", key))
         .debug_selector(|| "peer-sent-row".into())
         .focusable()
         .tab_index(0)
         .on_click(move |_, _, cx| {
             toggle.update(cx, |v, cx| v.toggle_full(key, cx));
-        })
-        .on_key_down(move |event, _, cx| {
-            if setup_toggle_key(&event.keystroke.key) {
-                cx.stop_propagation();
-                keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
-            }
         })
         .child(chevron(expanded))
         .child(mark(

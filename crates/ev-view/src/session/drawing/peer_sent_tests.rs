@@ -64,7 +64,10 @@ fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppCo
         window.blur();
         window.focus_next();
     });
-    cx.simulate_keystrokes("enter");
+    crate::cards::press(cx, "enter");
     cx.run_until_parked();
     assert!(cx.debug_bounds("peer-sent-body").is_some());
+    crate::cards::press(cx, "space");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("peer-sent-body").is_none());
 }
