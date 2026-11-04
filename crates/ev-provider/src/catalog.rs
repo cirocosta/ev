@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     path::Path,
     sync::{Mutex, OnceLock, atomic::AtomicBool},
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -145,7 +145,19 @@ pub fn openrouter_models(
 }
 
 // model metadata is public, process-wide, and keyed by its captured endpoint.
-static LIVE: OnceLock<Mutex<BTreeMap<String, Vec<Model>>>> = OnceLock::new();
+static LIVE: OnceLock<Mutex<BTreeMap<String, Live>>> = OnceLock::new();
+/// How long a fetched listing serves before it is fetched again.
+const REFRESH: Duration = Duration::from_hours(1);
+/// How long before another fetch after a failure, which may have cost a turn
+/// its whole timeout, or for a model the listing lacks.
+const RETRY: Duration = Duration::from_secs(60);
+struct Live {
+    /// The last listing fetched. A failed fetch keeps it: the fallback's
+    /// smaller window would compact a large model's session far too early.
+    models: Vec<Model>,
+    refresh_at: Instant,
+    retry_at: Instant,
+}
 pub fn describe_remote(
     home: &Path,
     id: &str,
@@ -183,27 +195,40 @@ pub fn describe_remote(
         return Ok(fallback());
     }
     let cache = LIVE.get_or_init(Mutex::default);
-    let cached = crate::lock(cache)
-        .get(base)
-        .map(|models| models.iter().find(|m| m.id == model_id).cloned());
-    if let Some(cached) = cached {
+    let find = |models: &[Model]| models.iter().find(|m| m.id == model_id).cloned();
+    let (cached, due) = crate::lock(cache).get(base).map_or((None, true), |live| {
+        let cached = find(&live.models);
+        let now = Instant::now();
+        let due = now >= live.refresh_at || (cached.is_none() && now >= live.retry_at);
+        (cached, due)
+    });
+    if !due {
         return Ok(cached.map_or_else(fallback, localize));
     }
     let fetched = match openrouter_models(base, cancel) {
-        Ok(models) => models,
+        Ok(models) => Some(models),
         Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(_) => return Ok(fallback()),
+        Err(_) => None,
     };
     let selected = fetched
-        .iter()
-        .find(|m| m.id == model_id)
-        .cloned()
+        .as_deref()
+        .map_or(cached, find)
         .map_or_else(fallback, localize);
+    let now = Instant::now();
     let mut cache = crate::lock(cache);
-    if cache.len() >= 32 {
+    if cache.len() >= 32 && !cache.contains_key(base) {
         cache.pop_first();
     }
-    cache.insert(base.into(), fetched);
+    let live = cache.entry(base.into()).or_insert_with(|| Live {
+        models: Vec::new(),
+        refresh_at: now,
+        retry_at: now,
+    });
+    live.retry_at = now + RETRY;
+    live.refresh_at = now + if fetched.is_some() { REFRESH } else { RETRY };
+    if let Some(fetched) = fetched {
+        live.models = fetched;
+    }
     Ok(selected)
 }
 fn normalize(mut model: Model) -> Model {
@@ -363,8 +388,81 @@ mod live_tests {
         assert_eq!(requests.len(), 1);
         assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
     }
+    /// As if the listing of `base` were old, or just its short wait had passed.
+    fn age(base: &str, stale: bool) {
+        let mut cache = crate::lock(LIVE.get().unwrap());
+        let live = cache.get_mut(base).unwrap();
+        live.retry_at = Instant::now();
+        if stale {
+            live.refresh_at = Instant::now();
+        }
+    }
+    fn listing(models: &[(&str, usize)]) -> String {
+        let data: Vec<_> = models
+            .iter()
+            .map(|(id, window)| serde_json::json!({"id":id,"context_length":window}))
+            .collect();
+        serde_json::json!({ "data": data }).to_string()
+    }
     #[test]
-    fn failed_model_discovery_is_retried_without_blocking_generation() {
+    fn a_stale_listing_is_refreshed_and_outlives_a_failed_refresh() {
+        let (base, server) = fixture(vec![
+            (200, listing(&[("m", 900_000)])),
+            (503, "{}".into()),
+            (200, listing(&[("m", 1_000_000)])),
+        ]);
+        let window = || {
+            let cancel = AtomicBool::new(false);
+            describe_remote(
+                Path::new("/nonexistent"),
+                "openrouter",
+                "openrouter",
+                "m",
+                &base,
+                &cancel,
+            )
+            .unwrap()
+            .context_tokens
+        };
+        assert_eq!(window(), 900_000);
+        assert_eq!(window(), 900_000);
+        age(&base, true);
+        // this refresh fails, and the next turn does not try again yet.
+        assert_eq!(window(), 900_000);
+        assert_eq!(window(), 900_000);
+        age(&base, true);
+        assert_eq!(window(), 1_000_000);
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+    #[test]
+    fn a_model_the_listing_lacks_is_looked_for_again_after_the_short_wait() {
+        let (base, server) = fixture(vec![
+            (200, listing(&[("old", 900_000)])),
+            (200, listing(&[("old", 900_000), ("new", 700_000)])),
+        ]);
+        let window = |id| {
+            let cancel = AtomicBool::new(false);
+            describe_remote(
+                Path::new("/nonexistent"),
+                "openrouter",
+                "openrouter",
+                id,
+                &base,
+                &cancel,
+            )
+            .unwrap()
+            .context_tokens
+        };
+        assert_eq!(window("old"), 900_000);
+        assert_eq!(window("new"), 128_000);
+        age(&base, false);
+        // a model it has does not start a fetch, however often it is asked for.
+        assert_eq!(window("old"), 900_000);
+        assert_eq!(window("new"), 700_000);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+    #[test]
+    fn failed_model_discovery_waits_before_it_is_tried_again() {
         let response=serde_json::json!({"data":[{"id":"unknown","context_length":900_000,"architecture":{"input_modalities":["text","image"]}}]}).to_string();
         let (base, server) = fixture(vec![(503, "{}".into()), (200, response)]);
         let cancel = AtomicBool::new(false);
@@ -375,6 +473,14 @@ mod live_tests {
                 .context_tokens,
             128_000
         );
+        // a turn during an outage does not wait out another timeout.
+        assert_eq!(
+            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel)
+                .unwrap()
+                .context_tokens,
+            128_000
+        );
+        age(&base, true);
         let metadata =
             describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel).unwrap();
         assert_eq!(metadata.context_tokens, 900_000);
