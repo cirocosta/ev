@@ -56,29 +56,43 @@ fn header(
         .child(mark(status, tool_icon(&tool.call.name)))
         .child(
             div()
-                .flex_none()
-                .debug_selector(|| "activity-action".into())
-                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-        )
-        .child(
-            control(key, "program-open-source", view, true)
-                .mx_1()
-                .font_family(theme::MONO)
-                .tooltip(|_, cx| cx.new(|_| Tip("Inspect program source")).into())
-                .child("(…)"),
-        )
-        .child(div().mr_2().text_color(theme::faint()).child("→"))
-        .child(
-            div()
-                .id("program-inline-value")
-                .debug_selector(|| "program-inline-value".into())
+                .flex()
+                .items_center()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .font_family(theme::MONO)
-                .text_xs()
-                .text_color(color)
-                .child(inline.to_string()),
+                .debug_selector(|| "activity-title".into())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(ev_gui::relative(0.35))
+                        .min_w_0()
+                        .truncate()
+                        .debug_selector(|| "activity-action".into())
+                        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+                )
+                .child(
+                    control(key, "program-open-source", view, true)
+                        .max_w(ev_gui::relative(0.25))
+                        .min_w_0()
+                        .truncate()
+                        .mx_1()
+                        .font_family(theme::MONO)
+                        .tooltip(|_, cx| cx.new(|_| Tip("Inspect program source")).into())
+                        .child("(…)"),
+                )
+                .child(div().mr_2().text_color(theme::faint()).child("→"))
+                .child(
+                    div()
+                        .id("program-inline-value")
+                        .debug_selector(|| "program-inline-value".into())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme::MONO)
+                        .text_xs()
+                        .text_color(color)
+                        .child(inline.to_string()),
+                ),
         );
     tool_status(
         line.children(timing(tools::timing::completed(tool.result.as_ref()))),
