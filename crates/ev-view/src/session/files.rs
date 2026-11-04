@@ -416,7 +416,6 @@ impl SessionView {
         if self.files.access == Access::Deleting {
             return;
         }
-        self.enter_file();
         if self
             .files
             .target
@@ -425,6 +424,7 @@ impl SessionView {
             && self.files.operation == Operation::Idle
             && self.files.editor.is_some()
         {
+            self.enter_file();
             let line = target.line;
             if matches!(from, OpenFrom::Reference | OpenFrom::Change) {
                 self.files.target.as_mut().unwrap().line = line;
@@ -448,6 +448,7 @@ impl SessionView {
             cx.notify();
             return;
         }
+        self.enter_file();
         self.files.pending = Some(target);
         self.files.pending_mode = if preview { Mode::Preview } else { Mode::Edit };
         self.files.discard = None;
@@ -1423,6 +1424,22 @@ mod tests {
             assert_eq!(editor.git_head(), Some("current HEAD"));
             assert_eq!(editor.text(), "draft");
             assert!(editor.dirty());
+        });
+    }
+
+    #[test]
+    fn blocked_open_does_not_change_presentation() {
+        let mut cx = gpui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |view, cx| {
+            view.files.visible = false;
+            view.changing.open = true;
+            let mut target = view.files.target.clone().unwrap();
+            target.path = "other.rs".into();
+            view.open_target(target, &OpenFrom::Workspace, false, cx);
+            assert!(!view.files.visible);
+            assert!(view.changing.open);
+            assert!(view.dirty_file(cx));
         });
     }
 
