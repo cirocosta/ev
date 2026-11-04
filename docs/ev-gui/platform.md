@@ -166,8 +166,8 @@ cx.set_menus(vec![Menu {
 }]);
 ```
 
-`MenuItem` is `Separator`, `Action { name, action, os_action }`,
-`Submenu(Menu)` or `SystemMenu(OsMenu)`. `MacPlatform::create_menu_item`
+`MenuItem` is `Separator`, `Action { name, action, os_action }` or
+`Submenu(Menu)`. `MacPlatform::create_menu_item`
 builds an `NSMenuItem` per item and stores the action at the index
 given by the item's tag. For the shortcut it picks one binding: the
 first (earliest) binding for the action whose context predicate matches a
