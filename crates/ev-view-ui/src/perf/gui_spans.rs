@@ -42,7 +42,7 @@ pub fn install() {
         next: AtomicU64::new(1),
     });
     if tracing_core::dispatcher::set_global_default(dispatch).is_err() {
-        eprintln!("ev-view trace: another tracing subscriber is set; GPUI spans are left out");
+        eprintln!("ev-view trace: another tracing subscriber is set; ev-gui spans are left out");
     }
 }
 

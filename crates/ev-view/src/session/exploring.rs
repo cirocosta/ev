@@ -1150,7 +1150,7 @@ pub(super) mod tests {
         cx.run_until_parked();
         assert!(
             cx.debug_bounds("explorer-file-tooltip").is_some(),
-            "existing GPUI tooltip should open"
+            "existing ev-gui tooltip should open"
         );
         assert_eq!(cx.debug_bounds("explorer-row-0").unwrap(), before[0]);
         assert_eq!(cx.debug_bounds("explorer-row-1").unwrap(), before[1]);
