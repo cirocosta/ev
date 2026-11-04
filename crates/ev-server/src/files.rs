@@ -98,27 +98,16 @@ fn git_head(root: &str, path: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-pub(crate) fn list(root: &str, path: &str, deferred: bool) -> Result<Value, ServerError> {
+pub(crate) fn list(root: &str, path: &str) -> Result<Value, ServerError> {
     let file = open(root, path, true)?;
     let mut entries = directory(&file)?;
     let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
-    let states = if deferred {
-        BTreeMap::new()
-    } else {
-        git_status(root, path, &entries)
-    };
     let entries: Vec<Value> = entries
         .into_iter()
-        .map(|(name, directory)| {
-            let mut entry = json!({"name":name,"directory":directory});
-            if let Some(status) = states.get(&name) {
-                entry["git_status"] = json!(status);
-            }
-            entry
-        })
+        .map(|(name, directory)| json!({"name":name,"directory":directory}))
         .collect();
-    Ok(json!({"path":path,"entries":entries,"truncated":truncated,"git_deferred":deferred}))
+    Ok(json!({"path":path,"entries":entries,"truncated":truncated,"git_deferred":true}))
 }
 pub(crate) fn status(root: &str, path: &str) -> Result<Value, ServerError> {
     let entries = directory(&open(root, path, true)?)?;

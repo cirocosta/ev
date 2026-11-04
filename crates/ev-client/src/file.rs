@@ -98,7 +98,7 @@ impl Client {
         skill: &str,
         path: &str,
     ) -> Result<DirectoryListing, Error> {
-        self.get_json(&(skill_route(session, "files", skill, path) + "&git=defer"))
+        self.get_json(&skill_route(session, "files", skill, path))
     }
 
     pub fn skill_file_status(
@@ -165,7 +165,7 @@ fn image_answer(response: crate::http::Response, path: &str) -> Result<Vec<u8>, 
 
 fn files_path(session: &str, path: &str) -> String {
     format!(
-        "/v1/sessions/{}/files?git=defer&path={}",
+        "/v1/sessions/{}/files?path={}",
         escape(session),
         escape(path)
     )
@@ -371,7 +371,7 @@ mod tests {
             for expected in [
                 "GET /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md&path=SKILL.md ",
                 "PUT /v1/sessions/s/skill/file?skill=%2Fs%2FSKILL.md ",
-                "GET /v1/sessions/s/skill/files?skill=%2Fs%2FSKILL.md&path=&git=defer ",
+                "GET /v1/sessions/s/skill/files?skill=%2Fs%2FSKILL.md&path= ",
                 "GET /v1/sessions/s/skill/files/status?skill=%2Fs%2FSKILL.md&path= ",
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -439,9 +439,9 @@ mod directory_tests {
     fn directory_paths_encode_session_and_query() {
         assert_eq!(
             files_path("s/a?", "src/a b?#&é"),
-            "/v1/sessions/s%2Fa%3F/files?git=defer&path=src%2Fa%20b%3F%23%26%C3%A9"
+            "/v1/sessions/s%2Fa%3F/files?path=src%2Fa%20b%3F%23%26%C3%A9"
         );
-        assert_eq!(files_path("s", ""), "/v1/sessions/s/files?git=defer&path=");
+        assert_eq!(files_path("s", ""), "/v1/sessions/s/files?path=");
     }
 }
 

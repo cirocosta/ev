@@ -90,7 +90,7 @@ empty components, `.git`, and symlinks are refused. See
 | --- | --- |
 | `GET /file?path=` | read text (at most 1 MB) with `version` and, in Git, `git_head` |
 | `PUT /file` | ctl; versioned save `{path, content, version}` to an existing file, including during an active turn |
-| `GET /files?path=&git=defer` | a directory's entries (at most 2000); `defer` skips Git status |
+| `GET /files?path=` | a directory's entries (at most 2000), without Git status |
 | `GET /files/status?path=` | Git status of a directory's entries |
 | `GET /files/all` | workspace paths, at most 50,000 |
 | `GET /image?path=` | PNG, JPEG, GIF, or WebP bytes, at most 8 MiB |
@@ -106,7 +106,7 @@ from the session's skill catalog, and resolve `path` in its directory.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /projects`, `GET /projects/{id}` | list or read work projects |
+| `GET /projects` | list work projects |
 | `PUT /projects/{id}` | save `{definition, previous}`; `previous` is required and may be `null` |
 | `DELETE /projects/{id}` | remove `{previous}`; returns `{"removed": true}` |
 | `GET /memory/facts?session=` or `?level=&scope=` | facts for a session, or for level `project` or `machine`; one is required; `all=1` adds forgotten ones |
@@ -135,11 +135,8 @@ policy for peer tools is enforced by the native tools, not here.
 | `DELETE /volumes/{handle}` | | destroy a volume |
 | `POST /volumes/pull` | local | copy `{machine, volume}` from another server; preparation stream |
 | `POST /volume-sessions` | | create `{id, project_id, inputs, settings, env, pod}`; preparation stream |
-| `GET /notifications` | | list notifications |
 | `GET /notifications/events` | | stream |
 | `POST /notifications/read` | | mark `{ids, all}` read |
-| `PATCH /notifications/{id}` | | mark one `{read: true}` |
-| `DELETE /notifications/{id}` | | dismiss one |
 | `POST /notifications/{id}/act` | | run action `{state, action, key, claim}`; `claim` claims the target session first |
 | `GET /voice`, `GET /voice/events` | local | voice state, stream |
 | `PATCH /voice` | local | start or stop `{active, machine, session}`, or mute `{muted}`, one per request |

@@ -326,7 +326,6 @@ pub(crate) fn list_files(call: &Call) -> Reply {
     Ok(json_response(crate::files::list(
         &session.cwd(),
         call.query("path"),
-        call.query("git") == "defer",
     )?))
 }
 pub(crate) fn file_status(call: &Call) -> Reply {
@@ -390,7 +389,6 @@ pub(crate) fn list_skill_files(call: &Call) -> Reply {
     Ok(json_response(crate::files::list(
         &root,
         call.query("path"),
-        call.query("git") == "defer",
     )?))
 }
 pub(crate) fn skill_file_status(call: &Call) -> Reply {

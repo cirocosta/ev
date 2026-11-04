@@ -2014,28 +2014,6 @@ async fn goal_changes_do_one_thing_per_request() {
     app.sessions.shutdown().unwrap();
 }
 #[tokio::test]
-async fn notifications_are_marked_and_dismissed_by_their_own_route() {
-    let (_root, app) = fixture(true);
-    let slot = "machine/a b";
-    let notification = ev_store::notify::Notification {
-        id: slot.into(),
-        kind: "machine".into(),
-        state: "down".into(),
-        ..ev_store::notify::Notification::default()
-    };
-    app.notifications.set(slot, Some(notification)).unwrap();
-    let path = "/v1/notifications/machine%2Fa%20b";
-    let response = request(app.clone(), "PATCH", path, r#"{"read":false}"#).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let response = request(app.clone(), "PATCH", path, r#"{"read":true}"#).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(app.notifications.get(slot).unwrap().unwrap().read);
-    let response = request(app.clone(), "DELETE", path, "").await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(app.notifications.get(slot).unwrap().is_none());
-    app.sessions.shutdown().unwrap();
-}
-#[tokio::test]
 async fn mcp_servers_are_added_changed_and_removed_by_name() {
     let (root, app) = fixture(true);
     let cwd: String =
