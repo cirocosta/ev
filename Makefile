@@ -1,40 +1,28 @@
-.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
+.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate-install view view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
 
-INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
 CARGO_TARGET_DIR ?= target
 # the viewer runs on macOS only; Linux is the server.
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
-else
-INSTALL_VIEW ?=
 endif
-INSTALL_VALIDATE ?=
 # include component unit tests; Cargo does not run dependency tests.
 VIEW_PACKAGES := -p ev-view -p ev-view-ui -p ev-view-editor -p ev-view-document
 VIEW_EXCLUDES := --exclude ev-view --exclude ev-view-ui --exclude ev-view-editor --exclude ev-view-document
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
-CLI_PROFILE ?= release
 VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
-VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
 
 # optimized local installs with debug info; share the existing release cache.
 dev-install:
-	CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=0 $(MAKE) install CLI_PROFILE=release VIEW_PROFILE=release
+	CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_INCREMENTAL=0 $(MAKE) install
 
 # native install needs no cross toolchain; portable workers are explicit.
 install:
-	WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh --check
-ifneq ($(strip $(filter-out local-app-install,$(INSTALL_VIEW)) $(INSTALL_VALIDATE)),)
-	$(MAKE) $(filter-out local-app-install,$(INSTALL_VIEW)) $(INSTALL_VALIDATE)
-endif
-	BINDIR="$(BINDIR)" CARGO_TARGET_DIR="$(CARGO_TARGET_DIR)" CLI_PROFILE="$(CLI_PROFILE)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" INSTALL_WORKERS="$(INSTALL_WORKERS)" scripts/install.sh
-ifneq ($(filter local-app-install,$(INSTALL_VIEW)),)
-	$(MAKE) local-app-install
-endif
+	scripts/install.sh
+	$(if $(INSTALL_VIEW),$(MAKE) $(INSTALL_VIEW))
 
 workers:
 	scripts/build-workers.sh
@@ -90,12 +78,10 @@ test-install:
 	sh scripts/test-install.sh
 	sh scripts/test-local-app-install.sh
 
-validate:
+validate-install:
 	cargo build --release -p ev-validate
-
-validate-install: validate
 	install -d "$(BINDIR)"
-	install -m 0755 "$(VALIDATE_BIN)" "$(BINDIR)/ev-validate"
+	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev-validate" "$(BINDIR)/ev-validate"
 
 view:
 	cargo build --profile $(VIEW_PROFILE) -p ev-view
@@ -138,13 +124,11 @@ server-perf:
 server-scale:
 	cargo test --release -p ev-session --features perf --lib -- --ignored --nocapture --test-threads=1 bench_server_scale
 
-MACOS_VERSION ?= 0.1.0
-MACOS_BUILD ?= 1
 macos-app: VIEW_PROFILE = dist
 # the bundle script installs ev through its own make.
 macos-app: export CLI_PROFILE = dist
 macos-app: view
-	MACOS_VERSION="$(MACOS_VERSION)" MACOS_BUILD="$(MACOS_BUILD)" VIEW_BIN="$(VIEW_BIN)" WORKER_ARTIFACTS="$(WORKER_ARTIFACTS)" packaging/macos/bundle.sh
+	VIEW_BIN="$(VIEW_BIN)" packaging/macos/bundle.sh
 
 macos-icon:
 	packaging/macos/render-icon.sh

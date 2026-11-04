@@ -21,7 +21,8 @@ mkdir -p dist
 work=$(mktemp -d "$root/dist/.macos.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 # install only into private staging, never into the user install directory.
-make install INSTALL_VIEW= INSTALL_VALIDATE=validate-install BINDIR="$work/bin"
+make install INSTALL_VIEW= BINDIR="$work/bin"
+make validate-install BINDIR="$work/bin"
 cli=$work/bin/ev
 validator=$work/bin/ev-validate
 for binary in "$cli" "$validator" "$viewer"; do

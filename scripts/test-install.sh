@@ -50,7 +50,7 @@ export INSTALL_TEST_ROOT="$work"
 export PATH="$work/commands:$PATH"
 export BINDIR="$work/installed binaries"
 export CARGO_TARGET_DIR="$work/build target"
-unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_VALIDATE INSTALL_TEST_DOCKER_READY
+unset INSTALL_WORKERS WORKER_ARTIFACTS INSTALL_TEST_DOCKER_READY
 # test-local-app-install.sh covers the app that macOS adds by default.
 export INSTALL_VIEW=
 run_make() { (cd "$fixture" && make -s "$@") >"$work/stdout" 2>"$work/stderr"; }
