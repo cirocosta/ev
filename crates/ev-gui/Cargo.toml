@@ -47,7 +47,6 @@ raw-window-handle = { version = "0.6" }
 refineable = { path = "../ev-gui-refineable", package = "ev-gui-refineable" }
 resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 schemars = { version = "1.0", features = ["indexmap2"] }
-seahash = { version = "4.1" }
 semantic_version = { path = "../ev-gui-semantic-version", package = "ev-gui-semantic-version" }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
 # preserve_order applies to serde_json across the viewer build, not just here.

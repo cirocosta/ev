@@ -11,11 +11,14 @@ use std::{
     mem,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, atomic::Ordering::SeqCst},
+    sync::Arc,
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 use waker_fn::waker_fn;
+
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::Ordering::SeqCst;
 
 #[cfg(any(test, feature = "test-support"))]
 use rand::rngs::StdRng;
