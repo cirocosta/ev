@@ -11,7 +11,7 @@ use crate::session::Key;
 use crate::subagent::Child;
 
 /// What can change in a row once it is shown: a turn ends or folds, a
-/// run grows or opens, a call gets its result or shows it, an approval
+/// section grows or folds, a call gets its result or shows it, an approval
 /// gets its decision.
 pub(in crate::session) fn row_shape(
     t: &Transcript,

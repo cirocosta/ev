@@ -1,4 +1,4 @@
-//! Activity sections: the runs of thinking and tool calls a turn folds
+//! Activity sections: the stretches of thinking and tool calls a turn folds
 //! under one header, and the rows that header owns.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ pub(in crate::session) fn activity_ranges(turn: &Turn) -> Vec<(usize, usize)> {
     let mut start = None;
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     for (i, item) in turn.items.iter().enumerate() {
-        // later plan updates have no row and are transparent to inner runs too.
+        // later plan updates have no row and do not end a section.
         if is_plan(item) && Some(i) != plan {
             continue;
         }
@@ -238,7 +238,7 @@ pub(super) fn activity_rows(
             }
         }
         if !hidden {
-            // group containment uses the same single level as an open tool run.
+            // a section indents what it holds by one level.
             let row = if own.is_some() {
                 match row {
                     Row::Item(e, i) => Row::Nested(e, i),
