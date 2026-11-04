@@ -260,8 +260,6 @@ over its hitbox starts a task that waits `TOOLTIP_SHOW_DELAY` (500 ms),
 builds the view and calls `repaint_view` on the owner. The owner's next
 prepaint calls `set_tooltip`, and `prepaint_tooltip` lays out the last
 visible request at the mouse plus one pixel, flipped at window edges.
-Hoverable tooltips hide `HOVERABLE_TOOLTIP_HIDE_DELAY` (500 ms) after the
-pointer leaves both.
 
 ev adds `TooltipRequest::Owner`. Each prepaint pushes a snapshot of the
 owner's visible clipped bounds and hitbox id. `draw_roots` publishes the

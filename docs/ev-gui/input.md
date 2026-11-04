@@ -16,7 +16,7 @@ Input takes one of two routes, both built fresh every frame:
   `DispatchTree` with key contexts and key and action listeners. A key
   event travels the path between the root and the focused node.
 
-Actions sit between keys and code. A binding maps keystrokes in a key
+Actions sit between keys and code. A binding maps a keystroke in a key
 context to an action; `on_action` handlers on the focus path run it. The
 action can also come from a menu item or `Window::dispatch_action`.
 
@@ -100,7 +100,7 @@ starts from the root node.
 [tab_stop.rs](../../crates/ev-gui/src/tab_stop.rs) keeps a `TabStopMap` per
 frame. Each focus-tracking element inserts its handle during paint with a
 path of tab indices: the enclosing `tab_group` indices plus its own. A
-`SumTree` orders entries by path, then by insertion order.
+`BTreeMap` orders entries by path, then by insertion order.
 `Window::focus_next` and `focus_prev` move to the next entry whose
 `tab_stop` is true and wrap at the ends.
 
@@ -132,8 +132,7 @@ flowchart TD
     C -- no --> E["dispatch path: root to focused node"]
     D --> E
     E --> F["keystroke interceptors"]
-    F --> G["Keymap match with pending keystrokes"]
-    G -- "prefix of a longer binding" --> H["store pending, start 1 s timer"]
+    F --> G["Keymap match"]
     G -- "bindings matched" --> I["dispatch action of each binding until handled"]
     G -- "no binding" --> J["key listeners: capture root to focus, bubble back"]
     I -- "handled" --> M["stop"]
@@ -146,17 +145,13 @@ flowchart TD
 
 1. If the window is dirty, it draws first so dispatch sees the latest tree.
 2. It takes the focused node (or the root) and its `dispatch_path`.
-3. A modifier pressed and released alone (shift, control, alt, platform or
-   function) becomes a keystroke of its own, so it can be bound.
-4. Keystroke interceptors (`App::intercept_keystrokes`) run and may stop it.
-5. The keystroke, after any pending ones, is matched against the keymap
-   with the path's context stack (its key contexts from the root down,
-   see [below](#keymaps-and-key-contexts)). A prefix of a longer binding
-   is kept pending; a one-second timer replays it if no key follows.
-   Keystrokes that stop matching are replayed first.
-6. For each matched binding, in precedence order, the action is dispatched
+3. Keystroke interceptors (`App::intercept_keystrokes`) run and may stop it.
+4. The keystroke is matched against the keymap with the path's context
+   stack (its key contexts from the root down, see
+   [below](#keymaps-and-key-contexts)).
+5. For each matched binding, in precedence order, the action is dispatched
    on the focused node. The first one a handler accepts stops the loop.
-7. Otherwise key listeners run, capture from the root down and bubble from
+6. Otherwise key listeners run, capture from the root down and bubble from
    the focused node up, then modifier listeners.
    A key still propagating goes back to the platform as text input.
 
@@ -179,9 +174,9 @@ update; `FocusHandle::dispatch_action` targets that handle's node.
 
 ## Keymaps and key contexts
 
-`KeyBinding::new("cmd-k left", action, Some("Editor"))`
-([binding.rs](../../crates/ev-gui/src/keymap/binding.rs)) parses
-space-separated keystrokes and panics on a parse error. Modifiers are `cmd` (also `super`, `win`),
+`KeyBinding::new("cmd-k", action, Some("Editor"))`
+([binding.rs](../../crates/ev-gui/src/keymap/binding.rs)) parses one
+keystroke and panics on a parse error or a space-separated sequence. Modifiers are `cmd` (also `super`, `win`),
 `ctrl`, `alt`, `shift`, `fn`, and `secondary` (cmd on macOS).
 `App::bind_keys` appends bindings and refreshes every window.
 
@@ -199,7 +194,6 @@ Precedence comes from `bindings_for_input` in
 1. Deeper matching contexts win, so an editor binding beats a pane binding.
 2. A binding without a context counts as matching at the deepest level.
 3. At equal depth, later-added bindings win.
-4. A pending prefix is ignored when a later-added binding matches exactly.
 
 For hints and menus, `Window::bindings_for_action` answers
 "which keys run this here".
@@ -224,8 +218,7 @@ real example.
 beyond `DRAG_THRESHOLD` (2 px) sets `cx.active_drag` with the value and a
 preview view, which the window draws at the pointer. `drag_over::<T>`
 styles a target while a `T` is dragged over it, and `on_drop::<T>` runs on
-mouse up over the target when the dragged value is a `T`, subject to
-`can_drop`. Mouse up clears the drag. `on_drag_move::<T>` follows a drag
+mouse up over the target when the dragged value is a `T`. Mouse up clears the drag. `on_drag_move::<T>` follows a drag
 anywhere, for resize handles. Files dragged in from Finder arrive as
 `FileDropEvent`s, which `dispatch_event` turns into an `ExternalPaths`
 drag, moves and a mouse up, so `on_drop::<ExternalPaths>` receives them.

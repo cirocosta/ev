@@ -39,8 +39,7 @@ and by `NoopTextSystem` for tests.
 ## Fonts
 
 A `Font` is a description, not a loaded font: `family`, `features`
-(`FontFeatures`, OpenType tag/value pairs), `fallbacks` (family names),
-`weight` and `style`. Build one with `font("Lilex")`, then `.bold()` or
+(`FontFeatures`, OpenType tag/value pairs), `weight` and `style`. Build one with `font("Lilex")`, then `.bold()` or
 `.italic()`. `FontWeight` is an `f32` from 100 to 900 (`NORMAL` is 400,
 `BOLD` is 700). Font features live in
 [font_features.rs](../../crates/ev-gui/src/text_system/font_features.rs).
@@ -68,10 +67,8 @@ fonts once at startup with `cx.text_system().add_fonts(..)`
 line layout cache, since a new face can change fallback.
 
 On macOS, [open_type.rs](../../crates/ev-gui/src/platform/mac/open_type.rs)
-applies features and fallbacks by copying the CoreText font with
-`kCTFontFeatureSettingsAttribute` and, given fallbacks,
-`kCTFontCascadeListAttribute`. As written, `append_system_fallbacks`
-builds a lazy `map` that nothing consumes, so it adds nothing.
+applies features by copying the CoreText font with
+`kCTFontFeatureSettingsAttribute`.
 
 ## Runs
 
