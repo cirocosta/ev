@@ -32,6 +32,11 @@ const COMPRESS_FROM: usize = 32 << 10;
 /// Cleared for the rest of the process once the endpoint refuses a
 /// compressed body and accepts it sent again as it is.
 static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Forget a refusal of the encoding, which outlives the call that saw it.
+#[cfg(test)]
+pub(crate) fn allow_compression() {
+    COMPRESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 /// How many attempts a provider may answer in one compaction.
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
 
