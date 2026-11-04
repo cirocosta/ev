@@ -70,18 +70,6 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
             ev_protocol::API
         )));
     }
-    let only_local = || Server {
-        machine: if info.name.is_empty() {
-            "local".into()
-        } else {
-            info.name.clone()
-        },
-        client: local.clone(),
-        local: true,
-        host: info.host.clone(),
-        build: info.build.clone(),
-    };
-    // a tailnet that fails to list must not hide the local sessions.
     let machines = discovery_machines(local, fresh)?;
     let mut servers = Vec::new();
     for m in machines {
@@ -109,7 +97,20 @@ fn discover_with(local: &Client, fresh: bool) -> Result<Vec<Server>, Error> {
         }
     }
     if !servers.iter().any(|s| s.local) {
-        servers.insert(0, only_local());
+        servers.insert(
+            0,
+            Server {
+                machine: if info.name.is_empty() {
+                    "local".into()
+                } else {
+                    info.name
+                },
+                client: local.clone(),
+                local: true,
+                host: info.host,
+                build: info.build,
+            },
+        );
     }
     Ok(servers)
 }
