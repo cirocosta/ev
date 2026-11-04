@@ -89,6 +89,8 @@ pub enum Error {
     Credentials(String),
     Protocol(String),
     Transport(String),
+    /// A live peer sent nothing for the idle window.
+    Stalled(String),
     Provider {
         status: u16,
         code: String,
@@ -113,7 +115,8 @@ impl fmt::Display for Error {
             Self::ContextLimit(s)
             | Self::Credentials(s)
             | Self::Protocol(s)
-            | Self::Transport(s) => f.write_str(s),
+            | Self::Transport(s)
+            | Self::Stalled(s) => f.write_str(s),
             Self::Provider {
                 status,
                 code,
@@ -165,7 +168,9 @@ impl Error {
                 "; automatic recovery stopped after {attempts} attempts; try again shortly"
             );
             match &mut self {
-                Self::Provider { message, .. } | Self::Transport(message) => {
+                Self::Provider { message, .. }
+                | Self::Transport(message)
+                | Self::Stalled(message) => {
                     message.push_str(&suffix);
                 }
                 _ => {}
@@ -201,10 +206,11 @@ impl From<reqwest::Error> for Error {
             return Self::Protocol("invalid provider HTTP request configuration".into());
         }
         // request URLs can contain secrets; only expose the error category.
-        let kind = if e.is_timeout() {
-            "provider transport timed out"
-        } else if e.is_connect() {
+        // a connect timeout reached no one; only a later silence is a stall.
+        let kind = if e.is_connect() {
             "provider connection failed"
+        } else if e.is_timeout() {
+            return Self::Stalled("provider transport timed out".into());
         } else if e.is_body() {
             "provider stream read failed"
         } else {
@@ -442,8 +448,9 @@ pub(crate) fn client() -> Result<reqwest::Client, Error> {
 pub(crate) struct Shared {
     pub runtime: tokio::runtime::Runtime,
     pub client: reqwest::Client,
-    /// For Codex compaction, whose replies may pause for long.
-    pub compaction: reqwest::Client,
+    /// For Codex calls, bounded by `codex::IDLE_TIMEOUT`. `client` has no such
+    /// bound: a slow local model may be silent while it reads a prompt.
+    pub codex: reqwest::Client,
 }
 pub(crate) fn shared() -> Result<&'static Shared, Error> {
     static SHARED: std::sync::OnceLock<Shared> = std::sync::OnceLock::new();
@@ -458,19 +465,17 @@ pub(crate) fn shared() -> Result<&'static Shared, Error> {
         return Ok(shared);
     }
     let runtime = runtime()?;
-    let (client, compaction) = {
+    let (client, codex) = {
         let _enter = runtime.enter();
         (
             client()?,
-            client_builder()
-                .read_timeout(codex::COMPACTION_IDLE_TIMEOUT)
-                .build()?,
+            client_builder().read_timeout(codex::IDLE_TIMEOUT).build()?,
         )
     };
     Ok(SHARED.get_or_init(|| Shared {
         runtime,
         client,
-        compaction,
+        codex,
     }))
 }
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
@@ -478,7 +483,9 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
         return None;
     }
     match error {
-        Error::Transport(_) => Some(Duration::from_millis(200 << (attempt - 1))),
+        Error::Transport(_) | Error::Stalled(_) => {
+            Some(Duration::from_millis(200 << (attempt - 1)))
+        }
         Error::Provider { code, .. } if QUOTA_CODES.contains(&code.as_str()) => None,
         Error::Provider {
             status,
@@ -734,7 +741,8 @@ pub(crate) fn with_request_id(mut error: Error, id: Option<&str>) -> Error {
             Error::Provider { message, .. }
             | Error::ContextLimit(message)
             | Error::Protocol(message)
-            | Error::Transport(message) => Some(message),
+            | Error::Transport(message)
+            | Error::Stalled(message) => Some(message),
             _ => None,
         };
         if let Some(message) = message

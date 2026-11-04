@@ -20,7 +20,11 @@ pub struct Config {
     pub codex_home: PathBuf,
     pub version: String,
 }
-pub(crate) const COMPACTION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a Codex reply may send no bytes before its attempt ends. Any byte
+/// resets it. Silence during long reasoning is not known to carry keepalives,
+/// and ending a healthy reply wastes a billed rerun, while a longer wait only
+/// delays noticing a rare stall.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Request bodies at least this large go out compressed with zstd: a
 /// request carries the whole conversation, often hundreds of kilobytes
 /// of text that compresses about fourfold.
@@ -34,7 +38,6 @@ pub struct Codex {
     config: Config,
     runtime: &'static tokio::runtime::Runtime,
     client: reqwest::Client,
-    compaction_client: reqwest::Client,
     endpoint: String,
     budget: Option<(usize, usize)>,
     /// What earlier calls sent, by message.
@@ -49,8 +52,7 @@ impl Codex {
         Ok(Self {
             config,
             runtime: &shared.runtime,
-            client: shared.client.clone(),
-            compaction_client: shared.compaction.clone(),
+            client: shared.codex.clone(),
             endpoint: "https://chatgpt.com/backend-api/codex/responses".into(),
             budget: None,
             sent: std::sync::Mutex::default(),
@@ -79,9 +81,9 @@ impl Codex {
         Ok(self)
     }
     #[cfg(test)]
-    pub(crate) fn set_compaction_read_timeout(&mut self, timeout: Duration) {
+    pub(crate) fn set_read_timeout(&mut self, timeout: Duration) {
         let _enter = self.runtime.enter();
-        self.compaction_client = crate::client_builder()
+        self.client = crate::client_builder()
             .read_timeout(timeout)
             .build()
             .unwrap();
@@ -131,11 +133,8 @@ impl Codex {
         } else {
             5
         };
-        let client = if compact {
-            &self.compaction_client
-        } else {
-            &self.client
-        };
+        let client = &self.client;
+        let mut stalled = false;
         let compressed = compress(&json)?.map(bytes::Bytes::from);
         for attempt in 1..=max_attempts {
             let mut state = Stream::new(&self.config.model, progress, start, compact);
@@ -208,17 +207,24 @@ impl Codex {
                         ))
                         .with_usage(usage));
                     }
-                    let error = if compact && matches!(error.cause(), Error::Transport(_)) {
-                        Error::Transport(format!("Codex compaction: {error}"))
-                    } else {
-                        error
+                    let error = match error {
+                        Error::Transport(_) if compact => {
+                            Error::Transport(format!("Codex compaction: {error}"))
+                        }
+                        Error::Stalled(_) if compact => {
+                            Error::Stalled(format!("Codex compaction: {error}"))
+                        }
+                        error => error,
                     };
                     if matches!(&error, Error::Provider { status: 401, .. }) {
                         // the codex cli owns its login; ev cannot refresh it.
                         let error = auth.credentials(true, cancel).err().unwrap_or(error);
                         return Err(error.with_usage(usage));
                     }
-                    if attempt == max_attempts {
+                    // a stall reruns a whole billed reply, so it gets one more try.
+                    let repeated =
+                        matches!(error, Error::Stalled(_)) && std::mem::replace(&mut stalled, true);
+                    if attempt == max_attempts || repeated {
                         return Err(error.after_attempts(attempt).with_usage(usage));
                     }
                     let Some(delay) = crate::retry_delay(attempt, &error) else {
