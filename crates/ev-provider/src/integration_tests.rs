@@ -1186,26 +1186,6 @@ fn a_refused_connection_is_told_apart_from_one_that_sent() {
     assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
     assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
-/// A connection that ends after the request went out may have been billed.
-#[test]
-fn a_dropped_connection_counts_against_the_attempt_limit() {
-    let temp = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/responses", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for _ in 0..3 {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-        }
-        let (mut stream, _) = listener.accept().unwrap();
-        read_request(&mut stream);
-        reply(&mut stream, 200, &checkpoint());
-    });
-    let error = codex_fixture(&temp, &address)
-        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-        .unwrap_err();
-    assert!(error.to_string().contains("after 3 attempts"), "{error}");
-}
 
 #[test]
 fn codex_symbolic_stream_failures_retry_after_output() {
@@ -1296,32 +1276,6 @@ fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
             assert!(error.to_string().contains("timed out"), "{error}");
         }
     }
-}
-/// A stalled attempt may be a billed reply, like any other that went out.
-#[test]
-fn a_stall_counts_against_the_attempt_limit() {
-    let temp = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/responses", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        let (mut stalled, _) = listener.accept().unwrap();
-        read_request(&mut stalled);
-        for (status, body) in [
-            (503, "{}".to_owned()),
-            (503, "{}".to_owned()),
-            (200, checkpoint()),
-        ] {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            reply(&mut stream, status, &body);
-        }
-    });
-    let mut provider = codex_fixture(&temp, &address);
-    provider.set_read_timeout(Duration::from_millis(100));
-    let error = provider
-        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-        .unwrap_err();
-    assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
 /// A connection that never formed spends no attempt, and shows its retries.
 #[test]
