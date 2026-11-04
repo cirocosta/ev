@@ -42,7 +42,6 @@ use std::{
 
 const DRAG_THRESHOLD: f64 = 2.;
 const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
-const HOVERABLE_TOOLTIP_HIDE_DELAY: Duration = Duration::from_millis(500);
 
 /// The styling information for a given group.
 pub struct GroupStyle {
@@ -408,15 +407,6 @@ impl Interactivity {
         ));
     }
 
-    /// Use the given predicate to determine whether or not a drop event should be dispatched to this element
-    /// The imperative API equivalent to [`InteractiveElement::can_drop`]
-    pub fn can_drop(
-        &mut self,
-        predicate: impl Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static,
-    ) {
-        self.handlers().can_drop_predicate = Some(Box::new(predicate));
-    }
-
     /// Bind the given callback to click events of this element
     /// The imperative API equivalent to [`StatefulInteractiveElement::on_click`]
     ///
@@ -485,29 +475,7 @@ impl Interactivity {
             self.handlers().tooltip_builder.is_none(),
             "calling tooltip more than once on the same element is not supported"
         );
-        self.handlers().tooltip_builder = Some(TooltipBuilder {
-            build: Rc::new(build_tooltip),
-            hoverable: false,
-        });
-    }
-
-    /// Use the given callback to construct a new tooltip view when the mouse hovers over this element.
-    /// The tooltip itself is also hoverable and won't disappear when the user moves the mouse into
-    /// the tooltip. The imperative API equivalent to [`StatefulInteractiveElement::hoverable_tooltip`]
-    pub fn hoverable_tooltip(
-        &mut self,
-        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-    ) where
-        Self: Sized,
-    {
-        debug_assert!(
-            self.handlers().tooltip_builder.is_none(),
-            "calling tooltip more than once on the same element is not supported"
-        );
-        self.handlers().tooltip_builder = Some(TooltipBuilder {
-            build: Rc::new(build_tooltip),
-            hoverable: true,
-        });
+        self.handlers().tooltip_builder = Some(Rc::new(build_tooltip));
     }
 
     /// Block the mouse from all interactions with elements behind this element's hitbox. Typically
@@ -865,16 +833,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Use the given predicate to determine whether or not a drop event should be dispatched to this element
-    /// The fluent API equivalent to [`Interactivity::can_drop`]
-    fn can_drop(
-        mut self,
-        predicate: impl Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static,
-    ) -> Self {
-        self.interactivity().can_drop(predicate);
-        self
-    }
-
     /// Block the mouse from all interactions with elements behind this element's hitbox. Typically
     /// `block_mouse_except_scroll` should be preferred.
     /// The fluent API equivalent to [`Interactivity::occlude_mouse`]
@@ -1016,20 +974,6 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self.interactivity().tooltip(build_tooltip);
         self
     }
-
-    /// Use the given callback to construct a new tooltip view when the mouse hovers over this element.
-    /// The tooltip itself is also hoverable and won't disappear when the user moves the mouse into
-    /// the tooltip. The fluent API equivalent to [`Interactivity::hoverable_tooltip`]
-    fn hoverable_tooltip(
-        mut self,
-        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-    ) -> Self
-    where
-        Self: Sized,
-    {
-        self.interactivity().hoverable_tooltip(build_tooltip);
-        self
-    }
 }
 
 pub(crate) type MouseDownListener =
@@ -1050,12 +994,7 @@ pub(crate) type DragListener =
 
 type DropListener = Box<dyn Fn(&dyn Any, &mut Window, &mut App) + 'static>;
 
-type CanDropPredicate = Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool + 'static>;
-
-pub(crate) struct TooltipBuilder {
-    build: Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>,
-    hoverable: bool,
-}
+pub(crate) type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>;
 
 pub(crate) type KeyDownListener =
     Box<dyn Fn(&KeyDownEvent, DispatchPhase, &mut Window, &mut App) + 'static>;
@@ -1335,7 +1274,6 @@ pub(crate) struct Handlers {
     pub(crate) modifiers_changed_listeners: Vec<ModifiersChangedListener>,
     pub(crate) action_listeners: Vec<(TypeId, ActionListener)>,
     pub(crate) drop_listeners: Vec<(TypeId, DropListener)>,
-    pub(crate) can_drop_predicate: Option<CanDropPredicate>,
     pub(crate) click_listeners: Vec<ClickListener>,
     pub(crate) drag_listener: Option<(Arc<dyn Any>, DragListener)>,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
@@ -1849,7 +1787,6 @@ impl Interactivity {
             mut drag_listener,
             drop_listeners,
             click_listeners,
-            can_drop_predicate,
             hover_listener,
             tooltip_builder,
         ) = match handlers {
@@ -1861,7 +1798,6 @@ impl Interactivity {
                 h.drag_listener.take(),
                 mem::take(&mut h.drop_listeners),
                 mem::take(&mut h.click_listeners),
-                h.can_drop_predicate.take(),
                 h.hover_listener.take(),
                 h.tooltip_builder.take(),
             ),
@@ -1951,16 +1887,9 @@ impl Interactivity {
                                     .take()
                                     .expect("checked for type drag state type above");
 
-                                let mut can_drop = true;
-                                if let Some(predicate) = &can_drop_predicate {
-                                    can_drop = predicate(drag.value.as_ref(), window, cx);
-                                }
-
-                                if can_drop {
-                                    listener(drag.value.as_ref(), window, cx);
-                                    window.refresh();
-                                    cx.stop_propagation();
-                                }
+                                listener(drag.value.as_ref(), window, cx);
+                                window.refresh();
+                                cx.stop_propagation();
                             }
                         }
                     }
@@ -2140,9 +2069,8 @@ impl Interactivity {
                     .get_or_insert_with(Default::default)
                     .clone();
 
-                let tooltip_is_hoverable = tooltip_builder.hoverable;
                 let build_tooltip = Rc::new(move |window: &mut Window, cx: &mut App| {
-                    Some(((tooltip_builder.build)(window, cx), tooltip_is_hoverable))
+                    Some(tooltip_builder(window, cx))
                 });
                 let check_is_hovered_during_prepaint = Rc::new({
                     let owner = element_state
@@ -2366,23 +2294,11 @@ impl Interactivity {
             }
 
             if let Some(drag) = cx.active_drag.take() {
-                let mut can_drop = true;
-                if let Some(can_drop_predicate) = self
-                    .handlers
-                    .as_ref()
-                    .and_then(|h| h.can_drop_predicate.as_ref())
-                {
-                    can_drop = can_drop_predicate(drag.value.as_ref(), window, cx);
-                }
-
-                if can_drop {
-                    let handlers = self.handlers.as_deref();
-                    let drag_over_styles = handlers.map_or(&[][..], |h| &h.drag_over_styles);
-                    for (state_type, build_drag_over_style) in drag_over_styles {
-                        if *state_type == drag.value.as_ref().type_id() && hitbox.is_hovered(window)
-                        {
-                            style.refine(&build_drag_over_style(drag.value.as_ref(), window, cx));
-                        }
+                let handlers = self.handlers.as_deref();
+                let drag_over_styles = handlers.map_or(&[][..], |h| &h.drag_over_styles);
+                for (state_type, build_drag_over_style) in drag_over_styles {
+                    if *state_type == drag.value.as_ref().type_id() && hitbox.is_hovered(window) {
+                        style.refine(&build_drag_over_style(drag.value.as_ref(), window, cx));
                     }
                 }
 
@@ -2476,17 +2392,8 @@ impl ElementClickedState {
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.
     WaitingForShow { _task: Task<()> },
-    /// Tooltip is visible, element was hovered or for hoverable tooltips, the tooltip was hovered.
-    Visible {
-        tooltip: AnyTooltip,
-        is_hoverable: bool,
-    },
-    /// Tooltip is visible and hoverable, but the mouse is no longer hovering. Currently delaying
-    /// before hiding it.
-    WaitingForHide {
-        tooltip: AnyTooltip,
-        _task: Task<()>,
-    },
+    /// Tooltip is visible while its element is hovered.
+    Visible { tooltip: AnyTooltip },
 }
 
 pub(crate) fn clear_active_tooltip(
@@ -2499,24 +2406,20 @@ pub(crate) fn clear_active_tooltip(
         Some(ActiveTooltip::WaitingForShow { .. }) => {}
         // the element asks for its tooltip as its view paints.
         Some(ActiveTooltip::Visible { .. }) => window.repaint_view(view),
-        Some(ActiveTooltip::WaitingForHide { .. }) => window.repaint_view(view),
     }
 }
 
-pub(crate) fn clear_active_tooltip_if_not_hoverable(
+/// Dismisses a shown tooltip, leaving one still waiting for its show delay.
+fn clear_visible_tooltip(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     view: EntityId,
     window: &mut Window,
 ) {
-    let should_clear = match active_tooltip.borrow().as_ref() {
-        None => false,
-        Some(ActiveTooltip::WaitingForShow { .. }) => false,
-        Some(ActiveTooltip::Visible { is_hoverable, .. }) => !is_hoverable,
-        Some(ActiveTooltip::WaitingForHide { .. }) => false,
-    };
-    if should_clear {
-        active_tooltip.borrow_mut().take();
-        window.repaint_view(view);
+    if matches!(
+        active_tooltip.borrow().as_ref(),
+        Some(ActiveTooltip::Visible { .. })
+    ) {
+        clear_active_tooltip(active_tooltip, view, window);
     }
 }
 
@@ -2527,8 +2430,7 @@ pub(crate) fn set_tooltip_on_window(
     let tooltip = match active_tooltip.borrow().as_ref() {
         None => return None,
         Some(ActiveTooltip::WaitingForShow { .. }) => return None,
-        Some(ActiveTooltip::Visible { tooltip, .. }) => tooltip.clone(),
-        Some(ActiveTooltip::WaitingForHide { tooltip, .. }) => tooltip.clone(),
+        Some(ActiveTooltip::Visible { tooltip }) => tooltip.clone(),
     };
     Some(window.set_tooltip(tooltip))
 }
@@ -2536,7 +2438,7 @@ pub(crate) fn set_tooltip_on_window(
 pub(crate) fn register_tooltip_mouse_handlers(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     tooltip_id: Option<TooltipId>,
-    build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
+    build_tooltip: Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>,
     check_is_hovered: Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: Rc<dyn Fn(&Window) -> bool>,
     window: &mut Window,
@@ -2565,7 +2467,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
         let active_tooltip = active_tooltip.clone();
         move |_: &MouseDownEvent, _phase, window: &mut Window, _cx| {
             if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, view, window);
+                clear_visible_tooltip(&active_tooltip, view, window);
             }
         }
     });
@@ -2574,7 +2476,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
         let active_tooltip = active_tooltip.clone();
         move |_: &ScrollWheelEvent, _phase, window: &mut Window, _cx| {
             if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
-                clear_active_tooltip_if_not_hoverable(&active_tooltip, view, window);
+                clear_visible_tooltip(&active_tooltip, view, window);
             }
         }
     });
@@ -2586,7 +2488,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
 /// even when no mouse event arrives or the owner is no longer rendered.
 fn handle_tooltip_mouse_move(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<(AnyView, bool)>>,
+    build_tooltip: &Rc<dyn Fn(&mut Window, &mut App) -> Option<AnyView>>,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     check_is_hovered_during_prepaint: &Rc<dyn Fn(&Window) -> bool>,
     owner: EntityId,
@@ -2620,9 +2522,7 @@ fn handle_tooltip_mouse_move(
             }
         }
         // These are handled in check_visible_and_update.
-        Some(ActiveTooltip::Visible { .. }) | Some(ActiveTooltip::WaitingForHide { .. }) => {
-            Action::None
-        }
+        Some(ActiveTooltip::Visible { .. }) => Action::None,
     };
 
     match action {
@@ -2639,30 +2539,23 @@ fn handle_tooltip_mouse_move(
                 async move |cx| {
                     cx.background_executor().timer(TOOLTIP_SHOW_DELAY).await;
                     cx.update(|window, cx| {
-                        let new_tooltip =
-                            build_tooltip(window, cx).map(|(view, tooltip_is_hoverable)| {
-                                let active_tooltip = active_tooltip.clone();
-                                ActiveTooltip::Visible {
-                                    tooltip: AnyTooltip {
-                                        view,
-                                        mouse_position: window.mouse_position(),
-                                        check_visible_and_update: Rc::new(
-                                            move |tooltip_bounds, window, cx| {
-                                                handle_tooltip_check_visible_and_update(
-                                                    &active_tooltip,
-                                                    tooltip_is_hoverable,
-                                                    &check_is_hovered_during_prepaint,
-                                                    owner,
-                                                    tooltip_bounds,
-                                                    window,
-                                                    cx,
-                                                )
-                                            },
-                                        ),
-                                    },
-                                    is_hoverable: tooltip_is_hoverable,
-                                }
-                            });
+                        let new_tooltip = build_tooltip(window, cx).map(|view| {
+                            let active_tooltip = active_tooltip.clone();
+                            ActiveTooltip::Visible {
+                                tooltip: AnyTooltip {
+                                    view,
+                                    mouse_position: window.mouse_position(),
+                                    check_visible_and_update: Rc::new(move |window| {
+                                        handle_tooltip_check_visible_and_update(
+                                            &active_tooltip,
+                                            &check_is_hovered_during_prepaint,
+                                            owner,
+                                            window,
+                                        )
+                                    }),
+                                },
+                            }
+                        });
                         *active_tooltip.borrow_mut() = new_tooltip;
                         window.repaint_view(owner);
                     })
@@ -2683,81 +2576,18 @@ fn handle_tooltip_mouse_move(
 /// handler won't get called when the element is not painted.
 fn handle_tooltip_check_visible_and_update(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
-    tooltip_is_hoverable: bool,
     check_is_hovered: &Rc<dyn Fn(&Window) -> bool>,
     view: EntityId,
-    tooltip_bounds: Bounds<Pixels>,
     window: &mut Window,
-    cx: &mut App,
 ) -> bool {
-    // Separates logic for what mutation should occur from applying it, to avoid overlapping RefCell
-    // borrows.
-    enum Action {
-        None,
-        Hide,
-        ScheduleHide(AnyTooltip),
-        CancelHide(AnyTooltip),
-    }
-
-    let is_hovered = check_is_hovered(window)
-        || (tooltip_is_hoverable && tooltip_bounds.contains(&window.mouse_position()));
-    let action = match active_tooltip.borrow().as_ref() {
-        Some(ActiveTooltip::Visible { tooltip, .. }) => {
-            if is_hovered {
-                Action::None
-            } else {
-                if tooltip_is_hoverable {
-                    Action::ScheduleHide(tooltip.clone())
-                } else {
-                    Action::Hide
-                }
-            }
-        }
-        Some(ActiveTooltip::WaitingForHide { tooltip, .. }) => {
-            if is_hovered {
-                Action::CancelHide(tooltip.clone())
-            } else {
-                Action::None
-            }
-        }
-        None | Some(ActiveTooltip::WaitingForShow { .. }) => Action::None,
-    };
-
-    match action {
-        Action::None => {}
-        Action::Hide => clear_active_tooltip(active_tooltip, view, window),
-        Action::ScheduleHide(tooltip) => {
-            let delayed_hide_task = window.spawn(cx, {
-                let active_tooltip = active_tooltip.clone();
-                async move |cx| {
-                    cx.background_executor()
-                        .timer(HOVERABLE_TOOLTIP_HIDE_DELAY)
-                        .await;
-                    if active_tooltip.borrow_mut().take().is_some() {
-                        cx.update(|window, _cx| window.repaint_view(view)).ok();
-                    }
-                }
-            });
-            active_tooltip
-                .borrow_mut()
-                .replace(ActiveTooltip::WaitingForHide {
-                    tooltip,
-                    _task: delayed_hide_task,
-                });
-        }
-        Action::CancelHide(tooltip) => {
-            // Cancel waiting to hide tooltip when it becomes hovered.
-            active_tooltip.borrow_mut().replace(ActiveTooltip::Visible {
-                tooltip,
-                is_hoverable: true,
-            });
-        }
+    if !check_is_hovered(window) {
+        clear_visible_tooltip(active_tooltip, view, window);
     }
 
     // cached requests can outlive a visible tooltip while its replacement waits to show.
     matches!(
         active_tooltip.borrow().as_ref(),
-        Some(ActiveTooltip::Visible { .. } | ActiveTooltip::WaitingForHide { .. })
+        Some(ActiveTooltip::Visible { .. })
     )
 }
 

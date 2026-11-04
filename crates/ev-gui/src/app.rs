@@ -1432,10 +1432,10 @@ pub struct AnyTooltip {
     /// The absolute position of the mouse when the tooltip was deployed.
     pub mouse_position: Point<Pixels>,
 
-    /// Given the bounds of the tooltip, checks whether the tooltip should still be visible and
-    /// updates its state accordingly. This is needed atop the hovered element's mouse move handler
-    /// to handle the case where the element is not painted.
-    pub check_visible_and_update: Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> bool>,
+    /// Checks whether the tooltip should still be visible and updates its state accordingly. This
+    /// is needed atop the hovered element's mouse move handler to handle the case where the
+    /// element is not painted.
+    pub check_visible_and_update: Rc<dyn Fn(&mut Window) -> bool>,
 }
 
 /// A keystroke event
