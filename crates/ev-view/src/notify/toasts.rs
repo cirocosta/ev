@@ -219,7 +219,7 @@ impl Render for Toasts {
             .items_end()
             .gap_2()
             .on_hover(cx.listener(|toasts, on: &bool, _, _| toasts.hovered = *on))
-            // GPUI applies the scroll offset before this bubble listener. The
+            // ev-gui applies the scroll offset before this bubble listener. The
             // stack owns wheel input (including its gutters), not the pane below.
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .children(cards);

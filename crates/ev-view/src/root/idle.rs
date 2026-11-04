@@ -259,7 +259,7 @@ fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
 }
 
 /// Animations go through `perf::animate`, so that the idle check counts
-/// their frames; GPUI's own calls would hide them.
+/// their frames; ev-gui's own calls would hide them.
 #[test]
 fn animations_are_counted() {
     let src = concat!(env!("CARGO_MANIFEST_DIR"), "/src");

@@ -1,4 +1,4 @@
-//! The layout tree of a window's frame: gpui styles converted into
+//! The layout tree of a window's frame: ev-gui styles converted into
 //! [`ev_gui_layout`] nodes, measured leaves, and bounds in window pixels.
 
 use crate::{

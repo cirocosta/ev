@@ -1,5 +1,5 @@
 //! The column of an answer's blocks. A long answer is one row of the
-//! transcript, which GPUI lays out whole each frame it shows. The column
+//! transcript, which ev-gui lays out whole each frame it shows. The column
 //! lays out only the blocks near the view, and stands in for the others
 //! by the heights they took before rounding, so that every block sits
 //! where it would. Heights it has not measured yet at a width are

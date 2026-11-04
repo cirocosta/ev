@@ -219,7 +219,7 @@ impl Cache {
             let entry = self.entries.remove(&hash).unwrap();
             self.bytes -= entry.source.len() + entry.state.cost();
             if let Status::Ready(raster) = entry.state {
-                // dropping an Arc alone does not request removal from GPUI's atlas.
+                // dropping an Arc alone does not request removal from ev-gui's atlas.
                 cx.drop_image(raster.image.clone());
             }
         }

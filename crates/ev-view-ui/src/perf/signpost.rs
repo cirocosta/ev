@@ -1,6 +1,6 @@
 //! `os_signpost` intervals, which Instruments shows in its Points of
 //! Interest track and `log stream --signpost` prints: the frame, its
-//! phases and the spans of the viewer and of GPUI. The C API is a set
+//! phases and the spans of the viewer and of ev-gui. The C API is a set
 //! of macros over one function; this calls that function the way they
 //! do, with names that live in the binary, as the logging system reads
 //! them from there.

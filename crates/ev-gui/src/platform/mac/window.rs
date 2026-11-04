@@ -1425,7 +1425,7 @@ fn dispatch_key_event(this: &Object, native_event: id, key_equivalent: bool) -> 
     match event {
         PlatformInput::KeyDown(mut key_down_event) => {
             // For certain keystrokes, macOS will first dispatch a "key equivalent" event.
-            // If that event isn't handled, it will then dispatch a "key down" event. GPUI
+            // If that event isn't handled, it will then dispatch a "key down" event. ev-gui
             // makes no distinction between these two types of events, so we need to ignore
             // the "key down" event if we've already just processed its "key equivalent" version.
             if key_equivalent {

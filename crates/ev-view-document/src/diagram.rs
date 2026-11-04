@@ -2,8 +2,8 @@
 //! diagram draws when they are parsed; the first frame that draws it has
 //! a worker lay it out, with the app's fonts, and every frame after only
 //! paints the cached scene, scaled down to fit the column. Its boxes and
-//! text are GPUI's; its lines and shapes are images made on a worker
-//! (`raster`), never GPUI paths.
+//! text are ev-gui's; its lines and shapes are images made on a worker
+//! (`raster`), never ev-gui paths.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

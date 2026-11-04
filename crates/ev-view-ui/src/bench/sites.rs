@@ -2,7 +2,7 @@
 //! built with `--features alloc-sites`, captures the stack of every
 //! Nth allocation made while a [`Timer`] runs, then prints each case's
 //! top call sites by count and by bytes, split by owner (ev-view's
-//! crates, gpui, taffy, others), and the frees and reallocations of its
+//! crates, ev-gui, taffy, others), and the frees and reallocations of its
 //! timed spans. It runs one round after the warmup and exits. Sampling
 //! slows the case, so its timings mean nothing; its allocation counts
 //! move by the few the sampler makes.
@@ -191,7 +191,7 @@ fn owner(name: &str) -> &str {
 }
 
 /// The crate a source file belongs to, from its path: a registry crate
-/// (`gpui-0.2.2/src`), one of the workspace's (`crates/ev-view/src`), or
+/// (`smallvec-1.15.1/src`), one of the workspace's (`crates/ev-view/src`), or
 /// the standard library (`/rustc/`).
 fn crate_of(path: &str) -> Option<String> {
     if path.starts_with("/rustc/") || path.contains("/lib/rustlib/") {

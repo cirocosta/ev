@@ -366,7 +366,7 @@ impl std::fmt::Debug for AnyEntity {
 }
 
 /// A strong, well-typed reference to a struct which is managed
-/// by GPUI
+/// by ev-gui
 #[derive(Deref, DerefMut)]
 pub struct Entity<T> {
     #[deref]

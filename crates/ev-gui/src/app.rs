@@ -116,7 +116,7 @@ impl Drop for AppRefMut<'_> {
     }
 }
 
-/// A reference to a GPUI application, typically constructed in the `main` function of your app.
+/// A reference to an ev-gui application, typically constructed in the `main` function of your app.
 /// You won't interact with this type much outside of initial configuration and startup.
 pub struct Application(Rc<AppCell>);
 
@@ -1347,7 +1347,7 @@ impl App {
         self.active_drag.is_some()
     }
 
-    /// Remove an asset from GPUI's cache
+    /// Remove an asset from ev-gui's cache
     pub fn remove_asset<A: Asset>(&mut self, source: &A::Source) {
         let asset_id = (TypeId::of::<A>(), hash(source));
         self.loading_assets.remove(&asset_id);
@@ -1383,7 +1383,7 @@ impl App {
         FocusHandle::new(&self.focus_handles)
     }
 
-    /// Tell GPUI that an entity has changed and observers of it should be notified.
+    /// Tell ev-gui that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
@@ -1699,7 +1699,7 @@ impl HttpClient for NullHttpClient {
     }
 }
 
-/// A mutable reference to an entity owned by GPUI
+/// A mutable reference to an entity owned by ev-gui
 pub struct EntityBorrow<'a, T> {
     inner: Option<Lease<T>>,
     app: &'a mut App,

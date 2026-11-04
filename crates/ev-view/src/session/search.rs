@@ -1,6 +1,6 @@
 //! Bounded, immutable search data and a coalescing worker.
 //!
-//! This module deliberately owns no GPUI entities or transcript state. The view
+//! This module deliberately owns no ev-gui entities or transcript state. The view
 //! supplies display leaves through `Parse`; raw tool output bypasses parsing.
 
 use std::ops::Range;

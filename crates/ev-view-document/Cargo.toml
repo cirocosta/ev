@@ -14,7 +14,7 @@ ev-view-ui = { path = "../ev-view-ui" }
 ev-gui.workspace = true
 image = "0.25"
 pulldown-cmark.workspace = true
-# use gpui's HTTP stack for bounded resource workers.
+# use ev-gui's HTTP stack for bounded resource workers.
 reqwest = { package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 serde.workspace = true

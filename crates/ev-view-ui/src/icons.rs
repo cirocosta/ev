@@ -119,7 +119,7 @@ pub fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
         .text_color(color)
 }
 
-/// Serves the bundled icons to GPUI.
+/// Serves the bundled icons to ev-gui.
 pub struct Assets;
 
 impl AssetSource for Assets {

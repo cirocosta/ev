@@ -3,7 +3,7 @@
 //! `AGXDeviceUserClient` under the accelerator in the I/O Registry, one
 //! per Metal client that the process opened. They are not registered
 //! services, so matching does not find them: this walks the
-//! accelerator's children. GPUI encodes its command buffers out of reach,
+//! accelerator's children. ev-gui encodes its command buffers out of reach,
 //! so this is the GPU's cost of drawing that a trace can read.
 #![allow(unsafe_code)]
 

@@ -224,7 +224,7 @@ impl Editor {
             self.edit_key(&event.keystroke);
         }
         // this overlay owns all keys, including Space and the key-up which
-        // GPUI otherwise translates into a focused div's synthetic click.
+        // ev-gui otherwise translates into a focused div's synthetic click.
         cx.stop_propagation();
         cx.notify();
     }

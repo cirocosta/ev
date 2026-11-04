@@ -7,7 +7,7 @@ use std::{
 
 /// This is a helper trait so that we can simplify the implementation of some functions
 pub trait AsKeystroke {
-    /// Returns the GPUI representation of the keystroke.
+    /// Returns the ev-gui representation of the keystroke.
     fn as_keystroke(&self) -> &Keystroke;
 }
 
@@ -33,7 +33,7 @@ pub struct Keystroke {
 /// Represents a keystroke that can be used in keybindings and displayed to the user.
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct KeybindingKeystroke {
-    /// The GPUI representation of the keystroke.
+    /// The ev-gui representation of the keystroke.
     inner: Keystroke,
 }
 
@@ -237,7 +237,7 @@ impl KeybindingKeystroke {
         KeybindingKeystroke { inner: keystroke }
     }
 
-    /// Returns the GPUI representation of the keystroke.
+    /// Returns the ev-gui representation of the keystroke.
     pub fn inner(&self) -> &Keystroke {
         &self.inner
     }

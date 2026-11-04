@@ -898,7 +898,7 @@ impl Selection {
 }
 
 // walk each logical line's glyphs once, rather than searching the whole text
-// layout twice per character. GPUI assigns a wrap boundary to the preceding row.
+// layout twice per character. ev-gui assigns a wrap boundary to the preceding row.
 fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bounds<Pixels>> {
     let mut rectangles = Vec::new();
     if range.is_empty() || text.get(range.clone()).is_none() {

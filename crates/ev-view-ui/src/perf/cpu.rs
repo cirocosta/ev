@@ -4,7 +4,7 @@
 //! machine's load, so they compare builds on a busy machine where
 //! timings cannot, and cycles on the efficiency cores show when a run
 //! was moved off the fast ones. A Chrome trace reads them for each
-//! frame, phase and GPUI span.
+//! frame, phase and ev-gui span.
 #![allow(unsafe_code)]
 
 #[cfg(target_os = "macos")]

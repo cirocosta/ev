@@ -1,6 +1,6 @@
 //! A file path as one element that keeps the file name and its `:line`
 //! in view: a long path gives up its directory first, then the end of
-//! the file name. GPUI truncates each text once, at the width of its
+//! the file name. ev-gui truncates each text once, at the width of its
 //! first measure, so sibling texts that shrink together overflow
 //! without an ellipsis; this element cuts at the width it is given.
 

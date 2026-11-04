@@ -68,7 +68,7 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
     cx.update(|window, cx| view.update(cx, |v, cx| v.toggle_changes(window, cx)));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
-    // bounds prove the current layout; gpui retains old debug selectors.
+    // bounds prove the current layout; ev-gui retains old debug selectors.
     assert_eq!(cx.debug_bounds("session-changes").unwrap(), changes);
 }
 

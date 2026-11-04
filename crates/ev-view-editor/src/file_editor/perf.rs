@@ -234,7 +234,7 @@ fn syntax_window(
     })
 }
 
-/// Prepaint dispatches work; the blocked perf loop cannot poll GPUI tasks.
+/// Prepaint dispatches work; the blocked perf loop cannot poll ev-gui tasks.
 /// Call inside the end-to-end timer, never add these nested draw samples.
 fn syntax_ready(cx: &mut App, window: WindowHandle<FileEditor>, highlighted: bool) {
     bench::draw(cx, window);

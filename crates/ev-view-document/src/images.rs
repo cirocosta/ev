@@ -165,7 +165,7 @@ pub fn thumb_size(width: u32, height: u32) -> (f32, f32) {
     (w, h)
 }
 
-/// A texture of an image: GPUI draws BGRA.
+/// A texture of an image: ev-gui draws BGRA.
 pub fn texture(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);

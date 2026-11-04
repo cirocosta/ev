@@ -1686,7 +1686,7 @@ fn editor_box(editor: &Entity<Editor>, saving: bool) -> Div {
 }
 
 // these controls participate in native keyboard focus; clickable cards swallow
-// mouse-down before GPUI's automatic focus handler.
+// mouse-down before ev-gui's automatic focus handler.
 fn sidebar_control(id: String) -> ev_gui::Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))

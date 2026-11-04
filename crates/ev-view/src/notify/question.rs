@@ -183,7 +183,7 @@ fn option_row(
         (true, false) => Icon::CircleDot,
         (false, false) => Icon::Circle,
     };
-    // let GPUI focus the control before the enclosing card stops mouse-down.
+    // let ev-gui focus the control before the enclosing card stops mouse-down.
     // Suggested is supporting copy, never a preselected answer.
     div()
         .id(ev_gui::ElementId::Name(id.clone().into()))

@@ -306,7 +306,7 @@ impl Root {
         }
         let view = match (&self.page, &self.session) {
             (Some(page), _) => Some(cached(page.view())),
-            // GPUI draws every view under a cached view that draws again,
+            // ev-gui draws every view under a cached view that draws again,
             // so a session view cached here would draw its cached parts
             // on each key typed in its box.
             (None, Some(session)) => Some(AnyView::from(session.clone()).into_any_element()),

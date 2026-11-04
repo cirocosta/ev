@@ -1,4 +1,4 @@
-//! Borders painted as one quad. GPUI paints an element's border as four
+//! Borders painted as one quad. ev-gui paints an element's border as four
 //! copies of its quad, each under the mask of one side, and each copy
 //! costs the scene an insert into its bounds tree; the rows that hang
 //! from a rule paint thousands of them a second. The copies are of a

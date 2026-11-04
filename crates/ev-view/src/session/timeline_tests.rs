@@ -151,7 +151,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
         cx.notify();
     });
     draw(cx);
-    // gpui retains old debug selectors after a row is removed; inspect the
+    // ev-gui retains old debug selectors after a row is removed; inspect the
     // authoritative input to rendering rather than those stale bounds.
     view.read_with(cx, |view, _| {
         assert_eq!(view.label.as_ref().unwrap().timeline, []);

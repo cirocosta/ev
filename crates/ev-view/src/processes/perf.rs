@@ -1,4 +1,4 @@
-//! Fixed-time running-command inventories rendered through the real GPUI platform.
+//! Fixed-time running-command inventories rendered through the real ev-gui platform.
 //! Populated cases keep four live commands among 2,000 historical shells.
 
 use ev_client::{SessionShells, Shell};

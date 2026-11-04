@@ -347,7 +347,7 @@ mod tests {
         Followed::Signal(Signal::Event(Box::new(e)))
     }
 
-    /// Draws every view again: GPUI records debug bounds only for views
+    /// Draws every view again: ev-gui records debug bounds only for views
     /// it paints, not for cached views it reuses.
     fn redraw(cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
