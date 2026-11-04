@@ -1,6 +1,6 @@
 pub mod coordination;
 
-use crate::{Output, Result, ToolError, ToolResult, cut, resolve};
+use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -70,14 +70,14 @@ pub(crate) fn read(
     a: ReadArgs,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<ToolResult> {
-    read_window(directory, a, Output::Text, observations).map(|(result, _)| result)
+    read_window(directory, a, Returns::Text, observations).map(|(result, _)| result)
 }
 
 /// Also returns the exact, unnumbered window for code mode, when structured.
 pub(crate) fn read_window(
     directory: &Path,
     a: ReadArgs,
-    returns: Output,
+    returns: Returns,
     observations: &std::sync::Mutex<coordination::Observations>,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, &a.path);
@@ -106,7 +106,7 @@ fn read_window_inner(
     directory: &Path,
     target: &Path,
     a: ReadArgs,
-    returns: Output,
+    returns: Returns,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let path = resolve(directory, a.path);
     let text = read_text(target).map_err(|original| {
@@ -121,10 +121,10 @@ fn read_window_inner(
     // a program's data never reaches the model: it reads to the end by
     // default and past the page size, bounded by the data limit.
     let count = match (a.line_count, returns) {
-        (0, Output::Structured) => u64::MAX,
-        (n, Output::Structured) => n,
-        (0, Output::Text) => 200,
-        (n, Output::Text) => n.min(2000),
+        (0, Returns::Data) => u64::MAX,
+        (n, Returns::Data) => n,
+        (0, Returns::Text) => 200,
+        (n, Returns::Text) => n.min(2000),
     };
     let total = line_count(&text) as u64;
     let mut facts = ReadFacts {
@@ -143,7 +143,7 @@ fn read_window_inner(
         let skip = usize::try_from(start - 1).expect("bounded file line index");
         let count = usize::try_from(end - start + 1).expect("bounded page length");
         let from = skip_lines(&text, 0, skip);
-        if returns == Output::Structured {
+        if returns == Returns::Data {
             window = &text[from..skip_lines(&text, from, count)];
         }
         // presentation keeps the ordinary page size even when data does not.
@@ -162,7 +162,7 @@ fn read_window_inner(
             );
         }
     }
-    let data = (returns == Output::Structured).then(|| {
+    let data = (returns == Returns::Data).then(|| {
         serde_json::json!({
             "path": facts.path,
             "content": window,

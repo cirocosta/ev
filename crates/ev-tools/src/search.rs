@@ -1,4 +1,4 @@
-use crate::{Output, Result, ToolError, ToolResult, cut, resolve};
+use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -251,7 +251,7 @@ pub(crate) fn glob(
     directory: &Path,
     a: &GlobArgs,
     cancelled: &AtomicBool,
-    returns: Output,
+    returns: Returns,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let matcher = glob_matcher(&a.pattern)?;
     collect(
@@ -276,7 +276,7 @@ pub(crate) fn grep(
     directory: &Path,
     a: &GrepArgs,
     cancelled: &AtomicBool,
-    returns: Output,
+    returns: Returns,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
     let query =
         Regex::new(&a.query).map_err(|e| ToolError(format!("invalid regular expression: {e}")))?;
@@ -403,7 +403,7 @@ fn collect(
     root: &Path,
     limit: usize,
     cancelled: &AtomicBool,
-    returns: Output,
+    returns: Returns,
     batch: usize,
     matching: impl Fn(&str, &Path, usize) -> Result<Vec<Hit>> + Sync,
 ) -> Result<(ToolResult, Option<serde_json::Value>)> {
@@ -456,7 +456,7 @@ fn collect(
         text.push_str("\n[limit reached; narrow the search]");
     }
     // paths stay relative to the search path, exactly as the text shows them.
-    let data = (returns == Output::Structured).then(|| {
+    let data = (returns == Returns::Data).then(|| {
         let matches: Vec<serde_json::Value> = lines
             .iter()
             .map(|hit| match &hit.line {
