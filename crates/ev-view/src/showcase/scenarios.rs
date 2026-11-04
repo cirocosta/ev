@@ -110,7 +110,7 @@ pub(super) fn events(index: usize) -> Vec<Event> {
                 Some(json!({"text":"{\"ok\":true,\"data\":{\"complete\":true,\"nodes\":[]}}"})),
             );
             h.call("computer", json!({"action":"click","ref":"@synthetic:1"}), Some(json!({"text":"{\"ok\":true,\"data\":{\"delivery\":\"delivered_unverified\"}}"})));
-            h.call("mcp__atlassian__getJiraIssue", json!({"key":"DEMO-42"}), Some(json!({"text":"{\"key\":\"DEMO-42\",\"summary\":\"Synthetic issue\",\"status\":\"Open\"}"})));
+            h.call("mcp__atlassian__getJiraIssue", json!({"key":"DEMO-42"}), Some(json!({"text":json!({"key":"DEMO-42","fields":{"summary":"Synthetic issue","status":{"name":"Open"},"assignee":null,"priority":{"name":"Medium"},"description":"Compare the synthetic feed colors."}}).to_string()})));
             h.call(
                 "mcp__demo__lookup",
                 json!({"record":"synthetic"}),
@@ -229,5 +229,33 @@ mod tests {
             })
             .unwrap();
         assert!(crate::tools::browser_snapshot(&browser.call, browser.result.as_ref()).is_some());
+    }
+    #[test]
+    fn structured_scenario_uses_the_jira_issue_renderer() {
+        let transcript = Transcript::from_events(&events(2));
+        let issue = transcript
+            .entries
+            .iter()
+            .find_map(|entry| {
+                let Entry::Turn(turn) = entry else {
+                    return None;
+                };
+                turn.items.iter().find_map(|item| match item {
+                    ev_protocol::Item::Tool(tool)
+                        if tool.call.name == "mcp__atlassian__getJiraIssue" =>
+                    {
+                        Some(tool)
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap();
+        assert!(
+            matches!(crate::tools::mcp::preview(&issue.call, issue.result.as_ref()),
+            Some(crate::tools::mcp::Preview::Issue { key, title, metadata, description })
+                if key == "DEMO-42" && title == "Synthetic issue"
+                    && metadata == ["Open", "Unassigned", "Medium"]
+                    && description.as_deref() == Some("Compare the synthetic feed colors."))
+        );
     }
 }

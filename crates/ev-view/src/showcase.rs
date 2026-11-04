@@ -276,6 +276,49 @@ mod tests {
         }
     }
     #[ev_gui::test]
+    fn expanded_jira_fixture_draws_issue_metadata(cx: &mut TestAppContext) {
+        cx.set_global(crate::layout::Panes::default());
+        let (view, cx) = cx.add_window_view(|_, cx| Showcase::new(cx));
+        cx.simulate_resize(size(px(1180.), px(860.)));
+        let transcript = ev_protocol::Transcript::from_events(&scenarios::events(2));
+        let target = transcript
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(entry, value)| {
+                let ev_protocol::Entry::Turn(turn) = value else {
+                    return None;
+                };
+                turn.items
+                    .iter()
+                    .position(|item| {
+                        matches!(item,
+                ev_protocol::Item::Tool(tool) if tool.call.name == "mcp__atlassian__getJiraIssue")
+                    })
+                    .map(|item| (entry, item))
+            })
+            .unwrap();
+        view.update(cx, |view, cx| {
+            view.select(2, cx);
+            view.session.update(cx, |session, cx| {
+                session.showcase_expand(true, cx);
+                session.reveal(target, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("mcp-issue-title").is_some());
+        assert!(cx.debug_bounds("mcp-issue-metadata").is_some());
+        let description = cx
+            .debug_bounds("mcp-section-0")
+            .expect("issue description disclosure");
+        cx.simulate_click(description.center(), ev_gui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("mcp-section-text-0").is_some());
+    }
+
+    #[ev_gui::test]
     fn showcase_quit_shortcut_dispatches_once(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
 
