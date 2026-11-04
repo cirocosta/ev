@@ -68,7 +68,7 @@ fn a_create_sees_instructions_skills_and_origin_changed_since_the_last() {
     );
     let mut manager = Manager::open(private_config(root.join("sessions"))).unwrap();
     // trust stamps at once; the margin for coarse clocks has its own test.
-    Arc::get_mut(&mut manager.0).unwrap().origins = Arc::new(Origins::new(Duration::ZERO));
+    Arc::get_mut(&mut manager.0).unwrap().origins = Origins::new(Duration::ZERO);
     let cwd = work.to_str().unwrap();
     let first = created(&manager, cwd);
     assert_eq!(first["repository"], "a.example/one");
