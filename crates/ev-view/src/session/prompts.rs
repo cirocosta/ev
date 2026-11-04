@@ -637,77 +637,48 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn a_capture_after_the_first_reply_keeps_the_opening_prompt(cx: &mut ev_gui::TestAppContext) {
-        let shown = shown(
-            cx,
-            "later",
-            vec![
-                start("first"),
-                prompt("first", "system", "opening"),
-                reply(),
-                end("first", "completed"),
-                start("later"),
-                reply(),
-                prompt("later", "diagram", "repair"),
-                end("later", "completed"),
-            ],
-        );
-        assert_eq!(shown, ["opening", "repair"]);
-    }
-
-    #[ev_gui::test]
-    fn a_capture_before_the_first_reply_is_the_opening_prompt(cx: &mut ev_gui::TestAppContext) {
-        let shown = shown(
-            cx,
-            "later",
-            vec![
-                start("first"),
-                prompt("first", "system", "earlier"),
-                reply(),
-                end("first", "completed"),
-                start("later"),
-                prompt("later", "system", "opening"),
-                reply(),
-                prompt("later", "system", "selected a tool"),
-                end("later", "completed"),
-            ],
-        );
-        assert_eq!(shown, ["opening", "selected a tool"]);
-    }
-
-    #[ev_gui::test]
-    fn a_replied_turn_with_no_capture_shows_the_earlier_prompt(cx: &mut ev_gui::TestAppContext) {
-        let shown = shown(
-            cx,
-            "later",
-            vec![
-                start("first"),
-                prompt("first", "system", "opening"),
-                reply(),
-                end("first", "completed"),
-                start("later"),
-                reply(),
-                end("later", "completed"),
-            ],
-        );
-        assert_eq!(shown, ["opening"]);
-    }
-
-    #[ev_gui::test]
-    fn a_turn_with_no_reply_is_not_shown_an_earlier_prompt(cx: &mut ev_gui::TestAppContext) {
-        let shown = shown(
-            cx,
-            "failed",
-            vec![
+    fn a_turn_is_offered_its_opening_prompt_and_later_captures(cx: &mut ev_gui::TestAppContext) {
+        for (name, later, expected) in [
+            (
+                "a capture after the first reply keeps the opening prompt",
+                vec![
+                    reply(),
+                    prompt("later", "diagram", "repair"),
+                    end("later", "completed"),
+                ],
+                &["earlier", "repair"][..],
+            ),
+            (
+                "a capture before the first reply is the opening prompt",
+                vec![
+                    prompt("later", "system", "opening"),
+                    reply(),
+                    prompt("later", "system", "selected a tool"),
+                    end("later", "completed"),
+                ],
+                &["opening", "selected a tool"],
+            ),
+            (
+                "a replied turn with no capture shows the earlier prompt",
+                vec![reply(), end("later", "completed")],
+                &["earlier"],
+            ),
+            (
+                "a turn with no reply is not shown an earlier prompt",
+                vec![end("later", "failed")],
+                &[],
+            ),
+        ] {
+            let mut events = vec![
                 start("first"),
                 prompt("first", "system", "earlier"),
                 reply(),
                 end("first", "completed"),
-                start("failed"),
-                end("failed", "failed"),
-            ],
-        );
-        assert_eq!(shown, [] as [&str; 0]);
+                start("later"),
+            ];
+            events.extend(later);
+            assert_eq!(shown(cx, "later", events), expected, "{name}");
+        }
     }
 
     #[ev_gui::test]
