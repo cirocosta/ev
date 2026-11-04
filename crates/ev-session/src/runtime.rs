@@ -577,6 +577,7 @@ impl Session {
                 return (usage, Some(error.to_string()));
             }
             self.activity(&format!("waiting for {}", provider.model()));
+            let started = crate::now();
             let start = Instant::now();
             let response =
                 provider.complete(&request, cancel, &mut |progress| self.progress(progress));
@@ -633,7 +634,13 @@ impl Session {
             }
             empty = 0;
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
-            recorded["call"] = model_call(start, provider.model(), &response.stats, response.usage);
+            recorded["call"] = model_call(
+                &started,
+                start,
+                provider.model(),
+                &response.stats,
+                response.usage,
+            );
             let message_seq = match self.record_with_sequence(recorded) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
@@ -812,11 +819,12 @@ impl Session {
             result
         };
         usage.add(spent);
-        let call = json!({"start":started,"duration_ms":clock.elapsed().as_millis(),"usage":spent});
+        let stats = result.as_ref().ok().cloned().unwrap_or_default();
+        let call = model_call(&started, clock, provider.model(), &stats, spent);
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
         self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
-        result
+        result.map(drop)
     }
     fn compact_inner(
         &self,
@@ -826,7 +834,7 @@ impl Session {
         usage: &mut Usage,
         cancel: &AtomicBool,
         turn_cancel: &AtomicBool,
-    ) -> Result<()> {
+    ) -> Result<ev_provider::Stats> {
         if request.messages.len() < 4 {
             return Err(SessionError::conflict(
                 "the conversation is too long to compact further",
@@ -897,7 +905,8 @@ impl Session {
             "compact",
             json!({"start":start,"summary":response.message.text,"replay":response.message.replay}),
             AppendClass::Normal,
-        )
+        )?;
+        Ok(response.stats)
     }
     fn calls(
         self: &Arc<Self>,
@@ -1438,17 +1447,15 @@ impl Drop for ToolTurn {
         self.0.end_turn();
     }
 }
-/// The `call` of a message a provider reply became.
+/// The `call` of a provider request started at `started`, which `clock` timed.
 pub(crate) fn model_call(
-    start: Instant,
+    started: &str,
+    clock: Instant,
     model: &str,
     stats: &ev_provider::Stats,
     usage: Usage,
 ) -> Value {
-    let elapsed = start.elapsed();
-    let started = chrono::Utc::now()
-        .checked_sub_signed(chrono::Duration::from_std(elapsed).unwrap_or_default());
-    json!({"start":started,"duration_ms":elapsed.as_millis(),
+    json!({"start":started,"duration_ms":clock.elapsed().as_millis(),
         "first_output_ms":stats.first_output.as_millis(),"retries":stats.retries,
         "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model})
 }

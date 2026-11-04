@@ -100,6 +100,7 @@ impl Session {
                         return Ok(());
                     }
                     self.activity("repairing diagram");
+                    let started = crate::now();
                     let start = std::time::Instant::now();
                     let response = self.complete_repair(provider, &request, cancel);
                     let response = match response {
@@ -140,6 +141,7 @@ impl Session {
                     }
                     let mut recorded = serde_json::to_value(&message)?;
                     recorded["call"] = crate::runtime::model_call(
+                        &started,
                         start,
                         provider.model(),
                         &response.stats,
