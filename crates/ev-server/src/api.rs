@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::auth::{Admission, AuthContext, authenticate};
+use crate::auth::{Admission, authenticate};
 use crate::routes::{self, Call, Handler, Reply};
 use crate::{App, error::ServerError};
 
@@ -20,11 +20,8 @@ pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Re
 
 async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerError> {
     // the trusted socket needs no credentials, so skip the blocking hop.
-    let auth = if app.trusted {
-        AuthContext {
-            owner_domain: app.owner_domain.clone(),
-            admission: Admission::TrustedUnix,
-        }
+    let admission = if app.trusted {
+        Admission::TrustedUnix
     } else {
         let auth_app = app.clone();
         let auth_headers = request.headers().clone();
@@ -44,7 +41,7 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    routes::admit(&app, &auth, route, &client)?;
+    routes::admit(&app, admission, route, &client)?;
     let query: HashMap<String, String> = head.uri.query().map_or_else(HashMap::new, |query| {
         url::form_urlencoded::parse(query.as_bytes())
             .into_owned()
@@ -52,7 +49,6 @@ async fn execute(app: App, request: Request<Body>) -> Result<Response, ServerErr
     });
     let (body, stream) = routes::body(route, body).await?;
     let call = Call {
-        auth,
         app,
         params,
         query,
@@ -86,7 +82,7 @@ pub(crate) fn info(call: &Call) -> Reply {
     Ok(json_response(json!({
         "api":ev_protocol::API,"build":app.config.build,"name":app.targets.local_name(),"defaults":defaults,
         "capabilities":capabilities,
-        "owner_domain":call.auth.owner_domain,
+        "owner_domain":app.owner_domain,
         "service_providers":snapshot.get("providers"),"service_defaults":snapshot.get("effective"),
         "host":app.host.report(&app.config.cwd,&app.config.state_dir,&app.sessions.loaded_infos()),
     })))

@@ -77,7 +77,6 @@ pub(crate) struct Route {
 
 /// One request, as its handler sees it.
 pub(crate) struct Call {
-    pub auth: crate::auth::AuthContext,
     pub app: App,
     /// Percent-decoded path parameters, in order.
     pub params: Vec<String>,
@@ -333,14 +332,14 @@ fn parameter(segment: &str) -> Result<String, ServerError> {
 /// Refuses a caller the route does not admit.
 pub(crate) fn admit(
     app: &App,
-    auth: &crate::auth::AuthContext,
+    admission: crate::auth::Admission,
     route: &Route,
     client: &str,
 ) -> Result<(), ServerError> {
     if route.access.client && client.is_empty() {
         return Err(ServerError::invalid("missing client header"));
     }
-    if route.access.local && auth.admission != crate::auth::Admission::TrustedUnix {
+    if route.access.local && admission != crate::auth::Admission::TrustedUnix {
         return Err(ServerError::forbidden(
             "perform this operation on the executing machine",
         ));
