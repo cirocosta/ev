@@ -2346,7 +2346,7 @@ pub fn peer_sent(
                         link_button(hashed("peer-details", key))
                             .text_sm()
                             .on_click(move |_, _, cx| {
-                                toggle.update(cx, |v, cx| v.toggle_full(key, cx))
+                                toggle.update(cx, |v, cx| v.toggle_full(key, cx));
                             })
                             .child(if details { "Hide" } else { "Details" }),
                     ),

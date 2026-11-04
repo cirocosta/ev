@@ -473,23 +473,7 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
-            crate::TYPE_MAIL => {
-                if let Some(mail) = &e.mail {
-                    let entry = self.entries.len().saturating_sub(1);
-                    let item = self.open_turn().map(|turn| turn.items.len());
-                    let at = if item.is_some() {
-                        entry
-                    } else {
-                        self.entries.len()
-                    };
-                    self.mail_notes.insert(mail.id.clone(), (at, item));
-                    self.note(Note::PeerMail {
-                        time: e.time,
-                        mail: mail.clone(),
-                        delivered: false,
-                    });
-                }
-            }
+            crate::TYPE_MAIL => self.mail_receipt(e),
             crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),
             crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
             crate::TYPE_FILE_EDIT => {
@@ -1076,7 +1060,25 @@ impl Transcript {
         }
     }
 
-    fn add_message(&mut self, seq: u64, time: Time, m: Message) {
+    fn mail_receipt(&mut self, e: &Event) {
+        if let Some(mail) = &e.mail {
+            let entry = self.entries.len().saturating_sub(1);
+            let item = self.open_turn().map(|turn| turn.items.len());
+            let at = if item.is_some() {
+                entry
+            } else {
+                self.entries.len()
+            };
+            self.mail_notes.insert(mail.id.clone(), (at, item));
+            self.note(Note::PeerMail {
+                time: e.time,
+                mail: mail.clone(),
+                delivered: false,
+            });
+        }
+    }
+
+    fn mail_delivery(&mut self, time: Time, m: &Message) {
         if let Some(&(entry, item)) = self.mail_notes.get(&m.mail) {
             let note = match (self.entries.get_mut(entry), item) {
                 (Some(Entry::Note(note)), None) => Some(note),
@@ -1096,6 +1098,10 @@ impl Transcript {
                 text: m.text.clone(),
             });
         }
+    }
+
+    fn add_message(&mut self, seq: u64, time: Time, m: Message) {
+        self.mail_delivery(time, &m);
         // generated context and peer mail are not messages from the person.
         if m.planning
             || !m.skill.is_empty()
