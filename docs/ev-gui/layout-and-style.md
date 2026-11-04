@@ -188,7 +188,7 @@ All in [geometry.rs](../../crates/ev-gui/src/geometry.rs):
 | Type | Meaning | Make it with |
 | --- | --- | --- |
 | `Pixels` | Logical pixels, `f32`; what layout and elements use | `px(10.)` |
-| `Rems` | Multiples of the window's rem size (16px by default) | `rems(1.5)` |
+| `Rems` | Multiples of the window's rem size, fixed at 16px | `rems(1.5)` |
 | `ScaledPixels` | Logical times scale factor, `f32`; scene primitives use it | `pixels.scale(factor)` |
 | `DevicePixels` | Whole physical pixels, `i32`; atlas tiles and textures | `bounds.to_device_pixels(factor)` |
 | `AbsoluteLength` | `Pixels` or `Rems` | `From` either |
