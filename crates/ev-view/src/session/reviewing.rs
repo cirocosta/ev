@@ -486,7 +486,6 @@ mod tests {
             view.apply(batch, cx);
             let turns = view.turn_entries();
             view.folds.open.extend(turns);
-            view.folds.runs.insert(crate::session::Key::top(0, 1));
             view.relayout(true);
             view
         });

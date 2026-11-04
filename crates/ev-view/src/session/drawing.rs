@@ -1563,7 +1563,6 @@ mod diff_preview_tests {
                     &super::super::fixture::diff_session(edits, 1),
                 );
                 view.folds.open.insert(0);
-                view.folds.runs.insert(Key::top(0, 1));
                 view.relayout(true);
                 view
             });
@@ -1730,7 +1729,6 @@ mod diff_preview_tests {
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
-            view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);
             view
         });
@@ -1953,7 +1951,6 @@ mod diff_preview_tests {
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
-            view.folds.runs.insert(Key::top(0, 1));
             view.relayout(true);
             view
         });

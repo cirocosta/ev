@@ -2,16 +2,11 @@
 //! open turns need not work it out again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use ev_protocol::{Entry, Transcript};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
-use super::{Folds, RunContext, each_run};
 use crate::session::Key;
-use crate::subagent::Child;
 use crate::tools;
 
 /// Tool cards built once per result, and the line counts of diffs not
@@ -27,66 +22,9 @@ pub(in crate::session) struct ToolCache {
     /// out once: every layout of open turns asks again.
     pub(super) diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
     raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
-    pub(super) grouping: RefCell<FxHashMap<Key, Vec<(usize, usize)>>>,
-    #[cfg(test)]
-    pub(in crate::session) protection_passes: std::cell::Cell<usize>,
 }
 
 impl ToolCache {
-    /// classify only inspected scopes; the first inspection conservatively
-    /// protects old rows rather than priming every historical turn on reset.
-    pub(in crate::session) fn grouping_changed(
-        &self,
-        transcript: &Transcript,
-        children: &HashMap<(usize, usize), Child>,
-        folds: &Folds,
-        visible: Option<Key>,
-        from: usize,
-        originals: bool,
-    ) -> bool {
-        let scopes: FxHashSet<_> = folds
-            .calls
-            .iter()
-            .chain(&folds.runs)
-            .copied()
-            .chain(visible)
-            .filter(|key| key.row_entry() >= from)
-            .map(|key| Key { item: 0, ..key })
-            .collect();
-        let mut grouping = self.grouping.borrow_mut();
-        grouping.retain(|key, _| scopes.contains(key));
-        let mut changed = false;
-        for &key in &scopes {
-            let source = key.call.map_or(Some(transcript), |call| {
-                children.get(&call).map(|child| &child.transcript)
-            });
-            let Some(Entry::Turn(turn)) = source.and_then(|source| source.entries.get(key.entry))
-            else {
-                grouping.remove(&key);
-                continue;
-            };
-            let mut runs = Vec::new();
-            each_run(
-                turn,
-                source.map(|transcript| RunContext {
-                    transcript,
-                    folds,
-                    key,
-                    originals,
-                }),
-                |run| {
-                    runs.push(run);
-                    ControlFlow::Continue(())
-                },
-            );
-            if grouping.get(&key) != Some(&runs) {
-                changed = true;
-                grouping.insert(key, runs);
-            }
-        }
-        changed
-    }
-
     pub(in crate::session) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
         self.raw_focus
             .borrow_mut()
@@ -109,7 +47,6 @@ impl ToolCache {
 
     /// Keeps only the entries of calls `keep` accepts.
     pub(in crate::session) fn retain(&self, mut keep: impl FnMut(&Key) -> bool) {
-        self.grouping.borrow_mut().retain(|key, _| keep(key));
         self.failures.borrow_mut().retain(|key, _| keep(key));
         self.raw_focus.borrow_mut().retain(|key, _| keep(key));
         self.views.borrow_mut().retain(|(key, _, _), _| keep(key));
@@ -120,7 +57,6 @@ impl ToolCache {
     }
 
     pub(in crate::session) fn clear(&self) {
-        self.grouping.borrow_mut().clear();
         self.failures.borrow_mut().clear();
         self.raw_focus.borrow_mut().clear();
         self.views.borrow_mut().clear();

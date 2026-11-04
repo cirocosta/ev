@@ -806,7 +806,6 @@ pub mod perf;
 pub mod preview;
 mod quoting;
 mod reading;
-mod regrouping;
 mod reviewing;
 mod rows;
 mod steering;
