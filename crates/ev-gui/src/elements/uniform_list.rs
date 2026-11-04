@@ -1,5 +1,5 @@
 //! A scrollable list of elements with uniform height, optimized for large lists.
-//! Rather than use the full taffy layout system, uniform_list simply measures
+//! Rather than use the full layout system, uniform_list simply measures
 //! the first element and then lays out all remaining elements in a line based on that
 //! measurement. This is much faster than the full layout system, but only works for
 //! elements with uniform height.

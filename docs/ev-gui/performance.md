@@ -151,7 +151,7 @@ element per frame.
   is a binary search ("1.4 us instead of 15 us" on a 2 KB paragraph,
   headless); `d85cf58b` checks it against real CoreText glyphs on macOS.
 - `8825ccf2`: a text element shapes its lines once per frame, however many
-  widths taffy measures it at.
+  widths layout measures it at.
 - `c9174ece`: one per-window map from glyph parameters to raster bounds and
   atlas tile, instead of two locked lookups per glyph per frame.
 - `ed658de2`: lines with no background run skip the background layer and
@@ -186,8 +186,9 @@ style once into the frame arena ("every case 1% to 3% slower").
 
 Some review proposals are not in the code. `list` still keeps heights in a
 `SumTree`, not the Fenwick tree review 1 suggested, and has no retained
-rows or `row_key` (review 3). ev-gui still lays out with taffy; review 3
-advises replacing it only if its time stays high after row retention.
+rows or `row_key` (review 3). Review 3 advised replacing taffy only
+if its time stayed high after row retention; `ev-gui-layout`, a port of
+taffy's algorithms, has since replaced it.
 
 ## Keeping frames cheap
 

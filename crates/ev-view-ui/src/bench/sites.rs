@@ -2,7 +2,7 @@
 //! built with `--features alloc-sites`, captures the stack of every
 //! Nth allocation made while a [`Timer`] runs, then prints each case's
 //! top call sites by count and by bytes, split by owner (ev-view's
-//! crates, ev-gui, taffy, others), and the frees and reallocations of its
+//! crates, ev-gui, others), and the frees and reallocations of its
 //! timed spans. It runs one round after the warmup and exits. Sampling
 //! slows the case, so its timings mean nothing; its allocation counts
 //! move by the few the sampler makes.

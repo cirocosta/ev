@@ -1020,7 +1020,7 @@ pub(super) fn column_width(list: Pixels) -> Pixels {
 
 /// A row in the reading column, `top` pixels under the one before, in
 /// the transcript's text size. Blocks center by auto margins, which
-/// taffy lays out cheaper than a flex row.
+/// layout does cheaper than a flex row.
 fn pad(body: AnyElement, top: f32) -> AnyElement {
     column(body, top, false, false)
 }
