@@ -95,7 +95,7 @@ impl ev_gui::Element for Dot {
 }
 ```
 
-Three things to notice:
+Two things to notice:
 
 - **Layout is a fixed size.** The parent's flex layout places the slot; the
   element only says how big it is. Passing `[]` as children makes it a leaf.
@@ -103,11 +103,6 @@ Three things to notice:
   scale factor of 2 a 7 px dot centered in a 14 px slot would land on half
   pixels and blur. Multiplying by `scale_factor`, rounding, and dividing back
   keeps edges sharp.
-- **Prepaint can feed other views.** The real `prepaint` pushes the dot's
-  bounds and the current content mask into a shared `Spots` list when the
-  dot is animated. A separate overlay view reads that list and draws a
-  breathing halo every animation frame, so the sidebar itself does not
-  redraw while it breathes.
 
 ## A wrapper: one border quad
 

@@ -1464,10 +1464,7 @@ impl AuthoritativeState {
         self.voice_pending.push_str(&self.voice_lines.concat());
         let length = self.voice_pending.len();
         if length > 8192 {
-            let mut start = length - 8192;
-            while !self.voice_pending.is_char_boundary(start) {
-                start += 1;
-            }
+            let start = self.voice_pending.ceil_char_boundary(length - 8192);
             self.voice_pending.drain(..start);
         }
         self.voice_live = None;
@@ -2129,11 +2126,7 @@ fn excerpt(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.into();
     }
-    let mut end = limit;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{} [truncated]", &text[..end])
+    format!("{} [truncated]", &text[..text.floor_char_boundary(limit)])
 }
 fn check_finding(f: &Value) -> Result<()> {
     let disposition = text(f, "disposition");

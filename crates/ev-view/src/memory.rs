@@ -20,7 +20,6 @@ use crate::feed::{self, Watched};
 use crate::icons::{self, Icon};
 use crate::theme;
 
-pub(crate) mod demo;
 #[cfg(feature = "perf")]
 pub mod perf;
 #[cfg(test)]

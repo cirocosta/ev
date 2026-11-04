@@ -51,9 +51,9 @@ fn an_idle_session_unloads_and_reloads_without_recovery() {
     // the writer lock and descriptor are released.
     drop(Journal::open(&manager.path(&id)).unwrap());
     // listings use the summary it left, which is what a fold describes.
-    assert!(manager.peeks().map.contains_key(&id));
+    assert!(manager.summaries().map.contains_key(&id));
     let cached = manager.describe(&id).unwrap();
-    manager.peeks().map.clear();
+    manager.summaries().map.clear();
     assert_eq!(cached, manager.describe(&id).unwrap());
     let reloaded = manager.get(&id).unwrap();
     // recovery had nothing to record.
@@ -481,7 +481,7 @@ fn a_session_unloaded_again_lists_its_new_summary() {
     wait(|| manager.unload_idle(Duration::ZERO).len() == 1);
     let listed = manager.describe(&id).unwrap();
     assert_eq!(listed["meta"]["title"]["text"], "title 7");
-    manager.peeks().map.clear();
+    manager.summaries().map.clear();
     assert_eq!(manager.describe(&id).unwrap(), listed);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();

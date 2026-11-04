@@ -111,8 +111,7 @@ places:
   available in the session inspector.
 
 You can add ("Remember something"), move, and forget facts, and accept or
-reject suggested ones. `ev-view memory-demo` opens a synthetic panel that
-reads no server ([memory/demo.rs](../../crates/ev-view/src/memory/demo.rs)).
+reject suggested ones.
 
 - It lists once, then follows a store watch and lists again only when a
   change concerns it, debounced by 120 ms.

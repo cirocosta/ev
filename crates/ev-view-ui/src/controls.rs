@@ -4,7 +4,10 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use ev_gui::{Div, ElementId, IntoElement, MouseButton, Stateful, div, prelude::*, px};
+use ev_gui::{
+    AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, IntoElement, LayoutId,
+    MouseButton, Pixels, Stateful, Window, div, prelude::*, px,
+};
 
 /// A row that clicks: it takes the press, so that a click never starts a
 /// window drag in the bar above.
@@ -143,4 +146,68 @@ pub fn row_button(id: impl Into<ElementId>, height: f32) -> Stateful<Div> {
         .mx(px(-8.))
         .rounded_md()
         .hover(|b| b.bg(theme::hover()))
+}
+
+/// `child` as it is, with `hook` told its bounds before each prepaint.
+pub fn on_prepaint<F: FnMut(Bounds<Pixels>, &mut Window, &mut App) + 'static>(
+    child: AnyElement,
+    hook: F,
+) -> OnPrepaint<F> {
+    OnPrepaint { child, hook }
+}
+
+/// What [`on_prepaint`] returns.
+pub struct OnPrepaint<F> {
+    child: AnyElement,
+    hook: F,
+}
+
+impl<F: FnMut(Bounds<Pixels>, &mut Window, &mut App) + 'static> IntoElement for OnPrepaint<F> {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl<F: FnMut(Bounds<Pixels>, &mut Window, &mut App) + 'static> Element for OnPrepaint<F> {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        (self.hook)(bounds, window, cx);
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }

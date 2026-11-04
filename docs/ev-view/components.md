@@ -255,7 +255,7 @@ stubs them elsewhere.
 
 With the `perf` feature,
 [bench.rs](../../crates/ev-view-ui/src/bench.rs) supplies the pieces that
-`ev-view perf` and the component crates' workload tests share:
+`ev-view perf` uses:
 
 - `Case::new(name, budget_us, run)`: a named case with a p95 budget;
   `allocs_vary` and `allocs_ungated` relax the allocation gate.
@@ -263,16 +263,14 @@ With the `perf` feature,
   from the counting allocator
   ([bench/alloc.rs](../../crates/ev-view-ui/src/bench/alloc.rs), which wraps
   mimalloc), and instructions retired.
-- `window`, `draw`, `render`, `represent`, and `first_frames` open a hidden
-  1440x900 window and time real frames through it; `close` closes it.
-- `headless::measure` times model code without a window and prints
-  `EV_BENCH` JSON lines.
+- `window`, `draw`, `render`, and `represent` open a hidden 1440x900 window
+  and time real frames through it; `close` closes it.
 - `sites` (feature `alloc-sites`) samples allocation call stacks when
   `EV_ALLOC_SITES=N` is set.
 
 [ev-view-document/src/bench.rs](../../crates/ev-view-document/src/bench.rs)
-wraps `draw`, `render`, and `first_frames` to wait for diagram tiles first,
-so worker time is not charged to the frame. [development](development.md)
+wraps `draw` and `render`, and adds `first_frames`, to wait for diagram tiles
+first, so worker time is not charged to the frame. [development](development.md)
 explains how to run the cases and read their results.
 
 ## Invariants

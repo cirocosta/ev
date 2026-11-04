@@ -167,15 +167,7 @@ fn tall_default_timeline_stays_capped_above_composer(cx: &mut TestAppContext) {
 fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "synthetic".into(),
-            "timeline".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("synthetic", "timeline", cx)
     });
     cx.simulate_resize(size(px(1120.), px(620.)));
     view.update(cx, |v, cx| {
@@ -314,15 +306,7 @@ fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppCo
 fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "synthetic".into(),
-            "timeline".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("synthetic", "timeline", cx)
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
@@ -357,15 +341,7 @@ fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
 fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "synthetic".into(),
-            "timeline".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("synthetic", "timeline", cx)
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
@@ -415,15 +391,7 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
 fn setup(cx: &mut TestAppContext) -> (ev_gui::Entity<SessionView>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "synthetic".into(),
-            "timeline".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("synthetic", "timeline", cx)
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     view.update(cx, populate);
@@ -637,15 +605,7 @@ fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
 fn initially_empty_timeline_keeps_full_width_during_incremental_replay(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "synthetic".into(),
-            "timeline".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("synthetic", "timeline", cx)
     });
     cx.simulate_resize(size(px(1120.), px(900.)));
     view.update(cx, SessionView::show_timeline);

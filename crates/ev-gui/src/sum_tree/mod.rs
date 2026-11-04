@@ -54,20 +54,6 @@ impl<T: ContextLessSummary> Summary for T {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NoSummary;
-
-/// Catch-all implementation for when you need something that implements [`Summary`] without a specific type.
-/// We implement it on a `NoSummary` instead of re-using `()`, as that avoids blanket impl collisions with `impl<T: Summary> Dimension for T`
-/// (as we also need unit type to be a fill-in dimension)
-impl ContextLessSummary for NoSummary {
-    fn zero() -> Self {
-        NoSummary
-    }
-
-    fn add_summary(&mut self, _: &Self) {}
-}
-
 /// Each [`Summary`] type can have more than one [`Dimension`] type that it measures.
 ///
 /// You can use dimensions to seek to a specific location in the [`SumTree`]
@@ -205,15 +191,6 @@ impl<T: Item> SumTree<T> {
         }))
     }
 
-    /// Useful in cases where the item type has a non-trivial context type, but the zero value of the summary type doesn't depend on that context.
-    pub fn from_summary(summary: T::Summary) -> Self {
-        SumTree(Arc::new(Node::Leaf {
-            summary,
-            items: ArrayVec::new(),
-            item_summaries: ArrayVec::new(),
-        }))
-    }
-
     pub fn from_iter<I: IntoIterator<Item = T>>(
         iter: I,
         cx: <T::Summary as Summary>::Context<'_>,
@@ -296,33 +273,6 @@ impl<T: Item> SumTree<T> {
         Iter::new(self)
     }
 
-    /// A more efficient version of `Cursor::new()` + `Cursor::seek()` + `Cursor::item()`.
-    ///
-    /// Only returns the item that exactly has the target match.
-    pub fn find_exact<'a, 'slf, D, Target>(
-        &'slf self,
-        cx: <T::Summary as Summary>::Context<'a>,
-        target: &Target,
-        bias: Bias,
-    ) -> (D, D, Option<&'slf T>)
-    where
-        D: Dimension<'slf, T::Summary>,
-        Target: SeekTarget<'slf, T::Summary, D>,
-    {
-        let tree_end = D::zero(cx).with_added_summary(self.summary(), cx);
-        let comparison = target.cmp(&tree_end, cx);
-        if comparison == Ordering::Greater || (comparison == Ordering::Equal && bias == Bias::Right)
-        {
-            return (tree_end.clone(), tree_end, None);
-        }
-
-        let mut pos = D::zero(cx);
-        return match Self::find_recurse::<_, _, true>(cx, target, bias, &mut pos, self) {
-            Some((item, end)) => (pos, end, Some(item)),
-            None => (pos.clone(), pos, None),
-        };
-    }
-
     /// A more efficient version of `Cursor::new()` + `Cursor::seek()` + `Cursor::item()`
     pub fn find<'a, 'slf, D, Target>(
         &'slf self,
@@ -342,13 +292,13 @@ impl<T: Item> SumTree<T> {
         }
 
         let mut pos = D::zero(cx);
-        return match Self::find_recurse::<_, _, false>(cx, target, bias, &mut pos, self) {
+        return match Self::find_recurse(cx, target, bias, &mut pos, self) {
             Some((item, end)) => (pos, end, Some(item)),
             None => (pos.clone(), pos, None),
         };
     }
 
-    fn find_recurse<'tree, 'a, D, Target, const EXACT: bool>(
+    fn find_recurse<'tree, 'a, D, Target>(
         cx: <T::Summary as Summary>::Context<'a>,
         target: &Target,
         bias: Bias,
@@ -372,9 +322,7 @@ impl<T: Item> SumTree<T> {
                     let target_in_child = comparison == Ordering::Less
                         || (comparison == Ordering::Equal && bias == Bias::Left);
                     if target_in_child {
-                        return Self::find_recurse::<D, Target, EXACT>(
-                            cx, target, bias, position, child_tree,
-                        );
+                        return Self::find_recurse(cx, target, bias, position, child_tree);
                     }
                     *position = child_end;
                 }
@@ -389,12 +337,8 @@ impl<T: Item> SumTree<T> {
                     child_end.add_summary(item_summary, cx);
 
                     let comparison = target.cmp(&child_end, cx);
-                    let entry_found = if EXACT {
-                        comparison == Ordering::Equal
-                    } else {
-                        comparison == Ordering::Less
-                            || (comparison == Ordering::Equal && bias == Bias::Left)
-                    };
+                    let entry_found = comparison == Ordering::Less
+                        || (comparison == Ordering::Equal && bias == Bias::Left);
                     if entry_found {
                         return Some((item, child_end));
                     }
@@ -437,19 +381,6 @@ impl<T: Item> SumTree<T> {
 
     pub fn last(&self) -> Option<&T> {
         self.rightmost_leaf().0.items().last()
-    }
-
-    pub fn extent<'a, D: Dimension<'a, T::Summary>>(
-        &'a self,
-        cx: <T::Summary as Summary>::Context<'_>,
-    ) -> D {
-        let mut extent = D::zero(cx);
-        match self.0.as_ref() {
-            Node::Internal { summary, .. } | Node::Leaf { summary, .. } => {
-                extent.add_summary(summary, cx);
-            }
-        }
-        extent
     }
 
     pub fn summary(&self) -> &T::Summary {
@@ -689,90 +620,6 @@ impl<T: KeyedItem> SumTree<T> {
         };
         replaced
     }
-
-    pub fn remove(&mut self, key: &T::Key, cx: <T::Summary as Summary>::Context<'_>) -> Option<T> {
-        let mut removed = None;
-        *self = {
-            let mut cursor = self.cursor::<T::Key>(cx);
-            let mut new_tree = cursor.slice(key, Bias::Left);
-            if let Some(item) = cursor.item()
-                && item.key() == *key
-            {
-                removed = Some(item.clone());
-                cursor.next();
-            }
-            new_tree.append(cursor.suffix(), cx);
-            new_tree
-        };
-        removed
-    }
-
-    pub fn edit(
-        &mut self,
-        mut edits: Vec<Edit<T>>,
-        cx: <T::Summary as Summary>::Context<'_>,
-    ) -> Vec<T> {
-        if edits.is_empty() {
-            return Vec::new();
-        }
-
-        let mut removed = Vec::new();
-        edits.sort_unstable_by_key(|item| item.key());
-
-        *self = {
-            let mut cursor = self.cursor::<T::Key>(cx);
-            let mut new_tree = SumTree::new(cx);
-            let mut buffered_items = Vec::new();
-
-            cursor.seek(&T::Key::zero(cx), Bias::Left);
-            for edit in edits {
-                let new_key = edit.key();
-                let mut old_item = cursor.item();
-
-                if old_item
-                    .as_ref()
-                    .is_some_and(|old_item| old_item.key() < new_key)
-                {
-                    new_tree.extend(buffered_items.drain(..), cx);
-                    let slice = cursor.slice(&new_key, Bias::Left);
-                    new_tree.append(slice, cx);
-                    old_item = cursor.item();
-                }
-
-                if let Some(old_item) = old_item
-                    && old_item.key() == new_key
-                {
-                    removed.push(old_item.clone());
-                    cursor.next();
-                }
-
-                match edit {
-                    Edit::Insert(item) => {
-                        buffered_items.push(item);
-                    }
-                    Edit::Remove(_) => {}
-                }
-            }
-
-            new_tree.extend(buffered_items, cx);
-            new_tree.append(cursor.suffix(), cx);
-            new_tree
-        };
-
-        removed
-    }
-
-    pub fn get<'a>(
-        &'a self,
-        key: &T::Key,
-        cx: <T::Summary as Summary>::Context<'a>,
-    ) -> Option<&'a T> {
-        if let (_, _, Some(item)) = self.find_exact::<T::Key, _>(cx, key, Bias::Left) {
-            Some(item)
-        } else {
-            None
-        }
-    }
 }
 
 impl<T, S> Default for SumTree<T>
@@ -883,21 +730,6 @@ impl<T: Item> Node<T> {
     }
 }
 
-#[derive(Debug)]
-pub enum Edit<T: KeyedItem> {
-    Insert(T),
-    Remove(T::Key),
-}
-
-impl<T: KeyedItem> Edit<T> {
-    fn key(&self) -> T::Key {
-        match self {
-            Edit::Insert(item) => item.key(),
-            Edit::Remove(key) => key.clone(),
-        }
-    }
-}
-
 fn sum<'a, T, I>(iter: I, cx: T::Context<'_>) -> T
 where
     T: 'a + Summary,
@@ -915,9 +747,6 @@ mod tests {
     use super::*;
     use rand::{distr::StandardUniform, prelude::*};
     use std::cmp;
-
-    #[ctor::ctor]
-    fn init_logger() {}
 
     #[test]
     fn test_extend_and_push_tree() {
@@ -954,10 +783,10 @@ mod tests {
             tree.extend(rng.sample_iter(StandardUniform).take(count), ());
 
             for _ in 0..num_operations {
-                let splice_end = rng.random_range(0..tree.extent::<Count>(()).0 + 1);
+                let splice_end = rng.random_range(0..tree.summary().count + 1);
                 let splice_start = rng.random_range(0..splice_end + 1);
                 let count = rng.random_range(0..10);
-                let tree_end = tree.extent::<Count>(());
+                let tree_end = Count(tree.summary().count);
                 let new_items = rng
                     .sample_iter(StandardUniform)
                     .take(count)
@@ -992,35 +821,11 @@ mod tests {
                     .filter(|(_, item)| (item & 1) == 0)
                     .collect::<Vec<_>>();
 
-                let mut item_ix = if rng.random() {
-                    filter_cursor.next();
-                    0
-                } else {
-                    filter_cursor.prev();
-                    expected_filtered_items.len().saturating_sub(1)
-                };
-                while item_ix < expected_filtered_items.len() {
-                    log::info!("filter_cursor, item_ix: {}", item_ix);
-                    let actual_item = filter_cursor.item().unwrap();
-                    let (reference_index, reference_item) = expected_filtered_items[item_ix];
-                    assert_eq!(actual_item, &reference_item);
+                filter_cursor.next();
+                for (reference_index, reference_item) in expected_filtered_items {
+                    assert_eq!(filter_cursor.item(), Some(&reference_item));
                     assert_eq!(filter_cursor.start().0, reference_index);
-                    log::info!("next");
                     filter_cursor.next();
-                    item_ix += 1;
-
-                    while item_ix > 0 && rng.random_bool(0.2) {
-                        log::info!("prev");
-                        filter_cursor.prev();
-                        item_ix -= 1;
-
-                        if item_ix == 0 && rng.random_bool(0.2) {
-                            filter_cursor.prev();
-                            assert_eq!(filter_cursor.item(), None);
-                            assert_eq!(filter_cursor.start().0, 0);
-                            filter_cursor.next();
-                        }
-                    }
                 }
                 assert_eq!(filter_cursor.item(), None);
 
@@ -1034,24 +839,10 @@ mod tests {
                 for i in 0..10 {
                     assert_eq!(cursor.start().0, pos);
 
-                    if pos > 0 {
-                        assert_eq!(cursor.prev_item().unwrap(), &reference_items[pos - 1]);
-                    } else {
-                        assert_eq!(cursor.prev_item(), None);
-                    }
-
                     if pos < reference_items.len() && !before_start {
                         assert_eq!(cursor.item().unwrap(), &reference_items[pos]);
                     } else {
                         assert_eq!(cursor.item(), None);
-                    }
-
-                    if before_start {
-                        assert_eq!(cursor.next_item(), reference_items.first());
-                    } else if pos + 1 < reference_items.len() {
-                        assert_eq!(cursor.next_item().unwrap(), &reference_items[pos + 1]);
-                    } else {
-                        assert_eq!(cursor.next_item(), None);
                     }
 
                     if i < 5 {
@@ -1071,7 +862,7 @@ mod tests {
             }
 
             for _ in 0..10 {
-                let end = rng.random_range(0..tree.extent::<Count>(()).0 + 1);
+                let end = rng.random_range(0..tree.summary().count + 1);
                 let start = rng.random_range(0..end + 1);
                 let start_bias = if rng.random() {
                     Bias::Left
@@ -1106,18 +897,12 @@ mod tests {
             Vec::<u8>::new()
         );
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 0);
         cursor.prev();
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 0);
         cursor.next();
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 0);
 
         // Single-element tree
@@ -1129,39 +914,29 @@ mod tests {
             Vec::<u8>::new()
         );
         assert_eq!(cursor.item(), Some(&1));
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 0);
 
         cursor.next();
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&1));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 1);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&1));
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 0);
 
         let mut cursor = tree.cursor::<IntegersSummary>(());
         assert_eq!(cursor.slice(&Count(1), Bias::Right).items(()), [1]);
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&1));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 1);
 
         cursor.seek(&Count(0), Bias::Right);
         assert_eq!(
             cursor
-                .slice(&tree.extent::<Count>(()), Bias::Right)
+                .slice(&Count(tree.summary().count), Bias::Right)
                 .items(()),
             [1]
         );
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&1));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 1);
 
         // Multiple-element tree
@@ -1171,105 +946,75 @@ mod tests {
 
         assert_eq!(cursor.slice(&Count(2), Bias::Right).items(()), [1, 2]);
         assert_eq!(cursor.item(), Some(&3));
-        assert_eq!(cursor.prev_item(), Some(&2));
-        assert_eq!(cursor.next_item(), Some(&4));
         assert_eq!(cursor.start().sum, 3);
 
         cursor.next();
         assert_eq!(cursor.item(), Some(&4));
-        assert_eq!(cursor.prev_item(), Some(&3));
-        assert_eq!(cursor.next_item(), Some(&5));
         assert_eq!(cursor.start().sum, 6);
 
         cursor.next();
         assert_eq!(cursor.item(), Some(&5));
-        assert_eq!(cursor.prev_item(), Some(&4));
-        assert_eq!(cursor.next_item(), Some(&6));
         assert_eq!(cursor.start().sum, 10);
 
         cursor.next();
         assert_eq!(cursor.item(), Some(&6));
-        assert_eq!(cursor.prev_item(), Some(&5));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 15);
 
         cursor.next();
         cursor.next();
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&6));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 21);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&6));
-        assert_eq!(cursor.prev_item(), Some(&5));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 15);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&5));
-        assert_eq!(cursor.prev_item(), Some(&4));
-        assert_eq!(cursor.next_item(), Some(&6));
         assert_eq!(cursor.start().sum, 10);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&4));
-        assert_eq!(cursor.prev_item(), Some(&3));
-        assert_eq!(cursor.next_item(), Some(&5));
         assert_eq!(cursor.start().sum, 6);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&3));
-        assert_eq!(cursor.prev_item(), Some(&2));
-        assert_eq!(cursor.next_item(), Some(&4));
         assert_eq!(cursor.start().sum, 3);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&2));
-        assert_eq!(cursor.prev_item(), Some(&1));
-        assert_eq!(cursor.next_item(), Some(&3));
         assert_eq!(cursor.start().sum, 1);
 
         cursor.prev();
         assert_eq!(cursor.item(), Some(&1));
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), Some(&2));
         assert_eq!(cursor.start().sum, 0);
 
         cursor.prev();
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), Some(&1));
         assert_eq!(cursor.start().sum, 0);
 
         cursor.next();
         assert_eq!(cursor.item(), Some(&1));
-        assert_eq!(cursor.prev_item(), None);
-        assert_eq!(cursor.next_item(), Some(&2));
         assert_eq!(cursor.start().sum, 0);
 
         let mut cursor = tree.cursor::<IntegersSummary>(());
         assert_eq!(
             cursor
-                .slice(&tree.extent::<Count>(()), Bias::Right)
+                .slice(&Count(tree.summary().count), Bias::Right)
                 .items(()),
             tree.items(())
         );
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&6));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 21);
 
         cursor.seek(&Count(3), Bias::Right);
         assert_eq!(
             cursor
-                .slice(&tree.extent::<Count>(()), Bias::Right)
+                .slice(&Count(tree.summary().count), Bias::Right)
                 .items(()),
             [4, 5, 6]
         );
         assert_eq!(cursor.item(), None);
-        assert_eq!(cursor.prev_item(), Some(&6));
-        assert_eq!(cursor.next_item(), None);
         assert_eq!(cursor.start().sum, 21);
 
         // Seeking can bias left or right
@@ -1283,27 +1028,6 @@ mod tests {
         assert_eq!(cursor.slice(&Count(3), Bias::Right).items(()), vec![2, 3]);
         assert_eq!(cursor.slice(&Count(6), Bias::Left).items(()), vec![4, 5]);
         assert_eq!(cursor.slice(&Count(6), Bias::Right).items(()), vec![6]);
-    }
-
-    #[test]
-    fn test_edit() {
-        let mut tree = SumTree::<u8>::default();
-
-        let removed = tree.edit(vec![Edit::Insert(1), Edit::Insert(2), Edit::Insert(0)], ());
-        assert_eq!(tree.items(()), vec![0, 1, 2]);
-        assert_eq!(removed, Vec::<u8>::new());
-        assert_eq!(tree.get(&0, ()), Some(&0));
-        assert_eq!(tree.get(&1, ()), Some(&1));
-        assert_eq!(tree.get(&2, ()), Some(&2));
-        assert_eq!(tree.get(&4, ()), None);
-
-        let removed = tree.edit(vec![Edit::Insert(2), Edit::Insert(4), Edit::Remove(0)], ());
-        assert_eq!(tree.items(()), vec![1, 2, 4]);
-        assert_eq!(removed, vec![0, 2]);
-        assert_eq!(tree.get(&0, ()), None);
-        assert_eq!(tree.get(&1, ()), Some(&1));
-        assert_eq!(tree.get(&2, ()), Some(&2));
-        assert_eq!(tree.get(&4, ()), Some(&4));
     }
 
     #[test]
@@ -1393,7 +1117,7 @@ mod tests {
 
     impl SeekTarget<'_, IntegersSummary, IntegersSummary> for Count {
         fn cmp(&self, cursor_location: &IntegersSummary, _: ()) -> Ordering {
-            self.0.cmp(&cursor_location.count)
+            Ord::cmp(&self.0, &cursor_location.count)
         }
     }
 

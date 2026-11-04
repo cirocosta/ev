@@ -1,5 +1,5 @@
 use super::{Candidate, PublicReport, check_cancel, validate_url};
-use crate::{Result, SessionError};
+use crate::{Result, SessionError, clip};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -71,8 +71,8 @@ impl GitHub {
                     .ok_or_else(|| SessionError::invalid("GitHub issue has no valid number"))?;
                 Ok(Candidate {
                     number,
-                    title: clip(item["title"].as_str().unwrap_or_default(), 200),
-                    body: clip(item["body"].as_str().unwrap_or_default(), 2000),
+                    title: clip(item["title"].as_str().unwrap_or_default(), 200).into(),
+                    body: clip(item["body"].as_str().unwrap_or_default(), 2000).into(),
                 })
             })
             .collect()
@@ -229,13 +229,6 @@ fn request_error() -> SessionError {
 }
 fn quote(argument: &str) -> String {
     format!("'{}'", argument.replace('\'', "'\\''"))
-}
-fn clip(text: &str, limit: usize) -> String {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].into()
 }
 struct Cleanup(Option<PathBuf>);
 impl Drop for Cleanup {

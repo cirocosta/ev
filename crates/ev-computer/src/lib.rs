@@ -34,19 +34,6 @@ impl Rect {
             && point.y < self.y + self.height
     }
 }
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-pub struct Window {
-    pub id: u32,
-    pub pid: i32,
-    pub app: String,
-    pub title: String,
-    pub bounds: Rect,
-    pub birth: String,
-    pub layer: i32,
-    pub alpha: f64,
-    #[serde(default)]
-    pub cursor: bool,
-}
 #[derive(Debug, Default)]
 pub struct Observation {
     pub text: String,

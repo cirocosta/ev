@@ -82,17 +82,6 @@ where
         &self.position
     }
 
-    #[track_caller]
-    pub fn end(&self) -> D {
-        if let Some(item_summary) = self.item_summary() {
-            let mut end = self.start().clone();
-            end.add_summary(item_summary, self.cx);
-            end
-        } else {
-            self.start().clone()
-        }
-    }
-
     /// Item is None, when the list is empty, or this cursor is at the end of the list.
     #[track_caller]
     pub fn item(&self) -> Option<&'a T> {
@@ -132,82 +121,6 @@ where
         } else {
             None
         }
-    }
-
-    #[track_caller]
-    pub fn next_item(&self) -> Option<&'a T> {
-        self.assert_did_seek();
-        if let Some(entry) = self.stack.last() {
-            if entry.index() == entry.tree.0.items().len() - 1 {
-                if let Some(next_leaf) = self.next_leaf() {
-                    Some(next_leaf.0.items().first().unwrap())
-                } else {
-                    None
-                }
-            } else {
-                match *entry.tree.0 {
-                    Node::Leaf { ref items, .. } => Some(&items[entry.index() + 1]),
-                    _ => unreachable!(),
-                }
-            }
-        } else if self.at_end {
-            None
-        } else {
-            self.tree.first()
-        }
-    }
-
-    #[track_caller]
-    fn next_leaf(&self) -> Option<&'a SumTree<T>> {
-        for entry in self.stack.iter().rev().skip(1) {
-            if entry.index() < entry.tree.0.child_trees().len() - 1 {
-                match *entry.tree.0 {
-                    Node::Internal {
-                        ref child_trees, ..
-                    } => return Some(child_trees[entry.index() + 1].leftmost_leaf()),
-                    Node::Leaf { .. } => unreachable!(),
-                };
-            }
-        }
-        None
-    }
-
-    #[track_caller]
-    pub fn prev_item(&self) -> Option<&'a T> {
-        self.assert_did_seek();
-        if let Some(entry) = self.stack.last() {
-            if entry.index() == 0 {
-                if let Some(prev_leaf) = self.prev_leaf() {
-                    Some(prev_leaf.0.items().last().unwrap())
-                } else {
-                    None
-                }
-            } else {
-                match *entry.tree.0 {
-                    Node::Leaf { ref items, .. } => Some(&items[entry.index() - 1]),
-                    _ => unreachable!(),
-                }
-            }
-        } else if self.at_end {
-            self.tree.last()
-        } else {
-            None
-        }
-    }
-
-    #[track_caller]
-    fn prev_leaf(&self) -> Option<&'a SumTree<T>> {
-        for entry in self.stack.iter().rev().skip(1) {
-            if entry.index() != 0 {
-                match *entry.tree.0 {
-                    Node::Internal {
-                        ref child_trees, ..
-                    } => return Some(child_trees[entry.index() - 1].rightmost_leaf()),
-                    Node::Leaf { .. } => unreachable!(),
-                };
-            }
-        }
-        None
     }
 
     #[track_caller]
@@ -661,24 +574,12 @@ where
         self.cursor.start()
     }
 
-    pub fn end(&self) -> D {
-        self.cursor.end()
-    }
-
     pub fn item(&self) -> Option<&'a T> {
         self.cursor.item()
     }
 
-    pub fn item_summary(&self) -> Option<&'a T::Summary> {
-        self.cursor.item_summary()
-    }
-
     pub fn next(&mut self) {
         self.cursor.search_forward(&mut self.filter_node);
-    }
-
-    pub fn prev(&mut self) {
-        self.cursor.search_backward(&mut self.filter_node);
     }
 }
 

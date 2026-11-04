@@ -923,19 +923,7 @@ mod tests {
     fn replay_opens_completed_turns_without_following_tail() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = Client::new(
-                Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             apply(
                 &mut view,
                 cx,
@@ -1039,22 +1027,7 @@ mod svg_reflow_tests {
         cx: &'a mut TestAppContext,
         source: &str,
     ) -> (ev_gui::Entity<SessionView>, &'a mut VisualTestContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "test",
-            );
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let (view, cx) = cx.add_window_view(|_, cx| crate::session::test_view("test", "test", cx));
         let text = format!(
             "{}\n\n```svg\n{source}\n```\n\nEnd of answer.",
             "Earlier paragraph.\n\n".repeat(24)

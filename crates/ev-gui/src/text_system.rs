@@ -10,8 +10,6 @@ pub use font_features::*;
 pub use line::*;
 pub use line_layout::*;
 pub use line_wrapper::*;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 pub(crate) use wrap_points::*;
 
 use crate::{
@@ -40,13 +38,7 @@ use std::{
 #[repr(C)]
 pub struct FontId(pub usize);
 
-pub(crate) const SUBPIXEL_VARIANTS_X: u8 = 4;
-
-pub(crate) const SUBPIXEL_VARIANTS_Y: u8 = if cfg!(target_os = "linux") {
-    1
-} else {
-    SUBPIXEL_VARIANTS_X
-};
+pub(crate) const SUBPIXEL_VARIANTS: u8 = 4;
 
 /// The ev-gui text rendering sub system.
 pub struct TextSystem {
@@ -69,7 +61,6 @@ impl TextSystem {
             font_ids_by_font: RwLock::default(),
             wrapper_pool: Mutex::default(),
             fallback_font_stack: smallvec![
-                // TODO: Remove this when Linux have implemented setting fallbacks.
                 font(".EvMono"),
                 font(".EvSans"),
                 font("Helvetica"),
@@ -87,20 +78,6 @@ impl TextSystem {
     /// Counters for the line layouts shared by all windows.
     pub fn line_layout_cache_stats(&self) -> LineLayoutCacheStats {
         self.line_layout_cache.stats()
-    }
-
-    /// Get a list of all available font names from the operating system.
-    pub fn all_font_names(&self) -> Vec<String> {
-        let mut names = self.platform_text_system.all_font_names();
-        names.extend(
-            self.fallback_font_stack
-                .iter()
-                .map(|font| font.family.to_string()),
-        );
-        names.push(".SystemUIFont".to_string());
-        names.sort();
-        names.dedup();
-        names
     }
 
     /// Add a font's data to the text system.
@@ -653,20 +630,6 @@ impl WindowTextSystem {
         self.text_system.line_layout_cache.finish_frame()
     }
 
-    /// Layout the given line of text, at the given font_size.
-    /// Subsets of the line can be styled independently with the `runs` parameter.
-    /// Generally, you should prefer to use [`Self::shape_line`] instead, which
-    /// can be painted directly.
-    pub fn layout_line(
-        &self,
-        text: &str,
-        font_size: Pixels,
-        runs: &[TextRun],
-        force_width: Option<Pixels>,
-    ) -> Arc<LineLayout> {
-        self.layout_line_text(LineText::from(text), font_size, runs, force_width)
-    }
-
     fn layout_line_text(
         &self,
         text: LineText<'_>,
@@ -764,8 +727,7 @@ impl DerefMut for LineWrapperHandle {
 
 /// The degree of blackness or stroke thickness of a font. This value ranges from 100.0 to 900.0,
 /// with 400.0 as normal.
-#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, Add, Sub, FromStr)]
-#[serde(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Add, Sub, FromStr)]
 pub struct FontWeight(pub f32);
 
 impl Display for FontWeight {
@@ -829,25 +791,8 @@ impl FontWeight {
     ];
 }
 
-impl schemars::JsonSchema for FontWeight {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "FontWeight".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        use schemars::json_schema;
-        json_schema!({
-            "type": "number",
-            "minimum": Self::THIN,
-            "maximum": Self::BLACK,
-            "default": Self::default(),
-            "description": "Font weight value between 100 (thin) and 900 (black)"
-        })
-    }
-}
-
 /// Allows italic or oblique faces to be selected.
-#[derive(Clone, Copy, Eq, PartialEq, Debug, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Hash, Default)]
 pub enum FontStyle {
     /// A face that is neither italic not obliqued.
     #[default]

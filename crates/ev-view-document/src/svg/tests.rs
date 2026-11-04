@@ -79,8 +79,7 @@ fn markdown_completion_draws_image_and_reuses_it_across_frames(cx: &mut TestAppC
         assert!(
             raster
                 .image
-                .as_bytes(0)
-                .unwrap()
+                .as_bytes()
                 .as_chunks::<4>()
                 .0
                 .iter()

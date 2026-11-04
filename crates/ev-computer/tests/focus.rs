@@ -202,11 +202,7 @@ fn production_helper_refuses_stale_focus() {
         .status()
         .unwrap();
     assert!(status.success(), "compile production Swift helper");
-    let window = ev_computer::Window {
-        pid: i32::try_from(std::process::id()).unwrap(),
-        birth: "stale launch identity".into(),
-        ..ev_computer::Window::default()
-    };
+    let window = stale_window(0);
     std::fs::write(&request, serde_json::json!({"window":window}).to_string()).unwrap();
     let output = std::process::Command::new(binary)
         .arg("focus")
@@ -219,6 +215,12 @@ fn production_helper_refuses_stale_focus() {
         response["error"],
         "window process identity changed; refresh windows"
     );
+}
+
+fn stale_window(id: u32) -> serde_json::Value {
+    serde_json::json!({"id":id,"pid":std::process::id(),"app":"","title":"",
+        "bounds":{"x":0.0,"y":0.0,"width":0.0,"height":0.0},
+        "birth":"stale launch identity","layer":0,"alpha":0.0,"cursor":false})
 }
 
 #[test]
@@ -236,12 +238,7 @@ fn production_checked_post_refuses_stale_id_without_dispatch() {
         .status()
         .unwrap();
     assert!(status.success(), "compile production checked-post helper");
-    let window = ev_computer::Window {
-        id: u32::MAX,
-        pid: i32::try_from(std::process::id()).unwrap(),
-        birth: "stale launch identity".into(),
-        ..ev_computer::Window::default()
-    };
+    let window = stale_window(u32::MAX);
     // a supported event must never reach dispatch with this stale target.
     let input = serde_json::json!({"kind":"key_down","point":{"x":0,"y":0},
         "button":0,"count":0,"key":0,"flags":0,"text":"","dx":0,"dy":0});

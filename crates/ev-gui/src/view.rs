@@ -1,3 +1,4 @@
+use crate::Refineable;
 use crate::{
     AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
     Entity, EntityId, GlobalElementId, IntoElement, LayoutId, PaintIndex, Pixels,
@@ -5,11 +6,10 @@ use crate::{
 };
 use crate::{Empty, Window};
 use anyhow::Result;
-use ev_gui_refineable::Refineable;
 use rustc_hash::FxHashSet;
 use std::mem;
 use std::rc::Rc;
-use std::{any::TypeId, fmt, ops::Range};
+use std::{fmt, ops::Range};
 
 struct AnyViewState {
     prepaint_range: Range<PrepaintStateIndex>,
@@ -117,11 +117,6 @@ impl AnyView {
                 cached_style: self.cached_style,
             }),
         }
-    }
-
-    /// Gets the [TypeId] of the underlying view.
-    pub fn entity_type(&self) -> TypeId {
-        self.entity.entity_type
     }
 
     /// Gets the entity id of this handle.

@@ -991,16 +991,8 @@ mod empty_tests {
 
     #[ev_gui::test]
     fn empty_changes_fills_the_panel_and_escape_returns_to_conversation(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::unbounded();
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "session", cx);
             view.changing.open = true;
             view
         });

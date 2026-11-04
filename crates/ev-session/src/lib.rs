@@ -157,8 +157,8 @@ mod manager_state {
         pub(crate) operations: operations::Operations,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
-        pub(crate) peeks: Mutex<summaries::KeptSummaries>,
-        /// One listing at a time fills `peeks`; a concurrent one, such as the
+        pub(crate) summaries: Mutex<summaries::KeptSummaries>,
+        /// One listing at a time fills `summaries`; a concurrent one, such as the
         /// background tick at startup, then reads them instead of decoding the
         /// same journals again. It holds the summaries the last listing
         /// shared, which the next shares again while their sources stand.
@@ -204,7 +204,7 @@ impl Manager {
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
             stopped: AtomicBool::new(false),
-            peeks: Mutex::new(summaries::KeptSummaries {
+            summaries: Mutex::new(summaries::KeptSummaries {
                 pending: true,
                 ..summaries::KeptSummaries::default()
             }),
@@ -634,7 +634,7 @@ impl Manager {
             }
             return Some(Ok(summary));
         }
-        if !self.peeks().map.contains_key(id) {
+        if !self.summaries().map.contains_key(id) {
             return None;
         }
         let stamp = if trusted {
@@ -647,8 +647,8 @@ impl Manager {
         };
         // the viewers following it without keeping it loaded.
         let watchers = self.dormancy.watchers(id);
-        let peeks = self.peeks();
-        let (kept, summary) = peeks
+        let summaries = self.summaries();
+        let (kept, summary) = summaries
             .map
             .get(id)
             .filter(|(previous, _)| stamp.as_ref().is_none_or(|stamp| previous == stamp))?;
@@ -660,7 +660,7 @@ impl Manager {
             return Some(Ok(summary));
         }
         let summary = summary.clone();
-        drop(peeks);
+        drop(summaries);
         let summary = watched(summary, watchers);
         if let Some(shared) = shared {
             shared.put(id, source, &summary);
@@ -688,12 +688,12 @@ impl Manager {
             return Err(SessionError::not_found());
         }
         let summary = Arc::new(summarize_durable(&state));
-        let mut peeks = self.peeks();
-        peeks
+        let mut summaries = self.summaries();
+        summaries
             .map
             .insert(id.to_owned(), (stamp.clone(), summary.clone()));
-        peeks.changed = true;
-        drop(peeks);
+        summaries.changed = true;
+        drop(summaries);
         Ok((stamp, watched(summary, self.dormancy.watchers(id))))
     }
     /// A session's durable records.
@@ -768,7 +768,7 @@ impl Manager {
             stamped.at = Some(started);
         }
         drop(stamped);
-        let snapshot = summaries::snapshot(&mut self.peeks(), &ids);
+        let snapshot = summaries::snapshot(&mut self.summaries(), &ids);
         drop(listing);
         // written unlocked: an unload takes the summaries under the map
         // and its session's locks.
@@ -870,12 +870,12 @@ impl Manager {
     /// The kept summaries, read from their file on first use rather than
     /// at open: parsing them there delayed startup by about 6 ms per
     /// thousand sessions before the server served anything.
-    pub(crate) fn peeks(&self) -> MutexGuard<'_, summaries::KeptSummaries> {
-        let mut peeks = lock(&self.peeks);
-        if peeks.pending {
-            *peeks = summaries::load(&self.config.directory);
+    pub(crate) fn summaries(&self) -> MutexGuard<'_, summaries::KeptSummaries> {
+        let mut summaries = lock(&self.summaries);
+        if summaries.pending {
+            *summaries = summaries::load(&self.config.directory);
         }
-        peeks
+        summaries
     }
     /// Keep the listing summary of loaded session `id` for when it is
     /// not loaded: `state` is folded from the journal as it is now, so
@@ -886,9 +886,11 @@ impl Manager {
             return;
         };
         let summary = Arc::new(summarize_durable(state));
-        let mut peeks = self.peeks();
-        peeks.map.insert(id.to_owned(), (stamp(&metadata), summary));
-        peeks.changed = true;
+        let mut summaries = self.summaries();
+        summaries
+            .map
+            .insert(id.to_owned(), (stamp(&metadata), summary));
+        summaries.changed = true;
     }
     pub fn loaded_infos(&self) -> Vec<Value> {
         let loaded: Vec<_> = lock(&self.sessions).values().cloned().collect();
@@ -931,9 +933,9 @@ impl Manager {
             }
         }
         let snapshot = {
-            let mut peeks = self.peeks();
-            let ids: Vec<_> = peeks.map.keys().cloned().collect();
-            summaries::snapshot(&mut peeks, &ids)
+            let mut summaries = self.summaries();
+            let ids: Vec<_> = summaries.map.keys().cloned().collect();
+            summaries::snapshot(&mut summaries, &ids)
         };
         if let Some(snapshot) = snapshot {
             snapshot.write(&self.config.directory);
@@ -2046,6 +2048,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn clip(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
 }
 fn frame(kind: &str, key: &str, value: Value) -> Value {
     let mut frame = json!({"time":now(),"type":kind});

@@ -270,7 +270,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .state
                 .plan
                 .as_ref()
-                .map(|plan| section.make("Plan", None, || plan_rows(plan, false))),
+                .map(|plan| section.make("Plan", None, || plan_rows(plan))),
         )
         .child(section.make(
             "Instructions",
@@ -347,13 +347,11 @@ impl Render for Resizing {
     }
 }
 
-/// The current summary leads into the concrete plan and its steps.
 /// The session's latest plan: its title, progress, goal, and steps.
-fn plan_rows(plan: &ev_protocol::Plan, after_summary: bool) -> Vec<AnyElement> {
+fn plan_rows(plan: &ev_protocol::Plan) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
             .debug_selector(|| "plan-title".into())
-            .when(after_summary, ev_gui::Styled::mt_2)
             .flex()
             .items_baseline()
             .child(
@@ -1081,12 +1079,7 @@ mod tests {
                         .map(|label| about(label, 0))
                         .unwrap_or_default(),
                 )
-                .children(
-                    self.plan
-                        .as_ref()
-                        .map(|plan| plan_rows(plan, false))
-                        .unwrap_or_default(),
-                )
+                .children(self.plan.as_ref().map(plan_rows).unwrap_or_default())
         }
     }
 

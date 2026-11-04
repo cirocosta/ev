@@ -1,18 +1,14 @@
 use crate::PlatformDispatcher;
 use crate::util::post_inc;
 use async_task::Runnable;
-use backtrace::Backtrace;
 use parking::Unparker;
 use parking_lot::Mutex;
 use rand::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::{
-    future::Future,
     ops::RangeInclusive,
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -36,7 +32,6 @@ struct TestDispatcherState {
     next_id: TestDispatcherId,
     allow_parking: bool,
     waiting_hint: Option<String>,
-    waiting_backtrace: Option<Backtrace>,
     block_on_ticks: RangeInclusive<usize>,
     last_parked: Option<Unparker>,
 }
@@ -54,7 +49,6 @@ impl TestDispatcher {
             next_id: TestDispatcherId(1),
             allow_parking: false,
             waiting_hint: None,
-            waiting_backtrace: None,
             block_on_ticks: 0..=1000,
             last_parked: None,
         };
@@ -90,30 +84,6 @@ impl TestDispatcher {
             return true;
         }
         false
-    }
-
-    pub fn simulate_random_delay(&self) -> impl 'static + Send + Future<Output = ()> + use<> {
-        struct YieldNow {
-            pub(crate) count: usize,
-        }
-
-        impl Future for YieldNow {
-            type Output = ();
-
-            fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-                if self.count > 0 {
-                    self.count -= 1;
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            }
-        }
-
-        YieldNow {
-            count: self.state.lock().random.random_range(0..10),
-        }
     }
 
     pub fn tick(&self, background_only: bool) -> bool {
@@ -193,27 +163,8 @@ impl TestDispatcher {
         self.state.lock().waiting_hint.clone()
     }
 
-    pub fn start_waiting(&self) {
-        self.state.lock().waiting_backtrace = Some(Backtrace::new_unresolved());
-    }
-
-    pub fn finish_waiting(&self) {
-        self.state.lock().waiting_backtrace.take();
-    }
-
-    pub fn waiting_backtrace(&self) -> Option<Backtrace> {
-        self.state.lock().waiting_backtrace.take().map(|mut b| {
-            b.resolve();
-            b
-        })
-    }
-
     pub fn rng(&self) -> StdRng {
         self.state.lock().random.clone()
-    }
-
-    pub fn set_block_on_ticks(&self, range: std::ops::RangeInclusive<usize>) {
-        self.state.lock().block_on_ticks = range;
     }
 
     pub fn gen_block_on_ticks(&self) -> usize {

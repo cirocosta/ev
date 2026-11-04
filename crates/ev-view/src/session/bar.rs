@@ -795,15 +795,7 @@ mod tests {
         });
         for (running, edits) in [(true, 0), (false, 0), (true, 100_000), (false, 100_000)] {
             let view = cx.new(|cx| {
-                let (_tx, rx) = async_channel::unbounded();
-                let mut view = SessionView::with_feed(
-                    "test".into(),
-                    "test".into(),
-                    crate::bench_client(),
-                    crate::subagent::Clients::default(),
-                    rx,
-                    cx,
-                );
+                let mut view = crate::session::closed_view("test", "test", cx);
                 view.trail.project = Some(("ev".into(), "ev".into()));
                 apply(&mut view, cx, "session", json!({"id":"test","cwd":"/tmp"}));
                 apply(&mut view, cx, "turn.start", json!({"id":"turn"}));
@@ -888,15 +880,7 @@ mod tests {
         cx: &mut ev_gui::TestAppContext,
     ) {
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             apply(&mut view, cx, "session", json!({"id":"test","cwd":"/tmp"}));
             assert_eq!(view.changes_label(), "+0,0");
             for (added, removed, expected, totals) in [
@@ -927,15 +911,7 @@ mod tests {
     fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(), "test".into(), client,
-                crate::subagent::Clients::default(), rx, cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             for (kind, payload) in [
                 ("session", json!({"id":"parent","cwd":"/tmp"})),
                 ("turn.start", json!({"id":"turn"})),

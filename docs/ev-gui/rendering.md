@@ -47,7 +47,7 @@ surfaces, applies the current element opacity before inserting.
 | `Path` | `paint_path` | a triangle list with a fill `Background` |
 | `Underline` | `paint_underline`, `paint_strikethrough` | a straight or wavy line |
 | `MonochromeSprite` | `paint_glyph_born`, `paint_svg` | an alpha-only atlas tile tinted with a color, with a 2D `TransformationMatrix` |
-| `PolychromeSprite` | `paint_emoji`, `paint_image` | a BGRA atlas tile with opacity, grayscale and corner radii |
+| `PolychromeSprite` | `paint_emoji`, `paint_image` | a BGRA atlas tile with opacity and corner radii |
 | `PaintSurface` | `paint_surface` | a CoreVideo `CVPixelBuffer` (YCbCr) |
 
 The Rust structs and the shader structs must agree byte for byte.
@@ -114,9 +114,7 @@ however many primitives it holds.
 Inside an open layer every primitive must take the layer's order, so
 `begin_chunk` declines there and the view paints into the layer, and
 an inserted chunk is flattened at the layer's order. `Scene::clear`
-gives the buffers of chunks no frame holds anymore back for reuse. The
-design is recorded in
-[perf-review-2.md](../../crates/ev-gui/docs/perf-review-2.md).
+gives the buffers of chunks no frame holds anymore back for reuse.
 
 ## Finishing and batching
 
@@ -188,7 +186,7 @@ texture with 4x MSAA, resolves, and starts a new pass that copies them
 back as sprites. Each pixel must be copied once, for transparent paths: if
 every path in the batch has one draw order their bounds are disjoint and
 each path's bounds is copied; with mixed orders one union rectangle is.
-Curves use the Loop-Blinn `st` coordinates `Path::curve_to` stores: the
+Curves use the Loop-Blinn `st` coordinates `Path::push_triangle` stores: the
 fragment shader computes `s^2 - t` and its gradient to antialias the
 curve edge.
 
@@ -254,14 +252,9 @@ drawn at half the tile size, centered in `bounds`, tinted with `color`.
 Text inside SVGs resolves against a system font database loaded once.
 
 Images go through the `img` element
-([elements/img.rs](../../crates/ev-gui/src/elements/img.rs)). Its
-`ImageSource` is loaded through the app's asset cache
-(`Window::use_asset`, one shared task per source).
-Loading decodes in the background into a `RenderImage`: BGRA frames,
-several for animated GIF and WebP, and SVG bytes rasterized at twice
-their size. `paint_image` keys the tile by image id and frame index and
-inserts a `PolychromeSprite`. `App::drop_image` removes an image's
-tiles.
+([elements/img.rs](../../crates/ev-gui/src/elements/img.rs)). The caller
+decodes in the background and hands it an `Arc<RenderImage>` of BGRA pixels.
+`paint_image` keys the tile by image id and inserts a `PolychromeSprite`. `App::drop_image` removes an image's tiles.
 
 ## Pitfalls and invariants
 

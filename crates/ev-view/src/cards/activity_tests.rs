@@ -297,17 +297,7 @@ fn session_note_summary_does_not_guess_a_recipient(cx: &mut TestAppContext) {
 }
 
 fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
-    cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "test".into(),
-            "activity".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    })
+    cx.new(|cx| crate::session::closed_view("test", "activity", cx))
 }
 
 #[derive(Clone, Copy, Debug)]

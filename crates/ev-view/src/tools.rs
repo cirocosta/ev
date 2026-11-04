@@ -761,7 +761,7 @@ struct ShellOutcome<'a> {
     exit_code: Option<i64>,
 }
 
-/// grouping needs only failure, without cloning shell output or status labels.
+/// a section header needs only failure, without cloning output or status labels.
 pub fn failed(call: &ToolCall, result: Option<&ToolResult>) -> bool {
     let Some(result) = result else { return false };
     if result.interrupted || result.failed && !result.skipped {

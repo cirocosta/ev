@@ -11,11 +11,9 @@ mod action;
 mod app;
 
 mod arena;
-mod asset_cache;
 mod assets;
 mod bounds_tree;
 mod color;
-/// The default colors used by ev-gui.
 mod element;
 mod elements;
 mod executor;
@@ -33,10 +31,10 @@ mod presented;
 mod reveal;
 mod scene;
 mod shared_string;
-mod shared_uri;
 mod style;
 mod styled;
 mod subscription;
+mod sum_tree;
 mod svg_renderer;
 mod tab_stop;
 #[cfg(any(test, feature = "test-support"))]
@@ -45,19 +43,6 @@ mod text_system;
 mod util;
 mod view;
 mod window;
-
-#[cfg(doc)]
-pub mod _ownership_and_data_flow;
-
-/// Do not touch, here be dragons for use by ev_gui_macros and such.
-#[doc(hidden)]
-pub mod private {
-    pub use anyhow;
-    pub use inventory;
-    pub use schemars;
-    pub use serde;
-    pub use serde_json;
-}
 
 mod seal {
     /// A mechanism for restricting implementations of a trait to only those in ev-gui.
@@ -69,14 +54,12 @@ pub use action::*;
 pub use anyhow::Result;
 pub use app::*;
 pub(crate) use arena::*;
-pub use asset_cache::*;
 pub use assets::*;
 pub use color::*;
 pub use ctor::ctor;
 pub use element::*;
 pub use elements::*;
-pub use ev_gui_macros::{AppContext, IntoElement, Render, VisualContext, register_action, test};
-pub use ev_gui_refineable::*;
+pub use ev_gui_macros::{IntoElement, Refineable, test};
 pub use executor::*;
 pub use geometry::*;
 pub use global::*;
@@ -94,7 +77,6 @@ pub use presented::{
 pub use reveal::{FADE_MS, Reveal, animation_clock};
 pub use scene::*;
 pub use shared_string::*;
-pub use shared_uri::*;
 pub use smol::Timer;
 pub use style::*;
 pub use styled::*;
@@ -104,8 +86,6 @@ pub(crate) use tab_stop::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use test::*;
 pub use text_system::*;
-#[cfg(any(test, feature = "test-support"))]
-pub use util::smol_timeout;
 pub use util::{FutureExt, Timeout, arc_cow::ArcCow};
 pub use view::*;
 pub use window::*;
@@ -272,17 +252,4 @@ impl<T> Flatten<T> for Result<T> {
     fn flatten(self) -> Result<T> {
         self
     }
-}
-
-/// Information about the GPU ev-gui is running on.
-#[derive(Default, Debug, serde::Serialize, serde::Deserialize, Clone)]
-pub struct GpuSpecs {
-    /// Whether the GPU is really a fake (like `llvmpipe`) running on the CPU.
-    pub is_software_emulated: bool,
-    /// The name of the device, as reported by Vulkan.
-    pub device_name: String,
-    /// The name of the driver, as reported by Vulkan.
-    pub driver_name: String,
-    /// Further information about the driver, as reported by Vulkan.
-    pub driver_info: String,
 }

@@ -9,22 +9,6 @@
 //!
 //! To make it possible to test collaborative user interfaces you can ask for as many different contexts
 //! as you need.
-//!
-//! ## Example
-//!
-//! ```
-//! use ev_gui;
-//!
-//! #[ev_gui::test]
-//! async fn test_example(cx: &TestAppContext) {
-//!   assert!(true)
-//! }
-//!
-//! #[ev_gui::test]
-//! async fn test_collaboration_example(cx_a: &TestAppContext, cx_b: &TestAppContext) {
-//!   assert!(true)
-//! }
-//! ```
 use crate::{Entity, Subscription, TestAppContext, TestDispatcher};
 use futures::StreamExt as _;
 use rand::prelude::*;
@@ -35,99 +19,31 @@ use std::{
     pin::Pin,
 };
 
-/// Run the given test function with the configured parameters.
+/// Run the given test function once per seed: `ITERATIONS` of them, from `SEED`.
 /// This is intended for use with the `ev_gui::test` macro
 /// and generally should not be used directly.
-pub fn run_test(
-    num_iterations: usize,
-    explicit_seeds: &[u64],
-    max_retries: usize,
-    test_fn: &mut (dyn RefUnwindSafe + Fn(TestDispatcher, u64)),
-    on_fail_fn: Option<fn()>,
-) {
-    let (seeds, is_multiple_runs) = calculate_seeds(num_iterations as u64, explicit_seeds);
+pub fn run_test(test_fn: &mut (dyn RefUnwindSafe + Fn(TestDispatcher))) {
+    let iterations: u64 = env::var("ITERATIONS")
+        .map(|var| var.parse().expect("invalid ITERATIONS variable"))
+        .unwrap_or(1);
+    let first: u64 = env::var("SEED")
+        .map(|seed| seed.parse().expect("invalid SEED variable as integer"))
+        .unwrap_or(0);
 
-    for seed in seeds {
-        let mut attempt = 0;
-        loop {
-            if is_multiple_runs {
-                eprintln!("seed = {seed}");
+    for seed in first..first + iterations {
+        if iterations > 1 {
+            eprintln!("seed = {seed}");
+        }
+        let result = panic::catch_unwind(|| {
+            test_fn(TestDispatcher::new(StdRng::seed_from_u64(seed)));
+        });
+        if let Err(error) = result {
+            if iterations > 1 {
+                eprintln!("failing seed: {seed}");
             }
-            let result = panic::catch_unwind(|| {
-                let dispatcher = TestDispatcher::new(StdRng::seed_from_u64(seed));
-                test_fn(dispatcher, seed);
-            });
-
-            match result {
-                Ok(_) => break,
-                Err(error) => {
-                    if attempt < max_retries {
-                        println!("attempt {} failed, retrying", attempt);
-                        attempt += 1;
-                        // The panic payload might itself trigger an unwind on drop:
-                        // https://doc.rust-lang.org/std/panic/fn.catch_unwind.html#notes
-                        std::mem::forget(error);
-                    } else {
-                        if is_multiple_runs {
-                            eprintln!("failing seed: {}", seed);
-                        }
-                        if let Some(on_fail_fn) = on_fail_fn {
-                            on_fail_fn()
-                        }
-                        panic::resume_unwind(error);
-                    }
-                }
-            }
+            panic::resume_unwind(error);
         }
     }
-}
-
-fn calculate_seeds(
-    iterations: u64,
-    explicit_seeds: &[u64],
-) -> (impl Iterator<Item = u64> + '_, bool) {
-    let iterations = env::var("ITERATIONS")
-        .ok()
-        .map(|var| var.parse().expect("invalid ITERATIONS variable"))
-        .unwrap_or(iterations);
-
-    let env_num = env::var("SEED")
-        .map(|seed| seed.parse().expect("invalid SEED variable as integer"))
-        .ok();
-
-    let empty_range = || 0..0;
-
-    let iter = {
-        let env_range = if let Some(env_num) = env_num {
-            env_num..env_num + 1
-        } else {
-            empty_range()
-        };
-
-        // if `iterations` is 1 and !(`explicit_seeds` is non-empty || `SEED` is set), then add     the run `0`
-        // if `iterations` is 1 and  (`explicit_seeds` is non-empty || `SEED` is set), then discard the run `0`
-        // if `iterations` isn't 1 and `SEED` is set, do `SEED..SEED+iterations`
-        // otherwise, do `0..iterations`
-        let iterations_range = match (iterations, env_num) {
-            (1, None) if explicit_seeds.is_empty() => 0..1,
-            (1, None) | (1, Some(_)) => empty_range(),
-            (iterations, Some(env)) => env..env + iterations,
-            (iterations, None) => 0..iterations,
-        };
-
-        // if `SEED` is set, ignore `explicit_seeds`
-        let explicit_seeds = if env_num.is_some() {
-            &[]
-        } else {
-            explicit_seeds
-        };
-
-        env_range
-            .chain(iterations_range)
-            .chain(explicit_seeds.iter().copied())
-    };
-    let is_multiple_runs = iter.clone().nth(1).is_some();
-    (iter, is_multiple_runs)
 }
 
 /// A test struct for converting an observation callback into a stream.

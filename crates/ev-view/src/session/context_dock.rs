@@ -325,15 +325,7 @@ mod tests {
     use serde_json::{Value, json};
 
     fn view(cx: &mut Context<SessionView>) -> SessionView {
-        let (_, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "m".into(),
-            "s".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("m", "s", cx)
     }
 
     fn apply(view: &mut SessionView, mut value: Value, cx: &mut Context<SessionView>) {

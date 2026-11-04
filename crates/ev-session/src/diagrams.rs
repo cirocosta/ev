@@ -1,6 +1,6 @@
 //! Bounded visual repair uses the viewer validator and tool-free provider calls.
 use crate::journal::AppendClass;
-use crate::{Result, Session, Settings, json, lock, text};
+use crate::{Result, Session, Settings, clip, json, lock, text};
 use ev_protocol::model::Usage;
 use sha2::{Digest as _, Sha256};
 use std::sync::{
@@ -68,7 +68,7 @@ impl Session {
             let blocks = match validation {
                 Ok(result) => result.blocks,
                 Err(error) => {
-                    let repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":1,"language":"mermaid","attempt":(attempt+1).min(2),"status":"unavailable","diagnostic":bounded(&error,4096)});
+                    let repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":1,"language":"mermaid","attempt":(attempt+1).min(2),"status":"unavailable","diagnostic":clip(&error,4096)});
                     self.repair_event(repair)?;
                     return Ok(());
                 }
@@ -85,7 +85,7 @@ impl Session {
                         return Ok(());
                     }
                     attempt += 1;
-                    let mut repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":block.index,"language":block.language,"attempt":attempt,"status":"requested","source":source,"diagnostic":bounded(&diagnostic,4096)});
+                    let mut repair = json!({"turn":turn,"target":target,"message_seq":message_seq,"block":block.index,"language":block.language,"attempt":attempt,"status":"requested","source":source,"diagnostic":clip(&diagnostic,4096)});
                     self.repair_event(repair.clone())?;
                     let mut request = self.request(settings, tools);
                     request.tools.clear();
@@ -240,13 +240,6 @@ impl Drop for Finish<'_> {
         let _owner = lock(&self.0.inner);
         self.0.changed.notify_all();
     }
-}
-fn bounded(value: &str, limit: usize) -> &str {
-    let mut end = value.len().min(limit);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
 }
 
 #[cfg(test)]

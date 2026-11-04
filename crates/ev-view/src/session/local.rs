@@ -184,17 +184,7 @@ mod tests {
     #[test]
     fn restoration_preserves_text_refs_and_interrupted_uploads_without_sending() {
         let mut cx = TestAppContext::single();
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "m".into(),
-                "s".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("m", "s", cx));
         let local = LocalState {
             attachments: vec![
                 ev_protocol::Attachment {

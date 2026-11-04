@@ -85,7 +85,6 @@ impl Render for Root {
                 },
                 crate::layout::Panes::reset_sidebar,
             ))
-            .when(width > 0., |frame| frame.child(self.halos.clone()))
             .children(self.voice.as_ref().map(|hub| hub.read(cx).meter.clone()))
             .when(width > 0., |frame| {
                 frame.child(
@@ -415,7 +414,7 @@ fn phase_mark(first: bool) -> impl IntoElement {
 }
 
 /// `view` cached at the size the main pane gives it: it redraws only
-/// when it changes, not on each frame of the sidebar's dots.
+/// when it changes.
 fn cached(view: AnyView) -> AnyElement {
     let mut style = StyleRefinement::default();
     style.size.width = Some(ev_gui::relative(1.).into());
@@ -464,8 +463,8 @@ impl Render for SidebarEdge {
 }
 
 /// A view drawn over the window that draws again only when it changes,
-/// not on each frame of the root, such as the halos': the bell at its
-/// own size, or a layer over the whole window.
+/// not on each frame of the root: the bell at its own size, or a layer
+/// over the whole window.
 fn overlay(view: AnyView, cover: bool) -> AnyElement {
     let mut layer = if cover {
         div().absolute().inset_0()
@@ -477,7 +476,7 @@ fn overlay(view: AnyView, cover: bool) -> AnyElement {
 }
 
 /// A part of the window as a view of its own, drawn by the root, such as
-/// the sidebar: a frame of the halos or of the session reuses it, and it
+/// the sidebar: a frame of an overlay or of the session reuses it, and it
 /// draws again only when the root changes.
 pub(super) struct Part {
     root: WeakEntity<Root>,

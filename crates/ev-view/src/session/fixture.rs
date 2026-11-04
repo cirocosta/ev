@@ -281,3 +281,238 @@ pub fn mcp_session(result_bytes: usize, pending: bool) -> Vec<Event> {
         })
         .collect()
 }
+
+#[cfg(test)]
+fn event(mut value: Value, seq: usize) -> Event {
+    value["seq"] = seq.into();
+    value["time"] = "2026-10-25T12:01:00Z".into();
+    serde_json::from_value(value).expect("synthetic activity event")
+}
+
+#[cfg(test)]
+fn call(
+    events: &mut Vec<Event>,
+    id: &str,
+    name: &str,
+    arguments: Value,
+    text: String,
+    ms: i64,
+    facts: Value,
+) {
+    let mut request = json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":id,"name":name}]}});
+    request["message"]["tool_calls"][0]["arguments"] = arguments;
+    let mut result = json!({"type":"message","message":{"role":"tool","tool_call_id":id,"run":{"start":"2026-10-25T12:00:00Z","duration_ms":ms}}});
+    result["message"]["text"] = text.into();
+    result["message"]["facts"] = facts;
+    for value in [request, result] {
+        events.push(event(value, events.len() + 1));
+    }
+}
+#[cfg(test)]
+fn prose(events: &mut Vec<Event>, text: &str) {
+    events.push(event(
+        json!({"type":"message","message":{"role":"assistant","text":text}}),
+        events.len() + 1,
+    ));
+}
+
+/// Mixed activity headers for rendered feed tests.
+#[cfg(test)]
+pub fn headers(long: bool, grouped: bool) -> Vec<Event> {
+    let mut events = vec![
+        event(
+            json!({"type":"session","session":{"id":"header-study","cwd":"/work/ev"}}),
+            1,
+        ),
+        event(
+            json!({"type":"turn.start","turn_start":{"id":"headers"}}),
+            2,
+        ),
+    ];
+    let directory = if long {
+        "long-directory/".repeat(12)
+    } else {
+        "src/".into()
+    };
+    for (i, name) in [
+        "read_file",
+        "edit_file",
+        "write_file",
+        "shell",
+        "subagent",
+        "read_file",
+        "edit_file",
+        "shell",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !grouped {
+            prose(&mut events, "Inspect the next activity.");
+        }
+        let path = format!("/work/ev/{directory}file{i}.rs");
+        let mut facts = if matches!(name, "edit_file" | "write_file") {
+            json!({"edit":{"path":path,"added":1,"removed":1},"diff":{"path":path,"hunks":[{"old_start":1,"old_lines":1,"new_start":1,"new_lines":1,"lines":["-old", "+new"]}]}})
+        } else if name == "shell" {
+            json!({"shell":{"id":format!("sh{i}"),"exit_code":if i == 7 {101} else {0},"background":false}})
+        } else {
+            Value::Null
+        };
+        if i == 7 {
+            facts["tests"] = json!({"runner":"cargo","files":[{"file":"src/header_tests.rs","tests":3,"cases":[{"name":"aligned","status":"pass"},{"name":"nested","status":"fail","message":"synthetic assertion"},{"name":"optional","status":"skip"}]}],"totals":{"tests":3,"passed":1,"failed":1,"skipped":1}});
+        }
+        call(
+            &mut events,
+            &format!("header-{i}"),
+            name,
+            json!({"path":path,"old_string":"old","new_string":"new","content":"new","command":"printf synthetic","task":"Review synthetic layout","machine":"offline-study","session":"synthetic-child"}),
+            if name == "shell" {
+                json!({"id":format!("sh{i}"),"running":false,"exit_code":if i == 7 {101} else {0},"output":"Synthetic output\n"}).to_string()
+            } else {
+                "Synthetic result".into()
+            },
+            12,
+            facts,
+        );
+    }
+    for value in [
+        json!({"type":"thinking","thinking":{"op":"delta","turn":"headers","segment":"reasoning","delta":"Compare the activity headers."}}),
+        json!({"type":"thinking","thinking":{"op":"end","turn":"headers","segment":"reasoning","duration_ms":1200,"truncated":false,"interrupted":false}}),
+        json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"pending","name":"read_file","arguments":{"path":"/work/ev/pending.rs"}}]}}),
+    ] {
+        events.push(event(value, events.len() + 1));
+    }
+    let plan = json!({"title":"Inspect shared nesting", "goal":"Group children share one semantic level.", "steps":[{"text":"Compare activity children and plan steps", "status":"in_progress"}]});
+    call(
+        &mut events,
+        "header-plan",
+        "plan",
+        plan.clone(),
+        "Plan recorded".into(),
+        1,
+        json!({"plan":plan}),
+    );
+    events
+}
+
+/// A view of no server whose feed stays open for the whole test, so its
+/// follow task never sees the end of the feed.
+#[cfg(test)]
+pub fn test_view(
+    machine: &str,
+    session: &str,
+    cx: &mut ev_gui::Context<super::SessionView>,
+) -> super::SessionView {
+    let (tx, rx) = async_channel::unbounded();
+    std::mem::forget(tx);
+    super::SessionView::with_feed(
+        machine.into(),
+        session.into(),
+        crate::bench_client(),
+        crate::subagent::Clients::default(),
+        rx,
+        cx,
+    )
+}
+
+/// `test_view` whose feed has already ended, as after a lost connection.
+#[cfg(test)]
+pub fn closed_view(
+    machine: &str,
+    session: &str,
+    cx: &mut ev_gui::Context<super::SessionView>,
+) -> super::SessionView {
+    let (_, rx) = async_channel::unbounded();
+    super::SessionView::with_feed(
+        machine.into(),
+        session.into(),
+        crate::bench_client(),
+        crate::subagent::Clients::default(),
+        rx,
+        cx,
+    )
+}
+
+/// `events` as the feed delivers them.
+#[cfg(test)]
+pub fn batch(events: Vec<Event>) -> Vec<crate::feed::Followed> {
+    events
+        .into_iter()
+        .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
+        .collect()
+}
+
+#[cfg(test)]
+// bound missing-request failures instead of leaving worker.join() blocked.
+fn accept(listener: &std::net::TcpListener) -> Option<std::net::TcpStream> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => return Some(stream),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(err) => panic!("accept: {err}"),
+        }
+    }
+}
+
+/// Answers one request per entry of `answers` with its status and body, or
+/// with nothing for status 0, and returns what each asked.
+#[cfg(test)]
+pub fn server(
+    answers: Vec<(u16, String)>,
+) -> (ev_client::Client, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = ev_client::Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "viewer",
+    );
+    listener.set_nonblocking(true).unwrap();
+    let worker = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status, body) in answers {
+            let Some(mut stream) = accept(&listener) else {
+                return requests;
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+            }
+            let mut bytes = vec![0; length];
+            reader.read_exact(&mut bytes).unwrap();
+            request.push_str("\r\n");
+            request.push_str(std::str::from_utf8(&bytes).unwrap());
+            requests.push(request);
+            if status == 0 {
+                continue;
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        requests
+    });
+    (client, worker)
+}

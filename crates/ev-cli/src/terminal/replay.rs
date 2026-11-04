@@ -240,10 +240,10 @@ pub(crate) fn unmark<'a>(text: &'a str, marks: &[ev_protocol::Mark]) -> std::bor
 }
 
 #[cfg(test)]
-mod annotation_tests {
+mod marks {
     use super::*;
     #[test]
-    fn annotation_labels_remain_plain_but_file_links_survive() {
+    fn labels_remain_plain_but_file_links_survive() {
         let text = "It [failed](ev:ref/sh1) in [x.go](x.go#L2) and [ok](ev:unsure \"a\").";
         let mark = |src, text| ev_protocol::Mark {
             kind: "ref".into(),

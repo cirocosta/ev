@@ -941,8 +941,5 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "perf"))]
-mod workload_perf;
-
 #[cfg(test)]
 mod regression_tests;

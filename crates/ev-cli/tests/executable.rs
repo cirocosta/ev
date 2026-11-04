@@ -741,42 +741,7 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
             .display_title(),
         "SDK title"
     );
-    let old = client.file(&session.id, "note.txt").unwrap();
-    assert_eq!(old.content, "before\n");
-    let saved = client
-        .save_file(
-            &session.id,
-            &ev_protocol::FileContent {
-                content: "after\n".into(),
-                ..old.clone()
-            },
-        )
-        .unwrap();
-    assert_ne!(saved.version, old.version);
-    assert!(
-        client.save_file(&session.id, &old).is_err(),
-        "stale file revision must be refused"
-    );
-    assert_eq!(
-        client.file(&session.id, "note.txt").unwrap().content,
-        "after\n"
-    );
-    assert!(
-        client
-            .files(&session.id, "")
-            .unwrap()
-            .entries
-            .iter()
-            .any(|entry| entry.name == "note.txt")
-    );
-    assert!(
-        client
-            .all_files(&session.id)
-            .unwrap()
-            .files
-            .contains(&"note.txt".to_owned())
-    );
-    assert!(client.file(&session.id, "../home/settings.json").is_err());
+    desktop_files(&client, &session.id);
     desktop_work_projects(&client);
     desktop_memory(&client, &session.id);
     desktop_watch_and_provider_settings(&client);
@@ -792,6 +757,50 @@ fn desktop_sdk_roundtrips_files_memory_and_session_metadata() {
         "closed"
     );
     checked(command(root).arg("stop").output().unwrap());
+}
+
+fn desktop_files(client: &Client, session: &str) {
+    let old = client.file(session, "note.txt").unwrap();
+    assert_eq!(old.content, "before\n");
+    let saved = client
+        .save_file(
+            session,
+            &ev_protocol::FileContent {
+                content: "after\n".into(),
+                ..old.clone()
+            },
+        )
+        .unwrap();
+    assert_ne!(saved.version, old.version);
+    assert!(
+        client.save_file(session, &old).is_err(),
+        "stale file revision must be refused"
+    );
+    assert_eq!(client.file(session, "note.txt").unwrap().content, "after\n");
+    assert!(
+        client
+            .files(session, "")
+            .unwrap()
+            .entries
+            .iter()
+            .any(|entry| entry.name == "note.txt")
+    );
+    assert!(
+        client
+            .all_files(session)
+            .unwrap()
+            .files
+            .contains(&"note.txt".to_owned())
+    );
+    // native file reads use server-account access; listings stay confined
+    assert_eq!(
+        client
+            .file(session, "../home/settings.json")
+            .unwrap()
+            .content,
+        r#"{"tailscale":false}"#
+    );
+    assert!(client.files(session, "../home").is_err());
 }
 
 fn desktop_work_projects(client: &Client) {

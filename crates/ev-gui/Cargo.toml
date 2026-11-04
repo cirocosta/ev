@@ -12,43 +12,32 @@ doctest = false
 
 [features]
 default = []
-test-support = ["leak-detection", "rand", "ev-gui-http-client/test-support"]
-leak-detection = ["backtrace"]
+test-support = ["rand"]
 runtime_shaders = []
 
 [dependencies]
 anyhow = { version = "1.0.86" }
+arrayvec = { version = "0.7.1" }
 async-task = { version = "4.7" }
-backtrace = { version = "0.3", optional = true }
-ev-gui-http-client = { path = "../ev-gui-http-client" }
 ev-gui-layout = { path = "../ev-gui-layout" }
 ev-gui-macros = { path = "../ev-gui-macros" }
-ev-gui-refineable = { path = "../ev-gui-refineable" }
-ev-gui-sum-tree = { path = "../ev-gui-sum-tree" }
 ctor = { version = "0.4.0" }
 derive_more = { version = "0.99.17" }
 etagere = { version = "0.2" }
 futures = { version = "0.3" }
 hashbrown = { version = "0.17", default-features = false }
 image = { version = "0.25.1" }
-inventory = { version = "0.3.19" }
 itertools = { version = "0.14.0" }
-log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
+log = { version = "0.4.16" }
 lyon = { version = "1.0" }
-num_cpus = { version = "1.13" }
 parking = { version = "2.0.0" }
 parking_lot = { version = "0.12.1" }
 pin-project = { version = "1.1.10" }
-postage = { version = "0.5", features = ["futures-traits"] }
 profiling = { version = "1" }
 rand = { version = "0.9", optional = true }
 raw-window-handle = { version = "0.6" }
 resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 rustc-hash = { version = "2.1.0" }
-schemars = { version = "1.0", features = ["indexmap2"] }
-serde = { version = "1.0.221", features = ["derive", "rc"] }
-# preserve_order applies to serde_json across the viewer build, not just here.
-serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
 slotmap = { version = "1.0.6" }
 smallvec = { version = "1.6", features = ["union"] }
 smol = { version = "2.0" }
@@ -56,19 +45,16 @@ stacksafe = { version = "0.1" }
 strum = { version = "0.27.2", features = ["derive"] }
 thiserror = { version = "2.0.12" }
 usvg = { version = "0.45.0", default-features = false }
-uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
+uuid = { version = "1.1.2", features = ["v4"] }
 waker-fn = { version = "1.2.0" }
 
 [dev-dependencies]
-backtrace = { version = "0.3" }
-ev-gui-http-client = { path = "../ev-gui-http-client", features = ["test-support"] }
 lyon = { version = "1.0", features = ["extra"] }
 rand = { version = "0.9" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block = { version = "0.1" }
 cocoa = { version = "=0.26.0" }
-cocoa-foundation = { version = "=0.2.0" }
 core-foundation = { version = "=0.10.0" }
 core-foundation-sys = { version = "0.8.6" }
 core-graphics = { version = "0.24" }
@@ -84,9 +70,10 @@ pathfinder_geometry = { version = "0.5" }
 bindgen = { version = "0.71" }
 cbindgen = { version = "0.28.0", default-features = false }
 
+# objc's msg_send! expands to cfg(feature = "cargo-clippy").
 [lints.rust]
 unexpected_cfgs = "allow"
 
-# vendored from gpui: lints come on module by module as the code is rewritten.
+# started from gpui's code, which clippy has never been applied to.
 [lints.clippy]
 all = { level = "allow", priority = -1 }

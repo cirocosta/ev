@@ -545,11 +545,7 @@ mod tests {
     fn fixture(cx: &mut ev_gui::TestAppContext, exact: &str) -> Entity<SessionView> {
         use serde_json::json;
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/prompt-test.sock".into()), "test");
-            let mut view = SessionView::with_feed("machine".into(), "session".into(),
-                client, crate::subagent::Clients::default(), rx, cx);
+            let mut view = crate::session::closed_view("machine", "session", cx);
             let events = [
                 json!({"type":"session", "session":{"id":"session", "cwd":"/w",
                     "settings":{"model":"m", "permissions":"full-access"}}}),

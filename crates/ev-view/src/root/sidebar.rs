@@ -17,35 +17,6 @@ use crate::feed::MachineSessions;
 use crate::theme;
 
 impl Root {
-    /// Redraws the dots as often as the moving ones drawn last ask, and
-    /// not at all when none moves.
-    pub(super) fn sync_breath(&mut self, cx: &mut Context<Self>) {
-        let want = self.dot_interval.get();
-        if self.breath.as_ref().map(|(every, _)| *every) == want {
-            return;
-        }
-        let halos = self.halos.downgrade();
-        self.breath = want.map(|every| {
-            let task = cx.spawn(async move |_, cx| {
-                loop {
-                    let now = cx.background_executor().now();
-                    let Ok(pause) = halos.update(cx, |halos, cx| {
-                        let pause = halos.due(now, every);
-                        if pause.is_zero() {
-                            cx.notify();
-                        }
-                        pause
-                    }) else {
-                        return;
-                    };
-                    let pause = if pause.is_zero() { every } else { pause };
-                    cx.background_executor().timer(pause).await;
-                }
-            });
-            (every, task)
-        });
-    }
-
     /// A provenance crumb selects the corresponding feed scope.
     pub(super) fn reveal_place(&mut self, place: Reveal, cx: &mut Context<Self>) {
         let filters = self.activity.get_mut();
@@ -128,15 +99,12 @@ impl Root {
         let built = self.side_inputs();
         let at = match self.side_built {
             // a place to scroll to is found as the rows are built.
-            Some((inputs, frames)) if inputs == built && scroll_to.is_none() => {
-                self.dot_interval.set(frames);
-                None
-            }
+            Some(inputs) if inputs == built && scroll_to.is_none() => None,
             _ => {
                 self.sync_session_filters(cx);
                 let (rows, at) = self.session_list_rows(scroll_to);
                 self.splice_side(rows);
-                self.side_built = Some((built, self.dot_interval.get()));
+                self.side_built = Some(built);
                 at
             }
         };
@@ -457,11 +425,7 @@ impl Root {
     pub(super) fn draw_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let _trace = crate::perf::span(c"sidebar");
         let scroll_to = self.scroll_to.take();
-        self.spots.borrow_mut().clear();
-        self.dot_interval.set(None);
-        let sidebar = self.sidebar(scroll_to.as_ref(), cx);
-        self.sync_breath(cx);
-        sidebar
+        self.sidebar(scroll_to.as_ref(), cx)
     }
 }
 

@@ -137,7 +137,7 @@ impl SessionView {
         markup.saving = Some(save_id);
         markup
             .editor
-            .update(cx, |editor, cx| editor.set_saving(true, cx));
+            .update(cx, crate::annotation::Editor::set_saving);
         let client = self.client.clone();
         let session = self.id.clone();
         cx.spawn(async move |this, cx| {

@@ -65,8 +65,7 @@ let rows = uniform_list("changed-files", model.rows.len(), move |range, _, _| {
 ```
 
 `UniformListScrollHandle::scroll_to_item(ix, ScrollStrategy::Center)`
-scrolls only if the row is not fully visible. `y_flipped(true)` puts row 0
-at the bottom. The measured row
+scrolls only if the row is not fully visible. The measured row
 renders in both `request_layout` and `prepaint`, so keep it cheap.
 
 ## list: variable-height rows
@@ -136,7 +135,7 @@ tail, keeps their place. The rest of the API:
 
 - `scroll_by(px)`, `scroll_to(ListOffset)`, `scroll_to_reveal_item(ix)`,
   `logical_scroll_top()`, `bounds_for_item(ix)` (measured rows at or after
-  the scroll top), and scrollbar helpers such as `set_offset_from_scrollbar()`.
+  the scroll top), and scrollbar helpers such as `scroll_px_offset_for_scrollbar()`.
 - `measure_all()` measures every row on the first layout: a correct
   scrollbar, at a cost proportional to the row count.
 
@@ -147,11 +146,10 @@ i?", and edits replace ranges of rows. A `Vec` of heights answers in O(n); a
 prefix-sum array answers fast but is rebuilt after a middle insert. A sum
 tree does both in time proportional to its height.
 
-`SumTree<T>` ([ev-gui-sum-tree](../../crates/ev-gui-sum-tree/src/lib.rs),
-vendored from Zed's `gpui_sum_tree` 0.2.2) is a B+ tree. Leaves hold items,
+`SumTree<T>` (`crates/ev-gui/src/sum_tree/`) is a B+ tree. Leaves hold items,
 and every node stores the `Summary` of its subtree: its items' summaries
 added up. A node holds up to `2 * TREE_BASE` children (`TREE_BASE` is 6; 2
-in the crate's own tests). Nodes sit behind `Arc`, so cloning a tree is a
+in its own tests). Nodes sit behind `Arc`, so cloning a tree is a
 reference count, and `slice`, `append` and `extend` share untouched
 subtrees.
 
@@ -206,8 +204,7 @@ is absolutely positioned. In prepaint it measures its children, puts
 `anchor(Corner)` at its own origin or at `position(point)`, and fits the
 window: `SwitchAnchor` (default) flips corners on an overflowing axis,
 `snap_to_window()` slides inside, `snap_to_window_with_margin(edges)` keeps a
-margin. `position_mode(AnchoredPositionMode::Local)` makes `position`
-relative to the parent. The offset is rounded to whole pixels.
+margin. The offset is rounded to whole pixels.
 
 ```rust
 // adapted from crates/ev-view/src/composer.rs: opens upward from its button
@@ -233,7 +230,7 @@ In [animation.rs](../../crates/ev-gui/src/elements/animation.rs),
 `AnimationElement`. Its `request_layout` reads an `AnimationState` (start
 `Instant`, animation index) from element state under the id, computes
 `elapsed / duration`, wraps or clamps it, eases it, and lets your closure
-restyle the element. `with_animations` chains several. Until done, it calls
+restyle the element. Until done, it calls
 `window.request_animation_frame()`.
 
 That call is the cost. It schedules `cx.notify(current_view)` for the next
@@ -279,9 +276,8 @@ The counters feed the idle check in
 [testing.md](testing.md#a-real-example-the-idle-check)): an idle headless
 window must draw nothing. Its source scan `animations_are_counted` fails if
 a file under `crates/ev-view/src` other than `idle.rs` calls
-`with_animation(`, `with_animations(` or `request_animation_frame(`. Its
-`perf.rs` exemption matches nothing there (`perf.rs` is in `ev-view-ui`),
-and no other viewer crate is scanned, so calls there go unnoticed.
+`with_animation(` or `request_animation_frame(`. No other viewer crate is
+scanned, so calls there go unnoticed.
 
 ## Pitfalls and invariants
 

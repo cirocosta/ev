@@ -535,20 +535,6 @@ fn filtered_new_refuses_incompatible_or_offline_scope_without_creating_draft() {
 }
 
 #[test]
-fn row_activation_routes_review_records_to_archive_and_updates_cursor() {
-    let mut cx = TestAppContext::single();
-    let mut reviewed = session("reviewed", "alpha", 1);
-    reviewed.review = Some(ev_client::ArchiveReview::default());
-    let root = root(&mut cx, vec![reviewed]);
-    root.update(&mut cx, |root, cx| {
-        root.sidebar_cursor = Some(("mac".into(), "stale".into()));
-        root.activate_session_row(("mac".into(), "reviewed".into()), cx);
-        assert!(matches!(root.page, Some(super::super::Page::Archive(_))));
-        assert_eq!(root.sidebar_cursor, Some(("mac".into(), "reviewed".into())));
-    });
-}
-
-#[test]
 fn keyboard_and_pointer_holds_are_independent() {
     let mut cx = TestAppContext::single();
     let root = root(&mut cx, vec![session("one", "alpha", 1)]);

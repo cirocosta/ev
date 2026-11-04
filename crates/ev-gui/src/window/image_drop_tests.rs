@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 
 use crate::{
     AnyView, Context, Entity, IntoElement, Render, RenderImage, StyleRefinement, TestAppContext,
@@ -20,7 +20,7 @@ impl Render for Pic {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 window
-                    .paint_image(bounds, Default::default(), image, 0, false)
+                    .paint_image(bounds, Default::default(), image)
                     .unwrap();
             },
         )
@@ -57,7 +57,7 @@ impl Render for Root {
 /// would otherwise still point at the space the image held.
 #[ev_gui::test]
 fn dropping_an_image_removes_it_once_and_redraws_its_views(cx: &mut TestAppContext) {
-    let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(4, 4))]));
+    let image = Arc::new(RenderImage::new(RgbaImage::new(4, 4)));
     let (pic_renders, other_renders) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     // two other windows: removing once per window would remove it twice.
     cx.add_empty_window();
@@ -127,7 +127,7 @@ impl Render for Dropping {
 /// frame, then has the view that painted it draw again in the next.
 #[ev_gui::test]
 fn an_image_dropped_while_painting_redraws_its_view_next(cx: &mut TestAppContext) {
-    let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(4, 4))]));
+    let image = Arc::new(RenderImage::new(RgbaImage::new(4, 4)));
     let renders = Rc::new(Cell::new(0));
     let drop_now = Rc::new(Cell::new(false));
     let (root, cx) = cx.add_window_view(|_, cx| Dropping {

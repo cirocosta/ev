@@ -13,19 +13,7 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
     cx: &mut ev_gui::TestAppContext,
 ) {
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/changes-test.sock".into()),
-            "test",
-        );
-        let mut view = SessionView::with_feed(
-            "machine".into(),
-            "session".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("machine", "session", cx);
         view.editor
             .update(cx, |e, cx| e.set_text("keep this draft", cx));
         view.changing.open = true;
@@ -74,21 +62,7 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
 
 #[ev_gui::test]
 fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut ev_gui::TestAppContext) {
-    let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/overlay-test.sock".into()),
-            "test",
-        );
-        SessionView::with_feed(
-            "machine".into(),
-            "session".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
     view.update(cx, |v, cx| {
         v.strip.open = true;
         v.changing.open = true;
@@ -102,21 +76,7 @@ fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut ev_gui::TestAppContext
 
 #[ev_gui::test]
 fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut ev_gui::TestAppContext) {
-    let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/slash-test.sock".into()),
-            "test",
-        );
-        SessionView::with_feed(
-            "machine".into(),
-            "session".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
     view.update(cx, |v, cx| {
         v.command(crate::commands::Command::Changes, None, cx);
         assert!(v.changing.open && v.changing.focus_pending);
@@ -132,29 +92,12 @@ fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut ev_gui::TestApp
 
 #[ev_gui::test]
 fn fork_requires_recorded_boundary_without_sending(cx: &mut ev_gui::TestAppContext) {
-    let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/fork-test.sock".into()),
-            "test",
-        );
-        SessionView::with_feed(
-            "machine".into(),
-            "session".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
     view.update(cx, |v, cx| {
         v.command(crate::commands::Command::Fork, Some("why?".into()), cx);
         assert!(v.fork_composer.is_none());
         assert_eq!(v.notice.as_deref(), Some("Nothing to fork from yet"));
-        assert!(
-            v.sending.is_empty(),
-            "a side question never steers the task"
-        );
+        assert!(v.sending.is_empty(), "a refused fork sends nothing");
     });
     cx.run_until_parked();
 }

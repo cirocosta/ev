@@ -165,21 +165,6 @@ impl StyledText {
 
     /// Set the styling attributes for the given text, as well as
     /// as any ranges of text that have had their style customized.
-    pub fn with_default_highlights(
-        mut self,
-        default_style: &TextStyle,
-        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
-    ) -> Self {
-        debug_assert!(
-            self.delayed_highlights.is_none(),
-            "Can't use `with_default_highlights` and `with_highlights`"
-        );
-        let runs = Self::compute_runs(&self.text, default_style, highlights);
-        self.with_runs(runs)
-    }
-
-    /// Set the styling attributes for the given text, as well as
-    /// as any ranges of text that have had their style customized.
     pub fn with_highlights(
         mut self,
         highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,

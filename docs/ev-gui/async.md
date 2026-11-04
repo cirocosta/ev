@@ -241,14 +241,14 @@ seeded `StdRng`:
 - `advance_clock(d)` runs until parked, moves the clock to each due
   timer in turn, and finally to `now + d`. It never sleeps.
 
-`#[ev_gui::test]` builds the dispatcher from a seed: 0 by default, the
-`SEED` environment variable, or `seed`/`seeds`/`iterations` arguments
+`#[ev_gui::test]` builds the dispatcher from a seed: 0 by default, or the
+`SEED` environment variable, for `ITERATIONS` seeds
 (see `run_test` in [test.rs](../../crates/ev-gui/src/test.rs)). The
 same seed gives the same interleaving, so a failing seed reproduces.
 With `test-support`, `block_with_timeout` counts a random number of
-ticks (`set_block_on_ticks`, default `0..=1000`) instead of time,
+ticks (`0..=1000`) instead of time,
 `block` advances the fake clock to the next timer when nothing else
-can run, and `num_cpus()` returns 4. An editor test moves time explicitly
+can run. An editor test moves time explicitly
 ([mapping_tests.rs](../../crates/ev-view-editor/src/file_editor/mapping_tests.rs)):
 
 ```rust

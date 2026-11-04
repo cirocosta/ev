@@ -792,33 +792,6 @@ impl SessionView {
         cx.notify();
     }
 
-    /// opens offline fixture bytes through the normal preview and annotation paths.
-    pub(crate) fn preview_study(
-        &mut self,
-        bytes: Vec<u8>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = self.open_preview(
-            Preview {
-                name: "Synthetic layout example.png".into(),
-                size: bytes.len() as u64,
-                width: 1440,
-                height: 800,
-                image: None,
-                thumb: None,
-                id: 0,
-                source: None,
-                target: None,
-                error: None,
-            },
-            window,
-            cx,
-        );
-        Self::decode_preview(id, cx, move || Ok(bytes));
-        cx.notify();
-    }
-
     /// Opens a chip's image in the preview.
     pub fn preview_pending(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.attaching.pending.iter().find(|p| p.key == key) else {
@@ -1327,7 +1300,7 @@ mod tests {
                 cx,
             )
         });
-        let events = include_str!("../terminal_demo/programs.jsonl")
+        let events = include_str!("programs.jsonl")
             .lines()
             .map(|line| {
                 let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -1364,21 +1337,7 @@ mod tests {
         use super::super::{Followed, Key};
         use ev_client::Signal;
         use serde_json::json;
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                    "test",
-                ),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let (view, cx) = cx.add_window_view(|_, cx| crate::session::test_view("test", "test", cx));
         let values = [
             json!({"type":"session", "session":{"id":"test", "cwd":"/tmp"}}),
             json!({"type":"turn.start", "turn_start":{"id":"t"}}),

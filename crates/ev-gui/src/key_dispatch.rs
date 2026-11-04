@@ -3,36 +3,9 @@
 //! The key pieces to making a key binding work are to define an action,
 //! implement a method that takes that action as a type parameter,
 //! and then to register the action during render on a focused node
-//! with a keymap context:
-//!
-//! ```ignore
-//! actions!(editor,[Undo, Redo]);
-//!
-//! impl Editor {
-//!   fn undo(&mut self, _: &Undo, _window: &mut Window, _cx: &mut Context<Self>) { ... }
-//!   fn redo(&mut self, _: &Redo, _window: &mut Window, _cx: &mut Context<Self>) { ... }
-//! }
-//!
-//! impl Render for Editor {
-//!   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-//!     div()
-//!       .track_focus(&self.focus_handle(cx))
-//!       .key_context("Editor")
-//!       .on_action(cx.listener(Editor::undo))
-//!       .on_action(cx.listener(Editor::redo))
-//!     ...
-//!    }
-//! }
-//!```
+//! with a keymap context.
 //!
 //! The keybindings themselves are managed independently by calling cx.bind_keys().
-//!
-//! ```ignore
-//! cx.bind_keys([
-//!   KeyBinding::new("cmd-z", Editor::undo, Some("Editor")),
-//!   KeyBinding::new("cmd-shift-z", Editor::redo, Some("Editor")),
-//! ])
-//! ```
 //!
 //! With all of this in place, ev-gui will ensure that if you have an Editor that contains
 //! the focus, hitting cmd-z will Undo.
@@ -48,8 +21,8 @@
 //!  KeyBinding::new("cmd-k left", pane::SplitLeft, Some("Pane"))
 
 use crate::{
-    Action, ActionRegistry, App, DispatchPhase, EntityId, FocusId, KeyBinding, KeyContext, Keymap,
-    Keystroke, ModifiersChangedEvent, Window,
+    Action, App, DispatchPhase, EntityId, FocusId, KeyBinding, KeyContext, Keymap, Keystroke,
+    ModifiersChangedEvent, Window,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -74,7 +47,6 @@ pub(crate) struct DispatchTree {
     focusable_node_ids: FxHashMap<FocusId, DispatchNodeId>,
     view_node_ids: FxHashMap<EntityId, DispatchNodeId>,
     keymap: Rc<RefCell<Keymap>>,
-    action_registry: Rc<ActionRegistry>,
 }
 
 #[derive(Default)]
@@ -133,7 +105,7 @@ pub(crate) struct DispatchActionListener {
 }
 
 impl DispatchTree {
-    pub fn new(keymap: Rc<RefCell<Keymap>>, action_registry: Rc<ActionRegistry>) -> Self {
+    pub fn new(keymap: Rc<RefCell<Keymap>>) -> Self {
         Self {
             node_stack: Vec::new(),
             context_stack: Vec::new(),
@@ -142,7 +114,6 @@ impl DispatchTree {
             focusable_node_ids: FxHashMap::default(),
             view_node_ids: FxHashMap::default(),
             keymap,
-            action_registry,
         }
     }
 
@@ -356,25 +327,6 @@ impl DispatchTree {
         false
     }
 
-    pub fn available_actions(&self, target: DispatchNodeId) -> Vec<Box<dyn Action>> {
-        let mut actions = Vec::<Box<dyn Action>>::new();
-        for node_id in self.dispatch_path(target) {
-            let node = &self.nodes[node_id.0];
-            for DispatchActionListener { action_type, .. } in &node.action_listeners {
-                if let Err(ix) = actions.binary_search_by_key(action_type, |a| a.as_any().type_id())
-                {
-                    // Intentionally silence these errors without logging.
-                    // If an action cannot be built by default, it's not available.
-                    let action = self.action_registry.build_action_type(action_type).ok();
-                    if let Some(action) = action {
-                        actions.insert(ix, action);
-                    }
-                }
-            }
-        }
-        actions
-    }
-
     pub fn is_action_available(&self, action: &dyn Action, target: DispatchNodeId) -> bool {
         for node_id in self.dispatch_path(target) {
             let node = &self.nodes[node_id.0];
@@ -409,23 +361,6 @@ impl DispatchTree {
             })
             .cloned()
             .collect()
-    }
-
-    /// Returns the highest precedence binding for the given action and context stack. This is the
-    /// same as the last result of `bindings_for_action`, but more efficient than getting all bindings.
-    pub fn highest_precedence_binding_for_action(
-        &self,
-        action: &dyn Action,
-        context_stack: &[KeyContext],
-    ) -> Option<KeyBinding> {
-        let keymap = self.keymap.borrow();
-        keymap
-            .bindings_for_action(action)
-            .rev()
-            .find(|binding| {
-                Self::binding_matches_predicate_and_not_shadowed(&keymap, binding, context_stack)
-            })
-            .cloned()
     }
 
     fn binding_matches_predicate_and_not_shadowed(
@@ -618,9 +553,9 @@ mod tests {
     use std::{cell::RefCell, ops::Range, rc::Rc};
 
     use crate::{
-        Action, ActionRegistry, App, Bounds, Context, DispatchTree, FocusHandle, InputHandler,
-        IntoElement, KeyBinding, KeyContext, Keymap, Pixels, Point, Render, TestAppContext,
-        UTF16Selection, Window,
+        Action, App, Bounds, Context, DispatchTree, FocusHandle, InputHandler, IntoElement,
+        KeyBinding, KeyContext, Keymap, Pixels, Point, Render, TestAppContext, UTF16Selection,
+        Window,
     };
 
     #[derive(PartialEq, Eq)]
@@ -631,26 +566,12 @@ mod tests {
             "test::TestAction"
         }
 
-        fn name_for_type() -> &'static str
-        where
-            Self: ::std::marker::Sized,
-        {
-            "test::TestAction"
-        }
-
         fn partial_eq(&self, action: &dyn Action) -> bool {
             action.as_any().downcast_ref::<Self>() == Some(self)
         }
 
         fn boxed_clone(&self) -> std::boxed::Box<dyn Action> {
             Box::new(TestAction)
-        }
-
-        fn build(_value: serde_json::Value) -> anyhow::Result<Box<dyn Action>>
-        where
-            Self: Sized,
-        {
-            Ok(Box::new(TestAction))
         }
     }
 
@@ -662,17 +583,13 @@ mod tests {
             Some("ProjectPanel"),
         )]);
 
-        let mut registry = ActionRegistry::default();
-
-        registry.load_action::<TestAction>();
-
         let keymap = Rc::new(RefCell::new(keymap));
 
-        let tree = DispatchTree::new(keymap, Rc::new(registry));
+        let tree = DispatchTree::new(keymap);
 
         let contexts = vec![
-            KeyContext::parse("Workspace").unwrap(),
-            KeyContext::parse("ProjectPanel").unwrap(),
+            KeyContext::from("Workspace"),
+            KeyContext::from("ProjectPanel"),
         ];
 
         let keybinding = tree.bindings_for_action(&TestAction, &contexts);

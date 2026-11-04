@@ -48,19 +48,8 @@ impl Render for Timeline {
 #[ev_gui::test]
 fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut v = SessionView::with_feed(
-            "test".into(),
-            "s".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
-        let batch = events()
-            .into_iter()
-            .map(|e| Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-            .collect();
+        let mut v = crate::session::closed_view("test", "s", cx);
+        let batch = crate::session::batch(events());
         v.apply(batch, cx);
         v
     });
@@ -154,15 +143,7 @@ fn milestones_live_update_matches_replay_without_conversation_rows(
     cx: &mut ev_gui::TestAppContext,
 ) {
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut v = SessionView::with_feed(
-            "test".into(),
-            "s".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut v = crate::session::closed_view("test", "s", cx);
         let mut log = events();
         let update = log.pop().unwrap();
         v.apply(

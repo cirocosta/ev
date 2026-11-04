@@ -109,11 +109,11 @@ impl Manager {
             // change, so a listing folds the journal instead.
             if let Some(metadata) = metadata.as_ref().filter(|_| !poisoned) {
                 let summary = Arc::new(crate::summarize_durable(&owner.state));
-                let mut peeks = self.peeks();
-                peeks
+                let mut summaries = self.summaries();
+                summaries
                     .map
                     .insert(id.to_owned(), (crate::stamp(metadata), summary));
-                peeks.changed = true;
+                summaries.changed = true;
             }
             if let Some(metadata) = &metadata {
                 use std::os::unix::fs::MetadataExt as _;

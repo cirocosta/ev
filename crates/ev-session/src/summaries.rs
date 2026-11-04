@@ -87,23 +87,23 @@ pub(crate) struct Snapshot {
 
 /// The summaries of `ids` to write, when one was added since the last
 /// snapshot.
-pub(crate) fn snapshot(peeks: &mut KeptSummaries, ids: &[String]) -> Option<Snapshot> {
-    if !peeks.changed {
+pub(crate) fn snapshot(kept: &mut KeptSummaries, ids: &[String]) -> Option<Snapshot> {
+    if !kept.changed {
         return None;
     }
-    peeks.changed = false;
-    peeks.snapshots += 1;
+    kept.changed = false;
+    kept.snapshots += 1;
     let summaries = ids
         .iter()
         .filter_map(|id| {
-            let (stamp, summary) = peeks.map.get(id)?;
+            let (stamp, summary) = kept.map.get(id)?;
             Some((id.clone(), stamp.clone(), summary.clone()))
         })
         .collect();
     Some(Snapshot {
         summaries,
-        number: peeks.snapshots,
-        written: peeks.written.clone(),
+        number: kept.snapshots,
+        written: kept.written.clone(),
     })
 }
 
@@ -158,24 +158,23 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ev-summaries-{}", crate::new_id()));
         fs::create_dir(&root).unwrap();
         let directory = root.as_path();
-        let mut peeks = KeptSummaries::default();
-        peeks.map.insert(
+        let mut kept = KeptSummaries::default();
+        kept.map.insert(
             "a".into(),
             ("1:2:3".into(), Arc::new(json!({"id":"a","title":"kept"}))),
         );
-        peeks
-            .map
+        kept.map
             .insert("gone".into(), ("4".into(), Arc::new(json!({}))));
-        peeks.map.insert(
+        kept.map.insert(
             "b".into(),
             ("5".into(), Arc::new(json!({"id":"b","n":1.50,"z":[]}))),
         );
-        peeks.changed = true;
-        let older = snapshot(&mut peeks, &["b".into()]).unwrap();
-        assert!(!peeks.changed);
-        assert!(snapshot(&mut peeks, &["a".into()]).is_none());
-        peeks.changed = true;
-        snapshot(&mut peeks, &["b".into(), "a".into()])
+        kept.changed = true;
+        let older = snapshot(&mut kept, &["b".into()]).unwrap();
+        assert!(!kept.changed);
+        assert!(snapshot(&mut kept, &["a".into()]).is_none());
+        kept.changed = true;
+        snapshot(&mut kept, &["b".into(), "a".into()])
             .unwrap()
             .write(directory);
         // an older snapshot that gets to its write later does not replace
@@ -188,7 +187,7 @@ mod tests {
         let summaries: Map<String, Value> = ["a", "b"]
             .into_iter()
             .map(|id| {
-                let (stamp, summary) = &peeks.map[id];
+                let (stamp, summary) = &kept.map[id];
                 (id.into(), json!({"stamp": stamp, "summary": **summary}))
             })
             .collect();

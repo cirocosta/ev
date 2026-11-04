@@ -1,8 +1,4 @@
-use std::{
-    hash::{Hash, Hasher},
-    iter, mem,
-    ops::Range,
-};
+use std::hash::{Hash, Hasher};
 
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
@@ -11,10 +7,27 @@ use crate::{
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
     point, quad, rems, size,
 };
-use ev_gui_refineable::Refineable;
-use rustc_hash::FxHashSet as HashSet;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use ev_gui_macros::Refineable;
+
+/// A type that can be selectively overridden by a partial update, its refinement.
+pub trait Refineable: Clone {
+    /// The partial form of this type.
+    type Refinement: Refineable<Refinement = Self::Refinement> + IsEmpty + Default;
+
+    /// Applies the given refinement to this instance, modifying it in place.
+    ///
+    /// Only non-empty values in the refinement are applied.
+    ///
+    /// * For refineable fields, this recursively calls `refine`.
+    /// * For other fields, the value is replaced if present in the refinement.
+    fn refine(&mut self, refinement: &Self::Refinement);
+}
+
+/// Whether a refinement changes anything.
+pub trait IsEmpty {
+    /// Returns `true` if applying this refinement would have no effect.
+    fn is_empty(&self) -> bool;
+}
 
 /// Use this struct for interfacing with the 'debug_below' styling from your own elements.
 /// If a parent element has this style set on it, then this struct will be set as a global in
@@ -140,7 +153,7 @@ impl ObjectFit {
 
 /// The CSS styling that can be applied to an element via the `Styled` trait
 #[derive(Clone, Refineable, Debug)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[refineable(Debug, PartialEq)]
 pub struct Style {
     /// What layout strategy should be used?
     pub display: Display,
@@ -152,8 +165,6 @@ pub struct Style {
     /// How children overflowing their container should affect layout
     #[refineable]
     pub overflow: Point<Overflow>,
-    /// How much space (in points) should be reserved for the scrollbars of `Overflow::Scroll` and `Overflow::Auto` nodes.
-    pub scrollbar_width: AbsoluteLength,
     /// Whether both x and y axis should be scrollable at the same time.
     pub allow_concurrent_scroll: bool,
     /// Whether scrolling should be restricted to the axis indicated by the mouse wheel.
@@ -213,10 +224,6 @@ pub struct Style {
     // Alignment properties
     /// How this node's children aligned in the cross/block axis?
     pub align_items: Option<AlignItems>,
-    /// How this node should be aligned in the cross/block axis. Falls back to the parents [`AlignItems`] if not set
-    pub align_self: Option<AlignSelf>,
-    /// How should content contained within this item be aligned in the cross/block axis
-    pub align_content: Option<AlignContent>,
     /// How should contained within this item be aligned in the main/inline axis
     pub justify_content: Option<JustifyContent>,
     /// How large should the gaps between items in a flex container be?
@@ -276,7 +283,7 @@ impl Styled for StyleRefinement {
 }
 
 /// The value of the visibility property, similar to the CSS property `visibility`
-#[derive(Default, Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Visibility {
     /// The element should be drawn as normal.
     #[default]
@@ -286,7 +293,7 @@ pub enum Visibility {
 }
 
 /// The possible values of the box-shadow property
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BoxShadow {
     /// What color should the shadow have?
     pub color: Hsla,
@@ -299,7 +306,7 @@ pub struct BoxShadow {
 }
 
 /// How to handle whitespace in text
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum WhiteSpace {
     /// Normal line wrapping when text overflows the width of the element
     #[default]
@@ -309,7 +316,7 @@ pub enum WhiteSpace {
 }
 
 /// How to truncate text that overflows the width of the element
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextOverflow {
     /// Truncate the text when it doesn't fit, and represent this truncation by displaying the
     /// provided string.
@@ -317,7 +324,7 @@ pub enum TextOverflow {
 }
 
 /// How to align text within the element
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum TextAlign {
     /// Align the text to the left of the element
     #[default]
@@ -332,7 +339,7 @@ pub enum TextAlign {
 
 /// The properties that can be used to style text in ev-gui
 #[derive(Refineable, Clone, Debug, PartialEq)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[refineable(Debug, PartialEq)]
 pub struct TextStyle {
     /// The color of the text
     pub color: Hsla,
@@ -384,7 +391,6 @@ impl Default for TextStyle {
     fn default() -> Self {
         TextStyle {
             color: black(),
-            // todo(linux) make this configurable or choose better default
             font_family: ".SystemUIFont".into(),
             font_features: FontFeatures::default(),
             font_fallbacks: None,
@@ -611,7 +617,6 @@ impl Style {
                         .first()
                         .map(|stop| stop.color)
                         .unwrap_or_default(),
-                    BackgroundTag::PatternSlash => color.solid,
                 },
                 None => Hsla::default(),
             };
@@ -714,7 +719,6 @@ impl Default for Style {
             },
             allow_concurrent_scroll: false,
             restrict_scroll_to_axis: false,
-            scrollbar_width: AbsoluteLength::default(),
             position: Position::Relative,
             inset: Edges::auto(),
             margin: Edges::<Length>::zero(),
@@ -727,8 +731,6 @@ impl Default for Style {
             gap: Size::default(),
             // Alignment
             align_items: None,
-            align_self: None,
-            align_content: None,
             justify_content: None,
             // Flexbox
             flex_direction: FlexDirection::Row,
@@ -754,9 +756,7 @@ impl Default for Style {
 }
 
 /// The properties that can be applied to an underline.
-#[derive(
-    Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub struct UnderlineStyle {
     /// The thickness of the underline.
     pub thickness: Pixels,
@@ -769,9 +769,7 @@ pub struct UnderlineStyle {
 }
 
 /// The properties that can be applied to a strikethrough.
-#[derive(
-    Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Refineable, Copy, Clone, Default, Debug, PartialEq, Eq, Hash)]
 pub struct StrikethroughStyle {
     /// The thickness of the strikethrough.
     pub thickness: Pixels,
@@ -781,7 +779,7 @@ pub struct StrikethroughStyle {
 }
 
 /// The kinds of fill that can be applied to a shape.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
     /// A solid color fill.
     Color(Background),
@@ -918,132 +916,39 @@ impl From<Rgba> for HighlightStyle {
     }
 }
 
-/// Combine and merge the highlights and ranges in the two iterators.
-pub fn combine_highlights(
-    a: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
-    b: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
-) -> impl Iterator<Item = (Range<usize>, HighlightStyle)> {
-    let mut endpoints = Vec::new();
-    let mut highlights = Vec::new();
-    for (range, highlight) in a.into_iter().chain(b) {
-        if !range.is_empty() {
-            let highlight_id = highlights.len();
-            endpoints.push((range.start, highlight_id, true));
-            endpoints.push((range.end, highlight_id, false));
-            highlights.push(highlight);
-        }
-    }
-    endpoints.sort_unstable_by_key(|(position, _, _)| *position);
-    let mut endpoints = endpoints.into_iter().peekable();
-
-    let mut active_styles = HashSet::default();
-    let mut ix = 0;
-    iter::from_fn(move || {
-        while let Some((endpoint_ix, highlight_id, is_start)) = endpoints.peek() {
-            let prev_index = mem::replace(&mut ix, *endpoint_ix);
-            if ix > prev_index && !active_styles.is_empty() {
-                let current_style = active_styles
-                    .iter()
-                    .fold(HighlightStyle::default(), |acc, highlight_id| {
-                        acc.highlight(highlights[*highlight_id])
-                    });
-                return Some((prev_index..ix, current_style));
-            }
-
-            if *is_start {
-                active_styles.insert(*highlight_id);
-            } else {
-                active_styles.remove(highlight_id);
-            }
-            endpoints.next();
-        }
-        None
-    })
-}
-
-/// Used to control how child nodes are aligned.
-/// For Flexbox it controls alignment in the cross axis
-/// For Grid it controls alignment in the block axis
+/// Used to control how child nodes are aligned in the cross axis.
 ///
 /// [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/align-items)
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum AlignItems {
-    /// Items are packed toward the start of the axis
-    Start,
-    /// Items are packed toward the end of the axis
-    End,
-    /// Items are packed towards the flex-relative start of the axis.
-    ///
-    /// For flex containers with flex_direction RowReverse or ColumnReverse this is equivalent
-    /// to End. In all other cases it is equivalent to Start.
+    /// Items are packed towards the start of the axis.
     FlexStart,
-    /// Items are packed towards the flex-relative end of the axis.
-    ///
-    /// For flex containers with flex_direction RowReverse or ColumnReverse this is equivalent
-    /// to Start. In all other cases it is equivalent to End.
+    /// Items are packed towards the end of the axis.
     FlexEnd,
     /// Items are packed along the center of the cross axis
     Center,
     /// Items are aligned such as their baselines align
     Baseline,
-    /// Stretch to fill the container
-    Stretch,
 }
-/// Used to control how the specified nodes is aligned.
-/// Overrides the parent Node's `AlignItems` property.
-/// For Flexbox it controls alignment in the cross axis
-/// For Grid it controls alignment in the block axis
-///
-/// [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/align-self)
-pub type AlignSelf = AlignItems;
 
-/// Sets the distribution of space between and around content items
-/// For Flexbox it controls alignment in the cross axis
-/// For Grid it controls alignment in the block axis
+/// Sets the distribution of space between and around items in the main axis.
 ///
-/// [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/align-content)
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize, JsonSchema)]
-pub enum AlignContent {
-    /// Items are packed toward the start of the axis
-    Start,
+/// [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/justify-content)
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum JustifyContent {
     /// Items are packed toward the end of the axis
     End,
-    /// Items are packed towards the flex-relative start of the axis.
-    ///
-    /// For flex containers with flex_direction RowReverse or ColumnReverse this is equivalent
-    /// to End. In all other cases it is equivalent to Start.
-    FlexStart,
-    /// Items are packed towards the flex-relative end of the axis.
-    ///
-    /// For flex containers with flex_direction RowReverse or ColumnReverse this is equivalent
-    /// to Start. In all other cases it is equivalent to End.
-    FlexEnd,
     /// Items are centered around the middle of the axis
     Center,
-    /// Items are stretched to fill the container
-    Stretch,
     /// The first and last items are aligned flush with the edges of the container (no gap)
     /// The gap between items is distributed evenly.
     SpaceBetween,
-    /// The gap between the first and last items is exactly THE SAME as the gap between items.
-    /// The gaps are distributed evenly
-    SpaceEvenly,
-    /// The gap between the first and last items is exactly HALF the gap between items.
-    /// The gaps are distributed evenly in proportion to these ratios.
-    SpaceAround,
 }
-
-/// Sets the distribution of space between and around content items
-/// For Flexbox it controls alignment in the main axis
-/// For Grid it controls alignment in the inline axis
-///
-/// [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/justify-content)
-pub type JustifyContent = AlignContent;
 
 /// Sets the layout used for the children of this node
 ///
 /// The default values depends on on which feature flags are enabled. The order of precedence is: Flex, Grid, Block, None.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Display {
     /// The children will follow the block layout algorithm
     Block,
@@ -1059,15 +964,13 @@ pub enum Display {
 /// Defaults to [`FlexWrap::NoWrap`]
 ///
 /// [Specification](https://www.w3.org/TR/css-flexbox-1/#flex-wrap-property)
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum FlexWrap {
     /// Items will not wrap and stay on a single line
     #[default]
     NoWrap,
     /// Items will wrap according to this item's [`FlexDirection`]
     Wrap,
-    /// Items will wrap in the opposite direction to this item's [`FlexDirection`]
-    WrapReverse,
 }
 
 /// The direction of the flexbox layout main axis.
@@ -1081,7 +984,7 @@ pub enum FlexWrap {
 /// The default behavior is [`FlexDirection::Row`].
 ///
 /// [Specification](https://www.w3.org/TR/css-flexbox-1/#flex-direction-property)
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum FlexDirection {
     /// Defines +x as the main axis
     ///
@@ -1092,14 +995,6 @@ pub enum FlexDirection {
     ///
     /// Items will be added from top to bottom in a column.
     Column,
-    /// Defines -x as the main axis
-    ///
-    /// Items will be added from right to left in a row.
-    RowReverse,
-    /// Defines -y as the main axis
-    ///
-    /// Items will be added from bottom to top in a column.
-    ColumnReverse,
 }
 
 /// How children overflowing their container should affect layout
@@ -1109,26 +1004,21 @@ pub enum FlexDirection {
 /// the main ones being:
 ///
 ///   - The automatic minimum size Flexbox/CSS Grid items with non-`Visible` overflow is `0` rather than being content based
-///   - `Overflow::Scroll` nodes have space in the layout reserved for a scrollbar (width controlled by the `scrollbar_width` property)
 ///
-/// We only implement the layout related secondary effects as we are not concerned with drawing/painting. The amount of space reserved for
-/// a scrollbar is controlled by the `scrollbar_width` property. If this is `0` then `Scroll` behaves identically to `Hidden`.
+/// We only implement the layout related secondary effects as we are not concerned with drawing/painting. No space is reserved for a
+/// scrollbar, so `Scroll` behaves identically to `Hidden`.
 ///
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/overflow>
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Overflow {
     /// The automatic minimum size of this node as a flexbox/grid item should be based on the size of its content.
     /// Content that overflows this node *should* contribute to the scroll region of its parent.
     #[default]
     Visible,
-    /// The automatic minimum size of this node as a flexbox/grid item should be based on the size of its content.
-    /// Content that overflows this node should *not* contribute to the scroll region of its parent.
-    Clip,
     /// The automatic minimum size of this node as a flexbox/grid item should be `0`.
     /// Content that overflows this node should *not* contribute to the scroll region of its parent.
     Hidden,
-    /// The automatic minimum size of this node as a flexbox/grid item should be `0`. Additionally, space should be reserved
-    /// for a scrollbar. The amount of space reserved is controlled by the `scrollbar_width` property.
+    /// The automatic minimum size of this node as a flexbox/grid item should be `0`.
     /// Content that overflows this node should *not* contribute to the scroll region of its parent.
     Scroll,
 }
@@ -1142,7 +1032,7 @@ pub enum Overflow {
 /// which can be unintuitive.
 ///
 /// [`Position::Relative`] is the default value, in contrast to the default behavior in CSS.
-#[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Position {
     /// The offset is computed relative to the final position given by the layout algorithm.
     /// Offsets do not affect the position of any other items; they are effectively a correction factor applied at the end.
@@ -1244,95 +1134,6 @@ mod tests {
         assert_eq!(
             style_c, expected_style,
             "Blending styles should blend properties where possible and override all others"
-        );
-    }
-
-    #[test]
-    fn test_combine_highlights() {
-        assert_eq!(
-            combine_highlights(
-                [
-                    (0..5, green().into()),
-                    (4..10, FontWeight::BOLD.into()),
-                    (15..20, yellow().into()),
-                ],
-                [
-                    (2..6, FontStyle::Italic.into()),
-                    (1..3, blue().into()),
-                    (21..23, red().into()),
-                ]
-            )
-            .collect::<Vec<_>>(),
-            [
-                (
-                    0..1,
-                    HighlightStyle {
-                        color: Some(green()),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    1..2,
-                    HighlightStyle {
-                        color: Some(blue()),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    2..3,
-                    HighlightStyle {
-                        color: Some(blue()),
-                        font_style: Some(FontStyle::Italic),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    3..4,
-                    HighlightStyle {
-                        color: Some(green()),
-                        font_style: Some(FontStyle::Italic),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    4..5,
-                    HighlightStyle {
-                        color: Some(green()),
-                        font_weight: Some(FontWeight::BOLD),
-                        font_style: Some(FontStyle::Italic),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    5..6,
-                    HighlightStyle {
-                        font_weight: Some(FontWeight::BOLD),
-                        font_style: Some(FontStyle::Italic),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    6..10,
-                    HighlightStyle {
-                        font_weight: Some(FontWeight::BOLD),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    15..20,
-                    HighlightStyle {
-                        color: Some(yellow()),
-                        ..Default::default()
-                    }
-                ),
-                (
-                    21..23,
-                    HighlightStyle {
-                        color: Some(red()),
-                        ..Default::default()
-                    }
-                )
-            ]
         );
     }
 }

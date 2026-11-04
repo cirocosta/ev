@@ -7,10 +7,8 @@ use ev_gui::{
     Subscription, Task, Window, actions, px,
 };
 
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 mod activity;
 mod ancestry;
@@ -57,7 +55,7 @@ mod window_keys;
 mod workbench;
 mod workbench_ui;
 
-use crate::attention::{self, Halos, Seen, Spots};
+use crate::attention::{self, Seen};
 use crate::crumbs::Reveal;
 use crate::feed::MachineSessions;
 use crate::notify::{Bell, Center, Inbox, InboxEvent, Toasts};
@@ -192,11 +190,10 @@ pub struct Root {
     /// Which change of the listing in place this is, for the sidebar to
     /// tell its rows still apply.
     listing_changes: u64,
-    /// What the sidebar's rows were last built from, and how often the
-    /// dots they hold breathe: hovering a row redraws the sidebar, and
-    /// over tens of thousands of sessions building rows takes longer
-    /// than a frame.
-    side_built: Option<(u64, Option<Duration>)>,
+    /// What the sidebar's rows were last built from: hovering a row
+    /// redraws the sidebar, and over tens of thousands of sessions
+    /// building rows takes longer than a frame.
+    side_built: Option<u64>,
     /// Where each listed session is, built once per listing: the tab
     /// strip looks every tab up on every frame.
     listed_at: std::cell::RefCell<ListedAt>,
@@ -249,16 +246,9 @@ pub struct Root {
     deletion: Option<delete::Confirmation>,
     /// Actions on their way.
     sending: HashSet<(Key, card::Act)>,
-    /// The fastest frame interval the dots drawn last asked for, and the
-    /// timer that redraws them; none when no drawn dot moves.
-    dot_interval: Cell<Option<Duration>>,
-    breath: Option<(Duration, Task<()>)>,
-    /// Where the moving dots are, and the view that animates them.
-    spots: Spots,
-    halos: Entity<Halos>,
     sidebar_view: Entity<Part>,
     /// The main pane with no session open, a view of its own like the
-    /// sidebar, so that a frame of the halos does not build it again.
+    /// sidebar, so that a frame of an overlay does not build it again.
     empty_view: Entity<Part>,
     /// The notifications of every machine, and the views that draw them,
     /// each of its own, so that a notification redraws only them.
@@ -455,8 +445,7 @@ impl Root {
         let me = cx.entity();
         let sidebar_view = cx.new(|cx| Part::new(&me, Root::draw_sidebar, cx));
         let empty_view = cx.new(|cx| Part::new(&me, Root::empty_state, cx));
-        let (spots, inbox) = (Spots::default(), cx.new(|_| Inbox::new()));
-        let halos = cx.new(|_| Halos::new(spots.clone()));
+        let inbox = cx.new(|_| Inbox::new());
         let toasts = cx.new(|cx| Toasts::new(inbox.clone(), cx));
         let bell = cx.new(|cx| Bell::new(inbox.clone(), cx));
         let center = cx.new(|cx| Center::new(inbox.clone(), cx));
@@ -547,10 +536,6 @@ impl Root {
             armed: None,
             deletion: None,
             sending: HashSet::new(),
-            dot_interval: Cell::new(None),
-            breath: None,
-            spots,
-            halos,
             sidebar_view,
             empty_view,
             inbox,
@@ -588,12 +573,6 @@ impl Root {
                     let sidebar = (now[0] - widths[0]).abs() > 0.1;
                     let inspector = (now[1] - widths[1]).abs() > 0.1;
                     widths = now;
-                    if sidebar && now[0] <= 0. {
-                        // the cached sidebar will not draw to retire its last dots.
-                        root.spots.borrow_mut().clear();
-                        root.dot_interval.set(None);
-                        root.sync_breath(cx);
-                    }
                     let external = root.workbench.columns.len() > 1;
                     if sidebar || (inspector && external) {
                         cx.notify();

@@ -1,5 +1,10 @@
 //! ev-view: a native viewer for ev sessions.
 
+// modules other viewer crates own, reached as if local (`crate::theme`).
+use ev_view_document::{diagram, file_preview, images, markdown, svg};
+use ev_view_editor::file_editor;
+use ev_view_ui::{border, editor, icons, perf, selection, theme};
+
 mod activity;
 mod annotation;
 mod archive_review;
@@ -7,7 +12,6 @@ mod archives;
 mod attention;
 #[cfg(feature = "perf")]
 mod bench;
-use ev_view_ui::border;
 mod cards;
 mod changes;
 mod cli;
@@ -17,31 +21,24 @@ mod comments;
 mod composer;
 mod connect_machine;
 mod crumbs;
-use ev_view_document::diagram;
 mod dictation;
 mod diff;
 mod directory_session;
 mod draft_editor;
 mod dump;
-use ev_view_ui::editor;
 mod feed;
-mod forms;
-use ev_view_document::file_preview;
-use ev_view_editor::file_editor;
 mod flame;
+mod fork_intents;
+mod forms;
 mod goal;
-use ev_view_document::images;
-use ev_view_ui::icons;
 mod inspector;
 mod instance;
 mod jev;
 mod layout;
 mod machine;
-use ev_view_document::markdown;
 mod memory;
 mod new_session;
 mod notify;
-use ev_view_ui::perf;
 mod page;
 mod placement;
 mod processes;
@@ -51,7 +48,6 @@ mod record;
 mod refs;
 mod review;
 mod root;
-use ev_view_ui::selection;
 mod session;
 mod settings;
 mod shortcuts;
@@ -59,11 +55,7 @@ mod skills;
 mod sound;
 mod subagent;
 mod summary;
-use ev_view_document::svg;
 mod terminal;
-mod terminal_demo;
-use ev_view_ui::theme;
-mod fork_intents;
 mod timeline;
 mod tools;
 mod voice;
@@ -86,7 +78,7 @@ type SessionKey = (String, String);
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | memory-demo | terminal-demo [--feed] | timeline-demo | activity-demo | program-demo]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test]";
 
 fn main() {
     perf::started();
@@ -107,46 +99,16 @@ fn main() {
         ["settings"] => open_window(instance::Request::Settings),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
-        ["memory-demo"] => memory::demo::open(),
-        ["terminal-demo"] | ["terminal-demo", "--feed"] => {
-            terminal_demo::open(terminal_demo::Demo::Feed);
-        }
-        ["timeline-demo"] => terminal_demo::open(terminal_demo::Demo::Timeline),
-        ["activity-demo"] => terminal_demo::open(terminal_demo::Demo::Activity),
-        ["program-demo"] => terminal_demo::open(terminal_demo::Demo::Programs),
         ["dump", rest @ ..] => dump_command(rest),
-        #[cfg(feature = "perf")]
-        [mode @ ("composer-preview" | "question-preview")] => {
-            let questions = *mode == "question-preview";
-            run_app(move |cx| {
-                if questions {
-                    session::preview::open_questions(cx);
-                } else {
-                    session::preview::open_composers(cx);
-                }
-            });
-        }
-        #[cfg(feature = "perf")]
-        [mode @ ("visibility-preview" | "machine-preview")] => {
-            let machine = *mode == "machine-preview";
-            run_app(move |cx| session::exploring::preview::open(cx, machine));
-        }
-        #[cfg(feature = "perf")]
-        ["scroll-preview", size @ ("short" | "long")] => {
-            let short = *size == "short";
-            run_app(move |cx| root::perf::scroll_preview(cx, short));
-        }
-        #[cfg(feature = "perf")]
-        ["feed-style-preview", scene] => {
-            let scene = (*scene).to_owned();
-            run_app(move |cx| session::style_preview::open(cx, &scene));
-        }
-        #[cfg(feature = "perf")]
-        ["feed-preview"] => run_app(session::preview::open),
         #[cfg(feature = "perf")]
         ["perf", rest @ ..] => {
             let rest: Vec<String> = rest.iter().map(|s| (*s).to_string()).collect();
-            run_app(move |cx| bench::main(&rest, cx));
+            Application::new()
+                .with_assets(icons::Assets)
+                .run(move |cx: &mut App| {
+                    setup(cx);
+                    bench::main(&rest, cx);
+                });
         }
         _ => {
             eprintln!("{USAGE}");
@@ -180,16 +142,6 @@ fn exit_on_error(result: Result<(), String>) {
         eprintln!("ev-view: {err}");
         std::process::exit(1);
     }
-}
-
-/// Runs a window process that needs only the common setup.
-fn run_app(open: impl FnOnce(&mut App) + 'static) {
-    Application::new()
-        .with_assets(icons::Assets)
-        .run(move |cx: &mut App| {
-            setup(cx);
-            open(cx);
-        });
 }
 
 /// Loads what every window draws with.

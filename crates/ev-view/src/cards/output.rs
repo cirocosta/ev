@@ -562,12 +562,6 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn a_single_wrapped_line_is_clipped_and_can_expand(cx: &mut TestAppContext) {
-        let text = "wrapped output ".repeat(100);
-        assert_eq!(height(cx, text.clone(), false), px(294.));
-        assert!(height(cx, text, true) > px(294.));
-    }
-    #[ev_gui::test]
     fn resizing_and_toggling_remeasure_wrapped_output(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| Fixture {
             text: "wrapped output ".repeat(100),

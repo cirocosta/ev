@@ -340,7 +340,6 @@ mod tests {
     fn key(id: usize) -> AtlasKey {
         RenderImageParams {
             image_id: ImageId(id),
-            frame_index: 0,
         }
         .into()
     }

@@ -41,9 +41,9 @@ list_sources() {
 sha256() {
     local sum
     if command -v sha256sum >/dev/null 2>&1; then
-        sum=$(sha256sum "$1")
+        sum=$(sha256sum "$1") || return
     else
-        sum=$(shasum -a 256 "$1")
+        sum=$(shasum -a 256 "$1") || return
     fi
     printf '%s\n' "${sum%% *}"
 }
@@ -68,7 +68,7 @@ build_in_container() {
 }
 
 main() {
-    local root output
+    local root output hash
     root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
     cd "$root"
     cache=${EV_WORKER_CACHE:-"$root/.agi.local/workers"}
@@ -90,7 +90,8 @@ main() {
     list_sources >"$source_stage/files"
     tar --null -T "$source_stage/files" -cf "$source_stage/source.tar"
     tar -xf "$source_stage/source.tar" -C "$source_stage/source"
-    build_in_container "$(sha256 "$source_stage/source.tar")"
+    hash=$(sha256 "$source_stage/source.tar")
+    build_in_container "$hash"
     keep=1
     printf '%s\n' "$artifacts"
 }

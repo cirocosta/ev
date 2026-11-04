@@ -118,8 +118,8 @@ impl Editor {
         self.focus.focus(window);
     }
 
-    pub fn set_saving(&mut self, saving: bool, cx: &mut Context<Self>) {
-        self.saving = saving;
+    pub fn set_saving(&mut self, cx: &mut Context<Self>) {
+        self.saving = true;
         self.live = None;
         cx.notify();
     }
@@ -208,7 +208,7 @@ impl Editor {
         if !self.enabled(Control::Done) {
             return;
         }
-        self.set_saving(true, cx);
+        self.set_saving(cx);
         self.error = None;
         cx.emit(EditorEvent::Save(self.shapes.clone()));
     }

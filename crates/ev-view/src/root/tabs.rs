@@ -319,7 +319,7 @@ impl Root {
             )
             .tooltip(move |_, cx| cx.new(|_| TabHint(hint.clone())).into())
             .when(mark != crate::attention::Mark::Quiet, |tab| {
-                tab.child(crate::attention::dot(mark, None))
+                tab.child(crate::attention::dot(mark))
             })
             .child(tab_label(title, file))
             .child(Self::tab_close(index, surface, peer, close_hint, cx))
@@ -463,7 +463,7 @@ impl Root {
                 self.focus_composer(cx);
             }
         }
-        self.drop_hidden(None, cx);
+        self.drop_hidden(cx);
         cx.notify();
     }
 
@@ -643,7 +643,7 @@ impl Root {
             });
         }
         // hidden local work still participates in quit and deletion safeguards.
-        self.drop_hidden(None, cx);
+        self.drop_hidden(cx);
         cx.notify();
     }
 

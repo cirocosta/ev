@@ -42,8 +42,7 @@ fn session_sized(
         cx.bind_keys(search_bindings());
     });
     let view = cx.new(|cx| {
-        let (_, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed("machine".into(), "search".into(), crate::bench_client(), crate::subagent::Clients::default(), rx, cx);
+        let mut view = crate::session::closed_view("machine", "search", cx);
         for event in [
             json!({"type":"session","session":{"id":"search","cwd":"/w","settings":{"model":"m","permissions":"full-access"}}}),
             json!({"type":"turn.start","turn_start":{"id":"t1"}}),

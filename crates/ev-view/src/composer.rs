@@ -243,7 +243,7 @@ pub struct Composer<'a> {
     pub control: Control,
     pub waiting: Vec<Waiting>,
     pub notice: Option<String>,
-    /// A side question and its answer, above the box.
+    /// What shows above the box, such as the question a resume asks.
     pub aside: Option<AnyElement>,
     /// A destination indicator in the footer; never another input surface.
     pub destination: Option<AnyElement>,
@@ -1344,17 +1344,7 @@ mod tests {
     fn compact_footer_keeps_real_pickers_and_send_reachable(cx: &mut TestAppContext) {
         let sent = std::rc::Rc::new(std::cell::Cell::new(0));
         let (fixture, cx) = cx.add_window_view(|_, cx| {
-            let view = cx.new(|cx| {
-                let (_, rx) = async_channel::unbounded();
-                SessionView::with_feed(
-                    "m".into(),
-                    "s".into(),
-                    crate::bench_client(),
-                    crate::subagent::Clients::default(),
-                    rx,
-                    cx,
-                )
-            });
+            let view = cx.new(|cx| crate::session::closed_view("m", "s", cx));
             CompactFooter {
                 view,
                 control: Control::Mine,

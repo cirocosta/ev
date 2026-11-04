@@ -26,14 +26,15 @@ resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 # hashes the sidebar's per-session lookups; ev-gui already depends on it.
 rustc-hash = "2.1"
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+# preserve_order applies to serde_json across the viewer build, not just here.
+serde_json = { workspace = true, features = ["preserve_order", "raw_value"] }
 
 [dev-dependencies]
 tempfile = "3"
 ev-view-document = { path = "../ev-view-document", features = ["test-support"] }
 ev-view-editor = { path = "../ev-view-editor", features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
-# a headless window for the idle and breathing checks
+# a headless window for the idle checks
 ev-gui = { workspace = true, features = ["test-support"] }
 
 [features]

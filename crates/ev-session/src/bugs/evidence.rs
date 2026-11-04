@@ -1,5 +1,5 @@
 use super::{Candidate, PublicReport};
-use crate::{Result, SessionError, text};
+use crate::{Result, SessionError, clip, text};
 use ev_protocol::{Settings, model::Message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -83,13 +83,6 @@ pub(super) fn capture(
     }
     let input=json!({"report":report["request"],"through":report["through"],"sources":sources,"existing_issues":candidates}).to_string();
     (input, sources)
-}
-fn clip(text: &str, limit: usize) -> &str {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 impl Finding {
     pub(super) fn parse(

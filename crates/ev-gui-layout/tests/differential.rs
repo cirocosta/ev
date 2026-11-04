@@ -10,7 +10,7 @@
 )]
 
 use ev_gui_layout::style::{
-    AlignContent, AlignItems, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
+    AlignItems, Dimension, Display, FlexDirection, FlexWrap, JustifyContent, LengthPercentage,
     Overflow, Position,
 };
 use ev_gui_layout::{AvailableSpace, LayoutTree, NodeId, Point, Rect, Size, Style};
@@ -59,9 +59,7 @@ fn length_percentage(rng: &mut Rng, zero: u64, max: u64) -> LengthPercentage {
     }
 }
 
-const ALIGN_ITEMS: [AlignItems; 7] = [
-    AlignItems::Start,
-    AlignItems::End,
+const ALIGN_ITEMS: [AlignItems; 5] = [
     AlignItems::FlexStart,
     AlignItems::FlexEnd,
     AlignItems::Center,
@@ -69,16 +67,11 @@ const ALIGN_ITEMS: [AlignItems; 7] = [
     AlignItems::Stretch,
 ];
 
-const ALIGN_CONTENT: [AlignContent; 9] = [
-    AlignContent::Start,
-    AlignContent::End,
-    AlignContent::FlexStart,
-    AlignContent::FlexEnd,
-    AlignContent::Center,
-    AlignContent::Stretch,
-    AlignContent::SpaceBetween,
-    AlignContent::SpaceEvenly,
-    AlignContent::SpaceAround,
+const JUSTIFY_CONTENT: [JustifyContent; 4] = [
+    JustifyContent::Start,
+    JustifyContent::End,
+    JustifyContent::Center,
+    JustifyContent::SpaceBetween,
 ];
 
 fn random_style(rng: &mut Rng) -> Style {
@@ -96,7 +89,6 @@ fn random_style(rng: &mut Rng) -> Style {
     let overflow = [
         Overflow::Visible,
         Overflow::Visible,
-        Overflow::Clip,
         Overflow::Hidden,
         Overflow::Scroll,
     ];
@@ -109,19 +101,10 @@ fn random_style(rng: &mut Rng) -> Style {
         FlexDirection::Row,
         FlexDirection::Column,
         FlexDirection::Column,
-        FlexDirection::RowReverse,
-        FlexDirection::ColumnReverse,
     ]);
-    s.flex_wrap = rng.pick(&[
-        FlexWrap::NoWrap,
-        FlexWrap::NoWrap,
-        FlexWrap::Wrap,
-        FlexWrap::WrapReverse,
-    ]);
+    s.flex_wrap = rng.pick(&[FlexWrap::NoWrap, FlexWrap::NoWrap, FlexWrap::Wrap]);
     s.align_items = rng.chance(50).then(|| rng.pick(&ALIGN_ITEMS));
-    s.align_self = rng.chance(25).then(|| rng.pick(&ALIGN_ITEMS));
-    s.align_content = rng.chance(20).then(|| rng.pick(&ALIGN_CONTENT));
-    s.justify_content = rng.chance(40).then(|| rng.pick(&ALIGN_CONTENT));
+    s.justify_content = rng.chance(40).then(|| rng.pick(&JUSTIFY_CONTENT));
     if rng.chance(20) {
         s.inset = Rect {
             left: dimension(rng, 60, 40),
@@ -297,28 +280,20 @@ fn to_taffy(s: &Style) -> taffy::Style {
         LengthPercentage::Percent(p) => TLP::percent(p),
     };
     let align_items = |a: AlignItems| match a {
-        AlignItems::Start => taffy::AlignItems::Start,
-        AlignItems::End => taffy::AlignItems::End,
         AlignItems::FlexStart => taffy::AlignItems::FlexStart,
         AlignItems::FlexEnd => taffy::AlignItems::FlexEnd,
         AlignItems::Center => taffy::AlignItems::Center,
         AlignItems::Baseline => taffy::AlignItems::Baseline,
         AlignItems::Stretch => taffy::AlignItems::Stretch,
     };
-    let align_content = |a: AlignContent| match a {
-        AlignContent::Start => taffy::AlignContent::Start,
-        AlignContent::End => taffy::AlignContent::End,
-        AlignContent::FlexStart => taffy::AlignContent::FlexStart,
-        AlignContent::FlexEnd => taffy::AlignContent::FlexEnd,
-        AlignContent::Center => taffy::AlignContent::Center,
-        AlignContent::Stretch => taffy::AlignContent::Stretch,
-        AlignContent::SpaceBetween => taffy::AlignContent::SpaceBetween,
-        AlignContent::SpaceEvenly => taffy::AlignContent::SpaceEvenly,
-        AlignContent::SpaceAround => taffy::AlignContent::SpaceAround,
+    let justify_content = |a: JustifyContent| match a {
+        JustifyContent::Start => taffy::AlignContent::Start,
+        JustifyContent::End => taffy::AlignContent::End,
+        JustifyContent::Center => taffy::AlignContent::Center,
+        JustifyContent::SpaceBetween => taffy::AlignContent::SpaceBetween,
     };
     let overflow = |o: Overflow| match o {
         Overflow::Visible => taffy::Overflow::Visible,
-        Overflow::Clip => taffy::Overflow::Clip,
         Overflow::Hidden => taffy::Overflow::Hidden,
         Overflow::Scroll => taffy::Overflow::Scroll,
     };
@@ -339,18 +314,13 @@ fn to_taffy(s: &Style) -> taffy::Style {
         flex_direction: match s.flex_direction {
             FlexDirection::Row => taffy::FlexDirection::Row,
             FlexDirection::Column => taffy::FlexDirection::Column,
-            FlexDirection::RowReverse => taffy::FlexDirection::RowReverse,
-            FlexDirection::ColumnReverse => taffy::FlexDirection::ColumnReverse,
         },
         flex_wrap: match s.flex_wrap {
             FlexWrap::NoWrap => taffy::FlexWrap::NoWrap,
             FlexWrap::Wrap => taffy::FlexWrap::Wrap,
-            FlexWrap::WrapReverse => taffy::FlexWrap::WrapReverse,
         },
         align_items: s.align_items.map(align_items),
-        align_self: s.align_self.map(align_items),
-        align_content: s.align_content.map(align_content),
-        justify_content: s.justify_content.map(align_content),
+        justify_content: s.justify_content.map(justify_content),
         inset: taffy::Rect {
             left: lpa(s.inset.left),
             right: lpa(s.inset.right),

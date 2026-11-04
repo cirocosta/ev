@@ -105,8 +105,6 @@ pub struct UniformListScrollState {
     pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
     /// Size of the item, captured during last layout.
     pub last_item_size: Option<ItemSize>,
-    /// Whether the list was vertically flipped during last layout.
-    pub y_flipped: bool,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -126,7 +124,6 @@ impl UniformListScrollHandle {
             base_handle: ScrollHandle::new(),
             deferred_scroll_to_item: None,
             last_item_size: None,
-            y_flipped: false,
         })))
     }
 
@@ -142,11 +139,6 @@ impl UniformListScrollHandle {
             offset: 0,
             scroll_strict: false,
         });
-    }
-
-    /// Check if the list is flipped vertically.
-    pub fn y_flipped(&self) -> bool {
-        self.0.borrow().y_flipped
     }
 }
 
@@ -263,13 +255,6 @@ impl Element for UniformList {
             window,
             cx,
             |_style, mut scroll_offset, hitbox, window, cx| {
-                let y_flipped = if let Some(scroll_handle) = &self.scroll_handle {
-                    let scroll_state = scroll_handle.0.borrow();
-                    scroll_state.y_flipped
-                } else {
-                    false
-                };
-
                 if self.item_count > 0 {
                     let content_height =
                         item_height * self.item_count + padding.top + padding.bottom;
@@ -281,10 +266,7 @@ impl Element for UniformList {
                     }
 
                     if let Some(deferred_scroll) = shared_scroll_to_item {
-                        let mut ix = deferred_scroll.item_index;
-                        if y_flipped {
-                            ix = self.item_count.saturating_sub(ix + 1);
-                        }
+                        let ix = deferred_scroll.item_index;
                         let list_height = padded_bounds.size.height;
                         let mut updated_scroll_offset = shared_scroll_offset.borrow_mut();
                         let item_top = item_height * ix + padding.top;
@@ -346,15 +328,7 @@ impl Element for UniformList {
                     let visible_range = first_visible_element_ix
                         ..cmp::min(last_visible_element_ix, self.item_count);
 
-                    let items = if y_flipped {
-                        let flipped_range = self.item_count.saturating_sub(visible_range.end)
-                            ..self.item_count.saturating_sub(visible_range.start);
-                        let mut items = (self.render_items)(flipped_range, window, cx);
-                        items.reverse();
-                        items
-                    } else {
-                        (self.render_items)(visible_range.clone(), window, cx)
-                    };
+                    let items = (self.render_items)(visible_range.clone(), window, cx);
 
                     let content_mask = ContentMask { bounds };
                     window.with_content_mask(Some(content_mask), |window| {
@@ -447,30 +421,6 @@ impl UniformList {
     pub fn track_scroll(mut self, handle: UniformListScrollHandle) -> Self {
         self.interactivity.tracked_scroll_handle = Some(handle.0.borrow().base_handle.clone());
         self.scroll_handle = Some(handle);
-        self
-    }
-
-    /// Sets whether the list is flipped vertically, such that item 0 appears at the bottom.
-    pub fn y_flipped(mut self, y_flipped: bool) -> Self {
-        if let Some(ref scroll_handle) = self.scroll_handle {
-            let mut scroll_state = scroll_handle.0.borrow_mut();
-            let mut base_handle = &scroll_state.base_handle;
-            let offset = base_handle.offset();
-            match scroll_state.last_item_size {
-                Some(last_size) if scroll_state.y_flipped != y_flipped => {
-                    let new_y_offset =
-                        -(offset.y + last_size.contents.height - last_size.item.height);
-                    base_handle.set_offset(point(offset.x, new_y_offset));
-                    scroll_state.y_flipped = y_flipped;
-                }
-                // Handle case where list is initially flipped.
-                None if y_flipped => {
-                    base_handle.set_offset(point(offset.x, Pixels::MIN));
-                    scroll_state.y_flipped = y_flipped;
-                }
-                _ => {}
-            }
-        }
         self
     }
 }

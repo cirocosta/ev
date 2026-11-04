@@ -125,13 +125,7 @@ fn validate(language: &str, source: &str) -> String {
         ev_visuals::validate(source)
     };
     let mut diagnostic = result.err().unwrap_or_default();
-    if diagnostic.len() > 4096 {
-        let mut end = 4096;
-        while !diagnostic.is_char_boundary(end) {
-            end -= 1;
-        }
-        diagnostic.truncate(end);
-    }
+    diagnostic.truncate(diagnostic.floor_char_boundary(4096));
     diagnostic
 }
 

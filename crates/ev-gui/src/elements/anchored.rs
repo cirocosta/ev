@@ -2,7 +2,7 @@ use smallvec::SmallVec;
 
 use crate::{
     AnyElement, App, Axis, Bounds, Corner, Display, Edges, Element, GlobalElementId, IntoElement,
-    LayoutId, ParentElement, Pixels, Point, Position, Size, Style, Window, point, px,
+    LayoutId, ParentElement, Pixels, Point, Position, Size, Style, Window, point,
 };
 
 /// The state that the anchored element element uses to track its children.
@@ -17,7 +17,6 @@ pub struct Anchored {
     anchor_corner: Corner,
     fit_mode: AnchoredFitMode,
     anchor_position: Option<Point<Pixels>>,
-    position_mode: AnchoredPositionMode,
     offset: Option<Point<Pixels>>,
 }
 
@@ -29,7 +28,6 @@ pub fn anchored() -> Anchored {
         anchor_corner: Corner::TopLeft,
         fit_mode: AnchoredFitMode::SwitchAnchor,
         anchor_position: None,
-        position_mode: AnchoredPositionMode::Window,
         offset: None,
     }
 }
@@ -52,14 +50,6 @@ impl Anchored {
     /// Useful when you want to anchor to an element but offset from it, such as in PopoverMenu.
     pub fn offset(mut self, offset: Point<Pixels>) -> Self {
         self.offset = Some(offset);
-        self
-    }
-
-    /// Sets the position mode for this anchored element. Local will have this
-    /// interpret its [`Anchored::position`] as relative to the parent element.
-    /// While Window will have it interpret the position as relative to the window.
-    pub fn position_mode(mut self, mode: AnchoredPositionMode) -> Self {
-        self.position_mode = mode;
         self
     }
 
@@ -134,12 +124,11 @@ impl Element for Anchored {
         }
         let size: Size<Pixels> = (child_max - child_min).into();
 
-        let (origin, mut desired) = self.position_mode.get_position_and_bounds(
-            self.anchor_position,
+        let origin = self.anchor_position.unwrap_or(bounds.origin);
+        let mut desired = Bounds::from_corner_and_size(
             self.anchor_corner,
+            origin + self.offset.unwrap_or_default(),
             size,
-            bounds,
-            self.offset,
         );
 
         let limits = Bounds {
@@ -174,12 +163,10 @@ impl Element for Anchored {
             }
         }
 
-        let client_inset = window.client_inset.unwrap_or(px(0.));
         let edges = match self.fit_mode {
             AnchoredFitMode::SnapToWindowWithMargin(edges) => edges,
             _ => Edges::default(),
-        }
-        .map(|edge| *edge + client_inset);
+        };
 
         // Snap the horizontal edges of the anchored element to the horizontal edges of the window if
         // its horizontal bounds overflow, aligning to the left if it is wider than the limits.
@@ -241,44 +228,4 @@ pub enum AnchoredFitMode {
     SnapToWindowWithMargin(Edges<Pixels>),
     /// Switch which corner anchor this anchored element is attached to.
     SwitchAnchor,
-}
-
-/// Which algorithm to use when positioning the anchored element.
-#[derive(Copy, Clone, PartialEq)]
-pub enum AnchoredPositionMode {
-    /// Position the anchored element relative to the window.
-    Window,
-    /// Position the anchored element relative to its parent.
-    Local,
-}
-
-impl AnchoredPositionMode {
-    fn get_position_and_bounds(
-        &self,
-        anchor_position: Option<Point<Pixels>>,
-        anchor_corner: Corner,
-        size: Size<Pixels>,
-        bounds: Bounds<Pixels>,
-        offset: Option<Point<Pixels>>,
-    ) -> (Point<Pixels>, Bounds<Pixels>) {
-        let offset = offset.unwrap_or_default();
-
-        match self {
-            AnchoredPositionMode::Window => {
-                let anchor_position = anchor_position.unwrap_or(bounds.origin);
-                let bounds =
-                    Bounds::from_corner_and_size(anchor_corner, anchor_position + offset, size);
-                (anchor_position, bounds)
-            }
-            AnchoredPositionMode::Local => {
-                let anchor_position = anchor_position.unwrap_or_default();
-                let bounds = Bounds::from_corner_and_size(
-                    anchor_corner,
-                    bounds.origin + anchor_position + offset,
-                    size,
-                );
-                (anchor_position, bounds)
-            }
-        }
-    }
 }

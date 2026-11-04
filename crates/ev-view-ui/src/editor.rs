@@ -1567,10 +1567,6 @@ mod tests {
 
 mod dictating;
 
-#[cfg(all(test, feature = "perf"))]
-#[path = "editor/workload_perf.rs"]
-mod workload_perf;
-
 #[cfg(test)]
 #[path = "editor/regression_tests.rs"]
 mod regression_tests;

@@ -68,8 +68,7 @@ private state keeps those apart too.
 ```text
 usage: ev-view [open [--local] SESSION | settings | sessions
                | dump [--full] FILE | dump [--full] --live SESSION
-               | sound-test | memory-demo | terminal-demo [--feed]
-               | timeline-demo | activity-demo | program-demo]
+               | sound-test]
 ```
 
 | Command | Effect |
@@ -81,8 +80,6 @@ usage: ev-view [open [--local] SESSION | settings | sessions
 | `sessions` | print every machine's sessions and exit |
 | `dump ...` | print a transcript as text and exit |
 | `sound-test` | play each sound cue through the production path |
-| `memory-demo` | a synthetic memory panel; reads no server |
-| `terminal-demo`, `timeline-demo`, `activity-demo`, `program-demo` | synthetic session feeds |
 
 Unknown arguments print the usage and exit with status 2.
 
@@ -103,17 +100,6 @@ each turn.
 
 `ev-view sessions` lists sessions as `machine id status updated cwd title`,
 marking children and unreachable machines.
-
-### Synthetic feeds
-
-The demos in [terminal_demo.rs](../../crates/ev-view/src/terminal_demo.rs)
-replay fixture events (such as
-[continuous-shell.jsonl](../../crates/ev-protocol/tests/fixtures/continuous-shell.jsonl))
-through the production `SessionView`. Their client points at a socket
-under `/dev/null`, which cannot exist, so no request reaches a server and no
-command runs; the window title says "commands are not executed". Use them
-to check feed, timeline, activity, and program rendering by eye.
-`terminal-demo` and `terminal-demo --feed` currently open the same view.
 
 ### Environment variables
 
@@ -234,10 +220,6 @@ past runs from `~/.local/state/ev-view/perf-history.jsonl` (or
 `--features alloc-sites` and `EV_ALLOC_SITES=N`, a run prints the top
 allocation call sites per case instead of timing.
 
-Perf builds also accept preview commands that open fixture views:
-`composer-preview`, `question-preview`, `visibility-preview`,
-`machine-preview`, `scroll-preview short|long`, and `feed-preview`.
-
 Frame time is not delivery cadence. For scrolling complaints,
 CONTRIBUTING asks for consecutive frame start times during continuous wheel
 input in a visible window, at the same input rate, display, geometry, and
@@ -273,5 +255,3 @@ off macOS:
 `MACOS_VERSION` (three numeric parts, default `0.1.0`) and `MACOS_BUILD`
 (a positive integer) set the bundle versions. The result is ad-hoc signed
 and not notarized, so it is for local use.
-[cask.sh](../../packaging/macos/cask.sh) prepares a Homebrew cask locally
-from such a zip; it publishes nothing.

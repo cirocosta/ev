@@ -124,7 +124,7 @@ pub(super) fn load(
 
 fn retain(bytes: &[u8], total: &mut usize) -> Result<Arc<RenderImage>, String> {
     let image = crate::images::decode_preview(bytes)?;
-    let retained = image.as_bytes(0).ok_or("Missing image frame")?.len();
+    let retained = image.as_bytes().len();
     let next = total
         .checked_add(retained)
         .ok_or("Preview image memory limit exceeded")?;

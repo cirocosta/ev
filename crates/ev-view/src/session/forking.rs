@@ -459,88 +459,16 @@ fn fork(
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixture::server;
     use super::*;
-    use ev_client::{Client, Endpoint};
+    use ev_client::Client;
     use ev_gui::{Entity, TestAppContext};
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::time::Duration;
     fn view(cx: &mut TestAppContext, client: Client) -> Entity<SessionView> {
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.client = client;
             view
         })
-    }
-
-    // bound missing-request failures instead of leaving worker.join() blocked.
-    fn accept(listener: &std::net::TcpListener) -> Option<std::net::TcpStream> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => return Some(stream),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return None;
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(err) => panic!("accept: {err}"),
-            }
-        }
-    }
-
-    fn server(answers: Vec<(u16, String)>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = Client::new(
-            Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
-            "viewer",
-        );
-        listener.set_nonblocking(true).unwrap();
-        let worker = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for (status, body) in answers {
-                let Some(mut stream) = accept(&listener) else {
-                    return requests;
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut request = String::new();
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
-                    if line == "\r\n" {
-                        break;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                    request.push_str(&line);
-                }
-                let mut bytes = vec![0; length];
-                reader.read_exact(&mut bytes).unwrap();
-                request.push_str("\r\n");
-                request.push_str(std::str::from_utf8(&bytes).unwrap());
-                requests.push(request);
-                if status == 0 {
-                    continue;
-                }
-                write!(stream, "HTTP/1.1 {status} Result\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            }
-            requests
-        });
-        (client, worker)
     }
 
     #[ev_gui::test]

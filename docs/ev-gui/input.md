@@ -66,8 +66,7 @@ add the phase and hover checks:
 | Method | Phase | Fires when |
 | --- | --- | --- |
 | `on_mouse_down(button, ..)`, `on_mouse_up(button, ..)` | bubble | that button, hitbox hovered |
-| `on_any_mouse_down` | bubble | any button, hovered |
-| `capture_any_mouse_down`, `capture_any_mouse_up` | capture | hovered |
+| `capture_any_mouse_down` | capture | hovered |
 | `on_mouse_down_out` | capture | pointer outside the hitbox bounds |
 | `on_mouse_up_out(button, ..)` | capture | that button, hitbox not hovered |
 | `on_mouse_move` | bubble | hovered |
@@ -93,8 +92,7 @@ which compares old and new focus paths (focus ids from root to focus).
 when focus leaves it or its descendants.
 
 `is_focused` compares with `window.focus`. `contains_focused` (the
-focused node is inside this one) and `within_focused` (the reverse) read
-the last drawn tree. If the focused handle was not rendered, key dispatch
+focused node is inside this one) reads the last drawn tree. If the focused handle was not rendered, key dispatch
 starts from the root node.
 
 ## Tab stops
@@ -165,16 +163,9 @@ flowchart TD
 ## Actions
 
 [action.rs](../../crates/ev-gui/src/action.rs) defines the `Action` trait
-(`boxed_clone`, `partial_eq`, `name`, `build` from JSON, and more). You
-rarely implement it by hand:
-
-- `actions!(namespace, [A, B])` declares unit structs `A` and `B` whose
-  action names are `namespace::A` and `namespace::B`.
-- `#[derive(Action)]` with `#[action(namespace = .., name = .., no_json,
-  no_register, deprecated_aliases = [..], deprecated = "..")]` covers
-  structs with data; they need `Deserialize` and `JsonSchema` unless
-  `no_json`. Both register via `inventory` (except `no_register`), and
-  `ActionRegistry` panics on duplicate names when the app loads them.
+(`boxed_clone`, `partial_eq`, `name`). You do not implement it by hand:
+`actions!(namespace, [A, B])` declares unit structs `A` and `B` whose action
+names are `namespace::A` and `namespace::B`.
 
 `Window::dispatch_action_on_node` runs listeners in four passes: global
 capture, element capture from the root down, element bubble from the
@@ -195,15 +186,12 @@ space-separated keystrokes and panics on a parse error. Modifiers are `cmd` (als
 `App::bind_keys` appends bindings and refreshes every window.
 
 A `KeyContext` ([context.rs](../../crates/ev-gui/src/keymap/context.rs))
-is a set of identifiers and `key=value` pairs, parsed from a string such
-as `"Editor Composer"` or `"Pane mode=full"`. `.key_context(..)` attaches
-one to an element's node, and the context stack is those on the path.
+is a set of identifiers, parsed from a string such as
+`"Editor Composer"`. `.key_context(..)` attaches one to an element's node, and the context stack is those on the path.
 
-A binding's context is a `KeyBindingContextPredicate`: identifiers,
-`a == b`, `a != b`, `!p`, `p && q`, `p || q`, and `p > q`. `depth_of`
-finds the deepest prefix of the stack whose last context satisfies the
-predicate. In `p > q`, `q` is tested there and `p` on a context above it;
-`!p` holds only if `p` matches at no depth.
+A binding's context is a `KeyBindingContextPredicate`: identifiers, `!p` and
+`p && q`. `depth_of` finds the deepest prefix of the stack whose last context
+satisfies the predicate; `!p` holds only if `p` matches at no depth.
 
 Precedence comes from `bindings_for_input` in
 [keymap.rs](../../crates/ev-gui/src/keymap.rs):
@@ -211,9 +199,7 @@ Precedence comes from `bindings_for_input` in
 1. Deeper matching contexts win, so an editor binding beats a pane binding.
 2. A binding without a context counts as matching at the deepest level.
 3. At equal depth, later-added bindings win.
-4. A `NoAction` binding with no meta or meta 0 (a user binding) hides
-   matches below it, which disables a key; other `NoAction`s are skipped.
-5. A pending prefix is ignored when a later-added binding matches exactly.
+4. A pending prefix is ignored when a later-added binding matches exactly.
 
 For hints and menus, `Window::bindings_for_action` answers
 "which keys run this here".

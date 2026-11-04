@@ -857,10 +857,10 @@ fn listing_summaries_survive_a_restart_until_the_journal_changes() {
     observer.shutdown().unwrap();
     let restarted = Manager::open(private_config(directory.clone())).unwrap();
     // open leaves the file to the first user of the summaries.
-    assert!(lock(&restarted.peeks).pending);
+    assert!(lock(&restarted.summaries).pending);
     // the summary is there before any listing folds the journal.
-    assert!(restarted.peeks().map.contains_key(&id));
-    assert!(!lock(&restarted.peeks).pending);
+    assert!(restarted.summaries().map.contains_key(&id));
+    assert!(!lock(&restarted.summaries).pending);
     assert_eq!(restarted.list().unwrap(), listed);
     {
         let mut owner = lock(&session.inner);
@@ -918,9 +918,9 @@ fn shutdown_caches_loaded_summaries_for_the_next_start() {
     manager.shutdown().unwrap();
     let restarted = Manager::open(private_config(root.join("sessions"))).unwrap();
     // listed from the cache, without folding the journal, as a fold would.
-    assert!(restarted.peeks().map.contains_key(&id));
+    assert!(restarted.summaries().map.contains_key(&id));
     let cached = restarted.describe(&id).unwrap();
-    restarted.peeks().map.clear();
+    restarted.summaries().map.clear();
     assert_eq!(cached, restarted.describe(&id).unwrap());
     assert_eq!(text(&cached, "status"), "idle");
     restarted.shutdown().unwrap();

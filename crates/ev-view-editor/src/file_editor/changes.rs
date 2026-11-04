@@ -156,6 +156,28 @@ fn hunk(removed: usize, added: usize, start: usize, result: &mut [Marker]) {
     }
 }
 
+/// `old` and `new` without the lines they start and end with in common, and
+/// where what is left starts.
+fn trim<'a, 'b>(
+    old: &'b [&'a str],
+    new: &'b [&'a str],
+    offset: usize,
+) -> (&'b [&'a str], &'b [&'a str], usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    (
+        &old[..old.len() - suffix],
+        &new[..new.len() - suffix],
+        offset + prefix,
+    )
+}
+
 fn diff(
     old: &[&str],
     new: &[&str],
@@ -163,18 +185,7 @@ fn diff(
     result: &mut [Marker],
     budget: &mut usize,
 ) -> Option<()> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let old = &old[prefix..];
-    let new = &new[prefix..];
-    let offset = offset + prefix;
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old = &old[..old.len() - suffix];
-    let new = &new[..new.len() - suffix];
+    let (old, new, offset) = trim(old, new, offset);
     if old.is_empty() || new.is_empty() {
         hunk(old.len(), new.len(), offset, result);
         return Some(());
@@ -244,18 +255,7 @@ fn small_diff(
     result: &mut [Marker],
     budget: &mut usize,
 ) -> Option<()> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let old = &old[prefix..];
-    let new = &new[prefix..];
-    let offset = offset + prefix;
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let old = &old[..old.len() - suffix];
-    let new = &new[..new.len() - suffix];
+    let (old, new, offset) = trim(old, new, offset);
     let cells = (old.len() + 1).saturating_mul(new.len() + 1);
     if old.is_empty() || new.is_empty() {
         hunk(old.len(), new.len(), offset, result);

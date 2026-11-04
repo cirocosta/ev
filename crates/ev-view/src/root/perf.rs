@@ -1,6 +1,6 @@
 //! Cases for `ev-view perf` on the window's sidebar: 300 sessions on
 //! three machines, folded or with ancestry branches open, a
-//! hover card, and the frames of the breathing dots.
+//! hover card.
 
 use ev_gui::{App, AppContext as _, WindowHandle, px};
 
@@ -90,8 +90,6 @@ pub const CASES: &[Case] = &[
     // window draws what changed, which is the sidebar, not the transcript.
     Case::new("listing.tick", 16_667, listing_tick),
     Case::new("sidebar.scroll", 4_000, scroll),
-    // a frame of the halos reuses the sidebar and the session view.
-    Case::new("sidebar.halo", 3_000, halo),
     // scrolling the long session in the whole window, sidebar open: a
     // frame draws what the scroll changed, as the app does.
     Case::new("window.scroll", 8_333, window_scroll),
@@ -126,11 +124,10 @@ pub const CASES: &[Case] = &[
     // keys typed in the box below 4 large answers, in the whole window:
     // the transcript above the box stays as it was drawn.
     Case::new("window.type", 8_333, window_type),
-    // frames of the breathing dots beside an open session.
-    Case::new("window.halo", 3_000, |cx| window_halo(cx, bench::draw)),
-    // the same frames rendered off the screen, for the GPU's time on the
-    // whole window: sidebar, transcript and inspector over the ground.
-    Case::new("render.window", 3_000, |cx| window_halo(cx, bench::render)),
+    // frames of an overlay rendered off the screen beside an open session,
+    // for the GPU's time on the whole window: sidebar, transcript and
+    // inspector over the ground.
+    Case::new("render.window", 3_000, render_window),
     // dragging the sidebar's edge, every project open, beside the long
     // session: both lay out again at their new widths.
     Case::new("sidebar.resize", 8_333, sidebar_resize),
@@ -165,27 +162,6 @@ fn unfold(root: &mut Root) {
             .map(|(m, s)| (m.to_string(), s.id.clone()))
             .collect();
     }
-}
-
-/// A deterministic native feed for continuous-input cadence measurements.
-/// Unlike a live session, this has no provider, network, or changing history.
-pub fn scroll_preview(cx: &mut App, short: bool) {
-    let events = crate::session::perf::long_session(if short { 10 } else { 100 });
-    let session = crate::session::perf::cadence_view(cx, &events);
-    let root = root_with(cx, Vec::new(), false);
-    root.update(cx, |root, _| root.session = Some(session));
-    let bounds = ev_gui::Bounds::centered(None, ev_gui::size(px(1440.), px(900.)), cx);
-    cx.open_window(
-        ev_gui::WindowOptions {
-            window_bounds: Some(ev_gui::WindowBounds::Windowed(bounds)),
-            show: true,
-            focus: true,
-            ..Default::default()
-        },
-        |_, _| root,
-    )
-    .expect("open offline scroll cadence preview");
-    cx.activate(true);
 }
 
 fn open(cx: &mut App, unfolded: bool) -> WindowHandle<Root> {
@@ -496,22 +472,6 @@ fn place_all(_: &mut App) -> Vec<Sample> {
         .collect()
 }
 
-/// Frames of the breathing dots alone, over sessions that wait.
-fn halo(cx: &mut App) -> Vec<Sample> {
-    let window = open(cx, true);
-    bench::draw(cx, window);
-    let frames = (0..FRAMES)
-        .map(|_| {
-            window
-                .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
-                .unwrap();
-            bench::draw(cx, window)
-        })
-        .collect();
-    bench::close(cx, window);
-    frames
-}
-
 /// A window whose inbox holds 120 notifications on one machine.
 fn noticed(cx: &mut App) -> WindowHandle<Root> {
     let window = open(cx, true);
@@ -713,15 +673,17 @@ fn window_type(cx: &mut App) -> Vec<Sample> {
     frames
 }
 
-/// Frames of the breathing dots alone, beside the session.
-fn window_halo(cx: &mut App, frame: fn(&mut App, WindowHandle<Root>) -> Sample) -> Vec<Sample> {
+/// Frames of an overlay alone, beside the session, rendered off the screen.
+fn render_window(cx: &mut App) -> Vec<Sample> {
     let (window, _) = answers_window(cx);
     let frames = (0..FRAMES)
         .map(|_| {
             window
-                .update(cx, |root, _, cx| root.halos.update(cx, |_, cx| cx.notify()))
+                .update(cx, |root, _, cx| {
+                    root.toasts.update(cx, |_, cx| cx.notify());
+                })
                 .unwrap();
-            frame(cx, window)
+            bench::render(cx, window)
         })
         .collect();
     bench::close(cx, window);

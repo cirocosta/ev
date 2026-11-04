@@ -7,17 +7,8 @@ fn session<'a>(
     cx: &'a mut TestAppContext,
     text: &str,
 ) -> (Entity<SessionView>, &'a mut VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let (_, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "machine".into(),
-            "diagram".into(),
-            crate::bench_client(),
-            Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let (view, cx) =
+        cx.add_window_view(|_, cx| crate::session::closed_view("machine", "diagram", cx));
     view.update(cx, |view, cx| {
         let events = [
             json!({"type":"session","session":{"id":"diagram","cwd":"/w"}}),
@@ -1316,17 +1307,8 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
 fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
     cx: &mut TestAppContext,
 ) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let (_, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "machine".into(),
-            "running".into(),
-            crate::bench_client(),
-            Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let (view, cx) =
+        cx.add_window_view(|_, cx| crate::session::closed_view("machine", "running", cx));
     cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
     feed_event(
         &view,

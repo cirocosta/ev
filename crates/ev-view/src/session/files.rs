@@ -297,17 +297,7 @@ impl SessionView {
         self.open_file_from(key, path, line, &OpenFrom::Workspace, cx);
     }
 
-    pub(crate) fn open_read_file(
-        &mut self,
-        key: Key,
-        path: &str,
-        line: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_file_from(key, path, line, &OpenFrom::Change, cx);
-    }
-
-    pub(crate) fn open_changed_file(
+    pub(crate) fn open_card_file(
         &mut self,
         key: Key,
         path: &str,
@@ -1557,11 +1547,11 @@ mod tests {
                 cx,
             );
             let editor = view.files.editor.clone().unwrap();
-            view.open_read_file(Key::top(0, 0), "README.md", 2, cx);
+            view.open_card_file(Key::top(0, 0), "README.md", 2, cx);
             assert_eq!(view.files.target.as_ref().unwrap().line, 2);
             assert_eq!(editor.read(cx).cursor_line(), 2);
             view.files.visible = false;
-            view.open_read_file(Key::top(0, 0), "README.md", 3, cx);
+            view.open_card_file(Key::top(0, 0), "README.md", 3, cx);
             assert_eq!(view.files.target.as_ref().unwrap().line, 3);
             assert_eq!(editor.read(cx).cursor_line(), 3);
             assert_eq!(view.files.editor.as_ref(), Some(&editor));
@@ -1871,9 +1861,7 @@ mod tests {
         };
         let (client, worker) = server_reads(&file, 2);
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed("machine".into(), "session".into(), crate::bench_client(),
-                crate::subagent::Clients::default(), rx, cx);
+            let mut view = crate::session::closed_view("machine", "session", cx);
             view.client = client;
             let events = [
                 serde_json::json!({"type":"session","session":{"id":"session","cwd":"/work"}}),
@@ -2290,7 +2278,7 @@ mod tests {
             v.open_file_link(Key::top(0, 0), "README.md", 1, cx);
             assert!(v.files.preview);
             v.files.visible = false;
-            v.open_changed_file(Key::top(0, 0), "README.md", 3, cx);
+            v.open_card_file(Key::top(0, 0), "README.md", 3, cx);
             assert_eq!(v.files.target.as_ref().unwrap().line, 3);
             assert!(v.files.visible);
             assert!(!v.files.preview);
@@ -2303,7 +2291,7 @@ mod tests {
             assert!(v.dirty_file(cx));
             assert!(v.files.operation == Operation::Idle);
             assert_eq!(v.files.notice, "");
-            v.open_changed_file(Key::top(0, 0), "README.md", 2, cx);
+            v.open_card_file(Key::top(0, 0), "README.md", 2, cx);
             assert_eq!(v.files.target.as_ref().unwrap().line, 2);
         });
     }
@@ -2314,13 +2302,13 @@ mod tests {
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let editor = v.files.editor.clone().unwrap();
-            v.open_changed_file(Key::top(0, 0), "other.md", 3, cx);
+            v.open_card_file(Key::top(0, 0), "other.md", 3, cx);
             assert!(v.files.pending.is_none());
             assert_eq!(v.files.target.as_ref().unwrap().path, "a.rs");
             assert_ne!(v.files.notice, "");
             for operation in [Operation::Load, Operation::Save, Operation::Claim] {
                 v.files.operation = operation;
-                v.open_changed_file(Key::top(0, 0), "a.rs", 3, cx);
+                v.open_card_file(Key::top(0, 0), "a.rs", 3, cx);
                 assert_eq!(v.files.target.as_ref().unwrap().line, 1);
                 assert!(v.files.pending.is_none());
                 assert!(v.files.operation != Operation::Idle);
@@ -2358,7 +2346,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .update(cx, |e, cx| e.saved("draft".into(), cx));
-            v.open_changed_file(Key::child((2, 3), 0, 0), "/remote/docs/change.md", 3, cx);
+            v.open_card_file(Key::child((2, 3), 0, 0), "/remote/docs/change.md", 3, cx);
             assert!(matches!(v.files.pending_mode, Mode::Edit));
         });
         cx.run_until_parked();

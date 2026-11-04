@@ -426,7 +426,7 @@ impl Root {
                         root.tabs.push(key);
                     }
                     root.refresh_fork_intents(cx);
-                    root.drop_hidden(None, cx);
+                    root.drop_hidden(cx);
                     cx.notify();
                 },
             ),
@@ -637,17 +637,16 @@ impl Root {
         self.selected = None;
         self.sync_focus(cx);
         self.session = None;
-        self.drop_hidden(None, cx);
+        self.drop_hidden(cx);
         cx.notify();
     }
 
     /// Releases closed views without local work, never open tabs.
-    pub(super) fn drop_hidden(&mut self, keep: Option<&Key>, cx: &mut Context<Self>) {
+    pub(super) fn drop_hidden(&mut self, cx: &mut Context<Self>) {
         let references = self.workbench.references();
         self.retained.retain(|k, view| {
             references.contains(k)
                 || self.tabs.contains(k)
-                || Some(k) == keep
                 || (view.read(cx).has_local_work(cx) || view.read(cx).has_fork_work())
         });
         self.session_events.retain(|key, _| {
@@ -723,7 +722,7 @@ mod tests {
                     .any(|c| c.tabs.contains(&Surface::Session(key(6))))
             );
             root.tabs.retain(|tab| tab != &key(6));
-            root.drop_hidden(None, cx);
+            root.drop_hidden(cx);
             assert!(root.retained.contains_key(&key(6)));
             assert!(root.session_events.contains_key(&key(6)));
             root.tabs.push(key(6));

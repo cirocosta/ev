@@ -685,7 +685,7 @@ impl SessionView {
             tool_listing(&shown, raw, tool)
         };
         if let Some(tests) = &shown.tests {
-            // only this session's runs list their files, in the rows under
+            // only this session's tests list their files, in the rows under
             // the call.
             let open = key.call.is_none() && self.folds.tests_open(key, tests.failed > 0);
             return cards::tests(ix, key, tool, tests, open, view);
@@ -1346,17 +1346,7 @@ mod selection_identity_tests {
     fn collapsed_stream_selection_obeys_outer_fold_and_survives_scroll_and_tail(
         cx: &mut TestAppContext,
     ) {
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
         let (stream, cx) = cx.add_window_view(|_, _| FoldedStream {
             view,
             offset: 0.,
@@ -1455,17 +1445,7 @@ mod selection_identity_tests {
     fn parent_and_child_disclosures_toggle_by_keyboard_and_keep_independent_full_keys(
         cx: &mut TestAppContext,
     ) {
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
         let parent = Key::top(0, 0);
         let child = Key::child((0, 1), 0, 0);
         for key in [parent, child] {
@@ -1599,15 +1579,7 @@ mod diff_preview_tests {
         let mut heights = Vec::new();
         for edits in [1, 4] {
             let view = cx.new(|cx| {
-                let (_, rx) = async_channel::unbounded();
-                let mut view = SessionView::with_feed(
-                    "test".into(),
-                    "test".into(),
-                    crate::bench_client(),
-                    crate::subagent::Clients::default(),
-                    rx,
-                    cx,
-                );
+                let mut view = crate::session::closed_view("test", "test", cx);
                 view.transcript = ev_protocol::Transcript::from_events(
                     &super::super::fixture::diff_session(edits, 1),
                 );
@@ -1649,15 +1621,7 @@ mod diff_preview_tests {
 
     fn child_edit_session(cx: &mut TestAppContext, call: (usize, usize)) -> Entity<SessionView> {
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
             let Entry::Turn(parent) = &mut view.transcript.entries[0] else {
@@ -1769,15 +1733,7 @@ mod diff_preview_tests {
     #[ev_gui::test]
     fn toggling_edits_keeps_one_header_per_call(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
@@ -1811,15 +1767,7 @@ mod diff_preview_tests {
     #[ev_gui::test]
     fn outside_file_edit_starts_folded_and_chevron_opens_it(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
             view.transcript.state.session.cwd = "/work/app".into();
@@ -1862,15 +1810,7 @@ mod diff_preview_tests {
     #[ev_gui::test]
     fn editor_action_is_visible_and_does_not_toggle_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript = ev_protocol::Transcript::from_events(
                 &super::super::fixture::diff_session_in(1, 1, &"long-directory/".repeat(12)),
             );
@@ -1933,15 +1873,7 @@ mod diff_preview_tests {
     #[ev_gui::test]
     fn read_filename_opens_editor_without_expanding_output(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
             let ev_protocol::Entry::Turn(turn) = &mut view.transcript.entries[0] else {
@@ -1987,19 +1919,7 @@ mod diff_preview_tests {
     #[ev_gui::test]
     fn clicking_footer_expands_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
             view.folds.open.insert(0);
@@ -2064,15 +1984,7 @@ mod skill_row_tests {
             })
             .collect();
             let (view, cx) = cx.add_window_view(move |_, cx| {
-                let (_tx, rx) = async_channel::unbounded();
-                let mut view = SessionView::with_feed(
-                    "test".into(),
-                    "test".into(),
-                    crate::bench_client(),
-                    crate::subagent::Clients::default(),
-                    rx,
-                    cx,
-                );
+                let mut view = crate::session::closed_view("test", "test", cx);
                 view.apply(events, cx);
                 let turns = view.turn_entries();
                 view.folds.open.extend(turns);

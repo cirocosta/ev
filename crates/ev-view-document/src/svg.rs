@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ev_gui::{
     App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    StatefulInteractiveElement, Styled, Window, div, img, px,
 };
 
 use crate::theme;

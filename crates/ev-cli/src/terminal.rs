@@ -197,12 +197,12 @@ struct ForkAttempt {
     input: Input,
 }
 
-/// Where a session works: its directory, or for a pod session the pod,
-/// since the directory there is a copy only the pod changes.
 fn approval_line(approval: &Approval) -> String {
     format!("{} requests approval: {}", approval.tool, approval.effect)
 }
 
+/// Where a session works: its directory, or for a pod session the pod,
+/// since the directory there is a copy only the pod changes.
 fn place(session: &SessionInfo) -> String {
     session
         .pod

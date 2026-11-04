@@ -311,8 +311,6 @@ fn mix(parent: u64, id: u64) -> u64 {
 }
 
 trait ElementObject {
-    fn inner_element(&mut self) -> &mut dyn Any;
-
     fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> LayoutId;
 
     fn prepaint(&mut self, window: &mut Window, cx: &mut App);
@@ -539,10 +537,6 @@ where
     E: Element,
     E::RequestLayoutState: 'static,
 {
-    fn inner_element(&mut self) -> &mut dyn Any {
-        &mut self.element
-    }
-
     fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> LayoutId {
         Drawable::request_layout(self, window, cx)
     }
@@ -578,11 +572,6 @@ impl AnyElement {
             .with_borrow_mut(|arena| arena.alloc(|| Drawable::new(element)))
             .map(|element| element as &mut dyn ElementObject);
         AnyElement(element)
-    }
-
-    /// Attempt to downcast a reference to the boxed element to a specific type.
-    pub fn downcast_mut<T: 'static>(&mut self) -> Option<&mut T> {
-        self.0.inner_element().downcast_mut::<T>()
     }
 
     /// Request the layout ID of the element stored in this `AnyElement`.

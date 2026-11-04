@@ -672,14 +672,8 @@ impl Session {
             }
             Section::Instructions => {
                 let text = &prompt.instructions;
-                let mut start = after.min(text.len());
-                while !text.is_char_boundary(start) {
-                    start -= 1;
-                }
-                let mut end = (start + INSTRUCTION_PAGE).min(text.len());
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
+                let start = text.floor_char_boundary(after);
+                let end = text.floor_char_boundary(start + INSTRUCTION_PAGE);
                 json!({"capture":capture,"offset":start,"text":&text[start..end],"next_after":end,"has_more":end < text.len(),"total_bytes":text.len()})
             }
             Section::Tools => {

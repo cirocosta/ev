@@ -7,13 +7,13 @@
 //!
 //! If all of your elements are the same height, see [`crate::UniformList`] for a simpler API
 
+use crate::Refineable as _;
+use crate::sum_tree::{Bias, Dimensions, SumTree};
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
     FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, Overflow, Pixels, Point,
     ScrollWheelEvent, Size, Style, StyleRefinement, Styled, Window, point, px, size,
 };
-use ev_gui_refineable::Refineable as _;
-use ev_gui_sum_tree::{Bias, Dimensions, SumTree};
 use std::collections::VecDeque;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
@@ -505,11 +505,6 @@ impl ListState {
         None
     }
 
-    /// Set the offset from the scrollbar
-    pub fn set_offset_from_scrollbar(&self, point: Point<Pixels>) {
-        self.0.borrow_mut().set_offset_from_scrollbar(point);
-    }
-
     /// Returns the current scroll offset adjusted for the scrollbar
     pub fn scroll_px_offset_for_scrollbar(&self) -> Point<Pixels> {
         let state = &self.0.borrow();
@@ -970,34 +965,6 @@ impl StateInner {
     }
 
     // Scrollbar support
-
-    fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
-        self.item_anchor = None;
-        let Some(bounds) = self.last_layout_bounds else {
-            return;
-        };
-        let height = bounds.size.height;
-
-        let padding = self.last_padding.unwrap_or_default();
-        let content_height = self.items.summary().height;
-        let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
-        let new_scroll_top = point.y.abs().max(px(0.)).min(scroll_max);
-
-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
-            self.logical_scroll_top = None;
-        } else {
-            let (start, _, _) =
-                self.items
-                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
-
-            let item_ix = start.count;
-            let offset_in_item = new_scroll_top - start.height;
-            self.logical_scroll_top = Some(ListOffset {
-                item_ix,
-                offset_in_item,
-            });
-        }
-    }
 }
 
 impl std::fmt::Debug for ListItem {
@@ -1217,7 +1184,7 @@ impl Styled for List {
     }
 }
 
-impl ev_gui_sum_tree::Item for ListItem {
+impl crate::sum_tree::Item for ListItem {
     type Summary = ListItemSummary;
 
     fn summary(&self, _: ()) -> Self::Summary {
@@ -1241,7 +1208,7 @@ impl ev_gui_sum_tree::Item for ListItem {
     }
 }
 
-impl ev_gui_sum_tree::ContextLessSummary for ListItemSummary {
+impl crate::sum_tree::ContextLessSummary for ListItemSummary {
     fn zero() -> Self {
         Default::default()
     }
@@ -1253,7 +1220,7 @@ impl ev_gui_sum_tree::ContextLessSummary for ListItemSummary {
     }
 }
 
-impl<'a> ev_gui_sum_tree::Dimension<'a, ListItemSummary> for Count {
+impl<'a> crate::sum_tree::Dimension<'a, ListItemSummary> for Count {
     fn zero(_cx: ()) -> Self {
         Default::default()
     }
@@ -1263,7 +1230,7 @@ impl<'a> ev_gui_sum_tree::Dimension<'a, ListItemSummary> for Count {
     }
 }
 
-impl<'a> ev_gui_sum_tree::Dimension<'a, ListItemSummary> for Height {
+impl<'a> crate::sum_tree::Dimension<'a, ListItemSummary> for Height {
     fn zero(_cx: ()) -> Self {
         Default::default()
     }
@@ -1273,13 +1240,13 @@ impl<'a> ev_gui_sum_tree::Dimension<'a, ListItemSummary> for Height {
     }
 }
 
-impl ev_gui_sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Count {
+impl crate::sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Count {
     fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
         self.0.partial_cmp(&other.count).unwrap()
     }
 }
 
-impl ev_gui_sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
+impl crate::sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
     fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
         self.0.partial_cmp(&other.height).unwrap()
     }
@@ -1477,7 +1444,7 @@ mod test {
             window.draw(cx).clear();
             let inner = state.0.borrow();
             let mut cursor = inner.items.cursor::<super::Count>(());
-            cursor.seek(&super::Count(changed_item), ev_gui_sum_tree::Bias::Right);
+            cursor.seek(&super::Count(changed_item), crate::sum_tree::Bias::Right);
             assert_eq!(
                 cursor.item().unwrap().size().unwrap().height,
                 px(35.),

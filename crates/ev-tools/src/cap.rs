@@ -54,10 +54,7 @@ pub fn cap_at(text: &str, limit: usize) -> String {
     }
     let half = (limit - 64) / 2;
     let head = cut(text, half);
-    let mut tail = text.len() - half;
-    while tail < text.len() && !text.is_char_boundary(tail) {
-        tail += 1;
-    }
+    let tail = text.ceil_char_boundary(text.len() - half);
     format!(
         "{head}\n[{} bytes omitted]\n{}",
         tail - head.len(),
@@ -77,11 +74,7 @@ fn cap_output(text: &str, limit: usize, written: u64) -> String {
     if let Some(end) = head.rfind('\n').filter(|end| *end >= head.len() / 2) {
         head = &head[..=end];
     }
-    let mut start = text.len() - half;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
-    let mut tail = &text[start..];
+    let mut tail = &text[text.ceil_char_boundary(text.len() - half)..];
     if let Some(end) = tail.find('\n').filter(|end| *end < tail.len() / 2) {
         tail = &tail[end + 1..];
     }
@@ -90,10 +83,6 @@ fn cap_output(text: &str, limit: usize, written: u64) -> String {
     let gap = if head.ends_with('\n') { "" } else { "\n" };
     format!("{head}{gap}[{omitted} bytes omitted]\n{tail}")
 }
-pub(crate) fn cut(text: &str, mut limit: usize) -> &str {
-    limit = limit.min(text.len());
-    while !text.is_char_boundary(limit) {
-        limit -= 1;
-    }
-    &text[..limit]
+pub(crate) fn cut(text: &str, limit: usize) -> &str {
+    &text[..text.floor_char_boundary(limit)]
 }
