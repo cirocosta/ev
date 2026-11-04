@@ -132,8 +132,8 @@ time (`ClassDecl` in `#[ctor]` functions); their methods are
 ### Application
 
 [mac/platform.rs](../../crates/ev-gui/src/platform/mac/platform.rs)
-registers `GPUIApplication` (an `NSApplication` subclass) and
-`GPUIApplicationDelegate`, whose methods handle launch, reopen,
+registers `EvGuiApplication` (an `NSApplication` subclass) and
+`EvGuiApplicationDelegate`, whose methods handle launch, reopen,
 termination, open URLs, menu items and menu validation.
 `MacPlatformState` (behind a `Mutex`) holds
 the executors, text system, pasteboard, callbacks and the renderer
@@ -185,8 +185,8 @@ action (`cx.dispatch_action`), validation asks
 ### Windows
 
 [mac/window.rs](../../crates/ev-gui/src/platform/mac/window.rs)
-registers `GPUIWindow` (`NSWindow`), `GPUIPanel` (`NSPanel`, used for
-`WindowKind::PopUp`) and `GPUIView` (`NSView`). The view receives
+registers `EvGuiWindow` (`NSWindow`), `EvGuiPanel` (`NSPanel`, used for
+`WindowKind::PopUp`) and `EvGuiView` (`NSView`). The view receives
 key, mouse, scroll and `NSTextInputClient` messages, and its
 `makeBackingLayer` returns the renderer's `CAMetalLayer`. The state is
 an `Arc<Mutex<MacWindowState>>` stored on both objects.
@@ -201,7 +201,7 @@ screen or content height.
 sequenceDiagram
     participant CV as "CVDisplayLink thread"
     participant Q as "GCD main queue"
-    participant V as "GPUIView step"
+    participant V as "EvGuiView step"
     participant W as "Window frame callback"
     CV->>Q: dispatch_source_merge_data
     Q->>V: step (coalesced)
