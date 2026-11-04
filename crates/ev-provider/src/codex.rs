@@ -621,7 +621,7 @@ impl<'a> Stream<'a> {
                         value["response"]["incomplete_details"]["reason"]
                     )));
                 }
-                let mut error = crate::fault(0, fault, crate::streamed_retry_after(&value));
+                let mut error = crate::fault(0, fault, None);
                 error = crate::with_request_id(error, value["request_id"].as_str());
                 return Err(error);
             }
@@ -943,48 +943,6 @@ mod tests {
         assert_eq!(reported.cache_write_tokens, 6);
         let absent = usage(&json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":4}}));
         assert_eq!(absent.cache_write_tokens, 0);
-    }
-    #[test]
-    fn streamed_failures_carry_retry_advice_or_none() {
-        let advice = json!({"retry-after":"7"});
-        let cases = [
-            (
-                json!({"type":"response.failed","response":{"error":{"code":"server_error","headers":advice}}}),
-                true,
-            ),
-            (
-                json!({"type":"response.failed","headers":advice,"response":{"error":{"code":"server_error"}}}),
-                true,
-            ),
-            (
-                json!({"type":"error","error":{"code":"server_error","headers":{"Retry-After":7}}}),
-                true,
-            ),
-            (
-                json!({"type":"error","code":"server_error","headers":advice}),
-                true,
-            ),
-            // undocumented, so anything else leaves the ordinary backoff.
-            (
-                json!({"type":"error","code":"server_error","headers":{"retry-after":"soon"}}),
-                false,
-            ),
-            (
-                json!({"type":"error","code":"server_error","headers":"retry-after: 7"}),
-                false,
-            ),
-            (json!({"type":"error","code":"server_error"}), false),
-        ];
-        for (event, advised) in cases {
-            let Err(Error::Provider { retry_after, .. }) = run(vec![event.clone()], false) else {
-                panic!("{event}");
-            };
-            assert_eq!(
-                retry_after,
-                advised.then(|| Duration::from_secs(7)),
-                "{event}"
-            );
-        }
     }
     #[test]
     fn explicit_empty_and_null_terminal_output_discard_streamed_work() {
