@@ -95,13 +95,6 @@ pub enum OsAction {
 }
 
 pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
-    platform.on_will_open_app_menu(Box::new({
-        let cx = cx.to_async();
-        move || {
-            cx.update(|cx| cx.clear_pending_keystrokes()).ok();
-        }
-    }));
-
     platform.on_validate_app_menu_command(Box::new({
         let cx = cx.to_async();
         move |action| {

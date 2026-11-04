@@ -97,7 +97,6 @@ pub(crate) trait Platform: 'static {
     fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap);
 
     fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>);
-    fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>);
     fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
 
     fn set_cursor_style(&self, style: CursorStyle);

@@ -5,7 +5,7 @@ pub use binding::*;
 pub use context::*;
 
 use crate::{Action, AsKeystroke};
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use std::any::TypeId;
 
@@ -21,10 +21,6 @@ pub struct Keymap {
     binding_indices_by_action_id: HashMap<TypeId, SmallVec<[usize; 3]>>,
     version: KeymapVersion,
 }
-
-/// Index of a binding within a keymap.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct BindingIndex(usize);
 
 impl Keymap {
     /// Create a new keymap with the given bindings.
@@ -88,8 +84,7 @@ impl Keymap {
         })
     }
 
-    /// Returns a list of bindings that match the given input, and a boolean indicating whether or
-    /// not more bindings might match if the input was longer. Bindings are returned in precedence
+    /// Returns a list of bindings that match the given input. Bindings are returned in precedence
     /// order (higher precedence first, reverse of the order they were added to the keymap).
     ///
     /// Precedence is defined by the depth in the tree (matches on the Editor take precedence over
@@ -100,51 +95,25 @@ impl Keymap {
     /// precedence. User bindings are added after built-in bindings so that they take precedence.
     pub fn bindings_for_input(
         &self,
-        input: &[impl AsKeystroke],
+        input: &impl AsKeystroke,
         context_stack: &[KeyContext],
-    ) -> (SmallVec<[KeyBinding; 1]>, bool) {
-        let mut matched_bindings = SmallVec::<[(usize, BindingIndex, &KeyBinding); 1]>::new();
-        let mut pending_bindings = SmallVec::<[(BindingIndex, &KeyBinding); 1]>::new();
+    ) -> SmallVec<[KeyBinding; 1]> {
+        let mut matched = SmallVec::<[(usize, &KeyBinding); 1]>::new();
 
-        for (ix, binding) in self.bindings().enumerate().rev() {
+        for binding in self.bindings().rev() {
             let Some(depth) = self.binding_enabled(binding, context_stack) else {
                 continue;
             };
-            let Some(pending) = binding.match_keystrokes(input) else {
-                continue;
-            };
-
-            if !pending {
-                matched_bindings.push((depth, BindingIndex(ix), binding));
-            } else {
-                pending_bindings.push((BindingIndex(ix), binding));
+            if input.as_keystroke().should_match(&binding.keystroke) {
+                matched.push((depth, binding));
             }
         }
 
-        matched_bindings.sort_by(|(depth_a, ix_a, _), (depth_b, ix_b, _)| {
-            depth_b.cmp(depth_a).then(ix_b.cmp(ix_a))
-        });
-
-        let mut bindings: SmallVec<[_; 1]> = SmallVec::new();
-        let mut first_binding_index = None;
-
-        for (_, ix, binding) in matched_bindings {
-            bindings.push(binding.clone());
-            first_binding_index.get_or_insert(ix);
-        }
-
-        let mut pending = HashSet::default();
-        for (ix, binding) in pending_bindings.into_iter().rev() {
-            if let Some(binding_ix) = first_binding_index
-                && binding_ix > ix
-            {
-                continue;
-            }
-            pending.insert(&binding.keystrokes);
-        }
-
-        (bindings, !pending.is_empty())
+        // stable, so at one depth the bindings stay latest first.
+        matched.sort_by(|(depth_a, _), (depth_b, _)| depth_b.cmp(depth_a));
+        matched.into_iter().map(|(_, b)| b.clone()).collect()
     }
+
     /// Check if the given binding is enabled, given a certain key context.
     /// Returns the deepest depth at which the binding matches, or None if it doesn't match.
     fn binding_enabled(&self, binding: &KeyBinding, contexts: &[KeyContext]) -> Option<usize> {
@@ -211,59 +180,14 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.add_bindings(bindings);
 
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-a").unwrap()],
+        let result = keymap.bindings_for_input(
+            &Keystroke::parse("ctrl-a").unwrap(),
             &[KeyContext::from("pane"), KeyContext::from("editor")],
         );
 
-        assert!(!pending);
         assert_eq!(result.len(), 2);
         assert!(result[0].action.partial_eq(&ActionGamma {}));
         assert!(result[1].action.partial_eq(&ActionBeta {}));
-    }
-
-    #[test]
-    fn test_pending_match_enabled() {
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionBeta, Some("normal")),
-            KeyBinding::new("ctrl-x 0", ActionAlpha, Some("Workspace")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let matched = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
-            &[
-                KeyContext::from("Workspace"),
-                KeyContext::from("Pane"),
-                KeyContext::from("Editor normal"),
-            ],
-        );
-        assert_eq!(matched.0.len(), 1);
-        assert!(matched.0[0].action.partial_eq(&ActionBeta));
-        assert!(matched.1);
-    }
-
-    #[test]
-    fn test_overriding_prefix() {
-        let bindings = [
-            KeyBinding::new("ctrl-x 0", ActionAlpha, Some("Workspace")),
-            KeyBinding::new("ctrl-x", ActionBeta, Some("normal")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let matched = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
-            &[
-                KeyContext::from("Workspace"),
-                KeyContext::from("Pane"),
-                KeyContext::from("Editor normal"),
-            ],
-        );
-        assert_eq!(matched.0.len(), 1);
-        assert!(matched.0[0].action.partial_eq(&ActionBeta));
-        assert!(!matched.1);
     }
 
     #[test]
@@ -279,8 +203,8 @@ mod tests {
         keymap.add_bindings(bindings);
 
         // Test with context stack: [Workspace, Editor] (Editor is deeper)
-        let (result, _) = keymap.bindings_for_input(
-            &[Keystroke::parse("cmd-r").unwrap()],
+        let result = keymap.bindings_for_input(
+            &Keystroke::parse("cmd-r").unwrap(),
             &[KeyContext::from("Workspace"), KeyContext::from("Editor")],
         );
 
@@ -307,7 +231,7 @@ mod tests {
         fn assert_bindings(keymap: &Keymap, action: &dyn Action, expected: &[&str]) {
             let actual = keymap
                 .bindings_for_action(action)
-                .map(|binding| binding.keystrokes[0].inner().unparse())
+                .map(|binding| binding.keystroke.inner().unparse())
                 .collect::<Vec<_>>();
             assert_eq!(actual, expected, "{:?}", action);
         }
@@ -327,8 +251,8 @@ mod tests {
         keymap.add_bindings([user_binding]);
 
         // Test with Editor context stack
-        let (result, _) = keymap.bindings_for_input(
-            &[Keystroke::parse("cmd-r").unwrap()],
+        let result = keymap.bindings_for_input(
+            &Keystroke::parse("cmd-r").unwrap(),
             &[KeyContext::from("Editor")],
         );
 
