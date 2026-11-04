@@ -1,5 +1,5 @@
 //! The debugger pipe: NUL-framed messages over nonblocking descriptors.
-use super::Interrupt;
+use super::Halt;
 use crate::{Result, err, transport};
 use std::{
     fs::File,
@@ -34,12 +34,7 @@ impl Cdp {
             oversized: false,
         })
     }
-    pub(super) fn send(
-        &mut self,
-        text: &str,
-        deadline: Instant,
-        halt: Interrupt<'_>,
-    ) -> Result<()> {
+    pub(super) fn send(&mut self, text: &str, deadline: Instant, halt: Halt<'_>) -> Result<()> {
         let mut data = text.as_bytes().to_vec();
         data.push(0);
         let mut remaining = data.as_slice();
@@ -64,7 +59,7 @@ impl Cdp {
         }
         Ok(())
     }
-    pub(super) fn read(&mut self, deadline: Instant, halt: Interrupt<'_>) -> Result<Vec<u8>> {
+    pub(super) fn read(&mut self, deadline: Instant, halt: Halt<'_>) -> Result<Vec<u8>> {
         loop {
             halt.check()?;
             if Instant::now() >= deadline {

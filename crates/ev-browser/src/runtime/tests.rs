@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::{Arc, Mutex, atomic::Ordering};
-fn running(off: &AtomicBool) -> Interrupt<'_> {
-    Interrupt {
+fn running(off: &AtomicBool) -> Halt<'_> {
+    Halt {
         cancel: off,
         closed: off,
     }
@@ -205,7 +205,7 @@ fn cancellation_interrupts_a_pending_pipe_read() {
                 None,
                 "Target.getTargets",
                 json!({}),
-                Interrupt {
+                Halt {
                     cancel: &cancel,
                     closed: &AtomicBool::new(false),
                 },

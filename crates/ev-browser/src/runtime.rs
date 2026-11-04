@@ -8,7 +8,7 @@ use diagnostics::Diagnostics;
 use keys::parse_key;
 use profile::{private_profile, sweep_profiles};
 
-use crate::{Config, Observation, Request, Result, check_cancel, err, transport};
+use crate::{Config, Observation, Request, Result, err, transport};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use command_fds::{CommandFdExt, FdMapping};
 use fs2::FileExt;
@@ -21,7 +21,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -87,13 +87,17 @@ struct Tab {
 /// What ends a blocking browser call: the caller's cancel, or the browser
 /// being closed.
 #[derive(Clone, Copy)]
-pub(crate) struct Interrupt<'a> {
+pub(crate) struct Halt<'a> {
     pub cancel: &'a AtomicBool,
     pub closed: &'a AtomicBool,
 }
-impl Interrupt<'_> {
-    fn check(self) -> Result<()> {
-        check_cancel(self.cancel, self.closed)
+impl Halt<'_> {
+    pub(crate) fn check(self) -> Result<()> {
+        if self.cancel.load(Ordering::Acquire) || self.closed.load(Ordering::Acquire) {
+            Err(transport("browser operation cancelled"))
+        } else {
+            Ok(())
+        }
     }
 }
 pub(crate) struct StartupFailure {
@@ -135,10 +139,7 @@ pub(crate) struct Runtime {
     height: u32,
 }
 impl Runtime {
-    pub fn start(
-        config: &Config,
-        halt: Interrupt<'_>,
-    ) -> std::result::Result<Self, StartupFailure> {
+    pub fn start(config: &Config, halt: Halt<'_>) -> std::result::Result<Self, StartupFailure> {
         halt.check()?;
         let binary = chrome_binary(&config.environment)?;
         sweep_profiles();
@@ -248,7 +249,7 @@ impl Runtime {
         )?;
         Ok(())
     }
-    fn initialize(&mut self, halt: Interrupt<'_>) -> Result<()> {
+    fn initialize(&mut self, halt: Halt<'_>) -> Result<()> {
         self.call(
             None,
             "Browser.setDownloadBehavior",
@@ -268,7 +269,7 @@ impl Runtime {
         session: Option<&str>,
         method: &str,
         params: Value,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<Value> {
         self.call_deadline(
             session,
@@ -284,7 +285,7 @@ impl Runtime {
         method: &str,
         params: Value,
         deadline: Instant,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<Value> {
         let deadline = deadline.min(self.deadline);
         let abandonable = method == "Runtime.evaluate"
@@ -345,7 +346,7 @@ impl Runtime {
             .send(
                 &message.to_string(),
                 Instant::now() + Duration::from_secs(2),
-                Interrupt {
+                Halt {
                     cancel: &cancel,
                     closed: &cancel,
                 },
@@ -467,7 +468,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn sync_tabs(&mut self, halt: Interrupt<'_>) -> Result<()> {
+    fn sync_tabs(&mut self, halt: Halt<'_>) -> Result<()> {
         let result = self.call(None, "Target.getTargets", json!({}), halt)?;
         let targets = result["targetInfos"]
             .as_array()
@@ -524,7 +525,7 @@ impl Runtime {
             .unwrap_or(self.tabs.len());
         Ok(())
     }
-    fn attach(&mut self, index: usize, halt: Interrupt<'_>) -> Result<()> {
+    fn attach(&mut self, index: usize, halt: Halt<'_>) -> Result<()> {
         if self.tabs[index].session.is_empty() {
             let session = if let Some(session) = self.guarded.get(&self.tabs[index].target) {
                 session.clone()
@@ -591,7 +592,7 @@ impl Runtime {
             None,
             "Target.detachFromTarget",
             json!({"sessionId":session}),
-            Interrupt {
+            Halt {
                 cancel: &off,
                 closed: &off,
             },
@@ -611,7 +612,7 @@ impl Runtime {
             .map(|t| t.session.clone())
             .ok_or_else(|| err("no tab is active; use tabs and tab_switch or tab_new"))
     }
-    fn new_tab(&mut self, url: &str, halt: Interrupt<'_>) -> Result<String> {
+    fn new_tab(&mut self, url: &str, halt: Halt<'_>) -> Result<String> {
         self.sync_tabs(halt)?;
         if self.tabs.len() >= 32 {
             return Err(err("browser has too many tabs; close unused tabs first"));
@@ -638,7 +639,7 @@ impl Runtime {
         }
         Ok(self.tabs[index].id.clone())
     }
-    fn navigate(&mut self, url: &str, halt: Interrupt<'_>) -> Result<()> {
+    fn navigate(&mut self, url: &str, halt: Halt<'_>) -> Result<()> {
         let session = self.session()?;
         self.tabs[self.active].refs.clear();
         let response = self.call(Some(&session), "Page.navigate", json!({"url":url}), halt)?;
@@ -660,7 +661,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn wait_navigation(&mut self, loader: &str, halt: Interrupt<'_>) -> Result<()> {
+    fn wait_navigation(&mut self, loader: &str, halt: Halt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if self.tabs[self.active].loaded.contains(loader) {
@@ -680,7 +681,7 @@ impl Runtime {
             thread::sleep(Duration::from_millis(50));
         }
     }
-    fn wait_ready(&mut self, halt: Interrupt<'_>) -> Result<()> {
+    fn wait_ready(&mut self, halt: Halt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match self.evaluate("document.readyState", true, deadline, halt) {
@@ -704,7 +705,7 @@ impl Runtime {
         expression: &str,
         read_only: bool,
         deadline: Instant,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<Value> {
         let session = self.session()?;
         let mut params = json!({"expression":expression,"returnByValue":true,"awaitPromise":false,"timeout":deadline.saturating_duration_since(Instant::now()).as_millis().max(1)});
@@ -715,7 +716,7 @@ impl Runtime {
             self.call_deadline(Some(&session), "Runtime.evaluate", params, deadline, halt)?;
         js_value(result)
     }
-    fn backend(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<u64> {
+    fn backend(&mut self, selector: &str, halt: Halt<'_>) -> Result<u64> {
         if let Some(reference) = selector.strip_prefix('@') {
             return self.tabs[self.active]
                 .refs
@@ -757,7 +758,7 @@ impl Runtime {
         selector: &str,
         function: &str,
         args: Vec<Value>,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<Value> {
         let epoch = self.tabs[self.active].epoch;
         let backend = self.backend(selector, halt)?;
@@ -790,7 +791,7 @@ impl Runtime {
         selector: &str,
         interactive: bool,
         next_ref: &mut u64,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<String> {
         let session = self.session()?;
         let epoch = self.tabs[self.active].epoch;
@@ -816,7 +817,7 @@ impl Runtime {
         &mut self,
         request: &Request,
         next_ref: &mut u64,
-        halt: Interrupt<'_>,
+        halt: Halt<'_>,
     ) -> Result<Observation> {
         self.deadline = Instant::now() + Duration::from_secs(45);
         let text = match request.action.as_str() {
@@ -864,7 +865,7 @@ impl Runtime {
             ..Observation::default()
         })
     }
-    fn read_text(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<String> {
+    fn read_text(&mut self, selector: &str, halt: Halt<'_>) -> Result<String> {
         let epoch = self
             .tabs
             .get(self.active)
@@ -883,7 +884,7 @@ impl Runtime {
             .map(str::to_string)
             .ok_or_else(|| err("page text unavailable"))
     }
-    fn tab_action(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
+    fn tab_action(&mut self, request: &Request, halt: Halt<'_>) -> Result<String> {
         match request.action.as_str() {
             "tab_new" => {
                 let id = self.new_tab(&request.url, halt)?;
@@ -958,7 +959,7 @@ impl Runtime {
             _ => Err(err("unknown tab action")),
         }
     }
-    fn screenshot(&mut self, halt: Interrupt<'_>) -> Result<Observation> {
+    fn screenshot(&mut self, halt: Halt<'_>) -> Result<Observation> {
         let session = self.session()?;
         let result = self.call(
             Some(&session),
@@ -987,7 +988,7 @@ impl Runtime {
             mime: "image/png".into(),
         })
     }
-    fn logs(&mut self, errors: bool, halt: Interrupt<'_>) -> Result<String> {
+    fn logs(&mut self, errors: bool, halt: Halt<'_>) -> Result<String> {
         self.evaluate("0", true, Instant::now() + Duration::from_secs(5), halt)?;
         let tab = self
             .tabs
@@ -1003,7 +1004,7 @@ impl Runtime {
             )
         })
     }
-    fn viewport(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
+    fn viewport(&mut self, request: &Request, halt: Halt<'_>) -> Result<String> {
         let width = request.width.expect("validated width");
         let height = request.height.expect("validated height");
         for index in 0..self.tabs.len() {
@@ -1017,7 +1018,7 @@ impl Runtime {
         self.height = height;
         Ok(format!("Viewport {width} x {height}"))
     }
-    fn history_action(&mut self, action: &str, halt: Interrupt<'_>) -> Result<String> {
+    fn history_action(&mut self, action: &str, halt: Halt<'_>) -> Result<String> {
         let session = self.session()?;
         let epoch = self.tabs[self.active].epoch;
         let within = self.tabs[self.active].within;
@@ -1044,7 +1045,7 @@ impl Runtime {
             .map_err(crate::completed)?;
         Ok(format!("Navigated {action}"))
     }
-    fn wait_history(&mut self, epoch: u64, within: u64, halt: Interrupt<'_>) -> Result<()> {
+    fn wait_history(&mut self, epoch: u64, within: u64, halt: Halt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let tab = &self.tabs[self.active];
@@ -1062,7 +1063,7 @@ impl Runtime {
             thread::sleep(Duration::from_millis(50));
         }
     }
-    fn click(&mut self, selector: &str, halt: Interrupt<'_>) -> Result<String> {
+    fn click(&mut self, selector: &str, halt: Halt<'_>) -> Result<String> {
         let epoch = self.tabs[self.active].epoch;
         let point = self.on_node(selector, INPUT_POINT_JS, vec![], halt)?;
         if self.tabs[self.active].epoch != epoch {
@@ -1087,7 +1088,7 @@ impl Runtime {
         self.settle(halt).map_err(crate::completed)?;
         Ok("Clicked".into())
     }
-    fn scroll(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<String> {
+    fn scroll(&mut self, request: &Request, halt: Halt<'_>) -> Result<String> {
         let amount = f64::from(request.amount.unwrap_or(600));
         let (dx, dy) = match request.direction.as_str() {
             "left" => (-amount, 0.0),
@@ -1112,7 +1113,7 @@ impl Runtime {
         }
         Ok("Scrolled".into())
     }
-    fn settle(&mut self, halt: Interrupt<'_>) -> Result<()> {
+    fn settle(&mut self, halt: Halt<'_>) -> Result<()> {
         let session = self.session()?;
         let result=self.call(Some(&session),"Runtime.evaluate",json!({"expression":"new Promise(done=>{requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)));setTimeout(()=>done(true),200);})","returnByValue":true,"awaitPromise":true}),halt);
         if let Err(error) = result
@@ -1122,7 +1123,7 @@ impl Runtime {
         }
         self.wait_ready(halt)
     }
-    fn press(&mut self, text: &str, halt: Interrupt<'_>) -> Result<()> {
+    fn press(&mut self, text: &str, halt: Halt<'_>) -> Result<()> {
         let key = parse_key(text)?;
         let session = self.session()?;
         for kind in ["keyDown", "keyUp"] {
@@ -1134,7 +1135,7 @@ impl Runtime {
         }
         Ok(())
     }
-    fn wait(&mut self, request: &Request, halt: Interrupt<'_>) -> Result<()> {
+    fn wait(&mut self, request: &Request, halt: Halt<'_>) -> Result<()> {
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms.unwrap_or(10_000));
         let expression = if !request.selector.is_empty() {
             format!(
