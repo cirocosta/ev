@@ -7,8 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::api::{done, json_response};
-use crate::routes::{Call, Reply};
+use crate::routes::{Call, Reply, done, json_response};
 use crate::{App, error::ServerError};
 
 /// The MCP configuration of the workspace `cwd` names, or of the server's.

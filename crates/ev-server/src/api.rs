@@ -2,13 +2,12 @@ use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::Request;
 use axum::response::{IntoResponse, Response};
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::auth::{Admission, authenticate};
-use crate::routes::{self, Call, Handler, Reply};
+use crate::routes::{self, Call, Handler, Reply, done, json_response};
 use crate::{App, error::ServerError};
 
 pub(crate) async fn handle(State(app): State<App>, request: Request<Body>) -> Response {
@@ -121,62 +120,6 @@ pub(crate) fn activity(call: &Call) -> Reply {
     Ok(json_response(
         json!({"now":now,"since":since,"sessions":sessions}),
     ))
-}
-
-pub(crate) fn decode<T: DeserializeOwned>(body: &[u8], fields: &[&str]) -> Result<T, ServerError> {
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|e| ServerError::invalid(format!("invalid request: {e}")))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| ServerError::invalid("request must be a JSON object"))?;
-    if let Some(field) = object.keys().find(|key| !fields.contains(&key.as_str())) {
-        return Err(ServerError::invalid(format!(
-            "unknown request field {field:?}"
-        )));
-    }
-    serde_json::from_value(value).map_err(|e| ServerError::invalid(format!("invalid request: {e}")))
-}
-pub(crate) fn json_response(value: Value) -> Response {
-    axum::Json(value).into_response()
-}
-pub(crate) fn done() -> Response {
-    json_response(json!({}))
-}
-pub(crate) fn bytes_response(data: Vec<u8>, mime: &'static str, cache: &'static str) -> Response {
-    (
-        [
-            ("Content-Type", mime),
-            ("Cache-Control", cache),
-            ("X-Content-Type-Options", "nosniff"),
-        ],
-        data,
-    )
-        .into_response()
-}
-pub(crate) fn tagged_response(
-    body: axum::body::Bytes,
-    tag: &str,
-    headers: &HeaderMap,
-) -> Result<Response, ServerError> {
-    let matched = headers
-        .get("If-None-Match")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|header| {
-            header.split(',').any(|item| {
-                let item = item.trim().trim_start_matches("W/");
-                item == "*" || item == tag
-            })
-        });
-    let mut response = if matched {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
-        ([("Content-Type", "application/json")], body).into_response()
-    };
-    response.headers_mut().insert(
-        "ETag",
-        HeaderValue::from_str(tag).map_err(|e| ServerError::internal(e.to_string()))?,
-    );
-    Ok(response)
 }
 
 #[cfg(test)]

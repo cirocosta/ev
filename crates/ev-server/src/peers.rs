@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use ev_protocol::peer::{MAX_PAGE, Mail};
 use serde_json::json;
 
-use crate::routes::{Call, Reply};
-use crate::{api::json_response, error::ServerError};
+use crate::error::ServerError;
+use crate::routes::{Call, Reply, json_response};
 
 pub(crate) fn list(call: &Call) -> Reply {
     let (after, limit) = bounds(&call.query, 1)?;
