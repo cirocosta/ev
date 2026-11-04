@@ -88,8 +88,7 @@ The controls you use, on `cx.executor()` or the contexts:
   `duration` in order (running until parked after each), and leaves the
   clock at the target time.
 - `tick()` runs one task; `simulate_random_delay()` yields a seeded number
-  of times; `deprioritize(label)` runs labeled tasks last; `rng()` returns
-  the seeded RNG.
+  of times; `rng()` returns the seeded RNG.
 - While an async test or `block` waits on a future and nothing can run,
   the executor jumps the clock to the next timer, but only while parking is
   forbidden (the default). With no timer left it panics with "parked with
