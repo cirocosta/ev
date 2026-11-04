@@ -181,6 +181,10 @@ pub struct SessionInfo {
     pub review: Option<ArchiveReview>,
     pub id: String,
     pub cwd: String,
+    /// Why this row stands in for a journal that cannot be read, which the
+    /// server keeps rather than delete.
+    #[serde(default)]
+    pub damaged: String,
     #[serde(default)]
     pub title: String,
     pub status: String,

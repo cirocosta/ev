@@ -311,6 +311,7 @@ fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
     // clients decode rows; this one must take a place in their lists.
     let info: ev_client::SessionInfo = serde_json::from_value(row.clone()).unwrap();
     assert_eq!(info.status, "closed");
+    assert!(info.damaged.contains("line 1"));
     assert!(listed.iter().any(|info| info["id"] == healthy.as_str()));
 
     // a listing is no way into the session: both stay strict.

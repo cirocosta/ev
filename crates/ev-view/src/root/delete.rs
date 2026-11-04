@@ -111,6 +111,10 @@ fn visit(
         .get(key)
         .map(|&i| &index.all[i])
         .ok_or("Session is no longer listed")?;
+    // bulk selection reaches this; the server keeps a damaged journal anyway.
+    if !target.session.damaged.is_empty() {
+        return Err("Its journal is damaged; repair or remove the file on the server".into());
+    }
     if !archived(&target.session) {
         return Err(
             "Active subagent history cannot be deleted; archive it separately first".into(),
@@ -1155,6 +1159,12 @@ mod tests {
                 .is_err()
             );
         }
+    }
+    #[test]
+    fn a_damaged_session_is_refused() {
+        let mut damaged = target("a", "session", None, "closed");
+        damaged.session.damaged = "line 1".into();
+        assert!(ordered(&[damaged]).is_err());
     }
     #[test]
     fn cycle_blocks_tree() {
