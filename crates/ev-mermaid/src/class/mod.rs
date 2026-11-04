@@ -14,6 +14,8 @@
 mod lex;
 mod parse;
 
+pub(crate) use parse::generics;
+
 use std::collections::HashMap;
 
 pub use parse::{Class, Config, Diagram, End, Member};
