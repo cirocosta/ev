@@ -22,7 +22,11 @@ impl Provider for Recording {
         _cancel: &AtomicBool,
         _progress: &mut dyn FnMut(Progress),
     ) -> std::result::Result<Response, Error> {
-        lock(&self.requests).push(request.clone());
+        // every image here is this one, and the session may have unloaded
+        // by the time a check renders the request.
+        let mut kept = request.clone();
+        kept.blobs = Some(Arc::new(|_: &str| Ok(GIF.to_vec())));
+        lock(&self.requests).push(kept);
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
                 role: "assistant".into(),
@@ -123,8 +127,8 @@ fn reply(text: &str) -> Message {
 
 /// Pass `check` every provider request of a session with six turns, and
 /// the index of each turn's first request, while the session can still
-/// read their images.
-fn conversation(check: impl FnOnce(&[Request], &[usize])) {
+/// read their images. With `reload`, the session unloads after each turn.
+fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
     let snap = || ("snap", json!({}));
     let select = |tool: &str| ("mcp_select_tool", json!({"server":"local","tool":tool}));
     let turns = vec![
@@ -167,7 +171,7 @@ fn conversation(check: impl FnOnce(&[Request], &[usize])) {
         vec![Arc::new(Camera(session.me.clone())) as Arc<dyn ev_tools::ToolExtension>]
     }));
     let manager = Manager::open(config).unwrap();
-    let session = manager
+    let mut session = manager
         .create(
             &new_id(),
             root.to_str().unwrap(),
@@ -201,6 +205,12 @@ fn conversation(check: impl FnOnce(&[Request], &[usize])) {
                     .count()
                     == index + 1
         });
+        if reload {
+            let id = text(&session.info(), "id").to_owned();
+            drop(session);
+            wait(|| manager.unload_idle(std::time::Duration::ZERO).len() == 1);
+            session = manager.get(&id).unwrap();
+        }
     }
     let requests = lock(&recording.requests).clone();
     assert!(lock(&recording.replies).is_empty(), "a reply was not used");
@@ -353,57 +363,64 @@ fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
 
 #[test]
 fn successive_requests_extend_the_previous_prompt() {
-    conversation(|requests, starts| {
-        let images: usize = requests
-            .last()
-            .unwrap()
-            .messages
-            .iter()
-            .map(|m| m.attachments.len())
-            .sum();
-        assert_eq!(images, 11);
-        let failed: Vec<_> = requests
-            .last()
-            .unwrap()
-            .messages
-            .iter()
-            .filter(|m| m.role == "tool" && m.text.contains("error"))
-            .map(|m| &m.text)
-            .collect();
-        assert!(failed.is_empty(), "{failed:?}");
-        for (name, render) in [
-            ("chat", chat as fn(&Request) -> Rendered),
-            ("chat marked", chat_marked),
-            ("codex", codex),
-        ] {
-            let rendered: Vec<_> = requests.iter().map(render).collect();
-            let found = breaks(&rendered);
-            // each selection adds a tool after the others; three images
-            // beyond the eight shown age out together.
-            assert_eq!(
-                found
-                    .iter()
-                    .map(|(_, _, reason)| reason)
-                    .collect::<Vec<_>>(),
-                [&Break::ToolsAdded, &Break::ToolsAdded, &Break::ImageAged],
-                "{name}: {found:?}"
-            );
-        }
-        // the Claude CLI runs a turn's calls itself; ev sends the turns.
-        let turns: Vec<_> = starts.iter().map(|&i| claude(&requests[i])).collect();
-        assert_eq!(breaks(&turns), []);
-        // an Anthropic model reads the cache at a breakpoint the request
-        // before wrote: where that request ended is marked again.
-        let bodies: Vec<_> = requests.iter().map(|r| chat_body(r, true)).collect();
-        for (index, pair) in bodies.windows(2).enumerate() {
-            let (previous, next) = (marks(&pair[0]), marks(&pair[1]));
-            let end = pair[1]["messages"].as_array().unwrap().len() - 1;
-            assert!(next.len() <= 4, "{index}: {next:?}");
-            assert_eq!((next[0], next.last()), (0, Some(&end)), "{index}");
-            assert!(
-                next.contains(previous.last().unwrap()),
-                "{index}: {previous:?} {next:?}"
-            );
-        }
-    });
+    conversation(false, extends_the_previous_prompt);
+}
+
+#[test]
+fn a_reload_after_each_turn_keeps_the_prompt_and_its_mcp_tools() {
+    conversation(true, extends_the_previous_prompt);
+}
+
+fn extends_the_previous_prompt(requests: &[Request], starts: &[usize]) {
+    let images: usize = requests
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .map(|m| m.attachments.len())
+        .sum();
+    assert_eq!(images, 11);
+    let failed: Vec<_> = requests
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .filter(|m| m.role == "tool" && m.text.contains("error"))
+        .map(|m| &m.text)
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    for (name, render) in [
+        ("chat", chat as fn(&Request) -> Rendered),
+        ("chat marked", chat_marked),
+        ("codex", codex),
+    ] {
+        let rendered: Vec<_> = requests.iter().map(render).collect();
+        let found = breaks(&rendered);
+        // each selection adds a tool after the others; three images
+        // beyond the eight shown age out together.
+        assert_eq!(
+            found
+                .iter()
+                .map(|(_, _, reason)| reason)
+                .collect::<Vec<_>>(),
+            [&Break::ToolsAdded, &Break::ToolsAdded, &Break::ImageAged],
+            "{name}: {found:?}"
+        );
+    }
+    // the Claude CLI runs a turn's calls itself; ev sends the turns.
+    let turns: Vec<_> = starts.iter().map(|&i| claude(&requests[i])).collect();
+    assert_eq!(breaks(&turns), []);
+    // an Anthropic model reads the cache at a breakpoint the request
+    // before wrote: where that request ended is marked again.
+    let bodies: Vec<_> = requests.iter().map(|r| chat_body(r, true)).collect();
+    for (index, pair) in bodies.windows(2).enumerate() {
+        let (previous, next) = (marks(&pair[0]), marks(&pair[1]));
+        let end = pair[1]["messages"].as_array().unwrap().len() - 1;
+        assert!(next.len() <= 4, "{index}: {next:?}");
+        assert_eq!((next[0], next.last()), (0, Some(&end)), "{index}");
+        assert!(
+            next.contains(previous.last().unwrap()),
+            "{index}: {previous:?} {next:?}"
+        );
+    }
 }

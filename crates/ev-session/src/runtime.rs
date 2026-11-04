@@ -255,6 +255,13 @@ impl Session {
                     },
                     self.config.provider.environment.clone(),
                 );
+                // the log keeps what a reload or a fork would otherwise lose.
+                let records = lock(&self.inner).state.message_records.clone();
+                mcp.restore(
+                    records
+                        .iter()
+                        .map(ev_protocol::authority::MessageRecord::message),
+                );
                 let lifecycle = self.shell_lifecycle_sink();
                 // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)

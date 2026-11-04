@@ -1,4 +1,4 @@
-use ev_protocol::model::ToolCall;
+use ev_protocol::model::{Message, ToolCall};
 use ev_tools::integrations::{BlobStore, BrowserTools, ComputerTools, McpTools};
 use ev_tools::{ToolError, ToolSet};
 use serde_json::{Value, json};
@@ -137,4 +137,63 @@ done
     );
     tools.close();
     assert!(tools.effect(&call(name, json!({}))).is_err());
+}
+
+#[test]
+fn mcp_restore_reads_successful_selections_in_the_order_requests_listed_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = ev_mcp::Config {
+        workspace: dir.path().into(),
+        profile_dir: dir.path().join("profile"),
+    };
+    let server = ev_mcp::Server {
+        transport: "stdio".into(),
+        command: "/nonexistent/never-started".into(),
+        ..ev_mcp::Server::default()
+    };
+    config.save("local", server).unwrap();
+    let select = |id: &str, tool: &str| Message {
+        role: "assistant".into(),
+        tool_calls: vec![ToolCall {
+            id: id.into(),
+            name: "mcp_select_tool".into(),
+            arguments: json!({"server":"local","tool":tool}),
+        }],
+        ..Message::default()
+    };
+    let reply = |id: &str, text: String| Message {
+        role: "tool".into(),
+        tool_call_id: id.into(),
+        text,
+        ..Message::default()
+    };
+    let schema = |tool: &str| {
+        let name = format!("mcp__local__{tool}");
+        json!({"name":name,"description":"","parameters":{"type":"object"}}).to_string()
+    };
+    let messages = vec![
+        select("1", "zulu"),
+        reply("1", schema("zulu")),
+        select("2", "alpha"),
+        reply("2", schema("alpha")),
+        select("3", "refused"),
+        reply("3", "error: MCP tool not found".into()),
+        // selecting a listed tool again keeps its place, and a reply
+        // without its call selects nothing.
+        select("4", "zulu"),
+        reply("4", schema("zulu")),
+        reply("5", schema("orphan")),
+    ];
+    let mcp = McpTools::new(config, std::env::vars().collect());
+    mcp.restore(messages.into_iter());
+    let tools =
+        ToolSet::new(dir.path().into(), std::env::vars().collect()).with_extension(Arc::new(mcp));
+    let added: Vec<_> = tools
+        .specs()
+        .into_iter()
+        .map(|spec| spec.name)
+        .filter(|name| name.starts_with("mcp__"))
+        .collect();
+    assert_eq!(added, ["mcp__local__zulu", "mcp__local__alpha"]);
+    assert!(tools.effect(&call("mcp__local__zulu", json!({}))).is_ok());
 }
