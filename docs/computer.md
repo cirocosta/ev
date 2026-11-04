@@ -264,6 +264,5 @@ On macOS choose a path outside the OS temporary directory: Launch Services must
 resolve the fixture bundle at that location by its installed identifier.
 The implementation lives in [ev-computer](../crates/ev-computer/src/desktop/mod.rs)
 and the admission/blob adapter in
-[ev-tools](../crates/ev-tools/src/integrations.rs). The
-[design plan](prds/004-accessible-desktop.md) records the broader intended contract;
-platform-specific gaps must be reported separately from passing live checks.
+[ev-tools](../crates/ev-tools/src/integrations.rs). Platform-specific gaps must
+be reported separately from passing live checks.
