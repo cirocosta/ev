@@ -101,15 +101,6 @@ pub(crate) fn linked_machine<'a>(linked: &'a str, parent: &'a str) -> &'a str {
     if linked.is_empty() { parent } else { linked }
 }
 
-/// [`linked_machine`] for a link the caller owns, keeping its allocation.
-pub(crate) fn owned_linked_machine(linked: String, parent: &str) -> String {
-    if linked.is_empty() {
-        parent.to_owned()
-    } else {
-        linked
-    }
-}
-
 impl Child {
     #[cfg(test)]
     pub(crate) fn hold_feed_for_test(
