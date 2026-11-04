@@ -534,9 +534,8 @@ mod tests {
         let view = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
         view.update(cx, |view, cx| {
             view.show_file(
-                "README.md",
-                "# Recipe matching\n\nDraft contract.\n\n```mermaid\nflowchart LR\n A --> B\n```"
-                    .into(),
+                "CONTRIBUTING.md",
+                include_str!("../../../../CONTRIBUTING.md").into(),
                 cx,
             );
         });
@@ -556,6 +555,10 @@ mod tests {
                 .debug_bounds("preview-block-0")
                 .expect("preview must paint its heading");
             let pane = cx.debug_bounds("file-pane").unwrap();
+            assert!(
+                block.size.width > px(100.),
+                "preview block {block:?}; pane {pane:?}"
+            );
             assert!(block.size.height > px(0.));
             assert!(block.top() >= pane.top() && block.bottom() <= pane.bottom());
         }
