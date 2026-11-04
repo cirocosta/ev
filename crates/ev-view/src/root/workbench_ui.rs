@@ -884,6 +884,71 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn file_tab_menu_moves_the_clicked_file_beside(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.retained[&key(5)].update(cx, |view, cx| {
+                view.show_file("/remote/project/a.rs", "draft".into(), cx);
+            });
+            root
+        });
+        let editor = root.read_with(cx, |root, cx| {
+            root.retained[&key(5)].read(cx).file_editor().unwrap()
+        });
+        editor.update(cx, |editor, cx| editor.saved("baseline".into(), cx));
+        for keyboard in [false, true] {
+            root.update(cx, |root, cx| root.select_tab(&key(6), cx));
+            cx.run_until_parked();
+            let tab = cx
+                .debug_bounds("file-tab-00000000000000000000000000000005")
+                .unwrap()
+                .center();
+            cx.simulate_mouse_down(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            if keyboard {
+                cx.simulate_keystrokes("tab enter");
+            } else {
+                let action = cx.debug_bounds("file-tab-beside").unwrap().center();
+                cx.simulate_click(action, ev_gui::Modifiers::default());
+            }
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                assert!(root.file_path_menu.is_none());
+                assert_eq!(
+                    root.workbench.focused,
+                    Some(Surface::File { owner: key(5) })
+                );
+                assert_eq!(root.workbench.columns.len(), 2);
+                assert_eq!(
+                    root.workbench.columns[1].tabs,
+                    [Surface::File { owner: key(5) }]
+                );
+                assert_eq!(
+                    root.retained[&key(5)].read(cx).file_editor().unwrap(),
+                    editor
+                );
+                assert_eq!(editor.read(cx).text(), "draft");
+                assert!(root.retained[&key(5)].read(cx).dirty_file(cx));
+            });
+            cx.update(|window, cx| {
+                assert!(ev_gui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window));
+            });
+        }
+    }
+
+    #[ev_gui::test]
     fn file_tab_menu_copies_inactive_origin_and_dismisses_stale(cx: &mut TestAppContext) {
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = fixture::root(Seen::new(fixture::at(150)), cx);

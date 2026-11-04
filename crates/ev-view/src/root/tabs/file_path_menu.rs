@@ -15,6 +15,7 @@ pub(in crate::root) struct FilePathMenu {
     at: ev_gui::Point<ev_gui::Pixels>,
     focus: ev_gui::FocusHandle,
     return_focus: Option<ev_gui::FocusHandle>,
+    beside_selected: bool,
 }
 
 impl Root {
@@ -38,6 +39,7 @@ impl Root {
             at,
             focus,
             return_focus,
+            beside_selected: false,
         });
         cx.notify();
     }
@@ -85,6 +87,36 @@ impl Root {
         self.dismiss_file_path_menu(window, cx);
     }
 
+    fn move_file_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let surface = self
+            .valid_file_path_menu()
+            .then(|| super::super::workbench::Surface::File {
+                owner: self.file_path_menu.as_ref().unwrap().key.clone(),
+            });
+        self.dismiss_file_path_menu(window, cx);
+        if let Some(surface) = surface {
+            self.workbench.beside(&surface);
+            self.activate_surface(&surface, cx);
+            self.focus_composer(cx);
+        }
+    }
+
+    fn file_beside_item(selected: bool, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("file-tab-beside")
+            .debug_selector(|| "file-tab-beside".into())
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .when(selected, |row| row.bg(theme::selected()))
+            .hover(|row| row.bg(theme::hover()))
+            .on_click(cx.listener(|root, _, window, cx| root.move_file_beside(window, cx)))
+            .child("Move Tab Beside")
+    }
+
     pub(in crate::root) fn file_path_menu(
         &mut self,
         window: &mut Window,
@@ -110,7 +142,23 @@ impl Root {
             .on_key_down(
                 cx.listener(|root, event: &ev_gui::KeyDownEvent, window, cx| {
                     match event.keystroke.key.as_str() {
-                        "enter" => root.copy_file_path(window, cx),
+                        "tab" | "up" | "down" => {
+                            if let Some(menu) = &mut root.file_path_menu {
+                                menu.beside_selected = !menu.beside_selected;
+                                cx.notify();
+                            }
+                        }
+                        "enter" | "space" => {
+                            if root
+                                .file_path_menu
+                                .as_ref()
+                                .is_some_and(|menu| menu.beside_selected)
+                            {
+                                root.move_file_beside(window, cx);
+                            } else {
+                                root.copy_file_path(window, cx);
+                            }
+                        }
                         "escape" => root.dismiss_file_path_menu(window, cx),
                         _ => return,
                     }
@@ -152,10 +200,11 @@ impl Root {
                             .child(icons::icon(Icon::Copy, 13., theme::link())),
                     )
                     .child("Copy absolute path")
-                    .when(available, |row| {
+                    .when(available && !menu.beside_selected, |row| {
                         row.child(div().ml_2().text_color(theme::faint()).child("Enter"))
                     }),
-            );
+            )
+            .child(Self::file_beside_item(menu.beside_selected, cx));
         Some(
             ev_gui::deferred(
                 ev_gui::anchored()
