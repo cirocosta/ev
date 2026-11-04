@@ -218,16 +218,18 @@ impl McpTools {
             manager: Mutex::new(ev_mcp::Manager::new(config, environment)),
         }
     }
+    /// Whether there is a server, so a session's log may bear on its tools.
+    pub fn available(&self) -> bool {
+        self.manager
+            .lock()
+            .is_ok_and(|mut manager| manager.available())
+    }
     /// Offer again what a session's messages, in log order, selected and the
     /// servers still allow. Only a success replies with the selected schema.
-    /// Decoding the log is left to sessions with an MCP server.
     pub fn restore(&self, messages: impl Iterator<Item = Message>) {
         let Ok(mut manager) = self.manager.lock() else {
             return;
         };
-        if !manager.available() {
-            return;
-        }
         let mut calls = BTreeMap::new();
         for message in messages {
             // the request behind a reply took in the selections before it.

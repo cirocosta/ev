@@ -261,12 +261,22 @@ impl Session {
                     self.config.provider.environment.clone(),
                 );
                 // the log keeps what a reload or a fork would otherwise lose.
-                let records = lock(&self.inner).state.message_records.clone();
-                mcp.restore(
-                    records
-                        .iter()
-                        .map(ev_protocol::authority::MessageRecord::message),
-                );
+                // records before a first selection bear on nothing, so their
+                // tool output stays undecoded.
+                if mcp.available() {
+                    let selection = memchr::memmem::Finder::new("mcp_select_tool");
+                    let records = lock(&self.inner).state.message_records.clone();
+                    mcp.restore(
+                        records
+                            .iter()
+                            .skip_while(|record| {
+                                record
+                                    .line()
+                                    .is_some_and(|line| selection.find(line).is_none())
+                            })
+                            .map(ev_protocol::authority::MessageRecord::message),
+                    );
+                }
                 let lifecycle = self.shell_lifecycle_sink();
                 // listings show how many shells run.
                 let mut tools = ev_tools::ToolSet::new(cwd, environment)
