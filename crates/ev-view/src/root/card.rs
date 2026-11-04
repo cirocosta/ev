@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
-use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING, Step};
+use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING};
 use gpui::{
-    AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton, Pixels,
-    Point, SharedString, Stateful, anchored, deferred, div, prelude::*, px,
+    Animation, AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton,
+    Pixels, Point, SharedString, Stateful, anchored, deferred, div, ease_out_quint, prelude::*, px,
 };
 
 use super::listing::{archived, entries, is_child};
@@ -20,10 +20,10 @@ use crate::session::{Field, Surface};
 use crate::theme;
 
 /// How long the pointer rests on a row before its card shows.
-const SHOW_AFTER: Duration = Duration::from_millis(400);
+const SHOW_AFTER: Duration = Duration::from_millis(220);
 /// How long the pointer rests on another row before its card replaces
 /// the open one.
-const SWITCH_AFTER: Duration = Duration::from_millis(180);
+const SWITCH_AFTER: Duration = Duration::from_millis(100);
 /// How long a card stays once the pointer leaves, so it can reach it.
 const HIDE_AFTER: Duration = Duration::from_millis(250);
 const CARD_WIDTH: f32 = 316.;
@@ -398,12 +398,12 @@ impl Root {
             );
         let card = Self::card_panel("hover-card", cx)
             .child(heading(s, cx).flex_none())
-            .children((!attention).then(|| briefing(s, cx)).flatten())
             .child(live_status(&status, cx).flex_none())
+            .children((!attention).then(|| briefing(s, cx)).flatten())
             .children(decision)
             .children(notification)
             .children((!attention).then(|| plan_progress(s, cx)).flatten())
-            .child(self.footer(key, s, cx).flex_none());
+            .child(self.card_location(key, s).flex_none());
         Some(beside_row(card))
     }
 
@@ -607,21 +607,33 @@ impl Root {
         Some(body)
     }
 
-    fn footer(&self, key: &Key, s: &SessionInfo, cx: &mut Context<Self>) -> Div {
-        let mut row = div()
+    fn card_location(&self, key: &Key, s: &SessionInfo) -> Div {
+        let project = self.project_label(&super::listing::project_key(s));
+        let stale = self
+            .machines
+            .as_ref()
+            .ok()
+            .and_then(|machines| machines.iter().find(|m| m.server.machine == key.0))
+            .is_some_and(|m| m.stale.is_some() || m.sessions.is_err());
+        let location = if stale {
+            format!("{project} · {} · offline", key.0)
+        } else {
+            format!("{project} · {}", key.0)
+        };
+        div()
+            .debug_selector(|| "card-location".into())
             .pt_2()
             .border_t_1()
             .border_color(theme::border())
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
+            .flex_col()
             .gap_1()
-            .child(self.ghost(key, Act::Open, Icon::ArrowUpRight, "Open", cx));
-        if s.status != SESSION_CLOSED && !s.turn.is_empty() && s.status != SESSION_IDLE {
-            row = row.child(self.ghost(key, Act::Stop(s.turn.clone()), Icon::Square, "Stop", cx));
-        }
-        row
+            .text_size(px(META))
+            .text_color(theme::muted())
+            .child(div().truncate().child(location))
+            .when(!s.cwd.is_empty(), |d| {
+                d.child(div().truncate().child(s.cwd.clone()))
+            })
     }
 
     /// Whether `act` on `key` waits for a second click.
@@ -691,44 +703,6 @@ impl Root {
                     "Click again to take control"
                 })
             }))
-    }
-
-    /// A quiet button with an icon, for the card's footer.
-    fn ghost(
-        &self,
-        key: &Key,
-        act: Act,
-        icon: Icon,
-        label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let (busy, armed) = self.state(key, &act);
-        let id = format!("ghost/{}/{}/{}", key.0, key.1, act.name());
-        let key = key.clone();
-        let color = if armed {
-            theme::attention()
-        } else {
-            theme::muted()
-        };
-        clickable(gpui::ElementId::Name(id.into()))
-            .debug_selector(move || format!("card-action-{label}"))
-            .flex_none()
-            .h(px(24.))
-            .px_1p5()
-            .flex()
-            .items_center()
-            .gap_1()
-            .rounded(px(6.))
-            .text_size(px(META))
-            .text_color(color)
-            .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
-            .when(!busy, |b| {
-                b.on_click(cx.listener(move |root, _, _, cx| {
-                    root.act(key.clone(), act.clone(), cx);
-                }))
-            })
-            .child(icons::icon(icon, 12., color))
-            .child(if armed { "Click again" } else { label })
     }
 
     /// The context menu, where the pointer opened it.
@@ -1133,7 +1107,12 @@ pub(super) fn beside_row(card: Stateful<Div>) -> AnyElement {
     let anchored = anchored()
         .anchor(Corner::TopLeft)
         .snap_to_window_with_margin(px(8.))
-        .child(BoundedCard(card));
+        .child(crate::perf::animate(
+            BoundedCard(card),
+            "session-card-entrance",
+            Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            |card, delta| BoundedCard(card.0.opacity(0.85 + 0.15 * delta)),
+        ));
     div()
         .absolute()
         .top(px(-6.))
@@ -1191,7 +1170,18 @@ fn card_status(s: &SessionInfo, now: ev_protocol::Time) -> attention::Status {
 fn live_status(status: &attention::Status, cx: &App) -> Div {
     let (dot, color) = attention::tone_colors(status.tone);
     let running = status.tone == attention::Tone::Running;
-    let text = if running { &status.detail } else { status.word };
+    let idle = status.tone == attention::Tone::Idle;
+    let text = if running {
+        status.detail.clone()
+    } else if idle && !status.detail.is_empty() {
+        let detail = status.detail.strip_prefix("since ").map_or_else(
+            || status.detail.clone(),
+            |time| format!("last turn finished {time}"),
+        );
+        format!("{} · {detail}", status.word)
+    } else {
+        status.word.to_string()
+    };
     let mut row = div()
         .debug_selector(|| "card-live".into())
         .flex()
@@ -1200,8 +1190,8 @@ fn live_status(status: &attention::Status, cx: &App) -> Div {
         .text_size(px(META))
         .text_color(if running { theme::muted() } else { color })
         .children(dot.map(|color| div().flex_none().size(px(5.)).rounded_full().bg(color)))
-        .child(div().min_w_0().truncate().child(text.to_string()));
-    if !running && !status.detail.is_empty() {
+        .child(div().min_w_0().truncate().child(text));
+    if !running && !idle && !status.detail.is_empty() {
         row = div().flex().flex_col().gap_1().child(row).child(
             div()
                 .debug_selector(|| {
@@ -1221,14 +1211,26 @@ fn live_status(status: &attention::Status, cx: &App) -> Div {
     row
 }
 
+fn briefing_text(s: &SessionInfo) -> Option<&str> {
+    let human = s
+        .meta
+        .as_ref()
+        .and_then(|m| m.description.as_ref())
+        .map(|d| d.text.as_str());
+    let label = s.label.as_ref();
+    [
+        human,
+        label.map(|l| l.briefing.as_str()),
+        label.map(|l| l.description.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|text| !text.is_empty())
+}
+
 fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
-    if s.plan.as_ref().is_some_and(|p| !p.steps.is_empty()) {
-        return None;
-    }
-    let text = s.label.as_ref()?.briefing.trim();
-    if text.is_empty() {
-        return None;
-    }
+    let text = briefing_text(s)?;
     Some(
         div()
             .debug_selector(|| "card-briefing".into())
@@ -1238,124 +1240,58 @@ fn briefing(s: &SessionInfo, cx: &App) -> Option<Div> {
     )
 }
 
-/// The session plan can span turns; it is not a live activity claim.
+/// A plan can span turns; it is not a live activity claim.
 fn plan_progress(s: &SessionInfo, cx: &App) -> Option<Div> {
-    let plan = s.plan.as_ref().filter(|plan| !plan.steps.is_empty())?;
+    let plan = s.plan.as_ref().filter(|p| !p.steps.is_empty())?;
+    let done = plan.steps.iter().filter(|s| s.status == STEP_DONE).count();
+    let current = plan.steps.iter().position(|s| s.status == STEP_IN_PROGRESS);
+    let next = plan.steps.iter().position(|s| s.status == STEP_PENDING);
+    let (heading, index) = if let Some(index) = current {
+        ("Current step", Some(index))
+    } else if let Some(index) = next {
+        ("Up next", Some(index))
+    } else {
+        ("Plan", None)
+    };
+    let progress = format!("{done} of {} steps completed", plan.steps.len());
     Some(
         div()
             .debug_selector(|| "card-plan".into())
             .flex_none()
-            .py_1()
+            .p_2()
+            .rounded(px(6.))
+            .bg(theme::code_bg())
             .flex()
             .flex_col()
-            .gap_3()
-            .children(
-                [
-                    (STEP_IN_PROGRESS, "Current step", "current"),
-                    (STEP_PENDING, "Up next", "next"),
-                    (STEP_DONE, "Completed", "completed"),
-                ]
-                .into_iter()
-                .filter_map(|(status, title, name)| {
-                    plan_section(&plan.steps, status, title, name, cx)
-                }),
-            ),
-    )
-}
-
-/// Groups are a status view; step numbers keep their original plan position.
-fn plan_section(
-    steps: &[Step],
-    status: &str,
-    title: &'static str,
-    name: &'static str,
-    cx: &App,
-) -> Option<Div> {
-    let first = steps.iter().position(|s| s.status == status)?;
-    let detail = match status {
-        STEP_IN_PROGRESS => format!("Step {} of {}", first + 1, steps.len()),
-        STEP_DONE => format!(
-            "{} of {}",
-            steps.iter().filter(|s| s.status == STEP_DONE).count(),
-            steps.len()
-        ),
-        _ => String::new(),
-    };
-    let heading = div()
-        .debug_selector(move || format!("card-plan-{name}"))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .text_size(px(11.))
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if status == STEP_IN_PROGRESS {
-                    theme::accent()
-                } else {
-                    theme::muted()
-                })
-                .child(title),
-        )
-        .child(div().flex_none().text_color(theme::faint()).child(detail));
-    Some(
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .when(
-                status == STEP_DONE && steps.iter().any(|s| s.status != STEP_DONE),
-                |d| d.pt_2().border_t_1().border_color(theme::border()),
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| "card-plan-heading".into())
+                    .text_size(px(11.))
+                    .text_color(theme::muted())
+                    .child(heading),
             )
-            .child(heading)
-            .children(
-                steps
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.status == status)
-                    .map(|(index, step)| plan_row(index, step, cx)),
+            .children(index.map(|i| {
+                div()
+                    .debug_selector(|| "card-plan-step".into())
+                    .line_clamp(2)
+                    .child(clamp_width(
+                        &plan.steps[i].text,
+                        FontWeight::NORMAL,
+                        13.,
+                        2,
+                        px(CARD_WIDTH - 44.),
+                        cx,
+                    ))
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "card-plan-progress".into())
+                    .text_size(px(META))
+                    .text_color(theme::muted())
+                    .child(progress),
             ),
     )
-}
-
-fn plan_row(index: usize, step: &Step, cx: &App) -> Div {
-    let (icon, icon_color, text_color) = match step.status.as_str() {
-        STEP_IN_PROGRESS => (Icon::CircleDot, theme::accent(), theme::text()),
-        STEP_DONE => (Icon::CircleCheck, theme::faint(), theme::faint()),
-        _ => (Icon::Circle, theme::faint(), theme::muted()),
-    };
-    div()
-        .debug_selector(move || format!("card-plan-step-{index}"))
-        .flex_none()
-        .flex()
-        .items_start()
-        .gap_2()
-        .child(
-            div()
-                .flex_none()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .child(icons::icon(icon, 13., icon_color)),
-        )
-        .child(
-            div()
-                .debug_selector(move || format!("card-plan-text-{index}"))
-                .flex_1()
-                .min_w_0()
-                .text_color(text_color)
-                .line_clamp(2)
-                .child(clamp_width(
-                    &step.text,
-                    FontWeight::NORMAL,
-                    13.,
-                    2,
-                    px(CARD_WIDTH - 47.),
-                    cx,
-                )),
-        )
 }
 
 /// The inbox may lag the listing or retain a previous turn's verdict.
@@ -1688,42 +1624,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn footer_controls_fit_running_idle_and_closed_cards(cx: &mut TestAppContext) {
-        for (status, armed) in [
-            ("running", false),
-            ("running", true),
-            ("idle", false),
-            ("closed", false),
-        ] {
+    fn card_has_no_footer_actions(cx: &mut TestAppContext) {
+        for status in ["running", "idle", "closed"] {
             let mut s = session(2);
             s.status = status.into();
-            let cx = fixture(cx, s, armed);
-            let content = content(cx);
-            let mut controls = Vec::new();
-            for selector in [
-                "card-action-Open",
-                "card-action-Rename",
-                "card-action-Stop",
-                "card-action-Archive",
-                "card-next",
-            ] {
-                let bounds = cx.debug_bounds(selector);
-                let expected = match selector {
-                    "card-action-Open" => true,
-                    "card-action-Stop" => status == "running",
-                    _ => false,
-                };
-                assert_eq!(bounds.is_some(), expected, "{selector} in {status}");
-                let Some(bounds) = bounds else { continue };
-                inside(content, bounds, selector);
-                for other in &controls {
-                    assert!(
-                        !bounds.intersects(other),
-                        "footer controls overlap: {bounds:?}, {other:?}"
-                    );
-                }
-                controls.push(bounds);
-            }
+            let cx = fixture(cx, s, false);
+            assert!(cx.debug_bounds("card-action-Open").is_none());
+            assert!(cx.debug_bounds("card-action-Stop").is_none());
+            assert!(cx.debug_bounds("card-location").is_some());
         }
     }
 
@@ -1739,116 +1647,82 @@ mod tests {
     }
 
     #[gpui::test]
-    fn detailed_plan_groups_by_status_not_summary_or_original_position(cx: &mut TestAppContext) {
+    fn compact_plan_and_briefing_coexist(cx: &mut TestAppContext) {
         let mut s = detailed_session(&serde_json::json!([
-            {"text": "Review and merge", "status": "pending"},
-            {"text": "Inspect existing layout", "status": "done"},
-            {"text": "Rerun tests and screenshot checks", "status": "in_progress"},
-            {"text": "Build split-screen shell", "status": "done"},
-            {"text": "Prepare handoff", "status": "pending"},
+            {"text": "Pending", "status": "pending"},
+            {"text": "Done", "status": "done"},
+            {"text": "Current", "status": "in_progress"}
         ]));
         s.label = Some(
-            serde_json::from_value(serde_json::json!({
-                "briefing": "Outdated generated prose"
-            }))
-            .unwrap(),
+            serde_json::from_value(serde_json::json!({"briefing": "Useful context"})).unwrap(),
         );
         let cx = fixture(cx, s, false);
         let content = content(cx);
-        assert!(cx.debug_bounds("card-briefing").is_none());
-        let mut previous = content.top();
         for selector in [
             "card-live",
-            "card-plan-current",
-            "card-plan-step-2",
-            "card-plan-next",
-            "card-plan-step-0",
-            "card-plan-step-4",
-            "card-plan-completed",
-            "card-plan-step-1",
-            "card-plan-step-3",
-            "card-action-Open",
+            "card-briefing",
+            "card-plan-heading",
+            "card-plan-step",
+            "card-plan-progress",
+            "card-location",
         ] {
-            let bounds = cx.debug_bounds(selector).expect(selector);
-            inside(content, bounds, selector);
-            assert!(bounds.top() >= previous, "{selector}: {bounds:?}");
-            previous = bounds.bottom();
+            inside(
+                content,
+                cx.debug_bounds(selector).expect(selector),
+                selector,
+            );
         }
     }
 
     #[gpui::test]
-    fn detailed_plan_omits_empty_sections_and_never_calls_pending_work_current(
-        cx: &mut TestAppContext,
-    ) {
+    fn compact_plan_handles_pending_and_completed(cx: &mut TestAppContext) {
         for status in ["pending", "done"] {
-            let s = detailed_session(&serde_json::json!([
-                {"text": "One step", "status": status}
-            ]));
+            let s = detailed_session(&serde_json::json!([{"text": "One step", "status": status}]));
             let cx = fixture(cx, s, false);
-            assert!(cx.debug_bounds("card-plan-current").is_none());
+            assert!(cx.debug_bounds("card-plan-heading").is_some());
             assert_eq!(
-                cx.debug_bounds("card-plan-next").is_some(),
+                cx.debug_bounds("card-plan-step").is_some(),
                 status == "pending"
             );
-            assert_eq!(
-                cx.debug_bounds("card-plan-completed").is_some(),
-                status == "done"
-            );
-            assert!(cx.debug_bounds("card-plan-step-0").is_some());
+            assert!(cx.debug_bounds("card-plan-progress").is_some());
         }
     }
 
     #[gpui::test]
-    fn detailed_plan_text_fits_the_width_left_by_its_icon(cx: &mut TestAppContext) {
+    fn compact_plan_long_text_is_bounded(cx: &mut TestAppContext) {
         for text in [
-            "Run tests and screenshot checks ".repeat(20),
             "unbroken".repeat(100),
             "日本語の進捗を確認しています ".repeat(30),
         ] {
-            let s = detailed_session(&serde_json::json!([
-                {"text": text, "status": "in_progress"},
-                {"text": text, "status": "pending"},
-                {"text": text, "status": "done"},
-            ]));
+            let s = detailed_session(&serde_json::json!([{"text": text, "status": "in_progress"}]));
             let cx = fixture(cx, s, false);
-            let content = content(cx);
-            for selector in ["card-plan-text-0", "card-plan-text-1", "card-plan-text-2"] {
-                let bounds = cx.debug_bounds(selector).expect("step text");
-                inside(content, bounds, selector);
-                assert!(bounds.left() >= content.left() + px(21.));
-                assert!(bounds.size.height <= px(40.), "{selector}: {bounds:?}");
-            }
+            let bounds = cx.debug_bounds("card-plan-step").expect("step");
+            inside(content(cx), bounds, "card-plan-step");
+            assert!(bounds.size.height <= px(40.));
         }
     }
 
     #[gpui::test]
-    fn long_plan_scrolls_to_last_completed_step_and_footer_in_short_window(
-        cx: &mut TestAppContext,
-    ) {
-        let steps: Vec<_> = (0..30).map(|i| serde_json::json!({
-            "text": format!("Step {i}: verify the implementation and preserve its behavior"),
-            "status": match i { 0 => "in_progress", 1 => "pending", _ => "done" },
-        })).collect();
-        let cx = fixture(cx, detailed_session(&serde_json::json!(steps)), false);
-        cx.simulate_resize(gpui::size(px(780.), px(340.)));
+    fn location_remains_reachable_in_short_window(cx: &mut TestAppContext) {
+        let mut s = detailed_session(
+            &serde_json::json!([{"text": "A long current step ".repeat(30), "status": "in_progress"}]),
+        );
+        s.label = Some(
+            serde_json::from_value(serde_json::json!({"briefing": "A long briefing ".repeat(40)}))
+                .unwrap(),
+        );
+        let cx = fixture(cx, s, false);
+        cx.simulate_resize(gpui::size(px(780.), px(180.)));
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
         });
-        let panel = cx.debug_bounds("session-card").expect("bounded card");
-        assert!(panel.top() >= px(0.));
-        assert!(panel.bottom() <= px(340.));
-        let title = cx.debug_bounds("card-title").expect("title at scroll top");
-        assert!(
-            title.size.height >= px(20.),
-            "title must not shrink away: {title:?}"
-        );
-        inside(panel, title, "title at scroll top");
-        let before = cx.debug_bounds("card-plan-step-29").expect("last step");
+        let panel = cx.debug_bounds("session-card").expect("card");
+        let before = cx.debug_bounds("card-location").expect("location");
         assert!(before.bottom() > panel.bottom());
         cx.simulate_event(gpui::ScrollWheelEvent {
             position: panel.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-4000.))),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
             modifiers: gpui::Modifiers::default(),
             touch_phase: gpui::TouchPhase::Moved,
         });
@@ -1857,17 +1731,25 @@ mod tests {
             window.draw(cx).clear();
         });
         let after = cx
-            .debug_bounds("card-plan-step-29")
-            .expect("last step after scroll");
-        assert!(before.top() - after.top() > px(100.));
-        inside(panel, after, "last completed step");
-        for selector in ["card-action-Open", "card-action-Stop"] {
-            inside(
-                panel,
-                cx.debug_bounds(selector).expect("reachable control"),
-                selector,
-            );
-        }
+            .debug_bounds("card-location")
+            .expect("location after scroll");
+        assert!(after.top() < before.top());
+        inside(panel, after, "location after scroll");
+    }
+
+    #[test]
+    fn human_description_precedes_generated_context() {
+        let mut s = session(2);
+        s.meta = Some(
+            serde_json::from_value(serde_json::json!({"description": {"text": "Human context"}}))
+                .unwrap(),
+        );
+        s.label = Some(
+            serde_json::from_value(serde_json::json!({"briefing": "Generated context"})).unwrap(),
+        );
+        assert_eq!(briefing_text(&s), Some("Human context"));
+        s.meta = None;
+        assert_eq!(briefing_text(&s), Some("Generated context"));
     }
 
     #[gpui::test]
@@ -1896,8 +1778,8 @@ mod tests {
             "a plan without steps draws nothing"
         );
         assert!(
-            cx.debug_bounds("card-briefing").unwrap().bottom()
-                <= cx.debug_bounds("card-live").unwrap().top()
+            cx.debug_bounds("card-live").unwrap().bottom()
+                <= cx.debug_bounds("card-briefing").unwrap().top()
         );
     }
 
