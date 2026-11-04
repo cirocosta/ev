@@ -598,19 +598,18 @@ impl Manager {
         self.describe_kept(id)
             .unwrap_or_else(|| self.describe_folded(id))
     }
-    /// A loaded session's summary, or the one kept for the journal as it
+    /// A loaded session's summary, or what is kept for the journal as it
     /// is now. `None` when only a fold can tell, without reading the
     /// journal's metadata when nothing is kept for it.
     fn describe_kept(&self, id: &str) -> Option<Result<Value>> {
         let summary = self.describe_kept_as(id, false, None)?;
-        // a damaged journal's row is for listings; a fold reports the damage.
-        if summary
-            .as_ref()
-            .is_ok_and(|summary| summary.get("damaged").is_some())
-        {
-            return None;
-        }
-        Some(summary.map(Arc::unwrap_or_clone))
+        Some(summary.and_then(|summary| {
+            // a damaged journal's row answers as its fold did.
+            match summary.get("damaged").and_then(Value::as_str) {
+                Some(damage) => Err(SessionError::invalid(damage)),
+                None => Ok(Arc::unwrap_or_clone(summary)),
+            }
+        }))
     }
     /// [`Self::describe_kept`], taking the kept summary as it stands when
     /// `trusted`, without reading the journal's metadata, and sharing the
