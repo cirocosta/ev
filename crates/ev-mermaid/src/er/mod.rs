@@ -102,55 +102,9 @@ fn cell_text(raw: &str) -> String {
     if !raw.contains('~') {
         return raw.to_string();
     }
-    let tildes = |s: &str| s.matches('~').count();
-    let pair = |s: &str| -> String {
-        let count = tildes(s);
-        if count <= 1 {
-            return s.to_string();
-        }
-        let lead = count % 2 != 0 && s.starts_with('~');
-        let mut chars: Vec<char> = s.chars().collect();
-        let at: Vec<usize> = chars
-            .iter()
-            .enumerate()
-            .skip(usize::from(lead))
-            .filter(|(_, c)| **c == '~')
-            .map(|(i, _)| i)
-            .collect();
-        let (mut lo, mut hi) = (0, at.len().saturating_sub(1));
-        while lo < hi {
-            chars[at[lo]] = '<';
-            chars[at[hi]] = '>';
-            lo += 1;
-            hi -= 1;
-        }
-        chars.into_iter().collect()
-    };
-    let sets: Vec<&str> = raw
-        .split_inclusive(',')
-        .flat_map(|s| match s.strip_suffix(',') {
-            Some(head) => vec![head, ","],
-            None => vec![s],
-        })
-        .collect();
-    let mut output: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < sets.len() {
-        let mut set = sets[i].to_string();
-        if set == ","
-            && i > 0
-            && i + 1 < sets.len()
-            && tildes(sets[i - 1]) == 1
-            && tildes(sets[i + 1]) == 1
-        {
-            set = format!("{},{}", sets[i - 1], sets[i + 1]);
-            i += 1;
-            output.pop();
-        }
-        output.push(pair(&set));
-        i += 1;
-    }
-    output.join("").replace('<', "&lt;").replace('>', "&gt;")
+    crate::class::generics(raw)
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn size_entity(
