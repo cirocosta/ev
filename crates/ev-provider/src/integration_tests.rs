@@ -1138,25 +1138,23 @@ fn codex_terminal_stream_failures_keep_header_request_ids() {
     }
 }
 
+/// A lost delta would truncate text or damage a tool's arguments.
 #[test]
-fn codex_skips_an_unreadable_event_and_retries_a_lost_terminal_one() {
+fn codex_retries_a_reply_with_an_unreadable_event() {
     let done = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
     );
-    let unreadable = "data: not-json\n\n";
-    for (replies, retries) in [
-        (vec![(200, format!("{unreadable}{done}"))], 0),
-        (vec![(200, unreadable.to_owned()), (200, done.clone())], 1),
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let (address, handle, _) = server(replies);
-        let response = codex_fixture(&temp, &address)
-            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
-            .unwrap();
-        handle.join().unwrap();
-        assert_eq!(response.message.text, "done");
-        assert_eq!(response.stats.retries, retries);
-    }
+    let delta = |text| event(json!({"type":"response.output_text.delta","delta":text}));
+    let damaged = delta("a") + "data: not-json\n\n" + &delta("c");
+    let damaged = damaged + &event(json!({"type":"response.completed","response":{}}));
+    let temp = tempfile::tempdir().unwrap();
+    let (address, handle, _) = server(vec![(200, damaged), (200, done)]);
+    let response = codex_fixture(&temp, &address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(response.message.text, "done");
+    assert_eq!(response.stats.retries, 1);
+    handle.join().unwrap();
 }
 
 #[test]
