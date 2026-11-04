@@ -342,7 +342,28 @@ impl FileEditor {
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
         }
-        let command = self.buffer.command(key);
+        let command = if matches!(key, "p" | "P")
+            && !self.buffer.insert
+            && self.buffer.visual_mode().is_none()
+            && self.buffer.status().is_empty()
+        {
+            if let Some(text) = self.clipboard_text(cx).filter(|text| !text.is_empty()) {
+                let at = if key == "p" {
+                    self.buffer
+                        .next_at(self.buffer.cursor)
+                        .min(self.buffer.end())
+                } else {
+                    self.buffer.cursor
+                };
+                self.buffer.enter();
+                self.buffer.splice(at..at, &text);
+                self.buffer.cursor = at + text.len();
+                self.buffer.escape();
+            }
+            None
+        } else {
+            self.buffer.command(key)
+        };
         if let Some(text) = self.buffer.take_yank() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -685,16 +706,18 @@ impl FileEditor {
         self.replace_text_in_range(None, text, window, cx);
     }
 
+    fn clipboard_text(&self, cx: &mut App) -> Option<String> {
+        let text = cx.read_from_clipboard()?.text()?.replace("\r\n", "\n");
+        Some(if self.buffer.newline() == "\n" {
+            text
+        } else {
+            text.replace('\n', "\r\n")
+        })
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_insert_escape();
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // pasted lines end as the file's do.
-            let text = text.replace("\r\n", "\n");
-            let text = if self.buffer.newline() == "\n" {
-                text
-            } else {
-                text.replace('\n', "\r\n")
-            };
+        if let Some(text) = self.clipboard_text(cx) {
             self.insert_from_clipboard(&text, window, cx);
         }
     }

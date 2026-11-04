@@ -425,6 +425,51 @@ fn empty_delete_motion_preserves_native_clipboard(cx: &mut ev_gui::TestAppContex
 }
 
 #[ev_gui::test]
+fn visual_yank_can_be_put_and_undone(cx: &mut ev_gui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
+    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+    cx.simulate_keystrokes("v l y p");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "aabbc");
+        assert_eq!(editor.cursor(), 2);
+        assert!(!editor.buffer.insert);
+    });
+    cx.simulate_keystrokes("u");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "abc");
+        assert_eq!(editor.cursor(), 0);
+    });
+    cx.simulate_keystrokes("ctrl-r");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "aabbc");
+        assert_eq!(editor.cursor(), 2);
+    });
+}
+
+#[ev_gui::test]
+fn normal_put_respects_graphemes_line_endings_and_insert_mode(cx: &mut ev_gui::TestAppContext) {
+    cx.update(|cx| cx.bind_keys(bindings()));
+    for (source, text, keys, expected) in [
+        ("😀z", "é", "p", "😀éz"),
+        ("abc", "X", "P", "Xabc"),
+        ("abc", "X", "$ p", "abcX"),
+        ("", "X", "p", "X"),
+        ("a\r\nb", "X\nY", "p", "aX\r\nY\r\nb"),
+        ("abc", "X", "i p", "pabc"),
+        ("abc", "X", "r p", "pbc"),
+    ] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(source.into(), 1, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus));
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        cx.simulate_keystrokes(keys);
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.text(), expected, "{keys}");
+        });
+    }
+}
+
+#[ev_gui::test]
 fn visual_operators_publish_yanked_text(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for (key, expected, insert) in [
