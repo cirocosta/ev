@@ -87,13 +87,6 @@ fn completed(mut error: Error) -> Error {
     error.outcome = ActionOutcome::Completed;
     error
 }
-fn check_cancel(cancel: &AtomicBool, closed: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Acquire) || closed.load(Ordering::Acquire) {
-        Err(transport("browser operation cancelled"))
-    } else {
-        Ok(())
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -130,20 +123,24 @@ impl Browser {
         }
     }
     pub fn execute(&self, request: Request, cancel: &AtomicBool) -> Result<Observation> {
+        let halt = runtime::Halt {
+            cancel,
+            closed: &self.closed,
+        };
         let value = serde_json::to_value(request).map_err(|_| err("invalid browser arguments"))?;
         let request = Request::parse(&value)?;
-        check_cancel(cancel, &self.closed)?;
+        halt.check()?;
         let mut owner = loop {
             match self.owner.try_lock() {
                 Ok(owner) => break owner,
                 Err(std::sync::TryLockError::WouldBlock) => {
-                    check_cancel(cancel, &self.closed)?;
+                    halt.check()?;
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
                 Err(_) => return Err(err("browser owner failed")),
             }
         };
-        check_cancel(cancel, &self.closed)?;
+        halt.check()?;
         if request.action == "close" {
             retire(&mut owner)?;
             return Ok(Observation {
@@ -151,12 +148,8 @@ impl Browser {
                 ..Observation::default()
             });
         }
-        self.ensure_runtime(&mut owner, &request.action, cancel)?;
+        self.ensure_runtime(&mut owner, &request.action, halt)?;
         let mut runtime = owner.runtime.take().expect("started runtime");
-        let halt = runtime::Interrupt {
-            cancel,
-            closed: &self.closed,
-        };
         let result = runtime.execute(&request, &mut owner.next_ref, halt);
         match result {
             Ok(mut observation) => {
@@ -214,7 +207,12 @@ impl Browser {
             }
         }
     }
-    fn ensure_runtime(&self, owner: &mut Owner, action: &str, cancel: &AtomicBool) -> Result<()> {
+    fn ensure_runtime(
+        &self,
+        owner: &mut Owner,
+        action: &str,
+        halt: runtime::Halt<'_>,
+    ) -> Result<()> {
         if let Some(problem) = &owner.cleanup_problem {
             return Err(cleanup(problem.clone()));
         }
@@ -222,13 +220,7 @@ impl Browser {
             if !matches!(action, "open" | "tab_new") {
                 return Err(err("no browser is open; use browser action=open first"));
             }
-            match runtime::Runtime::start(
-                &self.config,
-                runtime::Interrupt {
-                    cancel,
-                    closed: &self.closed,
-                },
-            ) {
+            match runtime::Runtime::start(&self.config, halt) {
                 Ok(runtime) => owner.runtime = Some(runtime),
                 Err(failure) => {
                     let runtime::StartupFailure {
