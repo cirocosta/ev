@@ -178,7 +178,11 @@ fn row(
 
 struct MilestoneTime(String);
 impl Render for MilestoneTime {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl IntoElement {
         div()
             .px_2()
             .py_1()

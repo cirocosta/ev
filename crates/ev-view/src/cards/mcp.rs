@@ -5,7 +5,7 @@ use crate::{
     theme,
     tools::{self, Body},
 };
-use gpui::{Div, Entity, ParentElement, Styled, div, prelude::*, px};
+use ev_gui::{Div, Entity, ParentElement, Styled, div, prelude::*, px};
 
 pub(super) fn body(
     key: Key,

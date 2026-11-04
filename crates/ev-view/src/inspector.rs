@@ -4,11 +4,11 @@ pub(crate) mod milestones;
 
 use std::collections::{HashMap, HashSet};
 
-use ev_protocol::Transcript;
-use gpui::{
+use ev_gui::{
     AnyElement, Div, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString,
     Styled, div, prelude::*, px, relative,
 };
+use ev_protocol::Transcript;
 
 use crate::attention::{self, Status};
 use crate::cards::{self, clickable, row_button};
@@ -126,7 +126,7 @@ fn state(status: &Status) -> AnyElement {
     }
     let word = (
         0..status.word.len(),
-        gpui::HighlightStyle {
+        ev_gui::HighlightStyle {
             color: Some(word.into()),
             font_weight: Some(FontWeight::MEDIUM),
             ..Default::default()
@@ -138,7 +138,7 @@ fn state(status: &Status) -> AnyElement {
         .min_w_0()
         .line_clamp(3)
         .text_color(theme::muted())
-        .child(gpui::StyledText::new(line).with_highlights([word]));
+        .child(ev_gui::StyledText::new(line).with_highlights([word]));
     div()
         .debug_selector(|| "session-state".into())
         .flex()
@@ -338,8 +338,12 @@ pub struct Resizing {
 }
 
 impl Render for Resizing {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        gpui::Empty
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl IntoElement {
+        ev_gui::Empty
     }
 }
 
@@ -349,7 +353,7 @@ fn plan_rows(plan: &ev_protocol::Plan, after_summary: bool) -> Vec<AnyElement> {
     let mut rows = vec![
         div()
             .debug_selector(|| "plan-title".into())
-            .when(after_summary, gpui::Styled::mt_2)
+            .when(after_summary, ev_gui::Styled::mt_2)
             .flex()
             .items_baseline()
             .child(
@@ -399,7 +403,7 @@ fn metadata(
     }
     let edit = {
         let view = view.clone();
-        move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+        move |_: &ev_gui::ClickEvent, _: &mut ev_gui::Window, cx: &mut ev_gui::App| {
             view.update(cx, |view, cx| {
                 view.start_naming(field, Surface::Inspector, cx);
             });
@@ -613,20 +617,20 @@ fn session_identity(session: &ev_protocol::Session) -> AnyElement {
         None => short.to_string(),
     };
     let ids = line.len() - short.len()..line.len();
-    let tint = gpui::HighlightStyle {
+    let tint = ev_gui::HighlightStyle {
         color: Some(theme::muted().into()),
         ..Default::default()
     };
-    let text = gpui::StyledText::new(line).with_highlights([(ids.clone(), tint)]);
+    let text = ev_gui::StyledText::new(line).with_highlights([(ids.clone(), tint)]);
     let id = session.id.clone();
     div()
         .debug_selector(|| "session-id".into())
         .text_xs()
         .text_color(theme::faint())
-        .child(gpui::InteractiveText::new("session-id", text).on_click(
+        .child(ev_gui::InteractiveText::new("session-id", text).on_click(
             vec![ids],
             move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+                cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(id.clone()));
             },
         ))
         .into_any_element()
@@ -641,7 +645,7 @@ fn workspace(cwd: &str) -> AnyElement {
         .rounded_md()
         .hover(|row| row.bg(theme::hover()))
         .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path.clone()));
         })
         .child(fact(Icon::Folder, tilde(cwd)))
         .into_any_element()
@@ -902,8 +906,12 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
 
 struct CallTip(String);
 
-impl gpui::Render for CallTip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for CallTip {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl IntoElement {
         div()
             .px_2()
             .py_1()
@@ -1030,7 +1038,7 @@ fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
     }
     let name = (
         0..skill.name.len(),
-        gpui::HighlightStyle {
+        ev_gui::HighlightStyle {
             color: Some(theme::muted().into()),
             ..Default::default()
         },
@@ -1042,9 +1050,9 @@ fn skill(id: ElementId, skill: &ev_protocol::Skill) -> AnyElement {
         .text_color(theme::faint())
         .hover(|row| row.bg(theme::hover()))
         .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path.clone()));
         })
-        .child(gpui::StyledText::new(line).with_highlights([name]))
+        .child(ev_gui::StyledText::new(line).with_highlights([name]))
         .into_any_element()
 }
 
@@ -1060,8 +1068,8 @@ mod tests {
     impl Render for Progress {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             div()
                 .flex()
@@ -1082,8 +1090,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn summary_precedes_steps_and_either_can_stand_alone(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn summary_precedes_steps_and_either_can_stand_alone(cx: &mut ev_gui::TestAppContext) {
         for (has_plan, has_label) in [(true, true), (true, false), (false, true), (false, false)] {
             let (_, cx) = cx.add_window_view(|_, _| Progress {
                 plan: has_plan.then(|| ev_protocol::Plan {
@@ -1137,15 +1145,15 @@ mod tests {
         assert_eq!(skills("/elsewhere", &catalog[..3]).len(), 1 + 3);
         assert!(FOLDED.contains(&"Skills"), "the catalog starts folded");
     }
-    use gpui::{ClipboardItem, TestAppContext};
+    use ev_gui::{ClipboardItem, TestAppContext};
 
     struct Identity(String);
 
     impl Render for Identity {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             // a row, so the line is as wide as its text.
             div().flex().child(session_identity(&ev_protocol::Session {
@@ -1156,7 +1164,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn session_id_click_copies_full_id(cx: &mut TestAppContext) {
         let id = "6299687de3c2110123456789abcdef0123";
         assert_ne!(short(id), id);
@@ -1167,16 +1175,16 @@ mod tests {
         });
         let bounds = cx.debug_bounds("session-id").expect("session ID rendered");
         // the start time before the id is plain text.
-        let date = gpui::point(bounds.origin.x + px(2.), bounds.center().y);
-        cx.simulate_click(date, gpui::Modifiers::default());
+        let date = ev_gui::point(bounds.origin.x + px(2.), bounds.center().y);
+        cx.simulate_click(date, ev_gui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
                 Some("unchanged".into())
             );
         });
-        let last = gpui::point(bounds.right() - px(2.), bounds.center().y);
-        cx.simulate_click(last, gpui::Modifiers::default());
+        let last = ev_gui::point(bounds.right() - px(2.), bounds.center().y);
+        cx.simulate_click(last, ev_gui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
@@ -1190,8 +1198,8 @@ mod tests {
     impl Render for Workspace {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             div()
                 .w(px(180.))
@@ -1271,7 +1279,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn workspace_click_copies_full_path(cx: &mut TestAppContext) {
         let home = std::env::var("HOME").expect("test has a home directory");
         for suffix in [
@@ -1290,7 +1298,7 @@ mod tests {
                 .expect("workspace rendered");
             assert!(bounds.size.width <= px(180.));
             assert!(bounds.size.height <= px(20.));
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
             cx.update(|_, cx| {
                 assert_eq!(
                     cx.read_from_clipboard().and_then(|item| item.text()),

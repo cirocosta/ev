@@ -1,6 +1,6 @@
 //! Session-feed rows, ancestry controls, preparation status and archive navigation.
 
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Div, MouseButton, MouseDownEvent, ParentElement, Styled, div, prelude::*,
     px,
 };
@@ -65,7 +65,7 @@ impl Root {
             State::Stopped => "Stopped",
         };
         let id = id.to_owned();
-        clickable(gpui::ElementId::Name(format!("setup/{id}").into()))
+        clickable(ev_gui::ElementId::Name(format!("setup/{id}").into()))
             .flex()
             .items_center()
             .px_2()
@@ -186,7 +186,7 @@ impl Root {
         } else {
             Icon::ChevronRight
         };
-        let kids = clickable(gpui::ElementId::Name(
+        let kids = clickable(ev_gui::ElementId::Name(
             format!("kids/{machine}/{}", s.id).into(),
         ))
         .debug_selector(|| format!("kids/{machine}/{}", s.id))
@@ -287,7 +287,7 @@ impl Root {
                                     .truncate()
                                     .text_size(px(13.))
                                     .when(gone || untitled, |t| t.text_color(theme::faint()))
-                                    .when(unread, |t| t.font_weight(gpui::FontWeight::MEDIUM))
+                                    .when(unread, |t| t.font_weight(ev_gui::FontWeight::MEDIUM))
                                     .child(title),
                             )
                             .children(self.voice_mark(&s.id, cx))
@@ -330,14 +330,14 @@ impl Root {
         key: &Key,
         draggable: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> ev_gui::Stateful<Div> {
         let selected = (self.sidebar_keyboard && self.sidebar_cursor.as_ref() == Some(key))
             || self.selected.as_ref() == Some(key);
         let (machine, id) = key.clone();
         let hover = Hover::Session(key.clone());
         let drag_key = key.clone();
         let menu_key = key.clone();
-        clickable(gpui::ElementId::Name(format!("{machine}/{id}").into()))
+        clickable(ev_gui::ElementId::Name(format!("{machine}/{id}").into()))
             .debug_selector(|| format!("{machine}/{id}"))
             .group("session-row")
             .when(draggable, |row| {
@@ -379,9 +379,9 @@ impl Root {
     }
 
     /// The archived row's delete button opens the existing confirmation.
-    fn delete_button(key: &Key, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn delete_button(key: &Key, cx: &mut Context<Self>) -> ev_gui::Stateful<Div> {
         let key = key.clone();
-        clickable(gpui::ElementId::Name(
+        clickable(ev_gui::ElementId::Name(
             format!("delete/{}/{}", key.0, key.1).into(),
         ))
         .debug_selector(|| format!("delete/{}/{}", key.0, key.1))
@@ -395,7 +395,7 @@ impl Root {
         .rounded_sm()
         .bg(theme::hover())
         .invisible()
-        .group_hover("session-row", gpui::StyleRefinement::visible)
+        .group_hover("session-row", ev_gui::StyleRefinement::visible)
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
             root.hide_card(cx);
@@ -411,9 +411,9 @@ impl Root {
         id: &str,
         armed: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
+    ) -> ev_gui::Stateful<Div> {
         let key: Key = (machine.to_string(), id.to_string());
-        clickable(gpui::ElementId::Name(
+        clickable(ev_gui::ElementId::Name(
             format!("archive/{machine}/{id}").into(),
         ))
         .debug_selector(|| format!("archive/{machine}/{id}"))
@@ -428,7 +428,7 @@ impl Root {
         .bg(theme::hover())
         .when(!armed, |b| {
             b.invisible()
-                .group_hover("session-row", gpui::StyleRefinement::visible)
+                .group_hover("session-row", ev_gui::StyleRefinement::visible)
         })
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
@@ -496,7 +496,7 @@ fn message(text: &str, danger: bool) -> AnyElement {
         .into_any_element()
 }
 
-fn session_status(shown: Mark, stale: bool) -> (&'static str, gpui::Rgba) {
+fn session_status(shown: Mark, stale: bool) -> (&'static str, ev_gui::Rgba) {
     let status = if stale {
         "Offline"
     } else {

@@ -1,5 +1,5 @@
 //! Document metadata, kept separate from the Markdown body and message parser.
-use gpui::{
+use ev_gui::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
@@ -113,7 +113,7 @@ pub(super) fn render(metadata: &Frontmatter, diagrams: &Diagrams) -> AnyElement 
         .gap_2()
         .p_3()
         .text_size(px(13.))
-        .line_height(gpui::relative(1.4))
+        .line_height(ev_gui::relative(1.4))
         .rounded(px(8.))
         .border_1()
         .border_color(theme::border())
@@ -290,11 +290,11 @@ fn scalar_text(value: &Value) -> (&str, bool) {
 pub(crate) fn texts(
     metadata: &Frontmatter,
     sources: &std::collections::HashSet<u64>,
-    out: &mut Vec<(gpui::SharedString, Join)>,
+    out: &mut Vec<(ev_gui::SharedString, Join)>,
     pending: &mut Option<Join>,
 ) {
     fn push(
-        out: &mut Vec<(gpui::SharedString, Join)>,
+        out: &mut Vec<(ev_gui::SharedString, Join)>,
         pending: &mut Option<Join>,
         text: String,
         join: Join,
@@ -304,7 +304,7 @@ pub(crate) fn texts(
     fn fields(
         fields: &[(String, Value)],
         depth: usize,
-        out: &mut Vec<(gpui::SharedString, Join)>,
+        out: &mut Vec<(ev_gui::SharedString, Join)>,
         pending: &mut Option<Join>,
     ) {
         for (key, val) in fields {
@@ -320,7 +320,7 @@ pub(crate) fn texts(
     fn value(
         val: &Value,
         depth: usize,
-        out: &mut Vec<(gpui::SharedString, Join)>,
+        out: &mut Vec<(ev_gui::SharedString, Join)>,
         pending: &mut Option<Join>,
     ) {
         match val {

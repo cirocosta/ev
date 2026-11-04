@@ -102,15 +102,15 @@ fn seed(p: &mut Providers, cx: &mut Context<Providers>) {
     p.connection = Some(0);
     p.accept(serde_json::from_str(&snapshot_json()).unwrap(), cx);
 }
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+fn click(cx: &mut ev_gui::VisualTestContext, selector: &'static str) {
     cx.update(|w, cx| w.draw(cx).clear());
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
 }
-#[gpui::test]
-fn standalone_discovers_local_and_saves(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn standalone_discovers_local_and_saves(cx: &mut ev_gui::TestAppContext) {
     let fixture = Fixture::new();
     let local = fixture.client.clone();
     let (settings, cx) =
@@ -138,8 +138,8 @@ fn standalone_discovers_local_and_saves(cx: &mut gpui::TestAppContext) {
             .any(|r| r.starts_with("PUT /v1/providers/settings ") && r.contains("edited"))
     );
 }
-#[gpui::test]
-fn header_tab_enters_providers_and_defaults(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn header_tab_enters_providers_and_defaults(cx: &mut ev_gui::TestAppContext) {
     let fixture = Fixture::new();
     let (settings, cx) = cx.add_window_view(Settings::embedded);
     cx.run_until_parked();
@@ -201,8 +201,8 @@ fn header_tab_enters_providers_and_defaults(cx: &mut gpui::TestAppContext) {
         drop(requests);
     }
 }
-#[gpui::test]
-fn pending_key_blocks_add_and_nonkey_auth(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn pending_key_blocks_add_and_nonkey_auth(cx: &mut ev_gui::TestAppContext) {
     let fixture = Fixture::new();
     let (panel, cx) = cx.add_window_view(|_, cx| Providers::new(cx));
     panel.update(cx, |p, cx| {
@@ -240,8 +240,8 @@ fn pending_key_blocks_add_and_nonkey_auth(cx: &mut gpui::TestAppContext) {
         assert_eq!(p.key.read(cx).text(), "");
     });
 }
-#[gpui::test]
-fn pending_key_blocks_endpoint_and_id_save(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn pending_key_blocks_endpoint_and_id_save(cx: &mut ev_gui::TestAppContext) {
     let fixture = Fixture::new();
     let (panel, cx) = cx.add_window_view(|_, cx| Providers::new(cx));
     panel.update(cx, |p, cx| {
@@ -265,10 +265,12 @@ fn pending_key_blocks_endpoint_and_id_save(cx: &mut gpui::TestAppContext) {
     assert!(fixture.requests.lock().unwrap().is_empty());
 }
 
-#[gpui::test]
-fn defaults_fit_work_and_background_and_native_adapters_have_effort(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn defaults_fit_work_and_background_and_native_adapters_have_effort(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let (panel, cx) = cx.add_window_view(|_, cx| Providers::new(cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(840.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(840.)));
     panel.update(cx, |p, cx| {
         let mut snapshot = api::Snapshot {
             can_set_defaults: true,

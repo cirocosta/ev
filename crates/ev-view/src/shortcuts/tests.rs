@@ -1,7 +1,7 @@
 use super::*;
-use gpui::{AsKeystroke as _, Focusable, TestAppContext};
+use ev_gui::{AsKeystroke as _, Focusable, TestAppContext};
 
-#[gpui::test]
+#[ev_gui::test]
 fn draft_shortcut_defaults_rebind_unbind_and_noncomposer_scope(cx: &mut TestAppContext) {
     use crate::editor::EditorEvent;
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("Message", cx).composer());
@@ -138,7 +138,7 @@ fn persistence_roundtrip_and_external_change_guard() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
     cx.update(|window, cx| {
@@ -177,7 +177,7 @@ fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
     assert_eq!(sent.get(), 2);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn noncomposer_retains_legacy_submit(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
     cx.update(|window, cx| {
@@ -201,7 +201,7 @@ fn noncomposer_retains_legacy_submit(cx: &mut TestAppContext) {
     assert!(sent.get());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_swallows_quit_and_typing_freezes_and_accepts_escape(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -254,23 +254,26 @@ pub(crate) fn install_owner(cx: &mut App) {
     cx.bind_keys(model::bindings(&Overrides::new()));
 }
 
-pub(crate) fn record(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
+pub(crate) fn record(panel: &Entity<Shortcuts>, cx: &mut ev_gui::VisualTestContext) {
     cx.update(|window, cx| {
         panel.update(cx, |panel, cx| panel.record("composer.send", window, cx));
     });
 }
 
-pub(crate) fn candidate(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) -> Option<String> {
+pub(crate) fn candidate(
+    panel: &Entity<Shortcuts>,
+    cx: &ev_gui::VisualTestContext,
+) -> Option<String> {
     panel.read_with(cx, |panel, _| {
         panel.recording.as_ref().and_then(|r| r.candidate.clone())
     })
 }
 
-pub(crate) fn search_text(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) -> String {
+pub(crate) fn search_text(panel: &Entity<Shortcuts>, cx: &ev_gui::VisualTestContext) -> String {
     panel.read_with(cx, |panel, cx| panel.search.read(cx).text().to_owned())
 }
 
-pub(crate) fn assert_inactive(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestContext) {
+pub(crate) fn assert_inactive(panel: &Entity<Shortcuts>, cx: &ev_gui::VisualTestContext) {
     panel.read_with(cx, |panel, _| {
         assert!(panel.recording.is_none());
         assert!(panel.interceptor.is_none());
@@ -281,12 +284,12 @@ pub(crate) fn assert_inactive(panel: &Entity<Shortcuts>, cx: &gpui::VisualTestCo
 
 pub(crate) fn recording_error(
     panel: &Entity<Shortcuts>,
-    cx: &gpui::VisualTestContext,
+    cx: &ev_gui::VisualTestContext,
 ) -> Option<String> {
     panel.read_with(cx, |panel, cx| panel.owner.read(cx).error.clone())
 }
 
-fn ready(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
+fn ready(panel: &Entity<Shortcuts>, cx: &mut ev_gui::VisualTestContext) {
     static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     cx.update(|window, _| window.activate_window());
     // activation is delivered asynchronously by the test platform.
@@ -311,9 +314,9 @@ fn ready(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn empty_search_keeps_its_height_with_full_catalog_and_accepts_clicks(cx: &mut TestAppContext) {
-    use gpui::{px, size};
+    use ev_gui::{px, size};
 
     cx.update(install_owner);
     let (settings, cx) = cx.add_window_view(crate::settings::Settings::test_embedded);
@@ -324,7 +327,7 @@ fn empty_search_keeps_its_height_with_full_catalog_and_accepts_clicks(cx: &mut T
     cx.simulate_resize(size(px(1000.), px(700.)));
     cx.run_until_parked();
     cx.update(|window, cx| window.focus(&panel.read(cx).focus));
-    let layout = |cx: &mut gpui::VisualTestContext, rows: usize, categories: usize| {
+    let layout = |cx: &mut ev_gui::VisualTestContext, rows: usize, categories: usize| {
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(cx.debug_bounds("shortcuts-no-results").is_some(), rows == 0);
         panel.read_with(cx, |panel, _| {
@@ -341,7 +344,7 @@ fn empty_search_keeps_its_height_with_full_catalog_and_accepts_clicks(cx: &mut T
     };
     let empty = layout(cx, CATALOG.len(), 2);
     for _ in 0..2 {
-        cx.simulate_click(empty.center(), gpui::Modifiers::default());
+        cx.simulate_click(empty.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| assert!(panel.read(cx).search_focused(window, cx)));
         cx.simulate_input("Toggle Sidebar");
         cx.run_until_parked();
@@ -383,7 +386,7 @@ fn empty_search_keeps_its_height_with_full_catalog_and_accepts_clicks(cx: &mut T
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn keyboard_traversal_capture_and_cancel(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -414,7 +417,7 @@ fn keyboard_traversal_capture_and_cancel(cx: &mut TestAppContext) {
     panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn keyboard_save_rejects_conflict_without_releasing_quit(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -442,7 +445,7 @@ fn keyboard_save_rejects_conflict_without_releasing_quit(cx: &mut TestAppContext
     panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn invalid_or_busy_owner_disables_recording_and_mutations(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -479,7 +482,7 @@ fn canonical_keys_roundtrip_through_gpui_and_preferences() {
         assert_eq!(canonical, expected, "{input}");
         assert_eq!(model::canonical(&canonical).unwrap(), canonical);
         assert_eq!(
-            gpui::Keystroke::parse(&canonical).unwrap().unparse(),
+            ev_gui::Keystroke::parse(&canonical).unwrap().unparse(),
             canonical
         );
         let bytes = serde_json::to_vec(&Overrides::from([(
@@ -530,7 +533,7 @@ fn app_cannot_take_noncomposer_submit_when_queue_is_unbound() {
     assert!(model::validate(&values).unwrap_err().contains("reserved"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -542,8 +545,8 @@ fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppCont
         cx.on_action(move |_: &crate::Quit, _| quit.set(true));
         panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
     });
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke::parse("cmd-q").unwrap(),
+    cx.simulate_event(ev_gui::KeyDownEvent {
+        keystroke: ev_gui::Keystroke::parse("cmd-q").unwrap(),
         is_held: true,
     });
     assert!(!quit.get());
@@ -559,7 +562,7 @@ fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppCont
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_ignores_other_windows_and_stops_on_focus_loss(cx: &mut TestAppContext) {
     let (panel, panel_cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     let panel_cx = &mut panel_cx.clone();
@@ -586,7 +589,7 @@ fn recorder_ignores_other_windows_and_stops_on_focus_loss(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_stops_when_its_window_deactivates(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -603,7 +606,7 @@ fn recorder_stops_when_its_window_deactivates(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_waits_for_a_nonmodifier_key(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -613,8 +616,8 @@ fn recorder_waits_for_a_nonmodifier_key(cx: &mut TestAppContext) {
         panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
     });
     for key in ["shift", "control", "alt", "platform", "function"] {
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        cx.simulate_event(ev_gui::KeyDownEvent {
+            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
             is_held: false,
         });
         panel.read_with(cx, |this, _| {
@@ -630,7 +633,7 @@ fn recorder_waits_for_a_nonmodifier_key(cx: &mut TestAppContext) {
     });
 }
 
-fn keyboard_control(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext, control: usize) {
+fn keyboard_control(panel: &Entity<Shortcuts>, cx: &mut ev_gui::VisualTestContext, control: usize) {
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     cx.update(|window, cx| window.focus(&panel.read(cx).controls[control]));
@@ -638,7 +641,7 @@ fn keyboard_control(panel: &Entity<Shortcuts>, cx: &mut gpui::VisualTestContext,
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAppContext) {
     let (panel, panel_cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     let panel_cx = &mut panel_cx.clone();
@@ -735,7 +738,7 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
 
 #[test]
 fn rebuilt_keymap_preserves_fixed_tab_navigation() {
-    use gpui::AsKeystroke as _;
+    use ev_gui::AsKeystroke as _;
     for values in [
         Overrides::new(),
         Overrides::from([("composer.send".into(), Some("ctrl-enter".into()))]),
@@ -781,7 +784,7 @@ fn overrides_cannot_shadow_fixed_tab_navigation() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_swallows_fixed_tab_navigation(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -821,7 +824,7 @@ fn finish_values(owner: &Entity<Owner>, values: Overrides, cx: &mut App) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn owner_finish_preserves_dispatched_tab_keys_and_error_map(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
     let owner = cx.update(|window, cx| {
@@ -898,10 +901,10 @@ impl Render for CachedHints {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
-            .child(gpui::AnyView::from(self.0.clone()).cached(gpui::StyleRefinement::default()))
+            .child(ev_gui::AnyView::from(self.0.clone()).cached(ev_gui::StyleRefinement::default()))
     }
 }
-#[gpui::test]
+#[ev_gui::test]
 fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
     let rendered = std::rc::Rc::new(std::cell::RefCell::new((String::new(), String::new())));
     let (root, cx) = cx.add_window_view(|_, cx| {
@@ -945,7 +948,7 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
     assert!(rendered.borrow().1.starts_with("Send shortcut unbound"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recorder_captures_option_space_then_releases_it_on_cancel(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
@@ -968,7 +971,7 @@ fn recorder_captures_option_space_then_releases_it_on_cancel(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn quit_waits_for_shortcut_save_and_keeps_failures_visible(cx: &mut TestAppContext) {
     for fail in [false, true] {
         let (settings, cx) = cx.add_window_view(crate::settings::Settings::embedded);
@@ -1011,7 +1014,7 @@ fn quit_waits_for_shortcut_save_and_keeps_failures_visible(cx: &mut TestAppConte
 }
 
 struct PaneFocus {
-    focus: gpui::FocusHandle,
+    focus: ev_gui::FocusHandle,
     composer: Entity<Editor>,
     file: Entity<crate::file_editor::FileEditor>,
 }
@@ -1025,7 +1028,7 @@ impl Render for PaneFocus {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppContext) {
     let (root, cx) = cx.add_window_view(|_, cx| PaneFocus {
         focus: cx.focus_handle(),
@@ -1102,7 +1105,7 @@ fn pane_shortcuts_dispatch_from_root_composer_and_file_editor(cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("draft", cx).composer());
     let owner = cx.update(|window, cx| {

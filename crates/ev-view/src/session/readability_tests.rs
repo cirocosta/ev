@@ -1,8 +1,8 @@
 //! Rendered activity-gutter regressions; registered as a child of drawing.
 
 use super::*;
+use ev_gui::{AppContext as _, Context, Render, TestAppContext};
 use ev_protocol::{Event, Transcript};
-use gpui::{AppContext as _, Context, Render, TestAppContext};
 
 struct ReadabilityRows {
     session: Entity<SessionView>,
@@ -62,7 +62,7 @@ fn fixture(name: &str) -> Vec<Event> {
         .collect()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(1, 1), cx);
     session.update(cx, |v, _| {
@@ -88,15 +88,15 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let name = cx.debug_bounds("activity-child-name").unwrap();
-    cx.simulate_click(name.center(), gpui::Modifiers::default());
+    cx.simulate_click(name.center(), ev_gui::Modifiers::default());
     assert!(
         !session.read_with(cx, |v, _| v.folds.calls.contains(&Key::top(0, 1))),
         "name does not expand inline"
     );
     let row = cx.debug_bounds("activity-tool-0-1").unwrap();
     cx.simulate_click(
-        gpui::point(row.left() + px(6.), row.center().y),
-        gpui::Modifiers::default(),
+        ev_gui::point(row.left() + px(6.), row.center().y),
+        ev_gui::Modifiers::default(),
     );
     assert!(
         session.read_with(cx, |v, _| v.folds.calls.contains(&Key::top(0, 1))),
@@ -104,7 +104,7 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(4, 1), cx);
     session.update(cx, |v, _| {
@@ -115,7 +115,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
         session: session.clone(),
         only: Some(Row::Item(0, 0)),
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let column = cx.debug_bounds("transcript-column").unwrap();
     host.update(cx, |host, cx| {
@@ -132,7 +132,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     assert_eq!(disclosure.left() - gutter.left(), px(20.));
     assert!(disclosure.size.height > px(0.));
 
-    cx.simulate_click(disclosure.center(), gpui::Modifiers::default());
+    cx.simulate_click(disclosure.center(), ev_gui::Modifiers::default());
     session.read_with(cx, |session, _| {
         assert!(!session.folds.activities.contains(&Key::top(0, 1)));
         assert!(
@@ -159,7 +159,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     assert_eq!(header.right(), expanded.right() + px(4.));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppContext) {
     for events in [
         super::super::fixture::diff_session(1, 1),
@@ -185,7 +185,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
             session: session.clone(),
             only: None,
         });
-        cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(1800.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let column = cx
             .debug_bounds("transcript-column")
@@ -254,7 +254,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAppContext) {
     for (name, pending_len) in [("approval", 6), ("question", 6)] {
         let events = fixture(name);
@@ -282,7 +282,7 @@ fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAp
             session: session.clone(),
             only: Some(row),
         });
-        cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let column = cx.debug_bounds("transcript-column").unwrap();
         assert!(column.size.height > px(0.));
@@ -307,7 +307,7 @@ fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAp
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(1, 1), cx);
     let run = Row::Activity(0, 1);
@@ -323,7 +323,7 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
         session: session.clone(),
         only: Some(run),
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
     for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Activity(0, 0), 0.)] {
         session.update(cx, |session, _| {
             session.rows = vec![(previous, 0), (run, 0)];
@@ -355,7 +355,7 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
     assert_eq!(heights[1] - heights[0], px(8.));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mixed_tool_and_collapsed_terminal_headers_keep_a_24px_rhythm(cx: &mut TestAppContext) {
     use serde_json::json;
 
@@ -396,7 +396,7 @@ fn mixed_tool_and_collapsed_terminal_headers_keep_a_24px_rhythm(cx: &mut TestApp
         session: session.clone(),
         only: None,
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear());
 
     let before = cx.debug_bounds("activity-tool-0-0").unwrap();
@@ -455,7 +455,7 @@ fn readability_message(text: &str) -> Event {
     .unwrap()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn resolved_forms_invalidate_the_following_gap_without_moving_the_reader(cx: &mut TestAppContext) {
     for name in ["question", "approval"] {
         for following_activity in [false, true] {
@@ -498,7 +498,7 @@ fn resolved_forms_invalidate_the_following_gap_without_moving_the_reader(cx: &mu
                 assert_eq!(session.activity_row(row), following_activity);
                 let gap = session.spacing(row, Some(session.rows[form].0));
                 session.at_tail.set(false);
-                session.list.scroll_to(gpui::ListOffset {
+                session.list.scroll_to(ev_gui::ListOffset {
                     item_ix: following,
                     offset_in_item: px(7.),
                 });
@@ -527,7 +527,7 @@ fn resolved_forms_invalidate_the_following_gap_without_moving_the_reader(cx: &mu
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut TestAppContext) {
     let text = "Opening paragraph.\n\n- first item\n- second item\n\n```rust\nlet answer = 42;\n```\n\nClosing paragraph.";
     let events = super::super::fixture::answer_session(1, text);
@@ -544,7 +544,7 @@ fn streaming_and_committed_multiblock_markdown_keep_the_same_geometry(cx: &mut T
         session: session.clone(),
         only: None,
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(1800.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(1800.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let parts = session.read_with(cx, |session, _| {
         session
@@ -627,7 +627,7 @@ fn mcp_events(result: Option<(&str, bool)>) -> Vec<Event> {
 
 const MCP_ISSUE: &str = r#"{"key":"TEST-1","fields":{"summary":"Synthetic issue title","status":{"name":"Open"},"description":"Actual synthetic description\nwith a second line"}}"#;
 
-#[gpui::test]
+#[ev_gui::test]
 fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
     cx: &mut TestAppContext,
 ) {
@@ -645,11 +645,11 @@ fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
                 session: view.clone(),
                 only: Some(Row::Item(0, 0)),
             });
-            cx.simulate_resize(gpui::size(px(460.), px(900.)));
+            cx.simulate_resize(ev_gui::size(px(460.), px(900.)));
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(cx.debug_bounds("jira-activity-label").is_some());
             let header = cx.debug_bounds("activity-tool-0-0").unwrap();
-            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.simulate_click(header.center(), ev_gui::Modifiers::default());
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(cx.debug_bounds("jira-activity-label").is_some());
             assert!(
@@ -668,7 +668,7 @@ fn jira_read_and_edit_labels_survive_pending_failed_and_unstructured_results(
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppContext) {
     let mut pending_height = px(0.);
     for result in [
@@ -683,7 +683,7 @@ fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppConte
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let header = cx.debug_bounds("activity-tool-0-0").unwrap();
-        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.simulate_click(header.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(
             cx.debug_bounds("readability-selected-row")
@@ -728,17 +728,17 @@ fn mcp_generic_pending_and_failed_keep_existing_inspection(cx: &mut TestAppConte
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppContext) {
     let view = session(&mcp_events(Some((MCP_ISSUE, false))), cx);
     let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: view.clone(),
         only: Some(Row::Item(0, 0)),
     });
-    cx.simulate_resize(gpui::size(px(320.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(320.), px(900.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let header = cx.debug_bounds("activity-tool-0-0").unwrap();
-    cx.simulate_click(header.center(), gpui::Modifiers::default());
+    cx.simulate_click(header.center(), ev_gui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear());
     for section in 0..3 {
         let closed = cx.debug_bounds("readability-selected-row").unwrap();
@@ -746,7 +746,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
             .debug_bounds(["mcp-section-0", "mcp-section-1", "mcp-section-2"][section as usize])
             .unwrap();
         assert!(button.left() >= closed.left() && button.right() <= closed.right());
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         let opened = cx.debug_bounds("readability-selected-row").unwrap();
         for selector in [
@@ -810,9 +810,12 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppContext) {
-    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+    for appearance in [
+        ev_gui::WindowAppearance::Light,
+        ev_gui::WindowAppearance::Dark,
+    ] {
         theme::set_appearance(appearance);
         for (width, long) in [(460., true), (460., false), (1120., true), (1120., false)] {
             for grouped in [false, true] {
@@ -870,7 +873,7 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                         session: session.clone(),
                         only: None,
                     });
-                    cx.simulate_resize(gpui::size(px(width), px(1800.)));
+                    cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
                     let plan = session.read_with(cx, |v, _| {
                         v.rows
                             .iter()
@@ -906,11 +909,11 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
             }
         }
     }
-    theme::set_appearance(gpui::WindowAppearance::Light);
+    theme::set_appearance(ev_gui::WindowAppearance::Light);
 }
 
 fn assert_mixed_header(
-    cx: &mut gpui::VisualTestContext,
+    cx: &mut ev_gui::VisualTestContext,
     row: Row,
     nested: bool,
     plan_level: Pixels,
@@ -921,7 +924,7 @@ fn assert_mixed_header(
         assert!(marks.iter().any(|(requested, actual, color)| *requested
             == crate::icons::Icon::CircleDot
             && *actual == crate::icons::Icon::CircleDot
-            && *color == gpui::Hsla::from(theme::faint())));
+            && *color == ev_gui::Hsla::from(theme::faint())));
     }
     let gutter = cx.debug_bounds("activity-gutter").unwrap();
     let inset = px(if nested { 20. } else { 0. }) + plan_level;
@@ -949,7 +952,7 @@ fn assert_mixed_header(
     }
 }
 
-fn assert_thought_output_rail(cx: &mut gpui::VisualTestContext, expanded: bool) {
+fn assert_thought_output_rail(cx: &mut ev_gui::VisualTestContext, expanded: bool) {
     if cx.debug_bounds("thinking-toggle").is_none() {
         return;
     }
@@ -965,7 +968,7 @@ fn assert_thought_output_rail(cx: &mut gpui::VisualTestContext, expanded: bool) 
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner(
     cx: &mut TestAppContext,
 ) {
@@ -986,7 +989,7 @@ fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner
         only: Some(Row::Child(call, Step::Activity(0, 0))),
     });
     for width in [460., 1120.] {
-        cx.simulate_resize(gpui::size(px(width), px(1800.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
         host.update(cx, |host, cx| {
             host.only = Some(Row::Child(call, Step::Activity(0, 0)));
             cx.notify();
@@ -1018,7 +1021,7 @@ fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner
                 assert_eq!(terminal.left() - group.left(), px(cards::MARK_WIDTH));
                 if cx.debug_bounds("terminal-output").is_none() {
                     let header = cx.debug_bounds("terminal-header").unwrap();
-                    cx.simulate_click(header.center(), gpui::Modifiers::default());
+                    cx.simulate_click(header.center(), ev_gui::Modifiers::default());
                     cx.update(|window, cx| window.draw(cx).clear());
                 }
                 let output = cx.debug_bounds("terminal-output").unwrap();
@@ -1042,9 +1045,12 @@ fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestAppContext) {
-    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+    for appearance in [
+        ev_gui::WindowAppearance::Light,
+        ev_gui::WindowAppearance::Dark,
+    ] {
         theme::set_appearance(appearance);
         for width in [460., 1120.] {
             let session = session(&crate::terminal_demo::activity::headers(true, true), cx);
@@ -1066,13 +1072,13 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
                 session: session.clone(),
                 only: None,
             });
-            cx.simulate_resize(gpui::size(px(width), px(1800.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
             cards::capture_rendered_marks();
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(cards::take_rendered_marks().iter().any(
                 |(requested, actual, color)| *requested == crate::icons::Icon::ChartGantt
                     && *actual == crate::icons::Icon::Loader
-                    && *color == gpui::Hsla::from(theme::accent())
+                    && *color == ev_gui::Hsla::from(theme::accent())
             ));
             let closed = cx.debug_bounds("activity-group-toggle").unwrap();
             let gutter = cx.debug_bounds("activity-gutter").unwrap();
@@ -1082,7 +1088,7 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
                 title.left() - gutter.left(),
                 px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
             );
-            cx.simulate_click(closed.center(), gpui::Modifiers::default());
+            cx.simulate_click(closed.center(), ev_gui::Modifiers::default());
             cx.update(|window, cx| window.draw(cx).clear());
             assert_eq!(cx.debug_bounds("activity-group-toggle").unwrap(), closed);
             session.read_with(cx, |v, _| {
@@ -1101,5 +1107,5 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
             assert_eq!(read.left(), thought.left());
         }
     }
-    theme::set_appearance(gpui::WindowAppearance::Light);
+    theme::set_appearance(ev_gui::WindowAppearance::Light);
 }

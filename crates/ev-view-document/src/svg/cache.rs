@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use gpui::{App, BorrowAppContext, EntityId, Global, Task, Window};
+use ev_gui::{App, BorrowAppContext, EntityId, Global, Task, Window};
 
 use super::raster::{self, Raster};
 

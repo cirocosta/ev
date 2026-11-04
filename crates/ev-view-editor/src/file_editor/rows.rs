@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
-use gpui::{Bounds, Pixels, TextStyle, Window, WrappedLine, point, px, size};
+use ev_gui::{Bounds, Pixels, TextStyle, Window, WrappedLine, point, px, size};
 
 use super::{FileEditor, GUTTER, Line, Shaped, colors, display_segment, syntax::Span};
 

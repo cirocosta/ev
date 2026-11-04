@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Div, Entity, IntoElement, ParentElement, Stateful, div, prelude::*};
+use ev_gui::{AnyElement, Div, Entity, IntoElement, ParentElement, Stateful, div, prelude::*};
 
 use super::{
     Shown, Tip, call_line, chevron, clickable, details, file_path, hashed, mark, tool_icon,

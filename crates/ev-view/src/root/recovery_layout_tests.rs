@@ -1,18 +1,18 @@
 //! Rendered viewport and wheel regressions for the recovery panel.
 use super::*;
 use crate::root::recovery_tests::setup;
-use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use ev_gui::{Bounds, Pixels, TestAppContext, VisualTestContext, point, px, size};
 
 fn key(id: u64) -> Key {
     ("mac".into(), format!("{id:032x}"))
 }
 
-fn wheel(cx: &mut VisualTestContext, position: gpui::Point<Pixels>, x: f32, y: f32) {
-    cx.simulate_event(gpui::ScrollWheelEvent {
+fn wheel(cx: &mut VisualTestContext, position: ev_gui::Point<Pixels>, x: f32, y: f32) {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(x), px(y))),
-        modifiers: gpui::Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        delta: ev_gui::ScrollDelta::Pixels(point(px(x), px(y))),
+        modifiers: ev_gui::Modifiers::default(),
+        touch_phase: ev_gui::TouchPhase::Moved,
     });
     cx.run_until_parked();
 }
@@ -39,7 +39,7 @@ fn contains(outer: Bounds<Pixels>, inner: Bounds<Pixels>, label: &str) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_short_viewport_keeps_title_close_and_scroll_body_inside(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, |root, cx| {
@@ -85,7 +85,7 @@ fn recovery_short_viewport_keeps_title_close_and_scroll_body_inside(cx: &mut Tes
         "Close after scrolling",
     );
     let close = bounds(cx, "close-recovery");
-    cx.simulate_click(close.center(), gpui::Modifiers::default());
+    cx.simulate_click(close.center(), ev_gui::Modifiers::default());
     root.read_with(cx, |root, _| assert!(!root.recovery_open()));
     root.update(cx, Root::show_recovery_drafts);
     cx.run_until_parked();
@@ -101,7 +101,7 @@ fn recovery_short_viewport_keeps_title_close_and_scroll_body_inside(cx: &mut Tes
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_many_rows_scroll_to_pointer_recover_without_background_scroll(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, |root, cx| {
@@ -131,7 +131,7 @@ fn recovery_many_rows_scroll_to_pointer_recover_without_background_scroll(cx: &m
     });
     wheel(cx, body.center(), 0., -10000.);
     let target = bounds(cx, last);
-    cx.simulate_click(target.center(), gpui::Modifiers::default());
+    cx.simulate_click(target.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     root.read_with(cx, |root, cx| {
         assert!(!root.recovery_open());
@@ -147,7 +147,7 @@ fn recovery_many_rows_scroll_to_pointer_recover_without_background_scroll(cx: &m
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_file_actions_fit_and_discard_only_confirmed_file(cx: &mut TestAppContext) {
     let directory = std::env::temp_dir().join(format!(
         "ev-recovery-layout-{}-{}",
@@ -191,7 +191,7 @@ fn recovery_file_actions_fit_and_discard_only_confirmed_file(cx: &mut TestAppCon
     let body = bounds(cx, "recovery-body");
     let discard = bounds(cx, "discard-file-first.json");
     contains(body, discard, "file Discard");
-    cx.simulate_click(discard.center(), gpui::Modifiers::default());
+    cx.simulate_click(discard.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     assert_eq!(
         std::fs::read(&first).unwrap(),
@@ -204,7 +204,7 @@ fn recovery_file_actions_fit_and_discard_only_confirmed_file(cx: &mut TestAppCon
     reveal(cx, "discard-file-first.json");
     let confirm = bounds(cx, "discard-file-first.json");
     contains(body, confirm, "Confirm discard");
-    cx.simulate_click(confirm.center(), gpui::Modifiers::default());
+    cx.simulate_click(confirm.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     assert!(!first.exists());
     assert_eq!(
@@ -219,7 +219,7 @@ fn recovery_file_actions_fit_and_discard_only_confirmed_file(cx: &mut TestAppCon
     reveal(cx, "recover-file-second.json");
     let recover = bounds(cx, "recover-file-second.json");
     contains(bounds(cx, "recovery-body"), recover, "remaining Recover");
-    cx.simulate_click(recover.center(), gpui::Modifiers::default());
+    cx.simulate_click(recover.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     root.read_with(cx, |root, cx| {
         assert!(!root.recovery_open());

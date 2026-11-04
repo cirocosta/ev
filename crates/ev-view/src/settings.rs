@@ -3,7 +3,7 @@ mod providers;
 pub(crate) mod store;
 mod workers;
 use crate::{editor::Editor, theme};
-use gpui::{
+use ev_gui::{
     App, Bounds, Context, Entity, Focusable, Global, Subscription, TitlebarOptions, Window,
     WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
@@ -63,7 +63,7 @@ pub fn open(cx: &mut App) {
     }
 }
 pub struct Closed;
-impl gpui::EventEmitter<Closed> for Settings {}
+impl ev_gui::EventEmitter<Closed> for Settings {}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
@@ -82,17 +82,17 @@ enum CloseIntent {
 pub struct Settings {
     embedded: bool,
     workers: Vec<[Entity<Editor>; 4]>,
-    worker_controls: Vec<gpui::FocusHandle>,
+    worker_controls: Vec<ev_gui::FocusHandle>,
     worker_subscriptions: Vec<Vec<Subscription>>,
-    worker_add: gpui::FocusHandle,
-    workers_toggle: gpui::FocusHandle,
+    worker_add: ev_gui::FocusHandle,
+    workers_toggle: ev_gui::FocusHandle,
     workers_open: bool,
     ssh_invalid: Option<String>,
     visible: bool,
     tab: Tab,
     providers: Entity<providers::Providers>,
     shortcuts: Entity<crate::shortcuts::Shortcuts>,
-    controls: Vec<gpui::FocusHandle>,
+    controls: Vec<ev_gui::FocusHandle>,
     snapshot: Option<store::Snapshot>,
     sounds_off: bool,
     busy: bool,
@@ -413,7 +413,7 @@ impl Settings {
 
     pub(crate) fn capture_recorded_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         self.tab == Tab::Shortcuts
@@ -422,7 +422,7 @@ impl Settings {
                 .update(cx, |p, cx| p.capture_recorded_key(event, cx))
     }
 
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &ev_gui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.capture_recorded_key(event, cx) {
             return;
         }
@@ -527,7 +527,7 @@ impl Settings {
         label: &str,
         enabled: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         div()
             .id(("settings-action", id))
             .track_focus(&self.controls[id])
@@ -536,7 +536,7 @@ impl Settings {
             .py_2()
             .rounded_md()
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(ev_gui::transparent_black())
             .focus(|s| s.border_color(theme::accent()))
             .when(!enabled, |s| s.opacity(0.4))
             .when(enabled, |s| {
@@ -564,8 +564,8 @@ impl Render for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[gpui::test]
-    fn notification_edits_survive_tabs_and_guard_quit(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn notification_edits_survive_tabs_and_guard_quit(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -579,8 +579,8 @@ mod tests {
             });
         });
     }
-    #[gpui::test]
-    fn notification_save_preserves_legacy_fields(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn notification_save_preserves_legacy_fields(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);
         cx.run_until_parked();
         let path = std::env::temp_dir().join(format!(
@@ -604,8 +604,8 @@ mod tests {
         assert!(saved.form.sounds_off);
         std::fs::remove_file(path).unwrap();
     }
-    #[gpui::test]
-    fn workers_save_preserves_other_settings_and_drafts(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn workers_save_preserves_other_settings_and_drafts(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);
         cx.run_until_parked();
         let path =
@@ -653,8 +653,8 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[gpui::test]
-    fn embedded_close_emits_event(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn embedded_close_emits_event(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(Settings::embedded);
         cx.run_until_parked();
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));

@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
-use ev_protocol::{Entry, Item, Turn};
-use gpui::{
+use ev_gui::{
     AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, list, prelude::FluentBuilder, px,
 };
+use ev_protocol::{Entry, Item, Turn};
 
 use super::rows::{
     DiffLine, DiffRow, Row, Step, TestRow, ToolView, row_entry, step_quiet, stream_key, tool_view,
@@ -25,8 +25,8 @@ use crate::tools;
 
 struct ForkTip(String);
 
-impl gpui::Render for ForkTip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for ForkTip {
+    fn render(&mut self, _: &mut Window, _: &mut ev_gui::Context<Self>) -> impl IntoElement {
         div()
             .max_w(px(480.))
             .p_2()
@@ -40,7 +40,7 @@ impl SessionView {
     /// The transcript's rows. The list lays them out apart from the rest
     /// of the tree, so they inherit no text style: each row sets the
     /// transcript's size itself.
-    pub(super) fn transcript_list(&self, view: &Entity<Self>, cx: &gpui::App) -> gpui::List {
+    pub(super) fn transcript_list(&self, view: &Entity<Self>, cx: &ev_gui::App) -> ev_gui::List {
         // SVG completion can reflow a cached pane without a session event.
         let revision = crate::svg::revision(cx);
         if self.svg_revision.replace(revision) != revision {
@@ -182,7 +182,7 @@ impl SessionView {
         };
         let toggle = {
             let view = view.clone();
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+            move |_: &ev_gui::ClickEvent, _: &mut Window, cx: &mut ev_gui::App| {
                 view.update(cx, |v, cx| v.toggle_test(row, cx));
             }
         };
@@ -431,7 +431,7 @@ impl SessionView {
                 .on_key_down(ev_view_ui::controls::tab_navigation)
                 .hover(|link| link.text_color(theme::link()))
                 .focus(|link| link.bg(theme::selected()))
-                .tooltip(move |_, cx| gpui::AppContext::new(cx, |_| ForkTip(tip.clone())).into())
+                .tooltip(move |_, cx| ev_gui::AppContext::new(cx, |_| ForkTip(tip.clone())).into())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     view.update(cx, |_, cx| match seq {
@@ -568,7 +568,7 @@ impl SessionView {
             diagrams.reveal = self.stream_reveal.borrow_mut().update(
                 (kept.len(), tail.len()),
                 inline.text.len(),
-                gpui::animation_clock(),
+                ev_gui::animation_clock(),
             );
         }
         let search = stream_key(&self.transcript)
@@ -1100,7 +1100,7 @@ fn nest(body: AnyElement, top: f32) -> AnyElement {
 pub(super) struct TailReveal {
     at: Tail,
     len: usize,
-    reveal: Rc<gpui::Reveal>,
+    reveal: Rc<ev_gui::Reveal>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
@@ -1126,7 +1126,7 @@ impl TailReveal {
 
     /// Notes the growing paragraph `at` as `len` bytes drawn `now`, and
     /// returns what its glyphs fade in by while any still do.
-    fn update(&mut self, at: (usize, usize), len: usize, now: u32) -> Option<Rc<gpui::Reveal>> {
+    fn update(&mut self, at: (usize, usize), len: usize, now: u32) -> Option<Rc<ev_gui::Reveal>> {
         let block = Tail::Block(at.0, at.1);
         match self.at {
             Tail::Unseen => self.len = len,
@@ -1141,7 +1141,7 @@ impl TailReveal {
             }
             // a new paragraph, or the answer's first: it fades in whole.
             _ => {
-                let mut reveal = gpui::Reveal::default();
+                let mut reveal = ev_gui::Reveal::default();
                 reveal.grew(0, len, now);
                 self.reveal = Rc::new(reveal);
                 self.len = len;
@@ -1211,7 +1211,9 @@ fn collapsed_stream_column(
 #[cfg(test)]
 mod selection_identity_tests {
     use super::*;
-    use gpui::{AppContext as _, Context, InteractiveElement, MouseButton, Render, TestAppContext};
+    use ev_gui::{
+        AppContext as _, Context, InteractiveElement, MouseButton, Render, TestAppContext,
+    };
 
     struct VirtualStream {
         tail: usize,
@@ -1237,12 +1239,12 @@ mod selection_identity_tests {
                 ))
         }
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn collapsed_stream_tail_update_does_not_build_the_whole_settled_prefix(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, _| VirtualStream { tail: 0 });
-        cx.simulate_resize(gpui::size(px(700.), px(600.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear());
         STREAM_BUILDS.with(|n| n.set(0));
         view.update(cx, |view, cx| {
@@ -1293,7 +1295,7 @@ mod selection_identity_tests {
                 )
         }
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn collapsed_stream_selection_obeys_outer_fold_and_survives_scroll_and_tail(
         cx: &mut TestAppContext,
     ) {
@@ -1321,11 +1323,11 @@ mod selection_identity_tests {
         }
         let bounds = cx.debug_bounds("answer-clip").unwrap();
         assert_eq!(bounds.size.height, px(cards::disclosure::CAP));
-        let from = bounds.origin + gpui::point(px(16.), px(60.));
-        let to = bounds.origin + gpui::point(px(400.), px(500.));
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        let from = bounds.origin + ev_gui::point(px(16.), px(60.));
+        let to = bounds.origin + ev_gui::point(px(400.), px(500.));
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         let before = cx
             .read_from_clipboard()
@@ -1357,23 +1359,23 @@ mod selection_identity_tests {
             v.height = 900.;
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let bounds = cx.debug_bounds("answer-clip").unwrap();
         cx.simulate_mouse_down(
-            bounds.origin + gpui::point(px(16.), px(60.)),
+            bounds.origin + ev_gui::point(px(16.), px(60.)),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_move(
-            bounds.origin + gpui::point(px(400.), px(500.)),
+            bounds.origin + ev_gui::point(px(400.), px(500.)),
             Some(MouseButton::Left),
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
-            bounds.origin + gpui::point(px(400.), px(500.)),
+            bounds.origin + ev_gui::point(px(400.), px(500.)),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_keystrokes("cmd-c");
         let copy = cx
@@ -1402,7 +1404,7 @@ mod selection_identity_tests {
             ))
         }
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn parent_and_child_disclosures_toggle_by_keyboard_and_keep_independent_full_keys(
         cx: &mut TestAppContext,
     ) {
@@ -1427,7 +1429,7 @@ mod selection_identity_tests {
                     key,
                 }
             });
-            cx.simulate_resize(gpui::size(px(640.), px(1800.)));
+            cx.simulate_resize(ev_gui::size(px(640.), px(1800.)));
             for _ in 0..3 {
                 cx.update(|window, cx| window.draw(cx).clear());
                 cx.run_until_parked();
@@ -1478,7 +1480,7 @@ mod selection_identity_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn streaming_parts_have_independent_selection_state(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| StreamParts);
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1490,11 +1492,11 @@ mod selection_identity_tests {
                     _ => "stream-part-2",
                 })
                 .unwrap();
-            let from = bounds.origin + gpui::point(px(1.), px(8.));
-            let to = from + gpui::point(px(200.), px(0.));
-            cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-            cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+            let from = bounds.origin + ev_gui::point(px(1.), px(8.));
+            let to = from + ev_gui::point(px(200.), px(0.));
+            cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
             cx.simulate_keystrokes("cmd-c");
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
@@ -1507,7 +1509,7 @@ mod selection_identity_tests {
 #[cfg(test)]
 mod diff_preview_tests {
     use super::*;
-    use gpui::{AppContext as _, Context, Render, TestAppContext, prelude::FluentBuilder};
+    use ev_gui::{AppContext as _, Context, Render, TestAppContext, prelude::FluentBuilder};
 
     struct DiffPreview(Entity<SessionView>);
 
@@ -1545,7 +1547,7 @@ mod diff_preview_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn nested_diff_lines_keep_the_standalone_line_height(cx: &mut TestAppContext) {
         let mut heights = Vec::new();
         for edits in [1, 4] {
@@ -1633,9 +1635,12 @@ mod diff_preview_tests {
         })
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn child_run_opens_one_inline_edit_and_preserves_its_fold(cx: &mut TestAppContext) {
-        for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+        for appearance in [
+            ev_gui::WindowAppearance::Light,
+            ev_gui::WindowAppearance::Dark,
+        ] {
             theme::set_appearance(appearance);
             for width in [460., 1120.] {
                 let call = (0, 1);
@@ -1652,7 +1657,7 @@ mod diff_preview_tests {
                     assert!(!view.folds.calls.contains(&sibling));
                 });
                 let (_, cx) = cx.add_window_view(|_, _| ChildPreview(view.clone()));
-                cx.simulate_resize(gpui::size(px(width), px(1200.)));
+                cx.simulate_resize(ev_gui::size(px(width), px(1200.)));
                 cx.update(|window, cx| window.draw(cx).clear());
                 let folded = cx.debug_bounds("child-edit-preview").unwrap().size.height;
                 let gutter = cx
@@ -1667,7 +1672,7 @@ mod diff_preview_tests {
                 let header = cx
                     .debug_bounds("activity-disclosure")
                     .expect("child edit disclosure");
-                cx.simulate_click(header.center(), gpui::Modifiers::default());
+                cx.simulate_click(header.center(), ev_gui::Modifiers::default());
                 cx.update(|window, cx| window.draw(cx).clear());
                 let opened = cx.debug_bounds("child-edit-preview").unwrap().size.height;
                 let frame = cx
@@ -1711,10 +1716,10 @@ mod diff_preview_tests {
                 );
             }
         }
-        theme::set_appearance(gpui::WindowAppearance::Light);
+        theme::set_appearance(ev_gui::WindowAppearance::Light);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn toggling_edits_keeps_one_header_per_call(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1756,7 +1761,7 @@ mod diff_preview_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn outside_file_edit_starts_folded_and_chevron_opens_it(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1800,14 +1805,14 @@ mod diff_preview_tests {
         let header = cx
             .debug_bounds("activity-disclosure")
             .expect("visible edit disclosure");
-        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.simulate_click(header.center(), ev_gui::Modifiers::default());
         view.update(cx, |view, _| {
             assert_eq!(diff_rows(view), 11);
             assert!(view.folds.calls.contains(&Key::top(0, 1)));
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn editor_action_is_visible_and_does_not_toggle_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1827,7 +1832,7 @@ mod diff_preview_tests {
             view
         });
         let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
-        cx.simulate_resize(gpui::size(px(460.), px(600.)));
+        cx.simulate_resize(ev_gui::size(px(460.), px(600.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let button = cx
             .debug_bounds("diff-open-editor")
@@ -1844,7 +1849,7 @@ mod diff_preview_tests {
         );
         assert_eq!(button.center().y, header.center().y);
         let before = view.read_with(cx, |view, _| view.rows.clone());
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(view.files.visible, "one click opens the native editor");
             assert_eq!(
@@ -1878,7 +1883,7 @@ mod diff_preview_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn read_filename_opens_editor_without_expanding_output(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1911,7 +1916,7 @@ mod diff_preview_tests {
             .debug_bounds("read-open-editor")
             .expect("clickable read filename");
         let before = view.read_with(cx, |view, _| view.rows.clone());
-        cx.simulate_click(label.center(), gpui::Modifiers::default());
+        cx.simulate_click(label.center(), ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(view.files.visible);
             assert_eq!(
@@ -1932,7 +1937,7 @@ mod diff_preview_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn clicking_footer_expands_the_diff(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1964,7 +1969,7 @@ mod diff_preview_tests {
         let (_, cx) = cx.add_window_view(|_, _| DiffPreview(view.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         let expand = cx.debug_bounds("diff-expand").expect("expansion control");
-        cx.simulate_click(expand.center(), gpui::Modifiers::default());
+        cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
         view.update(cx, |view, cx| {
             assert_eq!(diff_rows(view), 24);
             assert!(view.folds.full.contains(&Key::top(0, 1)));
@@ -1977,10 +1982,10 @@ mod diff_preview_tests {
 #[cfg(test)]
 mod skill_row_tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
     use serde_json::json;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn skill_name_opens_editor_instead_of_inline_output(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut panes = crate::layout::Panes::default();
@@ -2027,12 +2032,12 @@ mod skill_row_tests {
                 view.relayout(true);
                 view
             });
-            cx.simulate_resize(gpui::size(px(900.), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(900.), px(800.)));
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear());
             let header = cx.debug_bounds("skill-call-skill").expect("skill name");
-            cx.simulate_click(header.center(), gpui::Modifiers::default());
+            cx.simulate_click(header.center(), ev_gui::Modifiers::default());
             cx.run_until_parked();
             view.read_with(cx, |view, _| {
                 assert!(view.files.visible, "the name opens the native editor");
@@ -2073,6 +2078,6 @@ mod tail_reveal_tests {
         let reveal = tail.update((0, 1), 5, 2000).unwrap();
         assert_eq!(reveal.0, vec![(0, 2000)]);
         // once every part has faded, nothing is passed on.
-        assert_eq!(tail.update((0, 1), 5, 2000 + gpui::FADE_MS), None);
+        assert_eq!(tail.update((0, 1), 5, 2000 + ev_gui::FADE_MS), None);
     }
 }

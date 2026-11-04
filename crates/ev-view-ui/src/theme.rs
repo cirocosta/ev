@@ -3,8 +3,8 @@
 
 use std::cell::Cell;
 
+use ev_gui::{Rgba, WindowAppearance, rgb};
 use ev_protocol::Time;
-use gpui::{Rgba, WindowAppearance, rgb};
 
 struct Palette {
     ground: u32,

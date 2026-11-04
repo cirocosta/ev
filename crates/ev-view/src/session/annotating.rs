@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AppContext as _, Context, Entity, Subscription};
+use ev_gui::{AppContext as _, Context, Entity, Subscription};
 
 use super::SessionView;
 use crate::annotation::{
@@ -30,7 +30,7 @@ type Saved = (Arc<Prepared>, Arc<Vec<u8>>, Option<ev_protocol::Attachment>);
 impl SessionView {
     /// Whether an open annotation holds marks or is saving them: a preview
     /// opens ready to draw, and only viewing it loses nothing.
-    pub(crate) fn has_image_edit(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn has_image_edit(&self, cx: &ev_gui::App) -> bool {
         self.attaching
             .markup
             .as_ref()

@@ -7,11 +7,11 @@ use crate::{
     theme,
 };
 use ev_client::Client;
-use ev_protocol::FileContent;
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Div, Entity, IntoElement, ParentElement, Stateful, Subscription, Window,
     div, prelude::*,
 };
+use ev_protocol::FileContent;
 
 #[derive(Clone)]
 pub(crate) struct Target {
@@ -108,7 +108,7 @@ enum OpenFrom {
 }
 
 struct HeadRefresh {
-    identity: (u64, gpui::EntityId),
+    identity: (u64, ev_gui::EntityId),
     again: bool,
 }
 
@@ -135,7 +135,7 @@ pub(super) struct Files {
     operation: Operation,
     access: Access,
     focus: bool,
-    focus_scope: Option<gpui::FocusHandle>,
+    focus_scope: Option<ev_gui::FocusHandle>,
     notice: String,
     recovery: Recovery,
     discard: Option<Discard>,
@@ -163,7 +163,7 @@ impl FileTab {
 }
 
 impl SessionView {
-    pub(crate) fn file_tab(&self, cx: &gpui::App) -> Option<FileTab> {
+    pub(crate) fn file_tab(&self, cx: &ev_gui::App) -> Option<FileTab> {
         if !self.files.visible {
             return None;
         }
@@ -251,7 +251,7 @@ impl SessionView {
         self.files.editor = Some(editor);
     }
 
-    pub fn file_blocks_close(&self, cx: &gpui::App) -> bool {
+    pub fn file_blocks_close(&self, cx: &ev_gui::App) -> bool {
         self.dirty_file(cx) || self.dirty_draft(cx) || self.files.operation == Operation::Save
     }
 
@@ -276,7 +276,7 @@ impl SessionView {
         self.files.operation = Operation::Save;
     }
 
-    pub fn dirty_file(&self, cx: &gpui::App) -> bool {
+    pub fn dirty_file(&self, cx: &ev_gui::App) -> bool {
         self.files
             .editor
             .as_ref()
@@ -743,7 +743,7 @@ impl SessionView {
         }
     }
 
-    fn focus_after_file(&self, window: &mut Window, cx: &gpui::App) {
+    fn focus_after_file(&self, window: &mut Window, cx: &ev_gui::App) {
         if !self.files.visible {
             if self.changing.open {
                 self.changing.focus.focus(window);
@@ -887,7 +887,7 @@ impl SessionView {
         &mut self,
         file: FileContent,
         close: bool,
-        closing_focus: Option<gpui::FocusHandle>,
+        closing_focus: Option<ev_gui::FocusHandle>,
         cx: &mut Context<Self>,
     ) {
         self.files.version = file.version;
@@ -953,7 +953,7 @@ impl SessionView {
         cx.notify();
     }
 
-    fn file_feedback(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn file_feedback(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut feedback = div().flex().flex_col().gap_1().flex_none().px_4();
         if !self.files.notice.is_empty() {
             feedback = feedback.child(
@@ -982,7 +982,7 @@ impl SessionView {
                         file_button("file-copy-draft", "Copy draft", false).on_click(cx.listener(
                             |v, _, _, cx| {
                                 if let Some(editor) = &v.files.editor {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(
                                         editor.read(cx).text().to_owned(),
                                     ));
                                 }
@@ -1134,7 +1134,7 @@ impl SessionView {
         self.files.focus = false;
     }
 
-    pub(super) fn focus_open_file(&self, window: &mut Window, cx: &gpui::App) {
+    pub(super) fn focus_open_file(&self, window: &mut Window, cx: &ev_gui::App) {
         if self.files.preview {
             if let Some(preview) = &self.files.rendered {
                 preview.read(cx).focus(window, cx);
@@ -1221,8 +1221,8 @@ mod tests {
     mod closing;
     mod saving;
 
-    #[gpui::test]
-    fn file_tab_origin_paths_and_pending_identity(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn file_tab_origin_paths_and_pending_identity(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
             let tab = view.file_tab(cx).unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
         });
     }
 
-    fn view(cx: &mut gpui::TestAppContext) -> Entity<SessionView> {
+    fn view(cx: &mut ev_gui::TestAppContext) -> Entity<SessionView> {
         cx.new(|cx| {
             let (tx, rx) = async_channel::unbounded();
             std::mem::forget(tx);
@@ -1299,15 +1299,15 @@ mod tests {
     fn emit_file(
         view: &Entity<SessionView>,
         event: FileEditorEvent,
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let editor = view.read_with(cx, |v, _| v.files.editor.clone().unwrap());
         editor.update(cx, |_, cx| cx.emit(event));
         cx.run_until_parked();
     }
 
-    #[gpui::test]
-    fn find_query_transfers_between_file_modes(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn find_query_transfers_between_file_modes(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.files.target.as_mut().unwrap().path = "draft.md".into();
@@ -1364,7 +1364,7 @@ mod tests {
 
     #[test]
     fn head_refresh_preserves_dirty_draft_version_and_origin() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let (client, worker) = server(&FileContent {
             path: "a.rs".into(),
@@ -1398,7 +1398,7 @@ mod tests {
 
     #[test]
     fn stale_head_refresh_cannot_overwrite_a_new_origin_or_buffer() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let (client, worker) = server(&FileContent {
             path: "a.rs".into(),
@@ -1428,7 +1428,7 @@ mod tests {
 
     #[test]
     fn vim_quit_refuses_dirty_and_force_quit_returns_to_conversation() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         emit_file(&view, FileEditorEvent::Quit, &mut cx);
         view.read_with(&cx, |v, cx| {
@@ -1447,7 +1447,7 @@ mod tests {
 
     #[test]
     fn vim_clean_quit_returns_even_when_opened_from_changes() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.changing.open = false;
@@ -1467,7 +1467,7 @@ mod tests {
     #[test]
     fn vim_save_quit_closes_only_the_saved_buffer() {
         for typing in [false, true] {
-            let mut cx = gpui::TestAppContext::single();
+            let mut cx = ev_gui::TestAppContext::single();
             let view = view(&mut cx);
             let (client, worker) = server(&FileContent {
                 git_head: None,
@@ -1497,7 +1497,7 @@ mod tests {
 
     #[test]
     fn failed_save_quit_keeps_editor_and_does_not_arm_later_saves() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         emit_file(&view, FileEditorEvent::SaveAndQuit, &mut cx);
         view.read_with(&cx, |v, cx| {
@@ -1523,8 +1523,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn loaded_read_file_location_navigates_again(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn loaded_read_file_location_navigates_again(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
             view.files.target.as_mut().unwrap().path = "README.md".into();
@@ -1551,8 +1551,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn refresh_retargets_dirty_file(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn refresh_retargets_dirty_file(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
             assert!(view.dirty_file(cx));
@@ -1579,7 +1579,7 @@ mod tests {
 
     #[test]
     fn reconnect_retargets_remote_pending_files_without_switching_the_parent() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let local = v.client.endpoint().clone();
@@ -1614,7 +1614,7 @@ mod tests {
 
     #[test]
     fn reconnect_does_not_let_an_old_save_response_settle_the_draft() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let (client, worker) = server(&FileContent {
             git_head: None,
@@ -1700,7 +1700,7 @@ mod tests {
 
     #[test]
     fn skill_navigation_refuses_dirty_and_inflight_drafts_without_switching_scope() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let original = v.files.target.clone().unwrap();
@@ -1722,7 +1722,7 @@ mod tests {
 
     #[test]
     fn skill_resource_origin_survives_explorer_navigation_scope_reset_and_save() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let location = "/installed/a skill/SKILL.md";
         let file = FileContent {
@@ -1773,7 +1773,7 @@ mod tests {
 
     #[test]
     fn explorer_file_uses_retained_skill_origin_after_delegation_disappears() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -1804,7 +1804,7 @@ mod tests {
 
     #[test]
     fn planning_probe_preserves_dirty_editor_target_and_operation() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -1842,8 +1842,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn planning_document_chip_routes_click_to_workspace_editor(cx: &mut ev_gui::TestAppContext) {
         let path = ".ev.local/plans/session.md";
         let file = FileContent {
             git_head: None,
@@ -1870,13 +1870,13 @@ mod tests {
             view.apply(events, cx);
             view
         });
-        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(900.), ev_gui::px(800.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         let link = cx
             .debug_bounds("planning-document")
             .expect("Plan mode exposes its known path");
-        cx.simulate_click(link.center(), gpui::Modifiers::default());
+        cx.simulate_click(link.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(worker.join().unwrap().starts_with(
             "GET /v1/sessions/session/file?path=.ev.local%2Fplans%2Fsession.md HTTP/1.1"
@@ -1890,7 +1890,7 @@ mod tests {
 
     #[test]
     fn planning_document_opens_session_workspace_in_native_edit_mode_after_exit() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let path = ".ev.local/plans/session.md";
         let file = FileContent {
@@ -1933,7 +1933,7 @@ mod tests {
 
     #[test]
     fn empty_skill_resource_opens_catalog_basename_in_edit_mode() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files
@@ -1951,7 +1951,7 @@ mod tests {
 
     #[test]
     fn asynchronous_open_uses_session_relative_request() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -1986,7 +1986,7 @@ mod tests {
 
     #[test]
     fn outside_file_load_and_save_keep_origin_and_absolute_path() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -2038,7 +2038,7 @@ mod tests {
 
     #[test]
     fn child_file_reference_keeps_remote_machine_and_session_authority() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: Some("remote HEAD".into()),
@@ -2085,7 +2085,7 @@ mod tests {
 
     #[test]
     fn saved_snapshot_advances_baseline_without_replacing_concurrent_typing() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -2133,7 +2133,7 @@ mod tests {
 
     #[test]
     fn stale_load_failure_does_not_replace_a_new_target() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.load_file(cx);
@@ -2151,7 +2151,7 @@ mod tests {
 
     #[test]
     fn deletion_keeps_draft_and_blocks_file_mutations() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.set_file_deleting(true, cx);
@@ -2169,7 +2169,7 @@ mod tests {
 
     #[test]
     fn dirty_close_and_replacement_require_explicit_discard() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             assert!(v.dirty_file(cx));
@@ -2186,7 +2186,7 @@ mod tests {
 
     #[test]
     fn opening_the_same_dirty_file_resumes_without_reload_or_warning() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let editor = v.files.editor.clone().unwrap();
@@ -2205,7 +2205,7 @@ mod tests {
 
     #[test]
     fn hidden_draft_still_vetoes_close_and_inflight_reload_cannot_discard_it() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files.visible = false;
@@ -2220,7 +2220,7 @@ mod tests {
 
     #[test]
     fn closing_a_file_returns_to_conversation_from_changes() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files.visible = false;
@@ -2236,7 +2236,7 @@ mod tests {
 
     #[test]
     fn markdown_open_intent_switches_modes_without_replacing_a_dirty_editor() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files.target.as_mut().unwrap().path = "README.MD".into();
@@ -2259,7 +2259,7 @@ mod tests {
 
     #[test]
     fn changed_file_resumes_dirty_markdown_in_edit_mode_at_requested_line() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files.target.as_mut().unwrap().path = "README.md".into();
@@ -2292,7 +2292,7 @@ mod tests {
 
     #[test]
     fn changed_file_preserves_dirty_replacement_and_inflight_protections() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let editor = v.files.editor.clone().unwrap();
@@ -2318,7 +2318,7 @@ mod tests {
 
     #[test]
     fn changed_file_async_child_open_retains_remote_origin_and_edit_intent() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -2368,7 +2368,7 @@ mod tests {
 
     #[test]
     fn same_file_references_retain_the_editor_and_update_the_requested_line() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             let editor = v.files.editor.clone().unwrap();
@@ -2387,7 +2387,7 @@ mod tests {
 
     #[test]
     fn retrying_an_initial_markdown_reference_keeps_preview_intent() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -2417,7 +2417,7 @@ mod tests {
     #[test]
     fn conversation_markdown_load_enters_preview_but_tree_load_enters_edit() {
         for preview in [true, false] {
-            let mut cx = gpui::TestAppContext::single();
+            let mut cx = ev_gui::TestAppContext::single();
             let view = view(&mut cx);
             let file = FileContent {
                 git_head: None,
@@ -2456,7 +2456,7 @@ mod tests {
 
     #[test]
     fn typing_during_a_load_keeps_the_previous_buffer_and_authority() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         let file = FileContent {
             git_head: None,
@@ -2491,7 +2491,7 @@ mod tests {
 
     #[test]
     fn failed_replacement_keeps_the_previous_buffer_version_and_authority() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |v, cx| {
             v.files
@@ -2514,15 +2514,15 @@ mod tests {
 
     struct FileSession(Entity<SessionView>);
 
-    impl gpui::Render for FileSession {
+    impl ev_gui::Render for FileSession {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn file_center_hides_composer_and_navigation_preserves_the_draft(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let view = view(cx);
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -2545,7 +2545,7 @@ mod tests {
             assert!(v.dirty_file(cx));
         });
         let resume = cx.debug_bounds("file-resume").unwrap().center();
-        cx.simulate_click(resume, gpui::Modifiers::default());
+        cx.simulate_click(resume, ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("file-pane").is_some());
         view.read_with(cx, |v, cx| {
@@ -2554,8 +2554,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn preview_edit_and_narrow_controls_retain_the_live_draft(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn preview_edit_and_narrow_controls_retain_the_live_draft(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::file_editor::bindings()));
         let view = view(cx);
         view.update(cx, |v, cx| {
@@ -2571,7 +2571,7 @@ mod tests {
         });
         let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
         for width in [1000., 680., 480., 360., 240.] {
-            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.)));
+            cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(500.)));
             cx.run_until_parked();
             let pane = cx.debug_bounds("file-pane").unwrap();
             // the editor's status bar spans the pane under the text.
@@ -2600,7 +2600,7 @@ mod tests {
                 );
             }
         }
-        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(500.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(500.)));
         cx.run_until_parked();
         view.update(cx, SessionView::toggle_file_preview);
         cx.run_until_parked();
@@ -2633,8 +2633,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn command_shift_v_toggles_markdown_preview_like_its_control(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn command_shift_v_toggles_markdown_preview_like_its_control(cx: &mut ev_gui::TestAppContext) {
         let shortcuts = crate::shortcuts::bindings(&std::collections::BTreeMap::default());
         cx.update(|cx| cx.bind_keys(shortcuts));
         let view = view(cx);
@@ -2667,8 +2667,8 @@ mod tests {
         view.read_with(cx, |v, _| assert!(!v.files.preview));
     }
 
-    #[gpui::test]
-    fn preview_keeps_unsaved_file_identity_without_the_editor(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn preview_keeps_unsaved_file_identity_without_the_editor(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |v, cx| {
             v.files.target.as_mut().unwrap().path = "docs/README.md".into();
@@ -2680,8 +2680,8 @@ mod tests {
         view.read_with(cx, |v, _| assert!(v.files.preview));
     }
 
-    #[gpui::test]
-    fn first_edit_shows_modified_without_a_session_notify(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn first_edit_shows_modified_without_a_session_notify(cx: &mut ev_gui::TestAppContext) {
         let view = view(cx);
         view.update(cx, |v, cx| {
             let editor = v.files.editor.clone().unwrap();
@@ -2700,7 +2700,7 @@ mod tests {
 
     #[test]
     fn failed_async_save_retains_draft_and_version() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, SessionView::save_file);
         cx.run_until_parked();

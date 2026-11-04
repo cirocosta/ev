@@ -4,8 +4,8 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
+use ev_gui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 use ev_view_ui::controls::tab_navigation;
-use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +70,7 @@ impl SessionView {
         cx.notify();
     }
 
-    pub(crate) fn capture_fork_composer(&self, cx: &gpui::App) -> Option<Saved> {
+    pub(crate) fn capture_fork_composer(&self, cx: &ev_gui::App) -> Option<Saved> {
         self.fork_composer.as_ref().map(|composer| {
             let mut saved = composer.saved.clone();
             let draft = self.editor.read(cx).text().to_string();
@@ -476,7 +476,7 @@ fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, px};
+    use ev_gui::{TestAppContext, px};
     use serde_json::{Value, json};
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 
@@ -573,7 +573,7 @@ mod tests {
         (client, worker)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn command_opens_editable_composer_and_freezes_the_boundary(cx: &mut TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
@@ -676,7 +676,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn fork_accepts_ready_attachments_and_preserves_later_draft_images(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 200, 200, 502, 200, 200, 200]);
         let view = view(cx);
@@ -775,7 +775,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_composer_keeps_immutable_payload_and_retry_identity(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 502, 200, 200]);
         let view = view(cx);
@@ -834,7 +834,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_later_refusal_keeps_the_uncertain_fork_identity(cx: &mut TestAppContext) {
         // a lost reply, then an authorization refusal that cannot disprove earlier acceptance.
         let (client, worker) = server(vec![502, 403]);
@@ -860,7 +860,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn definitive_precreation_failure_leaves_composer_editable_and_cancelable(
         cx: &mut TestAppContext,
     ) {
@@ -881,7 +881,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn send_opens_fork_draft_before_creating_the_edited_fork(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 200]);
         let view = view(cx);
@@ -905,10 +905,10 @@ mod tests {
 
     struct FooterPreview(Entity<SessionView>);
 
-    impl gpui::Render for FooterPreview {
+    impl ev_gui::Render for FooterPreview {
         fn render(
             &mut self,
-            window: &mut gpui::Window,
+            window: &mut ev_gui::Window,
             cx: &mut Context<Self>,
         ) -> impl IntoElement {
             let composer = self
@@ -924,12 +924,12 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn typed_mode_commands_show_footer_indicators_without_activating(cx: &mut TestAppContext) {
         let view = cx.new(make_view);
         let (_, cx) = cx.add_window_view(|_, _| FooterPreview(view.clone()));
         for width in [360., 800.] {
-            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(650.)));
             view.update(cx, |view, cx| view.set_box("ordinary message", cx));
             cx.run_until_parked();
             cx.update(|window, cx| {
@@ -1001,12 +1001,12 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn fork_mode_stays_in_footer_without_narrowing_the_editor(cx: &mut TestAppContext) {
         let view = cx.new(make_view);
         let (_, cx) = cx.add_window_view(|_, _| FooterPreview(view.clone()));
         for width in [360., 800.] {
-            cx.simulate_resize(gpui::size(px(width), px(650.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(650.)));
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.refresh();
@@ -1040,7 +1040,7 @@ mod tests {
                 assert!(bounds.left() >= footer.left() && bounds.right() <= footer.right());
                 assert!(bounds.top() >= field.bottom() && bounds.bottom() <= footer.bottom());
             }
-            cx.simulate_click(mode.center(), gpui::Modifiers::default());
+            cx.simulate_click(mode.center(), ev_gui::Modifiers::default());
             view.read_with(cx, |view, cx| {
                 assert!(view.fork_composer.is_none());
                 assert_eq!(view.editor.read(cx).text(), "/plan keep this draft literal");
@@ -1049,12 +1049,12 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn one_editor_routes_literal_commands_and_retry_once_per_key_release(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 502, 200, 502]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
-        cx.simulate_resize(gpui::size(px(800.), px(650.)));
+        cx.simulate_resize(ev_gui::size(px(800.), px(650.)));
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
             view.open_fork_composer("/stop".into(), cx);
@@ -1078,7 +1078,7 @@ mod tests {
         let shell = cx.debug_bounds("composer-field").unwrap();
         assert!(send.top() >= shell.bottom() && send.right() <= shell.right());
         cx.update(|window, cx| {
-            gpui::Focusable::focus_handle(view.read(cx).editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(view.read(cx).editor.read(cx), cx).focus(window);
         });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -1086,8 +1086,8 @@ mod tests {
         let before = view.read_with(cx, |view, _| {
             view.fork_composer.as_ref().unwrap().error.clone()
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
         });
         assert!(!view.read_with(cx, |view, _| view.fork_composer_pending()));
         view.read_with(cx, |view, _| {
@@ -1095,7 +1095,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn recovery_links_navigate_both_directions_and_activate_on_release(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         let opened = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -1119,10 +1119,10 @@ mod tests {
             });
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(800.), px(650.)));
+        cx.simulate_resize(ev_gui::size(px(800.), px(650.)));
         cx.run_until_parked();
         let target_bounds = cx.debug_bounds("open-fork-target").unwrap();
-        cx.simulate_click(target_bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(target_bounds.center(), ev_gui::Modifiers::default());
         assert_eq!(opened.get(), 1);
         let target = cx.update(|window, cx| window.focused(cx).unwrap());
         cx.simulate_keystrokes("tab");
@@ -1136,20 +1136,20 @@ mod tests {
         cx.update(|window, cx| assert_eq!(window.focused(cx), Some(target)));
         cx.simulate_keystrokes("enter");
         assert_eq!(opened.get(), 1);
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
         });
         assert_eq!(opened.get(), 2);
         cx.simulate_keystrokes("tab");
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "active"));
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
         });
         view.read_with(cx, |view, cx| assert_eq!(view.box_text(cx), "recovered"));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn removing_destination_keeps_text_and_uncertain_attempt(cx: &mut TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, cx| {
@@ -1166,12 +1166,12 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn stop_in_footer_is_independent_of_fork_submit_and_preserves_draft(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 200]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
         cx.update(|_, cx| crate::shortcuts::init(cx));
-        cx.simulate_resize(gpui::size(px(700.), px(650.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(650.)));
         view.update(cx, |view, cx| {
             view.set_fork_client(client);
             view.transcript.state.turn = Some("live-turn".into());
@@ -1201,7 +1201,7 @@ mod tests {
         );
         assert!(metadata.top() >= shell.bottom());
         assert!(cx.debug_bounds("stop").is_none());
-        cx.simulate_click(stop.center(), gpui::Modifiers::default());
+        cx.simulate_click(stop.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         let requests = worker.join().unwrap();
         assert!(requests[0].0.starts_with("POST /v1/sessions/source/claim "));
@@ -1225,7 +1225,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn blank_fork_submit_is_enabled_and_source_stop_is_independent(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200]);
         let (view, cx) = cx.add_window_view(|_, cx| make_view(cx));
@@ -1233,7 +1233,7 @@ mod tests {
             view.set_fork_client(client);
             view.open_fork_composer(String::new(), cx);
         });
-        cx.simulate_resize(gpui::size(px(600.), px(500.)));
+        cx.simulate_resize(ev_gui::size(px(600.), px(500.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -1250,13 +1250,13 @@ mod tests {
             send.top() >= px(0.) && send.bottom() <= px(500.),
             "send {send:?}"
         );
-        cx.simulate_click(send.center(), gpui::Modifiers::default());
+        cx.simulate_click(send.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(worker.join().unwrap().len(), 1);
         view.read_with(cx, |view, _| assert!(view.fork_composer.is_none()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn fork_storage_failure_keeps_identity_and_frozen_prompt(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![200, 200]);
         let view = view(cx);
@@ -1294,7 +1294,7 @@ mod tests {
         std::fs::remove_dir_all(path).unwrap();
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completing_a_fork_keeps_edited_legacy_recovery_drafts(cx: &mut TestAppContext) {
         let view = view(cx);
         view.update(cx, |view, _| {
@@ -1320,7 +1320,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn legacy_prompt_retry_survives_autosave_and_restart(cx: &mut TestAppContext) {
         let target = ev_client::new_input_id();
         let input = ev_client::new_input_id();
@@ -1361,7 +1361,7 @@ mod tests {
         assert_eq!(requests[1].1["text"], "frozen prompt");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn first_closed_response_keeps_the_durable_fork_identity(cx: &mut TestAppContext) {
         let (client, worker) = server(vec![410, 200, 200]);
         let view = view(cx);

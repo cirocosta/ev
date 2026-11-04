@@ -1,6 +1,6 @@
 //! Offline question-mode preview using the production session and composer.
 
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };

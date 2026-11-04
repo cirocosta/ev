@@ -1,20 +1,20 @@
 //! Recovery uses the real window dispatch tree and application bindings.
 use super::{Key, Root, fixture};
 use crate::attention::Seen;
-use gpui::{TestAppContext, VisualTestContext, px};
+use ev_gui::{TestAppContext, VisualTestContext, px};
 
 fn key(id: u64) -> Key {
     ("mac".into(), format!("{id:032x}"))
 }
 
-pub(super) fn setup(cx: &mut TestAppContext) -> (gpui::Entity<Root>, &mut VisualTestContext) {
+pub(super) fn setup(cx: &mut TestAppContext) -> (ev_gui::Entity<Root>, &mut VisualTestContext) {
     setup_with_client(cx, None)
 }
 
 pub(super) fn setup_with_client(
     cx: &mut TestAppContext,
     client: Option<ev_client::Client>,
-) -> (gpui::Entity<Root>, &mut VisualTestContext) {
+) -> (ev_gui::Entity<Root>, &mut VisualTestContext) {
     let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|window, cx| {
         let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
@@ -38,7 +38,7 @@ pub(super) fn setup_with_client(
         crate::shortcuts::init(cx);
         super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
     });
-    cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
     cx.run_until_parked();
     cx.update(|window, cx| {
         root.read(cx)
@@ -51,7 +51,7 @@ pub(super) fn setup_with_client(
     (root, cx)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_blocks_physical_text(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -62,7 +62,7 @@ fn recovery_blocks_physical_text(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_blocks_bound_pane_navigation(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -71,7 +71,7 @@ fn recovery_blocks_bound_pane_navigation(cx: &mut TestAppContext) {
     root.read_with(cx, |root, _| assert_eq!(root.selected, Some(key(7))));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_keyboard_toggle_restores_typing_baseline(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -89,7 +89,7 @@ fn recovery_keyboard_toggle_restores_typing_baseline(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_escape_restores_composer_and_recover_focuses_hidden_b(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -109,7 +109,7 @@ fn recovery_escape_restores_composer_and_recover_focuses_hidden_b(cx: &mut TestA
     let row = cx
         .debug_bounds("recover-local-00000000000000000000000000000006")
         .unwrap();
-    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    cx.simulate_click(row.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     root.read_with(cx, |root, _| assert_eq!(root.selected, Some(key(6))));
     cx.update(|window, cx| {
@@ -135,7 +135,7 @@ fn recovery_escape_restores_composer_and_recover_focuses_hidden_b(cx: &mut TestA
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_guards_bound_and_native_menu_actions(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     let before = root.read_with(cx, |root, _| root.workbench.clone());
@@ -167,7 +167,7 @@ fn recovery_guards_bound_and_native_menu_actions(cx: &mut TestAppContext) {
     cx.update(|window, _| window.activate_window());
     cx.cx.update(|cx| {
         for action in [
-            Box::new(super::FocusPreviousPane) as Box<dyn gpui::Action>,
+            Box::new(super::FocusPreviousPane) as Box<dyn ev_gui::Action>,
             Box::new(super::MoveTabToPreviousColumn),
             Box::new(super::MoveTabLeft),
             Box::new(super::CloseColumn),
@@ -199,7 +199,7 @@ fn recovery_guards_bound_and_native_menu_actions(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_cancels_pending_composer_and_shields_background_click(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     let behind = cx
@@ -220,8 +220,8 @@ fn recovery_cancels_pending_composer_and_shields_background_click(cx: &mut TestA
     cx.update(|window, _| assert!(focus.is_focused(window)));
     // Top-left of A is outside the centered panel but inside its full-window dimmer.
     cx.simulate_click(
-        behind.origin + gpui::point(px(15.), px(15.)),
-        gpui::Modifiers::default(),
+        behind.origin + ev_gui::point(px(15.), px(15.)),
+        ev_gui::Modifiers::default(),
     );
     cx.simulate_keystrokes("x");
     root.read_with(cx, |root, cx| {
@@ -232,40 +232,40 @@ fn recovery_cancels_pending_composer_and_shields_background_click(cx: &mut TestA
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_dimmer_shields_background_horizontal_scroll(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
-    cx.simulate_resize(gpui::size(px(1000.), px(900.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
         root.workbench_scroll
-            .set_offset(gpui::point(px(0.), px(0.)));
+            .set_offset(ev_gui::point(px(0.), px(0.)));
     });
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear();
     });
     let bounds = cx.debug_bounds("workbench-columns").unwrap();
-    let position = bounds.origin + gpui::point(px(20.), px(80.));
+    let position = bounds.origin + ev_gui::point(px(20.), px(80.));
     root.update(cx, Root::show_recovery_drafts);
     cx.run_until_parked();
     let before = root.read_with(cx, |root, _| root.workbench_scroll.offset());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-200.), px(0.))),
-        modifiers: gpui::Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(-200.), px(0.))),
+        modifiers: ev_gui::Modifiers::default(),
+        touch_phase: ev_gui::TouchPhase::Moved,
     });
     cx.run_until_parked();
     root.read_with(cx, |root, _| {
         assert_eq!(root.workbench_scroll.offset(), before);
     });
     cx.simulate_keystrokes("escape");
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(-200.), px(0.))),
-        modifiers: gpui::Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(-200.), px(0.))),
+        modifiers: ev_gui::Modifiers::default(),
+        touch_phase: ev_gui::TouchPhase::Moved,
     });
     cx.run_until_parked();
     root.read_with(cx, |root, _| {

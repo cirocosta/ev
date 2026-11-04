@@ -1,6 +1,6 @@
 //! Settings replaces the main pane without dropping its session or page.
 
-use gpui::{AppContext as _, Context, Entity, EntityId, FocusHandle, Subscription, Window};
+use ev_gui::{AppContext as _, Context, Entity, EntityId, FocusHandle, Subscription, Window};
 
 use super::{MainWindow, Root};
 use crate::session::SessionView;
@@ -21,7 +21,7 @@ pub(super) struct Surface {
 }
 
 /// Routes the app menu and shortcut to the main window when one exists.
-pub fn open(cx: &mut gpui::App) -> bool {
+pub fn open(cx: &mut ev_gui::App) -> bool {
     let Some(root) = cx.try_global::<MainWindow>().and_then(|w| w.0.upgrade()) else {
         return false;
     };
@@ -32,7 +32,7 @@ pub fn open(cx: &mut gpui::App) -> bool {
 impl Root {
     pub(super) fn settings_recorded_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -181,9 +181,9 @@ impl Root {
 mod tests {
     use super::*;
     use crate::attention::Seen;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn embedded_settings_recorder_captures_before_root_key_listeners(cx: &mut TestAppContext) {
         use crate::shortcuts::tests::{candidate, install_owner, platform_key, record};
         cx.update(install_owner);
@@ -222,14 +222,14 @@ mod tests {
 
         record(&panel, cx);
         for key in ["shift", "control", "alt", "platform", "function"] {
-            cx.simulate_event(gpui::KeyDownEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            cx.simulate_event(ev_gui::KeyDownEvent {
+                keystroke: ev_gui::Keystroke::parse(key).unwrap(),
                 is_held: false,
             });
             assert_eq!(candidate(&panel, cx), None);
         }
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("cmd-q").unwrap(),
+        cx.simulate_event(ev_gui::KeyDownEvent {
+            keystroke: ev_gui::Keystroke::parse("cmd-q").unwrap(),
             is_held: true,
         });
         assert_eq!(candidate(&panel, cx), None);
@@ -260,10 +260,10 @@ mod tests {
         assert_eq!(actions.get(), 0);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn embedded_settings_recorder_preserves_recovery_modal_precedence(cx: &mut TestAppContext) {
         use crate::shortcuts::tests::{assert_inactive, candidate, install_owner, record};
-        use gpui::Focusable as _;
+        use ev_gui::Focusable as _;
         cx.update(install_owner);
         let input = cx.new(|cx| crate::editor::Editor::new("Background fixture", cx));
         let (_, rx) = async_channel::bounded(1);
@@ -318,7 +318,7 @@ mod tests {
         assert_eq!(navigation.get(), 2);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_immediately_cancels_every_dictation_phase(cx: &mut TestAppContext) {
         let voice = cx.new(crate::voice::Voice::offline);
         cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));
@@ -390,7 +390,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn tab_navigation_leaves_settings_without_recreating_sessions(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -420,7 +420,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn hidden_creation_retains_settings_and_selection(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -453,7 +453,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_retains_content_and_restores_its_focus(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -480,7 +480,7 @@ mod tests {
         cx.update(|window, _| assert!(focus.is_focused(window)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_suppresses_background_composer_focus(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -498,7 +498,7 @@ mod tests {
         root.read_with(cx, |root, _| assert!(root.composer_focus.is_some()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn user_navigation_hides_settings_but_keeps_the_entity(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -515,7 +515,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn quit_dispatch_on_watched_root_is_not_reentrant(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
@@ -538,7 +538,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (
         Entity<Root>,
-        &mut gpui::VisualTestContext,
+        &mut ev_gui::VisualTestContext,
         ev_client::Client,
     ) {
         let (_, rx) = async_channel::bounded(1);
@@ -563,7 +563,7 @@ mod tests {
         (root, cx, client)
     }
 
-    fn assert_hidden_session_unread(root: &Entity<Root>, cx: &gpui::VisualTestContext) {
+    fn assert_hidden_session_unread(root: &Entity<Root>, cx: &ev_gui::VisualTestContext) {
         root.read_with(cx, |root, cx| {
             let inbox = root.inbox.read(cx);
             assert!(
@@ -573,7 +573,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_to_another_session_does_not_read_hidden_session(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {
@@ -587,7 +587,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_to_projects_does_not_read_hidden_session(cx: &mut TestAppContext) {
         let (root, cx, _) = hidden_session(cx);
         root.update(cx, Root::show_work_projects);
@@ -599,7 +599,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn settings_to_same_session_publishes_focus(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {

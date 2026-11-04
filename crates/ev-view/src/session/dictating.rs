@@ -5,7 +5,7 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Task,
     Window, div, prelude::*, px,
 };
@@ -35,16 +35,16 @@ pub(super) struct Active {
 impl SessionView {
     // register at the pane's paint boundary without intermediate Div callbacks.
     // release listeners must exist before a hold starts, even before its next frame.
-    pub(super) fn paint_dictation_keys(session: &gpui::WeakEntity<Self>, window: &mut Window) {
+    pub(super) fn paint_dictation_keys(session: &ev_gui::WeakEntity<Self>, window: &mut Window) {
         let key_view = session.clone();
-        window.on_key_event(move |event: &gpui::KeyDownEvent, phase, window, cx| {
-            if phase == gpui::DispatchPhase::Capture {
+        window.on_key_event(move |event: &ev_gui::KeyDownEvent, phase, window, cx| {
+            if phase == ev_gui::DispatchPhase::Capture {
                 let _ = key_view.update(cx, |view, cx| view.dictation_key(event, window, cx));
             }
         });
         let release_view = session.clone();
-        window.on_key_event(move |event: &gpui::KeyUpEvent, phase, _, cx| {
-            if phase == gpui::DispatchPhase::Bubble && event.keystroke.key == "space" {
+        window.on_key_event(move |event: &ev_gui::KeyUpEvent, phase, _, cx| {
+            if phase == ev_gui::DispatchPhase::Bubble && event.keystroke.key == "space" {
                 let _ = release_view.update(cx, Self::release_dictation);
             }
         });
@@ -58,7 +58,7 @@ impl SessionView {
 
     pub(crate) fn dictation_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -304,7 +304,11 @@ impl SessionView {
 
     /// The bar in place of the voice's while dictating, drawn like it:
     /// the microphone's level on the voice's meter, what happens, Cancel.
-    pub(super) fn dictation_bar(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
+    pub(super) fn dictation_bar(
+        &self,
+        view: &Entity<Self>,
+        cx: &ev_gui::App,
+    ) -> Option<AnyElement> {
         if !cfg!(target_os = "macos") {
             return None;
         }
@@ -353,7 +357,7 @@ impl SessionView {
                             div()
                                 .flex_none()
                                 .text_color(theme::text())
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_weight(ev_gui::FontWeight::MEDIUM)
                                 .child(word),
                         )
                         .children(hint.map(|hint| {
@@ -414,7 +418,7 @@ impl SessionView {
         self.dictation_woke(self.dictation_generation, cx)
     }
 
-    pub(crate) fn test_dictation_text<'a>(&'a self, cx: &'a gpui::App) -> &'a str {
+    pub(crate) fn test_dictation_text<'a>(&'a self, cx: &'a ev_gui::App) -> &'a str {
         self.editor.read(cx).text()
     }
 }
@@ -422,7 +426,7 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use ev_gui::{TestAppContext, VisualTestContext};
     use std::sync::{Arc, Mutex};
 
     pub(super) fn session(
@@ -462,7 +466,7 @@ mod tests {
         output
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     #[cfg_attr(
         not(target_os = "macos"),
         ignore = "the microphone button is macOS-only"
@@ -479,7 +483,7 @@ mod tests {
         let button = cx
             .debug_bounds("composer-dictation-hint")
             .expect("recording must keep its stop button");
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(
                 view.dictation
@@ -489,7 +493,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn toggle_ignores_key_releases_and_finishes_once_without_sending(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let (helper, output) = dictation::Helper::fixture();
@@ -509,10 +513,10 @@ mod tests {
                 output.lock().unwrap().ready = ready;
                 view.dictation_woke(view.dictation_generation, cx);
             });
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse("space").unwrap(),
+            cx.simulate_event(ev_gui::KeyUpEvent {
+                keystroke: ev_gui::Keystroke::parse("space").unwrap(),
             });
-            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            cx.simulate_modifiers_change(ev_gui::Modifiers::default());
             view.read_with(cx, |view, _| {
                 let active = view
                     .dictation
@@ -557,7 +561,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn second_click_before_ready_cancels_and_rejects_late_updates(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let (helper, output) = dictation::Helper::fixture();
@@ -580,7 +584,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wakes_redraw_the_box_and_never_the_session(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
@@ -618,7 +622,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_wake_delivers_helper_updates_without_polling(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let (helper, output) = dictation::Helper::fixture();
@@ -649,7 +653,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn release_before_ready_cancels_and_late_ready_cannot_restart(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
@@ -664,7 +668,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn preview_freezes_send_queue_and_slash_then_release_commits_final(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let output = begin(&view, cx);
@@ -697,7 +701,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn error_keeps_preview_and_programmatic_replacement_rejects_late_overwrite(
         cx: &mut TestAppContext,
     ) {
@@ -740,7 +744,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_recording_keeps_coalesced_preview_in_every_phase(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         for phase in [Phase::Starting, Phase::Recording, Phase::Finishing] {
@@ -768,14 +772,14 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn escape_and_focus_blur_cancel_instead_of_interrupting(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         begin(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let event = gpui::KeyDownEvent {
-                    keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                let event = ev_gui::KeyDownEvent {
+                    keystroke: ev_gui::Keystroke::parse("escape").unwrap(),
                     is_held: false,
                 };
                 view.dictation_key(&event, window, cx);
@@ -801,9 +805,9 @@ mod tests {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
-    use gpui::{AppContext, TestAppContext};
+    use ev_gui::{AppContext, TestAppContext};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_release_before_the_active_frame_cancels_the_hold(cx: &mut TestAppContext) {
         let (view, cx) = super::tests::session(cx);
         for option_first in [false, true] {
@@ -821,10 +825,10 @@ mod lifecycle_tests {
             });
             // dispatch against the idle frame, without drawing the active state.
             if option_first {
-                cx.simulate_modifiers_change(gpui::Modifiers::default());
+                cx.simulate_modifiers_change(ev_gui::Modifiers::default());
             } else {
-                cx.simulate_event(gpui::KeyUpEvent {
-                    keystroke: gpui::Keystroke::parse("alt-space").unwrap(),
+                cx.simulate_event(ev_gui::KeyUpEvent {
+                    keystroke: ev_gui::Keystroke::parse("alt-space").unwrap(),
                 });
             }
             view.read_with(cx, |view, cx| {
@@ -834,7 +838,7 @@ mod lifecycle_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn native_event_releases_in_either_order_and_escape_binding_cancels(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (view, cx) = super::tests::session(cx);
@@ -846,10 +850,10 @@ mod lifecycle_tests {
             });
             cx.update(|window, cx| window.draw(cx).clear());
             if option_first {
-                cx.simulate_modifiers_change(gpui::Modifiers::default());
+                cx.simulate_modifiers_change(ev_gui::Modifiers::default());
             } else {
-                cx.simulate_event(gpui::KeyUpEvent {
-                    keystroke: gpui::Keystroke::parse("alt-space").unwrap(),
+                cx.simulate_event(ev_gui::KeyUpEvent {
+                    keystroke: ev_gui::Keystroke::parse("alt-space").unwrap(),
                 });
             }
             view.read_with(cx, |view, _| {
@@ -859,10 +863,10 @@ mod lifecycle_tests {
                         .is_some_and(|a| a.phase == Phase::Finishing)
                 );
             });
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse("space").unwrap(),
+            cx.simulate_event(ev_gui::KeyUpEvent {
+                keystroke: ev_gui::Keystroke::parse("space").unwrap(),
             });
-            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            cx.simulate_modifiers_change(ev_gui::Modifiers::default());
             view.read_with(cx, |view, _| {
                 assert!(
                     view.dictation
@@ -879,7 +883,7 @@ mod lifecycle_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn deactivation_closed_session_and_timeouts_cancel(cx: &mut TestAppContext) {
         let (view, cx) = super::tests::session(cx);
         super::tests::begin(&view, cx);
@@ -912,7 +916,7 @@ mod lifecycle_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn helper_recording_cap_can_finalize_but_unconfirmed_final_rolls_back(cx: &mut TestAppContext) {
         let (view, cx) = super::tests::session(cx);
         let output = super::tests::begin(&view, cx);
@@ -939,7 +943,7 @@ mod lifecycle_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn the_level_moves_the_voice_meter_alone(cx: &mut TestAppContext) {
         let voice = cx.new(crate::voice::Voice::offline);
         cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));
@@ -958,7 +962,7 @@ mod lifecycle_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn attached_or_starting_voice_refuses_dictation_without_a_helper(cx: &mut TestAppContext) {
         let voice = cx.new(crate::voice::Voice::offline);
         cx.update(|cx| cx.set_global(crate::voice::VoiceHub(voice.clone())));

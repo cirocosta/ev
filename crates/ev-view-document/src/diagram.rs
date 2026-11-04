@@ -11,12 +11,12 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight};
-use gpui::{
+use ev_gui::{
     App, AvailableSpace, BorderStyle, Bounds, Corners, DispatchPhase, Element, ElementId, EntityId,
     FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, Pixels, Point, ScrollWheelEvent,
     SharedString, Style, TextRun, TextSystem, Window, point, px, quad, relative, size,
 };
+use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight};
 
 use crate::theme;
 
@@ -157,15 +157,15 @@ fn scene_now(hash: u64, measure: &dyn Measure) -> Option<Rc<Scene>> {
 }
 
 /// The font a scene's text is drawn in.
-fn font(font: Font) -> gpui::Font {
-    let mut f = gpui::font(if font.mono { theme::MONO } else { theme::SANS });
+fn font(font: Font) -> ev_gui::Font {
+    let mut f = ev_gui::font(if font.mono { theme::MONO } else { theme::SANS });
     f.weight = match font.weight {
         Weight::Regular => FontWeight::NORMAL,
         Weight::Medium => FontWeight::MEDIUM,
         Weight::Semibold => FontWeight::SEMIBOLD,
     };
     if font.italic {
-        f.style = gpui::FontStyle::Italic;
+        f.style = ev_gui::FontStyle::Italic;
     }
     f
 }
@@ -336,7 +336,7 @@ pub struct Laid {
 
 impl Element for Canvas {
     type RequestLayoutState = Laid;
-    type PrepaintState = Option<gpui::Hitbox>;
+    type PrepaintState = Option<ev_gui::Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -393,10 +393,10 @@ impl Element for Canvas {
         _laid: &mut Self::RequestLayoutState,
         window: &mut Window,
         _cx: &mut App,
-    ) -> Option<gpui::Hitbox> {
+    ) -> Option<ev_gui::Hitbox> {
         self.expand
             .as_ref()
-            .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+            .map(|_| window.insert_hitbox(bounds, ev_gui::HitboxBehavior::Normal))
     }
 
     fn paint(
@@ -412,11 +412,11 @@ impl Element for Canvas {
             return;
         };
         if let (Some(expand), Some(hitbox)) = (self.expand.take(), hitbox.take()) {
-            window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
+            window.set_cursor_style(ev_gui::CursorStyle::PointingHand, &hitbox);
             let hash = self.hash;
-            window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+            window.on_mouse_event(move |e: &ev_gui::MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble
-                    && e.button == gpui::MouseButton::Left
+                    && e.button == ev_gui::MouseButton::Left
                     && hitbox.is_hovered(window)
                 {
                     cx.stop_propagation();
@@ -440,7 +440,7 @@ impl Element for Canvas {
         let visible = window.content_mask().bounds.intersect(&bounds);
         let origin = point(px(at.x), px(at.y));
         let made = raster::request(hash, scene, scale, origin, visible, window, cx);
-        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        window.with_content_mask(Some(ev_gui::ContentMask { bounds }), |window| {
             // each run of consecutive paths draws its tiles in its place.
             let mut tiles = made.tiles.iter().peekable();
             let (mut run, mut in_run) = (0, false);
@@ -690,7 +690,7 @@ pub fn settle(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
+    use ev_gui::{
         AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
         ScrollDelta, StyleRefinement, Styled as _, TestAppContext, TouchPhase, div,
     };
@@ -741,7 +741,7 @@ mod tests {
 
     /// Scrolling a diagram sideways moves it in every view that shows it,
     /// as its offset is the diagram's.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_sideways_scroll_redraws_every_view_of_the_diagram(cx: &mut TestAppContext) {
         let source =
             "flowchart LR\n  F[foxtrot] --> G[golf] --> H[hotel] --> I[india] --> J[juliet]";
@@ -759,7 +759,7 @@ mod tests {
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(50.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
-            modifiers: gpui::Modifiers::default(),
+            modifiers: ev_gui::Modifiers::default(),
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -786,7 +786,7 @@ mod tests {
 
     /// A view that drew a diagram before the layout cache started over
     /// still moves with a sideways scroll in a view that drew it after.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_sideways_scroll_survives_cache_eviction(cx: &mut TestAppContext) {
         let source = "flowchart LR\n  K[kilo] --> L[lima] --> M[mike] --> N[november] --> O[oscar]";
         let hash = hash(source);
@@ -810,7 +810,7 @@ mod tests {
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(200.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
-            modifiers: gpui::Modifiers::default(),
+            modifiers: ev_gui::Modifiers::default(),
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());
@@ -822,7 +822,7 @@ mod tests {
     }
 
     /// A diagram evicted before its worker started is not laid out.
-    #[gpui::test]
+    #[ev_gui::test]
     fn evicted_diagrams_are_not_laid_out(cx: &mut TestAppContext) {
         let source = "flowchart TD\n  P[papa] --> Q[quebec]";
         let hash = hash(source);
@@ -830,8 +830,8 @@ mod tests {
         let renders = Rc::new(Cell::new(0));
         let laid_out = LAYOUTS.with(Cell::get);
         cx.update(|cx| {
-            let window: gpui::AnyWindowHandle = cx
-                .open_window(gpui::WindowOptions::default(), |_, cx| {
+            let window: ev_gui::AnyWindowHandle = cx
+                .open_window(ev_gui::WindowOptions::default(), |_, cx| {
                     cx.new(|_| Wide(hash, renders.clone()))
                 })
                 .unwrap()
@@ -894,19 +894,19 @@ mod tests {
 
     /// A frame never lays a diagram out: a worker does, and the view that
     /// drew it draws again once the layout lands.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_worker_lays_out_diagrams(cx: &mut TestAppContext) {
         let source = "flowchart TD\n  A[one] --> B[two] --> C[three]";
         let hash = hash(source);
         check(source, hash).unwrap();
         let renders = Rc::new(Cell::new(0));
         let window = cx.update(|cx| {
-            let bounds = gpui::Bounds::centered(None, gpui::size(px(400.), px(600.)), cx);
-            let options = gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            let bounds = ev_gui::Bounds::centered(None, ev_gui::size(px(400.), px(600.)), cx);
+            let options = ev_gui::WindowOptions {
+                window_bounds: Some(ev_gui::WindowBounds::Windowed(bounds)),
                 ..Default::default()
             };
-            let window: gpui::AnyWindowHandle = cx
+            let window: ev_gui::AnyWindowHandle = cx
                 .open_window(options, |_, cx| cx.new(|_| Wide(hash, renders.clone())))
                 .unwrap()
                 .into();
@@ -929,7 +929,7 @@ mod tests {
 
     /// Scrolling a wide diagram sideways draws again the view that shows
     /// it, and reuses the cached view beside it.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_sideways_scroll_redraws_only_its_diagram(cx: &mut TestAppContext) {
         let source =
             "flowchart LR\n  A[alpha] --> B[bravo] --> C[charlie] --> D[delta] --> E[echo]";
@@ -947,7 +947,7 @@ mod tests {
         cx.simulate_event(ScrollWheelEvent {
             position: point(px(50.), px(20.)),
             delta: ScrollDelta::Pixels(point(px(-40.), px(0.))),
-            modifiers: gpui::Modifiers::default(),
+            modifiers: ev_gui::Modifiers::default(),
             touch_phase: TouchPhase::Moved,
         });
         cx.update(|window, cx| window.draw(cx).clear());

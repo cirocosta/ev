@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ev_client::SessionInfo;
-use gpui::{
+use ev_gui::{
     Context, Entity, EventEmitter, Focusable, IntoElement, ListAlignment, ListState, ParentElement,
     Render, Styled, Subscription, Window, div, list, prelude::*, px,
 };
@@ -144,9 +144,9 @@ pub(crate) struct Library {
     /// where a shift-click range starts.
     anchor: Option<SessionKey>,
     list: ListState,
-    focus: gpui::FocusHandle,
+    focus: ev_gui::FocusHandle,
     needs_focus: bool,
-    controls: [gpui::FocusHandle; CONTROL_COUNT],
+    controls: [ev_gui::FocusHandle; CONTROL_COUNT],
     /// whether records come from more than one machine, so rows name it.
     machines: bool,
     _search: Subscription,
@@ -155,7 +155,7 @@ pub(crate) struct Library {
 impl EventEmitter<Action> for Library {}
 
 impl Focusable for Library {
-    fn focus_handle(&self, cx: &gpui::App) -> gpui::FocusHandle {
+    fn focus_handle(&self, cx: &ev_gui::App) -> ev_gui::FocusHandle {
         self.search.focus_handle(cx)
     }
 }
@@ -214,7 +214,7 @@ impl Library {
         if let Some(index) =
             anchor.and_then(|key| after.iter().position(|candidate| *candidate == key))
         {
-            self.list.scroll_to(gpui::ListOffset {
+            self.list.scroll_to(ev_gui::ListOffset {
                 item_ix: index,
                 offset_in_item: top.offset_in_item,
             });
@@ -266,7 +266,7 @@ impl Library {
         cx.notify();
     }
 
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &ev_gui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "f" && event.keystroke.modifiers.platform {
             window.focus(&self.search.focus_handle(cx));
@@ -356,7 +356,7 @@ impl Library {
         id: &'static str,
         primary: bool,
         cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         button(id, primary)
             .debug_selector(move || id.into())
             .track_focus(&self.controls[index])
@@ -364,7 +364,7 @@ impl Library {
             .border_color(theme::border())
             .focus(|d| d.border_color(theme::attention()))
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                ev_gui::MouseButton::Left,
                 cx.listener(move |this, _, window, _| window.focus(&this.controls[index])),
             )
     }
@@ -427,14 +427,14 @@ impl Library {
         }
     }
 
-    fn row(&self, index: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn row(&self, index: usize, cx: &mut Context<Self>) -> ev_gui::AnyElement {
         let record = &self.records[self.visible[index]];
         let key = record.key();
         let selected = self.selected.as_ref() == Some(&key);
         let checked = self.checked.contains(&key);
         let toggle = key.clone();
         let session = &record.session;
-        clickable(gpui::ElementId::Name(
+        clickable(ev_gui::ElementId::Name(
             format!("archive/{}/{}", key.0, key.1).into(),
         ))
         .debug_selector(|| format!("archive-record/{}", session.id))
@@ -449,7 +449,7 @@ impl Library {
         .when(selected, |row| row.bg(theme::selected()))
         .when(!selected, |row| row.hover(|row| row.bg(theme::hover())))
         .on_click(
-            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+            cx.listener(move |this, event: &ev_gui::ClickEvent, window, cx| {
                 window.focus(&this.controls[LIST]);
                 let modifiers = event.modifiers();
                 if modifiers.shift {
@@ -464,7 +464,7 @@ impl Library {
             }),
         )
         .child(
-            clickable(gpui::ElementId::Name(
+            clickable(ev_gui::ElementId::Name(
                 format!("archive-check/{}/{}", toggle.0, toggle.1).into(),
             ))
             .debug_selector(move || format!("archive-check/{}/{checked}", session.id))
@@ -481,7 +481,7 @@ impl Library {
                 theme::border()
             })
             .when(checked, |d| d.bg(theme::text()))
-            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, event: &ev_gui::ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if event.modifiers().shift {
                     this.check_range(&toggle);
@@ -509,7 +509,7 @@ impl Library {
         .into_any_element()
     }
 
-    fn filters(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn filters(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .px_4()
             .py_3()
@@ -527,13 +527,13 @@ impl Library {
     }
 
     /// The record count, or the bulk actions once any record is checked.
-    fn selection_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let link = |id: &'static str, label: &'static str, color: gpui::Rgba| {
+    fn selection_bar(&self, cx: &mut Context<Self>) -> ev_gui::Div {
+        let link = |id: &'static str, label: &'static str, color: ev_gui::Rgba| {
             clickable(id)
                 .debug_selector(move || id.into())
                 .text_xs()
                 .text_color(color)
-                .hover(gpui::Styled::underline)
+                .hover(ev_gui::Styled::underline)
                 .child(label)
         };
         let bar = div()
@@ -577,7 +577,7 @@ impl Library {
         })
     }
 
-    fn detail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn detail(&self, cx: &mut Context<Self>) -> ev_gui::AnyElement {
         let record = self.records.iter().find(|r| self.is_selected(r));
         let Some(record) = record else {
             return div().flex_1().p_8().flex().flex_col().gap_3()
@@ -753,7 +753,7 @@ impl Render for Library {
     }
 }
 
-fn detail_header(record: &Record) -> gpui::Div {
+fn detail_header(record: &Record) -> ev_gui::Div {
     div()
         .flex()
         .flex_col()
@@ -767,7 +767,7 @@ fn detail_header(record: &Record) -> gpui::Div {
         .child(
             div()
                 .text_size(px(23.))
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .font_weight(ev_gui::FontWeight::MEDIUM)
                 .child(title(&record.session)),
         )
         .child(note(&format!(
@@ -838,7 +838,7 @@ fn state(record: &Record) -> &'static str {
     }
 }
 
-fn labels(session: &SessionInfo) -> gpui::Div {
+fn labels(session: &SessionInfo) -> ev_gui::Div {
     div()
         .flex()
         .flex_wrap()
@@ -855,7 +855,7 @@ fn labels(session: &SessionInfo) -> gpui::Div {
         }))
 }
 
-fn note(text: &str) -> gpui::Div {
+fn note(text: &str) -> ev_gui::Div {
     div()
         .text_xs()
         .text_color(theme::muted())
@@ -882,8 +882,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn detail_reserves_wrapped_summary_height(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn detail_reserves_wrapped_summary_height(cx: &mut ev_gui::TestAppContext) {
         let mut record = record();
         record.session.archive = Some(ev_client::Archive {
             complete: true,
@@ -896,7 +896,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, cx| Library::new(vec![record], None, cx));
         let mut previous_height = None;
         for width in [1400., 1800.] {
-            cx.simulate_resize(gpui::size(px(width), px(500.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(500.)));
             cx.update(|window, cx| window.draw(cx).clear());
             let summary = cx.debug_bounds("archive-detail-summary").unwrap();
             let notice = cx.debug_bounds("archive-detail-notice").unwrap();
@@ -916,7 +916,7 @@ mod tests {
             }
             previous_height = Some(summary.size.height);
         }
-        cx.simulate_resize(gpui::size(px(900.), px(400.)));
+        cx.simulate_resize(ev_gui::size(px(900.), px(400.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let summary = cx.debug_bounds("archive-detail-summary").unwrap();
         let notice = cx.debug_bounds("archive-detail-notice").unwrap();
@@ -926,8 +926,8 @@ mod tests {
         assert!(actions.top() >= notice.bottom());
     }
 
-    #[gpui::test]
-    fn focusable_list_lays_out_its_records(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn focusable_list_lays_out_its_records(cx: &mut ev_gui::TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
         cx.update(|window, cx| window.draw(cx).clear());
         let row = cx
@@ -947,8 +947,8 @@ mod tests {
         ("remote".into(), id.into())
     }
 
-    #[gpui::test]
-    fn checked_records_toggle_extend_and_feed_bulk_delete(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn checked_records_toggle_extend_and_feed_bulk_delete(cx: &mut ev_gui::TestAppContext) {
         let records = vec![named("a"), named("b"), named("c")];
         let (library, cx) = cx.add_window_view(|_, cx| Library::new(records, None, cx));
         let deleted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -964,29 +964,29 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         // the checkbox toggles without moving the selection.
         let check = cx.debug_bounds("archive-check/b/false").unwrap();
-        cx.simulate_click(check.center(), gpui::Modifiers::default());
+        cx.simulate_click(check.center(), ev_gui::Modifiers::default());
         library.read_with(cx, |library, _| {
             assert_eq!(library.checked.keys(), [key("b")]);
             assert_eq!(library.selected, Some(key("a")));
         });
         // shift extends from the last toggle; command toggles a row.
         let row = cx.debug_bounds("archive-record/c").unwrap();
-        cx.simulate_click(row.center(), gpui::Modifiers::shift());
+        cx.simulate_click(row.center(), ev_gui::Modifiers::shift());
         library.read_with(cx, |library, _| {
             assert_eq!(library.checked.keys(), [key("b"), key("c")]);
         });
         let row = cx.debug_bounds("archive-record/b").unwrap();
-        cx.simulate_click(row.center(), gpui::Modifiers::command());
+        cx.simulate_click(row.center(), ev_gui::Modifiers::command());
         library.read_with(cx, |library, _| {
             assert_eq!(library.checked.keys(), [key("c")]);
             assert_eq!(library.selected, Some(key("a")));
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let all = cx.debug_bounds("archive-select-all").unwrap();
-        cx.simulate_click(all.center(), gpui::Modifiers::default());
+        cx.simulate_click(all.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         let delete = cx.debug_bounds("archive-delete-selected").unwrap();
-        cx.simulate_click(delete.center(), gpui::Modifiers::default());
+        cx.simulate_click(delete.center(), ev_gui::Modifiers::default());
         assert_eq!(*deleted.borrow(), [vec![key("c"), key("a"), key("b")]]);
         // records that disappear leave the selection.
         library.update(cx, |library, cx| {
@@ -1011,8 +1011,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn tab_order_and_activation_use_actual_editor_bindings(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn tab_order_and_activation_use_actual_editor_bindings(cx: &mut ev_gui::TestAppContext) {
         let (library, cx) = cx.add_window_view(|_, cx| Library::new(vec![record()], None, cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1099,8 +1099,8 @@ mod tests {
         assert!(!seed.contains("cwd"));
     }
 
-    #[gpui::test]
-    fn filtering_and_keyboard_navigation_keep_selection_valid(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn filtering_and_keyboard_navigation_keep_selection_valid(cx: &mut ev_gui::TestAppContext) {
         let mut second = record();
         second.session.id = "second".into();
         second.session.title = "Other investigation".into();
@@ -1138,8 +1138,8 @@ mod tests {
         assert!(!reviewable(&record.session));
     }
 
-    #[gpui::test]
-    fn archive_regression_refresh_keeps_top_record_by_identity(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_regression_refresh_keeps_top_record_by_identity(cx: &mut ev_gui::TestAppContext) {
         let mut first = record();
         first.session.id = "first".into();
         let mut second = record();
@@ -1149,7 +1149,7 @@ mod tests {
         let library =
             cx.new(|cx| Library::new(vec![first.clone(), second.clone(), third.clone()], None, cx));
         library.update(cx, |library, cx| {
-            library.list.scroll_to(gpui::ListOffset {
+            library.list.scroll_to(ev_gui::ListOffset {
                 item_ix: 1,
                 offset_in_item: px(7.),
             });

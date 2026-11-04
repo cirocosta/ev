@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Signal};
+use ev_gui::{Context, Task};
 use ev_protocol::{Entry, Item, TYPE_LIVE, TYPE_STATUS, ToolCallItem, Transcript};
-use gpui::{Context, Task};
 
 use crate::feed::{self, Followed};
 use crate::session::SessionView;

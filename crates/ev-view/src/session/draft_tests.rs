@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Focusable, KeyBinding, TestAppContext, VisualTestContext};
+use ev_gui::{Focusable, KeyBinding, TestAppContext, VisualTestContext};
 use std::{cell::Cell, rc::Rc};
 
 struct DraftSession(Entity<SessionView>);
@@ -61,7 +61,7 @@ fn session<'a>(
         view
     });
     let (_, cx) = cx.add_window_view(|_, _| DraftSession(view.clone()));
-    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
     cx.update(|window, cx| {
         view.read_with(cx, |view, cx| {
             window.focus(&view.editor.read(cx).focus_handle(cx));
@@ -76,7 +76,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn draft_replaces_only_the_composer_and_returns_focus_without_submitting(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "original");
     let submissions = Rc::new(Cell::new(0));
@@ -134,7 +134,7 @@ fn draft_replaces_only_the_composer_and_returns_focus_without_submitting(cx: &mu
     assert_eq!(submissions.get(), 0, "saving must not emit Send or Queue");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn edit_draft_precedes_slash_routing_and_hidden_composer_actions_are_refused(
     cx: &mut TestAppContext,
 ) {
@@ -159,7 +159,7 @@ fn edit_draft_precedes_slash_routing_and_hidden_composer_actions_are_refused(
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn dirty_draft_survives_escape_and_close_until_saved(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "original");
     cx.simulate_keystrokes("ctrl-g");
@@ -193,7 +193,7 @@ fn dirty_draft_survives_escape_and_close_until_saved(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn deleting_origin_rejects_draft_save_without_losing_edits(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "original");
     cx.simulate_keystrokes("ctrl-g");
@@ -221,7 +221,7 @@ fn deleting_origin_rejects_draft_save_without_losing_edits(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn back_closes_visible_changes_before_the_retained_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "original");
     cx.simulate_keystrokes("ctrl-g i");
@@ -243,7 +243,7 @@ fn back_closes_visible_changes_before_the_retained_draft(cx: &mut TestAppContext
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn initial_draft_transfer_preserves_whitespace(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "");
     for text in ["  message\n\n", " \t\n"] {
@@ -255,7 +255,7 @@ fn initial_draft_transfer_preserves_whitespace(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "hit hit hit");
     let commands = Rc::new(Cell::new(0));
@@ -290,7 +290,7 @@ fn draft_search_keys_do_not_reach_the_session_composer(cx: &mut TestAppContext) 
     assert_eq!(commands.get(), 0);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn composer_escape_keeps_focus_and_i_is_literal_text(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "keep this draft");
     cx.update(|_, cx| {
@@ -317,7 +317,7 @@ fn composer_escape_keeps_focus_and_i_is_literal_text(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn composer_escape_requests_stop_without_sending_its_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "keep this draft");
     view.update(cx, |view, cx| {
@@ -332,7 +332,7 @@ fn composer_escape_requests_stop_without_sending_its_draft(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "");
     cx.update(|_, cx| {
@@ -346,7 +346,7 @@ fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppCont
     for (index, letter) in "native draft i".chars().enumerate() {
         if index == 7 {
             cx.simulate_keystrokes("escape");
-            cx.simulate_resize(gpui::size(px(680.), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(680.), px(800.)));
         }
         for _ in 0..4 {
             view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
@@ -365,7 +365,7 @@ fn composer_input_handler_survives_cached_frames_and_escape(cx: &mut TestAppCont
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn transcript_i_does_not_switch_into_a_composer_mode(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "keep this draft");
     cx.update(|window, cx| view.read_with(cx, |view, _| window.focus(&view.feed_focus)));

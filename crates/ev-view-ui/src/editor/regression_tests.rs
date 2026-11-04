@@ -2,10 +2,10 @@ use super::*;
 
 struct CappedComposer {
     editor: Entity<Editor>,
-    scroll: gpui::ScrollHandle,
+    scroll: ev_gui::ScrollHandle,
 }
 
-impl gpui::Render for CappedComposer {
+impl ev_gui::Render for CappedComposer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().w_full().child(
             div()
@@ -19,9 +19,9 @@ impl gpui::Render for CappedComposer {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let (fixture, cx) = cx.add_window_view(|window, cx| {
         cx.bind_keys(bindings());
@@ -34,10 +34,10 @@ fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
     let (editor, scroll) = fixture.read_with(cx, |fixture, _| {
         (fixture.editor.clone(), fixture.scroll.clone())
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
+    let draw = |cx: &mut ev_gui::VisualTestContext| {
         cx.update(|window, cx| window.draw(cx).clear());
     };
-    let visible_caret = |cx: &mut gpui::VisualTestContext| {
+    let visible_caret = |cx: &mut ev_gui::VisualTestContext| {
         cx.run_until_parked();
         draw(cx);
         let viewport = cx.debug_bounds("capped-composer").unwrap();
@@ -65,10 +65,10 @@ fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
     visible_caret(cx);
 
     let position = cx.debug_bounds("capped-composer").unwrap().center();
-    cx.simulate_mouse_move(position, None, gpui::Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_mouse_move(position, None, ev_gui::Modifiers::default());
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(10000.))),
+        delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(10000.))),
         ..Default::default()
     });
     draw(cx);
@@ -102,8 +102,8 @@ fn capped_composer_reveals_edits_and_navigation_but_preserves_manual_reading(
     }
 }
 
-#[gpui::test]
-fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|window, cx| {
         let mut editor = Editor::new("Search", cx).single_line();
         editor.set_text(&"界abc ".repeat(50), cx);
@@ -111,7 +111,7 @@ fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut gpui::Test
         editor
     });
     cx.simulate_resize(size(px(140.), px(80.)));
-    let check = |cx: &mut gpui::VisualTestContext| {
+    let check = |cx: &mut ev_gui::VisualTestContext| {
         cx.update(|window, cx| window.draw(cx).clear());
         editor.read_with(cx, |editor, _| {
             let shaped = editor.shaped().unwrap();
@@ -141,9 +141,9 @@ fn single_line_keeps_long_query_and_caret_in_one_visible_row(cx: &mut gpui::Test
     }
 }
 
-#[gpui::test]
-fn navigation_matches_complete_grapheme_boundaries(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext as _;
+#[ev_gui::test]
+fn navigation_matches_complete_grapheme_boundaries(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::AppContext as _;
     for text in [
         "",
         "abc\r\n",
@@ -196,8 +196,8 @@ fn navigation_matches_complete_grapheme_boundaries(cx: &mut gpui::TestAppContext
     }
 }
 
-#[gpui::test]
-fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut ev_gui::TestAppContext) {
     use std::sync::Arc;
     let (editor, cx) = cx.add_window_view(|_, cx| {
         let mut editor = Editor::new("", cx);
@@ -229,22 +229,22 @@ fn caret_keeps_visual_wrap_order_when_glyph_indices_decrease(cx: &mut gpui::Test
             })
             .collect();
         let mut line = WrappedLine::default();
-        *line = Arc::new(gpui::WrappedLineLayout {
-            unwrapped_layout: Arc::new(gpui::LineLayout {
+        *line = Arc::new(ev_gui::WrappedLineLayout {
+            unwrapped_layout: Arc::new(ev_gui::LineLayout {
                 width: px(30.),
                 len: 10,
-                runs: vec![gpui::ShapedRun {
+                runs: vec![ev_gui::ShapedRun {
                     font_id: run.font_id,
                     glyphs,
                 }],
                 ..Default::default()
             }),
             wrap_boundaries: [
-                gpui::WrapBoundary {
+                ev_gui::WrapBoundary {
                     run_ix: 0,
                     glyph_ix: 1,
                 },
-                gpui::WrapBoundary {
+                ev_gui::WrapBoundary {
                     run_ix: 0,
                     glyph_ix: 2,
                 },
@@ -291,9 +291,9 @@ fn mention_spans_shift_and_overlaps_drop_identity() {
     }
 }
 
-#[gpui::test]
-fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext as _;
+#[ev_gui::test]
+fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::AppContext as _;
     cx.new(|cx| {
         let mut editor = Editor::new("", cx).new_session();
         editor.set_text("日本 @rep", cx);
@@ -318,8 +318,10 @@ fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut gpui::TestAppC
     });
 }
 
-#[gpui::test]
-fn ime_overlap_invalidates_mention_and_preserves_provisional_range(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let (editor, cx) = cx.add_window_view(|_, cx| {
         let mut editor = Editor::new("", cx).new_session();
         editor.set_text("@r", cx);

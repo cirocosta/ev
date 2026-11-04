@@ -3,7 +3,7 @@
 #![allow(clippy::cast_precision_loss)]
 
 use crate::{feed, projects, theme};
-use gpui::{
+use ev_gui::{
     Context, Div, IntoElement, ParentElement, Render, Styled, Task, Window, div, prelude::*, px,
     relative,
 };
@@ -42,7 +42,7 @@ pub(super) struct ProviderMetrics {
     received: bool,
     select_window: Option<std::sync::Arc<std::sync::Mutex<&'static str>>>,
     poll: Task<()>,
-    controls: Option<[gpui::FocusHandle; 3]>,
+    controls: Option<[ev_gui::FocusHandle; 3]>,
 }
 
 impl ProviderMetrics {
@@ -178,7 +178,7 @@ impl ProviderMetrics {
             let tip = bucket.label.clone();
             chart = chart.child(
                 div()
-                    .id(gpui::ElementId::Name(
+                    .id(ev_gui::ElementId::Name(
                         format!("provider-bucket-{index}-{i}").into(),
                     ))
                     .flex_1()
@@ -218,7 +218,7 @@ impl Render for ProviderMetrics {
         for (index, window) in ["15m", "1h"].into_iter().enumerate() {
             controls = controls.child(
                 control(
-                    gpui::ElementId::Name(format!("provider-window-{window}").into()),
+                    ev_gui::ElementId::Name(format!("provider-window-{window}").into()),
                     &focus[index],
                 )
                 .debug_selector(move || format!("provider-window-{window}"))
@@ -327,18 +327,18 @@ impl Render for ProviderMetrics {
         section.child(projects::note(format!("Shared scale: 0–{} · one endpoint per minute · gaps: fewer than 100 successes or sample capacity exceeded · startup exposure may be partial · resets on server restart", duration(Some(top)))))
     }
 }
-fn control(id: impl Into<gpui::ElementId>, focus: &gpui::FocusHandle) -> gpui::Stateful<Div> {
+fn control(id: impl Into<ev_gui::ElementId>, focus: &ev_gui::FocusHandle) -> ev_gui::Stateful<Div> {
     let clicked = focus.clone();
     div()
         .id(id)
         .track_focus(focus)
         .tab_index(0)
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+        .on_mouse_down(ev_gui::MouseButton::Left, move |_, window, _| {
             clicked.focus(window);
         })
         .cursor_pointer()
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(ev_gui::transparent_black())
         .focus(|style| style.border_color(theme::accent()))
 }
 
@@ -346,7 +346,7 @@ fn cell(text: String, width: f32) -> Div {
     div()
         .min_w_0()
         .when(width > 0., |d| d.w(px(width)).flex_none())
-        .when(width == 0., gpui::Styled::flex_1)
+        .when(width == 0., ev_gui::Styled::flex_1)
         .truncate()
         .child(text)
 }
@@ -415,12 +415,12 @@ mod tests {
             "test",
         ))
     }
-    #[gpui::test]
-    fn controls_take_mouse_focus_then_tab_and_activate(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn controls_take_mouse_focus_then_tab_and_activate(cx: &mut ev_gui::TestAppContext) {
         let (entity, cx) = cx.add_window_view(|_, _| view());
         cx.run_until_parked();
         let start = cx.debug_bounds("provider-window-15m").unwrap();
-        cx.simulate_click(start.center(), gpui::Modifiers::default());
+        cx.simulate_click(start.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert!(entity.read(cx).controls.as_ref().unwrap()[0].is_focused(window));
@@ -431,25 +431,25 @@ mod tests {
             assert!(entity.read(cx).controls.as_ref().unwrap()[1].is_focused(window));
         });
         cx.simulate_keystrokes("enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
         });
         cx.run_until_parked();
         assert_eq!(entity.read_with(cx, |view, _| view.window), "1h");
         let expand = cx.debug_bounds("provider-expand").unwrap();
-        cx.simulate_click(expand.center(), gpui::Modifiers::default());
+        cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(entity.read_with(cx, |view, _| view.expanded));
         cx.simulate_keystrokes("space");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("space").unwrap(),
         });
         cx.run_until_parked();
         assert!(!entity.read_with(cx, |view, _| view.expanded));
     }
 
-    #[gpui::test]
-    fn observed_zero_has_a_tick_while_missing_point_stays_blank(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn observed_zero_has_a_tick_while_missing_point_stays_blank(cx: &mut ev_gui::TestAppContext) {
         let (_entity, cx) = cx.add_window_view(|_, _| {
             let mut view = view();
             view.received = true;
@@ -477,8 +477,10 @@ mod tests {
         assert!(positive.size.height > zero.size.height);
     }
 
-    #[gpui::test]
-    fn window_selection_clears_old_data_and_updates_existing_worker(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn window_selection_clears_old_data_and_updates_existing_worker(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         let entity = cx.new(|_| view());
         entity.update(cx, |view, cx| {
             let selection = std::sync::Arc::new(std::sync::Mutex::new("15m"));

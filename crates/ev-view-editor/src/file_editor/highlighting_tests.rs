@@ -1,5 +1,5 @@
 use super::*;
-use gpui::AppContext;
+use ev_gui::AppContext;
 
 fn work(revision: u64, range: Range<usize>) -> Work {
     Work {
@@ -172,8 +172,8 @@ fn merged_snapshot_keeps_subsequent_edits() {
     assert_eq!(engine.unwrap().text(), "// hi\nfn main() {}");
 }
 
-#[gpui::test]
-fn shebang_edits_redetect_language(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn shebang_edits_redetect_language(cx: &mut ev_gui::TestAppContext) {
     let editor = cx.new(|cx| FileEditor::new("print(1)\n".into(), 1, cx));
     editor.update(cx, |editor, cx| {
         editor.set_path("script", cx);
@@ -187,8 +187,8 @@ fn shebang_edits_redetect_language(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn replacing_document_redetects_shebang(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn replacing_document_redetects_shebang(cx: &mut ev_gui::TestAppContext) {
     let editor = cx.new(|cx| FileEditor::new("#!/usr/bin/python3\nprint(1)".into(), 1, cx));
     editor.update(cx, |editor, cx| {
         editor.set_path("script", cx);
@@ -199,8 +199,8 @@ fn replacing_document_redetects_shebang(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn fixed_paths_keep_precedence_and_worker(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn fixed_paths_keep_precedence_and_worker(cx: &mut ev_gui::TestAppContext) {
     let editor = cx.new(|cx| FileEditor::new("#!/usr/bin/python3\nprint(1)".into(), 1, cx));
     editor.update(cx, |editor, cx| {
         for path in ["script.py", ".bashrc"] {
@@ -232,8 +232,8 @@ fn detection_is_bounded_and_utf8_safe() {
     assert_eq!(state.language, None);
 }
 
-#[gpui::test]
-fn same_language_edits_keep_worker_and_replacement_resets_replay(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn same_language_edits_keep_worker_and_replacement_resets_replay(cx: &mut ev_gui::TestAppContext) {
     let editor = cx.new(|cx| FileEditor::new("#!/bin/python3\nprint(1)".into(), 1, cx));
     editor.update(cx, |editor, cx| {
         editor.set_path("script.unknown", cx);
@@ -257,8 +257,10 @@ fn same_language_edits_keep_worker_and_replacement_resets_replay(cx: &mut gpui::
     });
 }
 
-#[gpui::test]
-fn changing_and_removing_shebang_restarts_only_for_language_change(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn changing_and_removing_shebang_restarts_only_for_language_change(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let editor = cx.new(|cx| FileEditor::new("#!/bin/python3\nprint(1)".into(), 1, cx));
     editor.update(cx, |editor, cx| {
         editor.set_path("script", cx);

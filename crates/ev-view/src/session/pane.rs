@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
     GlobalElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Render,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity, Window, div,
@@ -168,7 +168,7 @@ fn draw_transcript(
                 }
             });
         })
-        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+        .on_mouse_down(ev_gui::MouseButton::Left, move |_, _, cx| {
             pause.update(cx, |view, cx| {
                 view.scroll_intent_generation
                     .set(view.scroll_intent_generation.get().wrapping_add(1));
@@ -249,7 +249,7 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                                 });
                             }
                         })
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
                         .on_click(move |_, _, cx| {
@@ -419,7 +419,7 @@ impl Panes {
 
     /// The bar's view, to notify for a change only the session view's
     /// own elements show.
-    pub(super) fn bar_id(&self) -> gpui::EntityId {
+    pub(super) fn bar_id(&self) -> ev_gui::EntityId {
         self.bar.entity_id()
     }
 
@@ -595,7 +595,7 @@ impl Element for Surface {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{EntityInputHandler as _, TestAppContext, VisualTestContext};
+    use ev_gui::{EntityInputHandler as _, TestAppContext, VisualTestContext};
 
     use super::*;
 
@@ -641,7 +641,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn reading_column_and_composer_stay_centered_in_the_session_pane(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         for (width, inspector) in [
@@ -657,7 +657,7 @@ mod tests {
                 panes.inspector = inspector;
                 cx.set_global(panes);
             });
-            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
             view.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
             assert_reading_column(cx, width - inspector);
@@ -665,7 +665,7 @@ mod tests {
             redraw_transcript(&view, cx);
             assert_reading_column(cx, width - inspector);
         }
-        cx.simulate_resize(gpui::size(px(1800.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(800.)));
         view.update(cx, |view, cx| {
             view.transcript.state.closed = true;
             cx.notify();
@@ -674,7 +674,7 @@ mod tests {
         assert_reading_column(cx, 1520.);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn composer_keeps_the_transcript_clear_in_compact_windows(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.update(|_, cx| {
@@ -683,7 +683,7 @@ mod tests {
             cx.set_global(panes);
         });
         for (width, height) in [(420., 300.), (700., 420.)] {
-            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.simulate_resize(ev_gui::size(px(width), px(height)));
             for text in ["", "First line\nSecond line\nOne more detail"] {
                 view.update(cx, |view, cx| {
                     view.editor
@@ -749,7 +749,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn split_question_footer_tracks_surface_after_wrapping(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.update(|_, cx| {
@@ -774,7 +774,7 @@ mod tests {
                 width: px(500.),
             })
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         cx.run_until_parked();
         let editor = view.read_with(cx, |view, _| view.asking.editor.clone());
         for width in [500., 700., 500.] {
@@ -851,7 +851,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dock_and_draft_controls_stay_inside_a_vertically_split_surface(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let target = cx.new(|cx| {
@@ -896,7 +896,7 @@ mod tests {
                 height: px(440.),
             })
         });
-        cx.simulate_resize(gpui::size(px(800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(800.), px(900.)));
         for height in [440., 360., 440.] {
             split.update(cx, |split, cx| {
                 split.height = px(height);
@@ -924,7 +924,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn pinned_goal_stays_centered_and_timeline_uses_available_width(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |view, cx| {
@@ -939,7 +939,7 @@ mod tests {
             cx.notify();
         });
         for width in [700., 1800.] {
-            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
             cx.run_until_parked();
             assert_reading_column(cx, width - 280.);
             let composer = cx.debug_bounds("session-composer").unwrap();
@@ -965,7 +965,7 @@ mod tests {
         assert_eq!(transcript.left(), composer.left());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn inspector_toggle_stays_at_the_window_edge(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         for width in [220., 280., 640.] {
@@ -985,13 +985,13 @@ mod tests {
                 assert_eq!(open.right(), right - px(24.), "open at width {width}");
                 let tab = cx.debug_bounds("inspector-tab-Details").unwrap();
                 assert!(open.left() >= tab.right(), "toggle overlaps the tabs");
-                cx.simulate_click(open.center(), gpui::Modifiers::default());
+                cx.simulate_click(open.center(), ev_gui::Modifiers::default());
                 cx.run_until_parked();
                 assert!(!cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open));
                 assert_eq!(cx.debug_bounds("session-bar").unwrap().right(), right);
                 let closed = cx.debug_bounds("inspector-toggle").unwrap();
                 assert_eq!(open, closed, "the toggle must not jump when closed");
-                cx.simulate_click(closed.center(), gpui::Modifiers::default());
+                cx.simulate_click(closed.center(), ev_gui::Modifiers::default());
                 cx.run_until_parked();
                 assert!(cx.update(|_, cx| crate::layout::Panes::of(cx).inspector_open));
                 assert_eq!(cx.debug_bounds("inspector-toggle"), Some(open));
@@ -1009,7 +1009,7 @@ mod tests {
 
     /// A key typed in the box draws the box again, and reuses the bar,
     /// the transcript and the inspector as they were drawn.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_key_typed_draws_no_pane_again(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.run_until_parked();
@@ -1035,7 +1035,7 @@ mod tests {
 
     /// The pointer over a message marks its row for the fork control and
     /// draws only the transcript again; leaving the transcript clears it.
-    #[gpui::test]
+    #[ev_gui::test]
     fn the_pointer_marks_the_fork_row_and_redraws_only_the_transcript(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.run_until_parked();
@@ -1046,7 +1046,7 @@ mod tests {
                 .unwrap()
         });
         let drawn = renders(&view, cx);
-        cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(bounds.center(), None, ev_gui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert_eq!(view.forking_row(), Some(row)));
         let [bar, transcript, inspector] = renders(&view, cx);
@@ -1054,17 +1054,17 @@ mod tests {
         assert!(transcript > drawn[1]);
         // moving within the row draws nothing again.
         cx.simulate_mouse_move(
-            bounds.center() + gpui::point(px(5.), px(0.)),
+            bounds.center() + ev_gui::point(px(5.), px(0.)),
             None,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         assert_eq!(renders(&view, cx)[1], transcript);
         let size = cx.update(|window, _| window.viewport_size());
         cx.simulate_mouse_move(
-            gpui::point(size.width - px(2.), size.height - px(2.)),
+            ev_gui::point(size.width - px(2.), size.height - px(2.)),
             None,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         view.read_with(cx, |view, _| assert_eq!(view.forking_row(), None));
@@ -1072,7 +1072,7 @@ mod tests {
 
     /// Text frames of a streaming answer draw the transcript again, and
     /// reuse the bar and the inspector.
-    #[gpui::test]
+    #[ev_gui::test]
     fn streamed_text_draws_only_the_transcript(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let start: ev_protocol::Event = serde_json::from_value(serde_json::json!({
@@ -1099,7 +1099,7 @@ mod tests {
 
     /// A subagent's batch draws the transcript and the chrome, which show
     /// its rows and the files it changed, and leaves the box as drawn.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_child_batch_leaves_the_box_alone(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let call = (0, 1);
@@ -1164,7 +1164,7 @@ mod tests {
         )
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn ordinary_status_draws_chrome_but_reuses_transcript_and_box(cx: &mut TestAppContext) {
         let (view, cx) = active_session(cx);
         for activity in [Some("thinking"), Some("working"), Some(""), None] {
@@ -1197,7 +1197,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compaction_mixed_batches_and_timeline_keep_full_redraws(cx: &mut TestAppContext) {
         let (view, cx) = active_session(cx);
         for activity in ["compacting", "compacting", "thinking"] {
@@ -1245,7 +1245,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn status_preserves_streaming_text_draft_and_reader_offset(cx: &mut TestAppContext) {
         let (view, cx) = active_session(cx);
         let answer = "Streaming answer\n\n".repeat(100);
@@ -1265,7 +1265,7 @@ mod tests {
                 if at_tail {
                     view.jump_to_latest();
                 } else {
-                    view.list.scroll_to(gpui::ListOffset::default());
+                    view.list.scroll_to(ev_gui::ListOffset::default());
                 }
                 view.panes.redraw_transcript(cx);
             });
@@ -1302,7 +1302,7 @@ mod tests {
     /// Frames that draw the session view but change nothing in the box
     /// reuse it; a change of its text draws it at its new height, at
     /// which it is then cached.
-    #[gpui::test]
+    #[ev_gui::test]
     fn the_box_is_cached_at_the_height_its_text_takes(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.run_until_parked();
@@ -1334,7 +1334,7 @@ mod tests {
 
     /// A box cached at a height its content no longer takes, as when it
     /// changed unannounced, draws in place on its own next frame.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_box_cached_at_another_height_draws_in_place_next(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.run_until_parked();

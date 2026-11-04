@@ -11,11 +11,11 @@ use crate::{
     summary::ReadActivity,
     theme,
 };
-use ev_protocol::{DirectoryListing, DirectoryStatus};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, ParentElement, Styled,
     UniformListScrollHandle, div, prelude::*, px, uniform_list,
 };
+use ev_protocol::{DirectoryListing, DirectoryStatus};
 
 #[cfg(feature = "perf")]
 pub(crate) mod perf;
@@ -110,7 +110,7 @@ impl GitStatus {
         }
     }
 
-    fn color(self) -> gpui::Rgba {
+    fn color(self) -> ev_gui::Rgba {
         match self {
             Self::Modified => theme::accent(),
             Self::Added | Self::Untracked => theme::added(),
@@ -141,8 +141,8 @@ impl Row {
 
 pub(super) struct Hint(pub(super) String);
 
-impl gpui::Render for Hint {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for Hint {
+    fn render(&mut self, _: &mut ev_gui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .max_w(px(440.))
             .p_2()
@@ -161,8 +161,8 @@ struct FileHint {
     read: Option<ReadActivity>,
 }
 
-impl gpui::Render for FileHint {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for FileHint {
+    fn render(&mut self, _: &mut ev_gui::Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .debug_selector(|| "explorer-file-tooltip".into())
             .max_w(px(440.))
@@ -693,13 +693,13 @@ impl SessionView {
         {
             self.exploring
                 .scroll
-                .scroll_to_item(index, gpui::ScrollStrategy::Top);
+                .scroll_to_item(index, ev_gui::ScrollStrategy::Top);
         }
         cx.stop_propagation();
         cx.notify();
     }
 
-    pub(crate) fn toggle_explorer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_explorer(&mut self, window: &mut ev_gui::Window, cx: &mut Context<Self>) {
         if self.attaching.markup.is_some() {
             return;
         }
@@ -870,7 +870,7 @@ impl SessionView {
                                     v.exploring.selected = None;
                                     v.exploring
                                         .scroll
-                                        .scroll_to_item(0, gpui::ScrollStrategy::Top);
+                                        .scroll_to_item(0, ev_gui::ScrollStrategy::Top);
                                     cx.notify();
                                 });
                             })
@@ -951,7 +951,7 @@ impl SessionView {
     }
 }
 
-fn filename_color(status: Option<GitStatus>, read: Option<ReadActivity>) -> gpui::Rgba {
+fn filename_color(status: Option<GitStatus>, read: Option<ReadActivity>) -> ev_gui::Rgba {
     match read {
         Some(read) => theme::file_read(read.count),
         None => status.map_or_else(theme::muted, GitStatus::color),
@@ -978,7 +978,7 @@ fn explorer_row(
     let (status, directory) = (row.git_status, row.directory);
     let color = filename_color(status, read);
     let view = view.clone();
-    cards::row_button(gpui::ElementId::Name(format!("tree-{index}").into()), 26.)
+    cards::row_button(ev_gui::ElementId::Name(format!("tree-{index}").into()), 26.)
         .debug_selector(move || format!("explorer-row-{index}"))
         .tooltip(move |_, cx| {
             cx.new(|_| FileHint {
@@ -1002,7 +1002,7 @@ fn explorer_row(
         .when(keyboard, |s| s.border_color(theme::faint()))
         .when(selected, |s| s.bg(theme::selected()))
         .when(!row.feedback, |button| {
-            button.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+            button.on_mouse_down(ev_gui::MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
                 window.prevent_default();
                 menu_view.update(cx, |v, cx| {
@@ -1068,8 +1068,8 @@ fn explorer_row(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use ev_gui::{TestAppContext, VisualTestContext};
     use ev_protocol::FileEntry;
-    use gpui::{TestAppContext, VisualTestContext};
 
     fn activity(count: usize) -> ReadActivity {
         ReadActivity {
@@ -1112,7 +1112,7 @@ pub(super) mod tests {
         assert_eq!(read_location(read), "Last read in turn 4");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn read_tooltip_floats_without_moving_tree_rows(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1144,7 +1144,7 @@ pub(super) mod tests {
             cx.debug_bounds("explorer-row-0").unwrap(),
             cx.debug_bounds("explorer-row-1").unwrap(),
         ];
-        cx.simulate_mouse_move(before[0].center(), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(before[0].center(), None, ev_gui::Modifiers::default());
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
@@ -1192,7 +1192,7 @@ pub(super) mod tests {
         })
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn entry_menu_right_click_does_not_open_and_dismisses(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1207,13 +1207,13 @@ pub(super) mod tests {
         let row = cx.debug_bounds("explorer-row-0").unwrap();
         cx.simulate_mouse_down(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         assert!(cx.debug_bounds("entry-menu").is_some());
@@ -1226,38 +1226,38 @@ pub(super) mod tests {
         assert!(cx.debug_bounds("entry-menu").is_none());
         cx.simulate_mouse_down(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         let open = cx.debug_bounds("entry-open").unwrap();
-        cx.simulate_click(open.center(), gpui::Modifiers::default());
+        cx.simulate_click(open.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.exploring.expanded.contains("folder")));
         // open a fresh menu and dismiss it outside, without activating its row.
         cx.simulate_mouse_down(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             row.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         let header = cx.debug_bounds("inspector-tab-Details").unwrap();
-        cx.simulate_click(header.center(), gpui::Modifiers::default());
+        cx.simulate_click(header.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("entry-menu").is_none());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn cmd_e_toggles_files_from_the_composer(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.update(|window, cx| {
@@ -1265,7 +1265,7 @@ pub(super) mod tests {
             view.update(cx, |v, cx| {
                 v.exploring.files = false;
                 crate::layout::Panes::toggle(cx);
-                window.focus(&gpui::Focusable::focus_handle(&v.editor, cx));
+                window.focus(&ev_gui::Focusable::focus_handle(&v.editor, cx));
             });
         });
         for open in [true, false, true] {
@@ -1277,7 +1277,7 @@ pub(super) mod tests {
                 if open {
                     assert!(v.exploring.focus.is_focused(window));
                 } else {
-                    assert!(gpui::Focusable::focus_handle(&v.editor, cx).is_focused(window));
+                    assert!(ev_gui::Focusable::focus_handle(&v.editor, cx).is_focused(window));
                 }
             });
         }
@@ -1295,7 +1295,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn reconnect_retargets_skill_origin_and_rejects_old_listings(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1325,7 +1325,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn scope_switch_rejects_old_listing_and_status_without_reusing_rows(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1357,7 +1357,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn working_tree_badges_include_collapsed_directories(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1387,10 +1387,10 @@ pub(super) mod tests {
         );
         let generation = view.read_with(cx, |v, _| v.exploring.generation);
         let bounds = cx.debug_bounds("inspector-tab-Details").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         let bounds = cx.debug_bounds("inspector-tab-Files").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(
             view.read_with(cx, |v, _| v.exploring.generation),
@@ -1399,7 +1399,7 @@ pub(super) mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn live_turn_ends_reload_a_visible_explorer(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1438,7 +1438,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn refreshed_git_badges_reject_old_responses(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, _| {
@@ -1468,7 +1468,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn deferred_git_badges_arrive_after_the_listing(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, _| {
@@ -1556,7 +1556,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn lazy_cache_stale_response_and_retry(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, _| {
@@ -1589,7 +1589,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn flattened_tree_is_bounded_and_collapsing_exposes_remaining_entries(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, cx| {
@@ -1635,7 +1635,7 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn bounds_survive_refresh(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |v, _| {
@@ -1663,14 +1663,14 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn tabs_tree_click_and_keyboard(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         cx.run_until_parked();
         let bounds = cx
             .debug_bounds("inspector-tab-Files")
             .expect("Files tab visible");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(view.read_with(cx, |v, _| v.exploring.files));
         view.update(cx, |v, cx| {
@@ -1688,7 +1688,7 @@ pub(super) mod tests {
         let bounds = cx
             .debug_bounds("explorer-row-0")
             .expect("root child visible");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(view.read_with(cx, |v, _| v.exploring.expanded.contains("src")));
         cx.simulate_keystrokes("down");
@@ -1733,7 +1733,7 @@ pub(super) mod tests {
             Some("README.md".into())
         );
         let bounds = cx.debug_bounds("inspector-tab-Details").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert!(!view.read_with(cx, |v, _| v.exploring.files));
     }

@@ -4,13 +4,13 @@
 
 use std::rc::Rc;
 
-use ev_protocol::Comment;
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, ClickEvent, DispatchPhase, Div, Element, ElementId, Entity,
     FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, LayoutId,
     MouseMoveEvent, ParentElement, Pixels, Position, Stateful, StatefulInteractiveElement, Style,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
+use ev_protocol::Comment;
 
 use crate::cards::{clickable, link_button};
 use crate::editor::Editor;
@@ -24,21 +24,21 @@ use crate::theme;
 /// drawing anything else again.
 pub const GROUP: &str = "anchor";
 
-pub type OnClick = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>;
+pub type OnClick = Box<dyn Fn(&ClickEvent, &mut ev_gui::Window, &mut ev_gui::App) + 'static>;
 
 /// The button that opens a comment at an anchor; it shows while the
 /// anchor's group is hovered.
 pub fn button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
     shown_button(id, on_click)
         .invisible()
-        .group_hover(GROUP, gpui::Styled::visible)
+        .group_hover(GROUP, ev_gui::Styled::visible)
 }
 
 /// The button that opens a comment, shown: a faint outline icon that
 /// takes the accent only while pointed at or pressed.
 pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
     let group = ElementId::NamedChild(Box::new(id.clone()), "icon".into());
-    let group = gpui::SharedString::from(format!("{group}"));
+    let group = ev_gui::SharedString::from(format!("{group}"));
     clickable(id)
         .group(group.clone())
         .size(px(20.))
@@ -55,7 +55,7 @@ pub fn shown_button(id: ElementId, on_click: OnClick) -> Stateful<Div> {
         )
 }
 
-pub type OnHover = Box<dyn Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static>;
+pub type OnHover = Box<dyn Fn(&bool, &mut ev_gui::Window, &mut ev_gui::App) + 'static>;
 
 /// `body` as an anchor, `inset` pixels right of the margin that holds
 /// its comment `button`. Only the hovered anchor gets a button, so the
@@ -142,7 +142,7 @@ impl Element for Anchor {
         let bounds = match self.button {
             Some(_) => bounds,
             None => Bounds::from_corners(
-                bounds.origin - gpui::point(self.inset, px(0.)),
+                bounds.origin - ev_gui::point(self.inset, px(0.)),
                 bounds.bottom_right(),
             ),
         };
@@ -192,7 +192,11 @@ fn label(text: &str) -> Div {
 
 /// A quiet text action of a card, such as Edit; the link color comes
 /// only on hover.
-fn action(id: ElementId, text: impl Into<gpui::SharedString>, on_click: OnClick) -> Stateful<Div> {
+fn action(
+    id: ElementId,
+    text: impl Into<ev_gui::SharedString>,
+    on_click: OnClick,
+) -> Stateful<Div> {
     clickable(id)
         .px_1p5()
         .py_0p5()
@@ -273,7 +277,7 @@ pub fn card(id: usize, placed: &Placed, actions: Actions) -> AnyElement {
         card = card.child(
             div()
                 .text_size(px(theme::SMALL))
-                .line_height(gpui::relative(1.5))
+                .line_height(ev_gui::relative(1.5))
                 .text_color(if sent { theme::muted() } else { theme::text() })
                 .child(markdown::render(
                     &markdown::parse(&c.comment),
@@ -312,7 +316,7 @@ pub struct Composer<'a> {
 impl Composer<'_> {
     pub fn render(self, window: &Window, cx: &App) -> AnyElement {
         use crate::composer::{Mode, center, input_row};
-        use gpui::Focusable as _;
+        use ev_gui::Focusable as _;
 
         let cancel = self.view.clone();
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
@@ -475,7 +479,7 @@ pub fn review_prompt(
         });
     let summary = review.summary.trim();
     div()
-        .max_w(gpui::relative(0.9))
+        .max_w(ev_gui::relative(0.9))
         .px(px(10.))
         .py(px(6.))
         .flex()
@@ -504,13 +508,13 @@ pub fn review_prompt(
                     .text_color(theme::muted())
                     .child(match search {
                         Some(search) => {
-                            let text: gpui::SharedString = text.trim().to_string().into();
+                            let text: ev_gui::SharedString = text.trim().to_string().into();
                             crate::selection::scope_as_search(
                                 crate::cards::hashed("search-review", key),
                                 Some(search),
                                 |selection| {
                                     selection.text(
-                                        gpui::StyledText::new(text.clone()),
+                                        ev_gui::StyledText::new(text.clone()),
                                         text,
                                         crate::selection::Join::BLOCK,
                                     )
@@ -594,18 +598,18 @@ mod tests {
 
     struct Anchors {
         hovered: Rc<std::cell::Cell<Option<usize>>>,
-        bodies: Rc<std::cell::RefCell<Vec<gpui::TextLayout>>>,
+        bodies: Rc<std::cell::RefCell<Vec<ev_gui::TextLayout>>>,
     }
 
-    impl gpui::Render for Anchors {
+    impl ev_gui::Render for Anchors {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             self.bodies.borrow_mut().clear();
             div().pl(px(40.)).w(px(300.)).children((0..2).map(|n| {
-                let text = gpui::StyledText::new(format!("block {n}"));
+                let text = ev_gui::StyledText::new(format!("block {n}"));
                 self.bodies.borrow_mut().push(text.layout().clone());
                 let hovered = self.hovered.clone();
                 let button =
@@ -628,8 +632,8 @@ mod tests {
 
     /// The pointer over a block, or over the margin left of it, hovers
     /// that block; moving on to the next or away moves the hover along.
-    #[gpui::test]
-    fn hover_follows_the_pointer_across_anchors(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn hover_follows_the_pointer_across_anchors(cx: &mut ev_gui::TestAppContext) {
         let hovered = Rc::new(std::cell::Cell::new(None));
         let bodies = Rc::new(std::cell::RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view(|_, _| Anchors {
@@ -639,15 +643,15 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         let body = |n: usize| bodies.borrow()[n].bounds();
         assert_eq!(body(0).left(), px(40.), "the margin does not move the body");
-        let move_to = |cx: &mut gpui::VisualTestContext, at| {
-            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        let move_to = |cx: &mut ev_gui::VisualTestContext, at| {
+            cx.simulate_mouse_move(at, None, ev_gui::Modifiers::default());
         };
         move_to(cx, body(0).center());
         assert_eq!(hovered.get(), Some(0));
         // the margin that holds the button belongs to the block.
-        move_to(cx, gpui::point(px(20.), body(1).center().y));
+        move_to(cx, ev_gui::point(px(20.), body(1).center().y));
         assert_eq!(hovered.get(), Some(1));
-        move_to(cx, gpui::point(px(5.), body(1).center().y));
+        move_to(cx, ev_gui::point(px(5.), body(1).center().y));
         assert_eq!(hovered.get(), None);
     }
 }

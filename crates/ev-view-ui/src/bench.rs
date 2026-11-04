@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{
+use ev_gui::{
     AnyWindowHandle, App, Bounds, Entity, Render, Window, WindowBounds, WindowHandle,
     WindowOptions, px, size,
 };

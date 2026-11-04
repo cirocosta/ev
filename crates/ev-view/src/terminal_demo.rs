@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use async_channel::Sender;
 use ev_client::{Client, Endpoint, Signal};
-use ev_protocol::{Event, TYPE_LIVE, TYPE_TURN_START};
-use gpui::{
+use ev_gui::{
     Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, TitlebarOptions,
     Window, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
+use ev_protocol::{Event, TYPE_LIVE, TYPE_TURN_START};
 
 use crate::{
     feed::Followed,
@@ -46,9 +46,9 @@ pub fn open(demo: Demo) {
         }
         crate::shortcuts::init(cx);
         cx.on_action(|_: &crate::Quit, cx| cx.quit());
-        cx.set_menus(vec![gpui::Menu {
+        cx.set_menus(vec![ev_gui::Menu {
             name: "Synthetic session feed".into(),
-            items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
+            items: vec![ev_gui::MenuItem::action("Quit", crate::Quit)],
         }]);
         cx.open_window(
             WindowOptions {

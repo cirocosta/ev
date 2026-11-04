@@ -1,9 +1,9 @@
 //! measure the selectable output at its real width before clipping wrapped rows.
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::prelude::FluentBuilder;
+use ev_gui::prelude::FluentBuilder;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
     InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Rgba, SharedString, Style,
     Styled, TextRun, Window, WrappedLine, div, point, px, relative, size,
@@ -195,7 +195,7 @@ impl Element for Preview {
 
 fn measure_sections(
     sections: &[Section],
-    style: &gpui::TextStyle,
+    style: &ev_gui::TextStyle,
     font_size: Pixels,
     width: Option<Pixels>,
     budget: usize,
@@ -282,7 +282,7 @@ fn visible_prefix(lines: &[WrappedLine], budget: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
+    use ev_gui::{
         Context, InteractiveElement, ParentElement, Render, Styled, TestAppContext, div, px,
     };
 
@@ -309,7 +309,7 @@ mod tests {
                     vec![Section {
                         id: "fixture-output",
                         text: self.text.clone().into(),
-                        color: gpui::rgba(0xffff_ffff),
+                        color: ev_gui::rgba(0xffff_ffff),
                     }],
                     footer,
                     self.full,
@@ -327,7 +327,7 @@ mod tests {
         cx.debug_bounds("preview").unwrap().size.height
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_past_the_footer_copies_only_visible_rows(cx: &mut TestAppContext) {
         let text = (1..=80)
             .map(|row| format!("row {row}"))
@@ -348,13 +348,17 @@ mod tests {
             let bounds = cx.debug_bounds("preview").unwrap();
             let from = bounds.origin + point(px(0.), px(9.));
             let to = bounds.origin + point(px(180.), px(1700.));
-            cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_down(
+                from,
+                ev_gui::MouseButton::Left,
+                ev_gui::Modifiers::default(),
+            );
             cx.simulate_mouse_move(
                 to,
-                Some(gpui::MouseButton::Left),
-                gpui::Modifiers::default(),
+                Some(ev_gui::MouseButton::Left),
+                ev_gui::Modifiers::default(),
             );
-            cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
             cx.simulate_keystrokes("cmd-c");
             let copied = cx
                 .read_from_clipboard()
@@ -369,7 +373,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wrapped_utf8_prefix_excludes_hidden_text(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -380,8 +384,8 @@ mod tests {
             let text: SharedString = "é界 wrapped output ".repeat(100).into();
             let run = TextRun {
                 len: text.len(),
-                font: gpui::font(crate::theme::MONO),
-                color: gpui::rgba(0xffff_ffff).into(),
+                font: ev_gui::font(crate::theme::MONO),
+                color: ev_gui::rgba(0xffff_ffff).into(),
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -401,7 +405,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_measurement_preserves_wrapping_and_blank_lines(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -465,7 +469,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_measurement_stops_after_detecting_overflow(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -497,7 +501,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn sections_share_one_fifteen_row_budget(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -520,7 +524,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_section_after_an_exact_fit_still_detects_overflow(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Fixture {
             text: String::new(),
@@ -549,7 +553,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn fifteen_rows_fit_and_sixteen_rows_get_a_footer(cx: &mut TestAppContext) {
         let lines = |count| vec!["row"; count].join("\n");
         assert_eq!(height(cx, lines(15), false), px(270.));
@@ -557,13 +561,13 @@ mod tests {
         assert_eq!(height(cx, lines(16), true), px(312.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_single_wrapped_line_is_clipped_and_can_expand(cx: &mut TestAppContext) {
         let text = "wrapped output ".repeat(100);
         assert_eq!(height(cx, text.clone(), false), px(294.));
         assert!(height(cx, text, true) > px(294.));
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn resizing_and_toggling_remeasure_wrapped_output(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| Fixture {
             text: "wrapped output ".repeat(100),
@@ -574,7 +578,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(cx.debug_bounds("preview").unwrap().size.height, px(294.));
         let footer = cx.debug_bounds("output-show-full").unwrap();
-        cx.simulate_click(footer.center(), gpui::Modifiers::default());
+        cx.simulate_click(footer.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(view.read_with(cx, |view, _| view.full));
         let narrow = cx.debug_bounds("preview").unwrap().size.height;
@@ -586,7 +590,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("preview").unwrap().size.height < narrow);
         let footer = cx.debug_bounds("output-show-less").unwrap();
-        cx.simulate_click(footer.center(), gpui::Modifiers::default());
+        cx.simulate_click(footer.center(), ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(!view.read_with(cx, |view, _| view.full));
         assert_eq!(cx.debug_bounds("preview").unwrap().size.height, px(294.));

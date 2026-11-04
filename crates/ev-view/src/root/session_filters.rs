@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels,
     Render, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
@@ -55,7 +55,7 @@ struct MenuRow {
 struct Menu {
     kind: MenuKind,
     rows: Vec<MenuRow>,
-    scroll: gpui::ScrollHandle,
+    scroll: ev_gui::ScrollHandle,
 }
 
 type TriggerBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
@@ -79,7 +79,7 @@ pub(super) struct Controls {
 impl EventEmitter<Event> for Controls {}
 
 impl Focusable for Controls {
-    fn focus_handle(&self, cx: &gpui::App) -> FocusHandle {
+    fn focus_handle(&self, cx: &ev_gui::App) -> FocusHandle {
         self.search.focus_handle(cx)
     }
 }
@@ -245,7 +245,7 @@ impl Controls {
         self.menu = Some(Menu {
             kind,
             rows,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: ev_gui::ScrollHandle::new(),
         });
         cx.notify();
     }
@@ -270,7 +270,7 @@ impl Controls {
         cx.notify();
     }
 
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &ev_gui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         if key == "escape" && self.menu.is_some() {
@@ -331,7 +331,7 @@ impl Controls {
         control(id, &self.triggers[kind.index()])
             .relative()
             .min_w_0()
-            .when(kind != MenuKind::More, gpui::Styled::flex_1)
+            .when(kind != MenuKind::More, ev_gui::Styled::flex_1)
             .when(kind == MenuKind::More, |row| row.flex_none().w(px(38.)))
             .h(px(24.))
             .px_1p5()
@@ -342,12 +342,12 @@ impl Controls {
                 theme::panel()
             })
             .child(
-                gpui::canvas(move |rect, _, _| bounds.set(Some(rect)), |_, (), _, _| {})
+                ev_gui::canvas(move |rect, _, _| bounds.set(Some(rect)), |_, (), _, _| {})
                     .absolute()
                     .size_full(),
             )
             .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                cx.listener(move |this, event: &ev_gui::ClickEvent, window, cx| {
                     if event.standard_click() {
                         cx.stop_propagation();
                         this.toggle_menu(kind, window, cx);
@@ -383,7 +383,7 @@ impl Controls {
             .border_color(theme::border())
             .shadow_md()
             .on_mouse_down_out(cx.listener(
-                move |this, event: &gpui::MouseDownEvent, window, cx| {
+                move |this, event: &ev_gui::MouseDownEvent, window, cx| {
                     // the trigger owns its toggle, including a second click to close.
                     if !bounds
                         .get()
@@ -408,7 +408,7 @@ impl Controls {
                             .then(|| icons::icon(Icon::Check, 12., theme::accent())),
                     )
                     .on_click(
-                        cx.listener(move |this, click: &gpui::ClickEvent, window, cx| {
+                        cx.listener(move |this, click: &ev_gui::ClickEvent, window, cx| {
                             if click.standard_click() {
                                 cx.stop_propagation();
                                 this.choose(event.clone(), window, cx);
@@ -429,10 +429,10 @@ impl Controls {
     }
 }
 
-fn control(id: &str, focus: &FocusHandle) -> gpui::Stateful<gpui::Div> {
+fn control(id: &str, focus: &FocusHandle) -> ev_gui::Stateful<ev_gui::Div> {
     let selector = id.to_owned();
     div()
-        .id(gpui::ElementId::Name(id.to_owned().into()))
+        .id(ev_gui::ElementId::Name(id.to_owned().into()))
         .debug_selector(move || selector.clone())
         .track_focus(focus)
         .tab_index(0)
@@ -486,7 +486,7 @@ impl Controls {
                     .size(px(18.))
                     .justify_center()
                     .child(icons::icon(Icon::X, 11., theme::muted()))
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                    .on_click(cx.listener(|this, event: &ev_gui::ClickEvent, window, cx| {
                         if event.standard_click() {
                             this.query.clear();
                             this.search.update(cx, |editor, cx| editor.set_text("", cx));
@@ -547,7 +547,7 @@ impl Render for Controls {
                             .text_color(theme::accent())
                             .child(icons::icon(Icon::Plus, 12., theme::accent()))
                             .child("New")
-                            .on_click(cx.listener(|_, event: &gpui::ClickEvent, _, cx| {
+                            .on_click(cx.listener(|_, event: &ev_gui::ClickEvent, _, cx| {
                                 if event.standard_click() {
                                     cx.emit(Event::New);
                                 }
@@ -588,7 +588,7 @@ mod tests {
 
     fn observe(
         view: &Entity<Controls>,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut ev_gui::VisualTestContext,
     ) -> (Events, Subscription) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let output = events.clone();
@@ -600,7 +600,7 @@ mod tests {
         (events, subscription)
     }
 
-    fn choices(view: &Entity<Controls>, cx: &mut gpui::VisualTestContext) {
+    fn choices(view: &Entity<Controls>, cx: &mut ev_gui::VisualTestContext) {
         view.update(cx, |view, cx| {
             view.set_choices(
                 vec![("machine-key".into(), "Office Mac".into())],
@@ -610,30 +610,30 @@ mod tests {
         });
     }
 
-    fn draw(cx: &mut gpui::VisualTestContext) {
+    fn draw(cx: &mut ev_gui::VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    fn click(cx: &mut ev_gui::VisualTestContext, selector: &'static str) {
         draw(cx);
         let bounds = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"));
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         draw(cx);
     }
 
-    fn release(cx: &mut gpui::VisualTestContext, key: &str) {
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
+    fn release(cx: &mut ev_gui::VisualTestContext, key: &str) {
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
         });
         draw(cx);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn setters_are_silent_and_search_edits_and_clear_emit_exact_values(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
@@ -695,8 +695,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn filter_menus_select_keys_and_clear_independently(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn filter_menus_select_keys_and_clear_independently(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         let (events, _subscription) = observe(&view, cx);
         choices(&view, cx);
@@ -731,9 +731,9 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn more_menu_only_emits_intents_and_closes_on_escape_outside_and_toggle(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         let (events, _subscription) = observe(&view, cx);
@@ -748,7 +748,7 @@ mod tests {
         view.read_with(cx, |view, _| assert!(view.menu.is_none()));
         click(cx, "session-filters-more");
         let outside = point(px(600.), px(500.));
-        cx.simulate_click(outside, gpui::Modifiers::default());
+        cx.simulate_click(outside, ev_gui::Modifiers::default());
         draw(cx);
         view.read_with(cx, |view, _| assert!(view.menu.is_none()));
         assert!(events.borrow().is_empty());
@@ -774,9 +774,9 @@ mod tests {
         assert_eq!(events.borrow().last(), Some(&Event::New));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_bounds_and_scrolling_menus_fit_narrow_default_and_wide(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         view.update(cx, |view, cx| {
@@ -803,7 +803,7 @@ mod tests {
             );
         });
         for width in [200., 272., 480.] {
-            cx.simulate_resize(gpui::size(px(width), px(600.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(600.)));
             draw(cx);
             let header = cx.debug_bounds("session-filters").unwrap();
             assert_eq!(header.size.width, px(width));
@@ -859,8 +859,10 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn catalog_refresh_dismisses_held_menu_choices_without_emitting(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn catalog_refresh_dismisses_held_menu_choices_without_emitting(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         let (events, _subscription) = observe(&view, cx);
         choices(&view, cx);
@@ -869,7 +871,7 @@ mod tests {
             .debug_bounds("session-filter-choice/machine/machine-key")
             .unwrap()
             .center();
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(at, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
         view.update(cx, |view, cx| {
             view.set_choices(
                 vec![("replacement".into(), "Replacement".into())],
@@ -878,7 +880,7 @@ mod tests {
             );
         });
         draw(cx);
-        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         assert!(events.borrow().is_empty());
         view.read_with(cx, |view, _| {
@@ -887,9 +889,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn keyboard_clicks_wait_for_release_and_tab_escapes_editor_bindings(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| Controls::new(cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));

@@ -1288,9 +1288,9 @@ impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
 #[cfg(test)]
 mod test {
 
-    use gpui::{ScrollDelta, ScrollWheelEvent};
+    use ev_gui::{ScrollDelta, ScrollWheelEvent};
 
-    use crate::{self as gpui, TestAppContext};
+    use crate::{self as ev_gui, TestAppContext};
 
     use crate::{
         Context, InteractiveElement, IntoElement, Render, Styled, Window, div, list, point, px,
@@ -1495,13 +1495,13 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn unchanged_measurements_keep_tree_and_render_visible_rows(cx: &mut TestAppContext) {
         assert_unchanged_measurements(crate::ListAlignment::Top, cx);
         assert_unchanged_measurements(crate::ListAlignment::Bottom, cx);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn unchanged_fractional_and_zero_heights_keep_bounds_across_tree_nodes(
         cx: &mut TestAppContext,
     ) {
@@ -1605,7 +1605,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_growth_coalesces_before_one_layout_pass(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         cx.update(|window, cx| {
@@ -1632,7 +1632,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_anchor_drops_insertions_beyond_original_visible_span(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         view.update(cx, |v, _| {
@@ -1642,7 +1642,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_anchor_survives_another_splice_above_scroll_top(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         cx.update(|window, cx| {
@@ -1668,7 +1668,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_anchor_yields_to_changed_viewport(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         view.update(cx, |v, cx| {
@@ -1685,7 +1685,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_top_shrink_clamps_without_repeated_corrections(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         resize_top(&view, cx, 20.);
@@ -1699,7 +1699,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_growth_keeps_offset_inside_viewport_filling_item(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 140.);
         resize_top(&view, cx, 200.);
@@ -1709,7 +1709,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_top_correction_yields_to_navigation(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         resize_top(&view, cx, 80.);
@@ -1725,7 +1725,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn passive_top_correction_combines_with_wheel_before_paint(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 40.);
         let before = view.read_with(cx, |v, _| v.list.bounds_for_item(1).unwrap().top());
@@ -1777,7 +1777,7 @@ mod test {
         (state, cx)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_after_invalidation_moves_only_by_its_delta(cx: &mut TestAppContext) {
         let (state, cx) = fixed_rows(cx);
         state.splice(1..2, 1);
@@ -1790,7 +1790,7 @@ mod test {
         assert_eq!(state.logical_scroll_top().offset_in_item, px(40.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn horizontal_wheel_after_invalidation_keeps_vertical_position(cx: &mut TestAppContext) {
         let (state, cx) = fixed_rows(cx);
         state.splice(1..2, 1);
@@ -1803,7 +1803,7 @@ mod test {
         assert_eq!(state.logical_scroll_top().offset_in_item, px(50.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_does_not_skip_a_cold_inserted_row(cx: &mut TestAppContext) {
         let (state, cx) = fixed_rows(cx);
         state.splice(0..0, 1);
@@ -1817,7 +1817,7 @@ mod test {
         assert_eq!(state.logical_scroll_top().offset_in_item, px(10.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn count_changing_splice_retains_estimated_scroll_extent(cx: &mut TestAppContext) {
         let (state, cx) = fixed_rows(cx);
         state.splice(1..2, 3);
@@ -1831,7 +1831,7 @@ mod test {
         assert_eq!(state.logical_scroll_top().offset_in_item, px(40.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn invalidated_zero_height_row_receives_a_scrollable_estimate(cx: &mut TestAppContext) {
         let (view, cx) = resizing_top(cx, 0.);
         cx.update(|window, cx| {
@@ -1868,7 +1868,7 @@ mod test {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn test_reset_after_paint_before_scroll(cx: &mut TestAppContext) {
         use crate::{
             AppContext, Context, Element, IntoElement, ListState, Render, Styled, Window, div,
@@ -1880,7 +1880,7 @@ mod test {
         let state = ListState::new(5, crate::ListAlignment::Top, px(10.));
 
         // Ensure that the list is scrolled to the top
-        state.scroll_to(gpui::ListOffset {
+        state.scroll_to(ev_gui::ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
         });
@@ -1934,7 +1934,7 @@ mod test {
         let cx = cx.add_empty_window();
         let state = ListState::new(100, alignment, px(10.)).measure_all();
         if alignment == crate::ListAlignment::Top {
-            state.scroll_to(gpui::ListOffset {
+            state.scroll_to(ev_gui::ListOffset {
                 item_ix: 50,
                 offset_in_item: px(0.),
             });
@@ -1952,7 +1952,7 @@ mod test {
             cx.new(|_| TestView(state.clone()))
         });
         cx.simulate_events(deltas.iter().map(|delta| {
-            gpui::PlatformInput::ScrollWheel(ScrollWheelEvent {
+            ev_gui::PlatformInput::ScrollWheel(ScrollWheelEvent {
                 position: point(px(1.), px(1.)),
                 delta: ScrollDelta::Pixels(point(px(0.), px(*delta))),
                 ..Default::default()
@@ -1965,36 +1965,36 @@ mod test {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_reversal_uses_current_position_before_repaint(cx: &mut TestAppContext) {
         assert_wheel_burst(cx, &[100., -10.], 910.);
         assert_wheel_burst(cx, &[-100., 10.], 1090.);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_bursts_accumulate_same_direction_before_repaint(cx: &mut TestAppContext) {
         assert_wheel_burst(cx, &[30., 20.], 950.);
         assert_wheel_burst(cx, &[-30., -20.], 1050.);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_reversal_uses_clamped_position_before_repaint(cx: &mut TestAppContext) {
         assert_wheel_burst(cx, &[10000., -10.], 10.);
         assert_wheel_burst(cx, &[-10000., 10.], 1890.);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn wheel_leaves_bottom_alignment_before_repaint(cx: &mut TestAppContext) {
         assert_wheel_burst_with_alignment(cx, &[10.], 1890., crate::ListAlignment::Bottom);
         assert_wheel_burst_with_alignment(cx, &[-100., 10.], 1890., crate::ListAlignment::Bottom);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn zero_wheel_delta_preserves_prior_movement_before_repaint(cx: &mut TestAppContext) {
         assert_wheel_burst(cx, &[100., 0.], 900.);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn test_scroll_by_positive_and_negative_distance(cx: &mut TestAppContext) {
         use crate::{
             AppContext, Context, Element, IntoElement, ListState, Render, Styled, Window, div,

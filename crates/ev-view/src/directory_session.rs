@@ -7,7 +7,7 @@ use crate::{
     projects, theme,
 };
 use ev_client::{Client, Create};
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Context, Div, Entity, EventEmitter, IntoElement, ParentElement, Render,
     Styled, Window, div, prelude::*, px,
 };
@@ -32,7 +32,7 @@ pub struct DirectorySession {
     errant: String,
     /// The path field takes the focus at the next frame.
     focus: bool,
-    _edits: [gpui::Subscription; 2],
+    _edits: [ev_gui::Subscription; 2],
 }
 impl EventEmitter<Submit> for DirectorySession {}
 impl EventEmitter<crate::root::ConnectRequest> for DirectorySession {}
@@ -220,7 +220,7 @@ impl DirectorySession {
 impl Render for DirectorySession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus) && !self.places.is_empty() {
-            window.focus(&gpui::Focusable::focus_handle(self.path.read(cx), cx));
+            window.focus(&ev_gui::Focusable::focus_handle(self.path.read(cx), cx));
         }
         let body = div()
             .w_full()
@@ -373,7 +373,7 @@ mod tests {
 #[cfg(test)]
 mod form_tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
     fn place(machine: &str, endpoint: &str) -> Place {
         Place {
@@ -383,7 +383,7 @@ mod form_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn archive_context_is_editable_and_transferred_without_auto_submission(
         cx: &mut TestAppContext,
     ) {
@@ -416,7 +416,7 @@ mod form_tests {
         form.read_with(cx, |form, cx| assert!(!form.has_draft(cx)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn connection_controls_work_without_reachable_servers(cx: &mut TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| DirectorySession::new(Vec::new(), cx));
         let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -430,7 +430,7 @@ mod form_tests {
         cx.run_until_parked();
         for selector in ["find-ssh-hosts", "add-machine"] {
             let bounds = cx.debug_bounds(selector).unwrap();
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
             cx.run_until_parked();
         }
         assert_eq!(*requests.borrow(), [true, false]);
@@ -452,7 +452,7 @@ mod form_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn keyboard_fills_and_submits_the_form(cx: &mut TestAppContext) {
         let (form, cx) =
             cx.add_window_view(|_, cx| DirectorySession::new(vec![place("mac", "/s")], cx));
@@ -538,7 +538,7 @@ mod form_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn choosing_remote_emits_its_explicit_client_and_clears_the_draft(cx: &mut TestAppContext) {
         let places = [true, false]
             .into_iter()
@@ -575,7 +575,7 @@ mod form_tests {
         assert!(format!("{:?}", events[0].client).contains("/remote"));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn general_button_uses_the_selected_machine_without_a_path(cx: &mut TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| {
             DirectorySession::new(
@@ -597,7 +597,7 @@ mod form_tests {
         });
         cx.run_until_parked();
         let button = cx.debug_bounds("start-general").unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         let events = events.borrow();
         assert_eq!(events.len(), 1);
@@ -619,9 +619,9 @@ mod form_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn enter_submits_the_directory_field_once(cx: &mut TestAppContext) {
-        use gpui::Focusable as _;
+        use ev_gui::Focusable as _;
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (form, cx) =
             cx.add_window_view(|_, cx| DirectorySession::new(vec![place("remote", "/remote")], cx));

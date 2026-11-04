@@ -1,7 +1,7 @@
 use super::*;
-use gpui::TestAppContext;
+use ev_gui::TestAppContext;
 
-#[gpui::test]
+#[ev_gui::test]
 fn normal_space_hides_highlights_but_preserves_repeat_search(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -40,7 +40,7 @@ fn normal_space_hides_highlights_but_preserves_repeat_search(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn persistent_find_input_navigates_and_returns_to_document(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -62,7 +62,7 @@ fn persistent_find_input_navigates_and_returns_to_document(cx: &mut TestAppConte
     cx.update(|window, cx| assert!(editor.read(cx).focus.is_focused(window)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -74,7 +74,7 @@ fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppCo
     cx.update(|window, cx| editor.update(cx, |editor, cx| editor.open_find(window, cx)));
     cx.simulate_input("Cmd-F");
     settle(&editor, cx);
-    let check = |cx: &mut gpui::VisualTestContext, row: usize| {
+    let check = |cx: &mut ev_gui::VisualTestContext, row: usize| {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
@@ -115,7 +115,7 @@ fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_prompt_shift_enter_navigates_previous(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -139,7 +139,7 @@ fn vim_prompt_shift_enter_navigates_previous(cx: &mut TestAppContext) {
     editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 0));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_prompt_buttons_navigate_multiple_hits(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -151,18 +151,18 @@ fn vim_prompt_buttons_navigate_multiple_hits(cx: &mut TestAppContext) {
     settle(&editor, cx);
     cx.update(|window, cx| window.draw(cx).clear());
     let next = cx.debug_bounds("find-next").unwrap();
-    cx.simulate_click(next.center(), gpui::Modifiers::default());
+    cx.simulate_click(next.center(), ev_gui::Modifiers::default());
     editor.read_with(cx, |e, _| {
         assert_eq!(e.cursor(), 8);
         assert!(e.search.prompt.is_some());
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let previous = cx.debug_bounds("find-previous").unwrap();
-    cx.simulate_click(previous.center(), gpui::Modifiers::default());
+    cx.simulate_click(previous.center(), ev_gui::Modifiers::default());
     editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 4));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContext) {
     let text = format!("hit\n{}hit", "line\n".repeat(200));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
@@ -191,7 +191,7 @@ fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_batch_preserves_document_and_steps(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -214,7 +214,7 @@ fn native_search_batch_preserves_document_and_steps(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.cursor(), 10));
 }
 
-fn settle(editor: &Entity<FileEditor>, cx: &mut gpui::VisualTestContext) {
+fn settle(editor: &Entity<FileEditor>, cx: &mut ev_gui::VisualTestContext) {
     for _ in 0..1000 {
         cx.run_until_parked();
         if editor.read_with(cx, |editor, _| {
@@ -227,7 +227,7 @@ fn settle(editor: &Entity<FileEditor>, cx: &mut gpui::VisualTestContext) {
     panic!("search worker timed out");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_wrap_empty_enter_no_match_and_escape(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -267,7 +267,7 @@ fn native_search_wrap_empty_enter_no_match_and_escape(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_cancel_restores_exact_offscreen_view_and_query(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -303,7 +303,7 @@ fn native_search_cancel_restores_exact_offscreen_view_and_query(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_does_not_intercept_insert_prefix_or_selection(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -328,7 +328,7 @@ fn native_search_does_not_intercept_insert_prefix_or_selection(cx: &mut TestAppC
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_query_clipboard_composition_and_grapheme_cursor(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -352,7 +352,7 @@ fn native_search_query_clipboard_composition_and_grapheme_cursor(cx: &mut TestAp
     editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 8));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_edits_undo_and_replacement_rescan_without_jump(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -385,7 +385,7 @@ fn native_search_edits_undo_and_replacement_rescan_without_jump(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_ime_query_and_prompt_keep_footer_geometry(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -437,7 +437,7 @@ fn native_search_ime_query_and_prompt_keep_footer_geometry(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_previews_from_fixed_origin_and_visual_search_does_not_edit(
     cx: &mut TestAppContext,
 ) {
@@ -464,7 +464,7 @@ fn native_search_previews_from_fixed_origin_and_visual_search_does_not_edit(
     editor.read_with(cx, |e, _| assert_eq!(e.cursor(), 7));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_empty_cancel_then_edit_does_not_reuse_old_source(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -486,7 +486,7 @@ fn native_search_empty_cancel_then_edit_does_not_reuse_old_source(cx: &mut TestA
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_search_paints_only_visible_clipped_matches(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -513,7 +513,7 @@ fn native_search_paints_only_visible_clipped_matches(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn search_escape_resets_every_visual_mode(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -536,7 +536,7 @@ fn search_escape_resets_every_visual_mode(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn search_pending_commands_remain_visible(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
@@ -557,7 +557,7 @@ fn search_pending_commands_remain_visible(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn unmatched_or_empty_preview_restores_origin_before_enter(cx: &mut TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());

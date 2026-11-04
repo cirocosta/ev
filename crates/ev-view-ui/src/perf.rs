@@ -54,7 +54,7 @@ use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
+use ev_gui::{Animation, AnimationElement, AnimationExt, ElementId, IntoElement};
 
 use chrome::Chrome;
 use signpost::Signposts;
@@ -156,7 +156,7 @@ static DISPLAY_REPORTS: Mutex<DisplayReports> = Mutex::new(DisplayReports {
 });
 
 /// Notes a display report; the renderer calls it on any thread.
-fn presented(report: gpui::Presented) {
+fn presented(report: ev_gui::Presented) {
     let mut reports = DISPLAY_REPORTS.lock().unwrap();
     match report.latency {
         Some(seconds) => {
@@ -257,7 +257,7 @@ pub fn started() {
                 print = Some(Print::Text);
             }
         }
-        gpui::observe_presents(presented);
+        ev_gui::observe_presents(presented);
         if presentations::requested(&spec, t.chrome.is_some()) {
             t.presentations = Some(presentations::Presentations::enable());
         }
@@ -382,7 +382,7 @@ pub fn animate<E: IntoElement + 'static>(
 
 /// Asks for another frame that draws `view` again, for work spread over
 /// frames, counted as an animation frame so the idle check sees it.
-pub fn next_frame(window: &mut gpui::Window, view: gpui::EntityId) {
+pub fn next_frame(window: &mut ev_gui::Window, view: ev_gui::EntityId) {
     count_animated();
     window.on_next_frame(move |_, cx| cx.notify(view));
 }
@@ -621,7 +621,7 @@ mod tests {
             scope.spawn(|| {
                 ready.wait();
                 for _ in 0..100_000 {
-                    presented(gpui::Presented {
+                    presented(ev_gui::Presented {
                         latency: Some(0.001),
                     });
                 }

@@ -1,11 +1,11 @@
 //! A bounded session preview, never another conversation fold.
 use std::cell::RefCell;
 
-use ev_protocol::{Entry, Item};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Entity, IntoElement, ParentElement, Styled, Subscription, div, prelude::*,
     px,
 };
+use ev_protocol::{Entry, Item};
 
 use super::{Connection, HideContextDock, OpenContextDock, SessionView};
 use crate::{
@@ -20,7 +20,7 @@ const PREVIEW_BYTES: usize = 2400;
 pub(super) struct Updated;
 
 pub(super) struct Dock {
-    target: gpui::WeakEntity<SessionView>,
+    target: ev_gui::WeakEntity<SessionView>,
     parsed: RefCell<(String, Vec<markdown::Block>)>,
     _updates: Subscription,
     _state: Subscription,
@@ -66,7 +66,7 @@ impl SessionView {
         &self,
         owner: &Entity<Self>,
         surface_height: f32,
-        cx: &gpui::App,
+        cx: &ev_gui::App,
     ) -> Option<AnyElement> {
         let dock = self.context_dock.as_ref()?;
         let target = dock.target.upgrade()?;
@@ -244,7 +244,7 @@ impl<'a> Preview<'a> {
     }
 }
 
-fn dock_header(owner: &Entity<SessionView>, status: &str, warning: bool) -> gpui::Div {
+fn dock_header(owner: &Entity<SessionView>, status: &str, warning: bool) -> ev_gui::Div {
     let open = owner.clone();
     let hide = owner.clone();
     div()
@@ -321,7 +321,7 @@ fn dock_header(owner: &Entity<SessionView>, status: &str, warning: bool) -> gpui
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
     use serde_json::{Value, json};
 
     fn view(cx: &mut Context<SessionView>) -> SessionView {
@@ -356,7 +356,7 @@ mod tests {
         view.connection = Connection::Live;
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_pairs_answers_with_the_latest_question(cx: &mut TestAppContext) {
         let target = cx.new(view);
         target.update(cx, |view, cx| {
@@ -401,7 +401,7 @@ mod tests {
     ) -> (
         Entity<SessionView>,
         Entity<SessionView>,
-        &mut gpui::VisualTestContext,
+        &mut ev_gui::VisualTestContext,
     ) {
         let target = cx.new(view);
         target.update(cx, populate);
@@ -409,7 +409,7 @@ mod tests {
             cx.set_global(crate::layout::Panes::default());
             view(cx)
         });
-        cx.simulate_resize(gpui::size(px(650.), px(650.)));
+        cx.simulate_resize(ev_gui::size(px(650.), px(650.)));
         owner.update(cx, |view, cx| {
             view.prefill("Keep my draft\nand its second line", cx);
             view.set_context_dock(Some(target.clone()), cx);
@@ -423,14 +423,14 @@ mod tests {
         (owner, target, cx)
     }
 
-    fn draw(cx: &mut gpui::VisualTestContext) {
+    fn draw(cx: &mut ev_gui::VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear();
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_streaming_redraws_only_the_owner_composer(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
         let before = owner.read_with(cx, |view, cx| view.panes.transcript_renders(cx));
@@ -466,7 +466,7 @@ mod tests {
         assert!(cx.debug_bounds("context-dock-hide").is_some());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn ordinary_fork_streaming_updates_the_same_preview(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
         let before = owner.read_with(cx, |view, cx| view.panes.composer_renders(cx));
@@ -489,7 +489,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_narrow_surface_bounds_long_reply_and_draft(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
         owner.update(cx, |view, cx| {
@@ -497,7 +497,7 @@ mod tests {
         });
         target.update(cx, |view, cx| apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"\n".repeat(400)}}), cx));
         cx.run_until_parked();
-        cx.simulate_resize(gpui::size(px(460.), px(480.)));
+        cx.simulate_resize(ev_gui::size(px(460.), px(480.)));
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
@@ -514,7 +514,7 @@ mod tests {
         assert!(shell.top() >= px(0.));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_reset_then_lost_clears_answer_before_replay(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
         owner.read_with(cx, |view, _| {
@@ -556,7 +556,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_replacement_drops_old_subscriptions(cx: &mut TestAppContext) {
         let (owner, target, cx) = dock_fixture(cx);
         let replacement = cx.new(view);

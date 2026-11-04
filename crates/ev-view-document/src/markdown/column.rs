@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, AvailableSpace, Bounds, Display, Element, ElementId, FlexDirection,
     GlobalElementId, IntoElement, LayoutId, Length, ListOffset, ListState, ParentElement, Pixels,
     Position, Style, Styled, TextStyleRefinement, Window, div, px, relative, size,
@@ -624,7 +624,7 @@ impl Element for Column {
         let style = Style {
             display: Display::Flex,
             flex_direction: FlexDirection::Column,
-            gap: gpui::Size {
+            gap: ev_gui::Size {
                 width: px(0.).into(),
                 height: px(GAP).into(),
             },
@@ -885,7 +885,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    use gpui::{
+    use ev_gui::{
         IntoElement, ListAlignment, ListState, ParentElement, Pixels, Render, Styled, StyledText,
         TextLayout, px,
     };
@@ -904,11 +904,11 @@ mod tests {
     impl Render for Answer {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let (width, keyed, texts) = (self.width.clone(), self.keyed, self.texts.clone());
-            let list = gpui::list(self.list.clone(), move |_, _, _| {
+            let list = ev_gui::list(self.list.clone(), move |_, _, _| {
                 texts.borrow_mut().clear();
                 let key = width.get().filter(|_| keyed).map(|w| (1, w));
                 let mut column = Column::new("blocks".into(), key, None, None);
@@ -916,7 +916,7 @@ mod tests {
                     let text = StyledText::new("word ".repeat(1 + b * 7 % 40));
                     texts.borrow_mut().push(text.layout().clone());
                     column.block(
-                        gpui::div()
+                        ev_gui::div()
                             .text_size(px(13.5))
                             .child(text)
                             .into_any_element(),
@@ -926,7 +926,7 @@ mod tests {
                 column.into_any_element()
             })
             .size_full();
-            gpui::div().size_full().child(Probe {
+            ev_gui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
                 shift: None,
@@ -936,8 +936,8 @@ mod tests {
 
     /// Blocks laid out near the view sit exactly where the whole column
     /// puts them, though the blocks between are stood in for.
-    #[gpui::test]
-    fn blocks_in_view_sit_where_the_whole_column_puts_them(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn blocks_in_view_sit_where_the_whole_column_puts_them(cx: &mut ev_gui::TestAppContext) {
         let windows = [true, false].map(|keyed| {
             let texts = Rc::new(RefCell::new(Vec::new()));
             let list = ListState::new(1, ListAlignment::Top, px(200.));
@@ -953,7 +953,7 @@ mod tests {
         for step in 0..12 {
             for (window, list, _) in &windows {
                 list.scroll_by(px(if step < 8 { 150. } else { -90. }));
-                gpui::AnyWindowHandle::from(*window)
+                ev_gui::AnyWindowHandle::from(*window)
                     .update(cx, |_, window, cx| {
                         window.refresh();
                         window.draw(cx).clear();
@@ -990,11 +990,11 @@ mod tests {
     impl Render for WideTable {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let (width, blocks) = (self.width.clone(), self.blocks.clone());
-            let list = gpui::list(self.list.clone(), move |_, _, _| {
+            let list = ev_gui::list(self.list.clone(), move |_, _, _| {
                 let key = width.get().map(|w| (1, w));
                 let mut column = Column::new("blocks".into(), key, None, None);
                 let diagrams = crate::markdown::Diagrams::default();
@@ -1004,7 +1004,7 @@ mod tests {
                 column.into_any_element()
             })
             .size_full();
-            gpui::div().size_full().child(Probe {
+            ev_gui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
                 shift: None,
@@ -1014,8 +1014,8 @@ mod tests {
 
     /// A table scrolled sideways keeps its place when the column stands
     /// in for it while the answer stays in view.
-    #[gpui::test]
-    fn a_table_keeps_its_sideways_scroll_out_of_view(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_table_keeps_its_sideways_scroll_out_of_view(cx: &mut ev_gui::TestAppContext) {
         let head = (0..10).map(|c| format!("column {c}")).collect::<Vec<_>>();
         let cells = ["a fairly long cell of words"; 10];
         let mut source = format!(
@@ -1034,8 +1034,8 @@ mod tests {
             width: Rc::default(),
             blocks: crate::markdown::parse(&source),
         });
-        cx.simulate_resize(gpui::size(px(800.), px(600.)));
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(ev_gui::size(px(800.), px(600.)));
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -1044,11 +1044,11 @@ mod tests {
         draw(cx);
         draw(cx);
         let before = cx.debug_bounds("table").expect("table in view");
-        let at = before.origin + gpui::point(px(40.), px(10.));
-        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        let at = before.origin + ev_gui::point(px(40.), px(10.));
+        cx.simulate_mouse_move(at, None, ev_gui::Modifiers::default());
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: at,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-120.), px(0.))),
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(-120.), px(0.))),
             ..Default::default()
         });
         draw(cx);
@@ -1078,19 +1078,19 @@ mod tests {
         capped: bool,
         built: Rc<Cell<usize>>,
         pending: super::Pending,
-        texts: Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>,
+        texts: Rc<RefCell<Vec<Option<ev_gui::Bounds<Pixels>>>>>,
     }
 
     impl Render for Guessed {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let (width, guessed, texts) = (self.width.clone(), self.guess, self.texts.clone());
             let pending = self.pending.clone();
             let (capped, built) = (self.capped, self.built.clone());
-            let list = gpui::list(self.list.clone(), move |ix, _, _| {
+            let list = ev_gui::list(self.list.clone(), move |ix, _, _| {
                 built.set(0);
                 *texts.borrow_mut() = vec![None; 80];
                 let key = width
@@ -1120,7 +1120,7 @@ mod tests {
                         built.set(built.get() + 1);
                         let text = StyledText::new("word ".repeat(1 + b * 7 % 40));
                         let texts = texts.clone();
-                        gpui::div()
+                        ev_gui::div()
                             .text_size(px(13.5))
                             .child(text)
                             .on_children_prepainted(move |bounds, _, _| {
@@ -1137,14 +1137,14 @@ mod tests {
                     }
                 }
                 if capped {
-                    gpui::div().w(px(720.)).child(column).into_any_element()
+                    ev_gui::div().w(px(720.)).child(column).into_any_element()
                 } else {
                     column.into_any_element()
                 }
             })
             .size_full();
             let shift = guessed.then(|| (self.list.clone(), self.pending.clone()));
-            gpui::div().size_full().child(Probe {
+            ev_gui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
                 shift,
@@ -1153,9 +1153,9 @@ mod tests {
     }
 
     fn guessed_window(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
         guessed: bool,
-    ) -> (ListState, Texts, gpui::AnyWindowHandle) {
+    ) -> (ListState, Texts, ev_gui::AnyWindowHandle) {
         let texts = Rc::new(RefCell::new(Vec::new()));
         // the answer arrives once the window has its size.
         let list = ListState::new(0, ListAlignment::Top, px(200.));
@@ -1168,14 +1168,14 @@ mod tests {
             pending: Rc::default(),
             texts: texts.clone(),
         };
-        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| view));
-        cx.simulate_window_resize(window, gpui::size(px(500.), px(400.)));
+        let window = ev_gui::AnyWindowHandle::from(cx.add_window(|_, _| view));
+        cx.simulate_window_resize(window, ev_gui::size(px(500.), px(400.)));
         draw(cx, window);
         list.reset(1);
         (list, texts, window)
     }
 
-    fn draw(cx: &mut gpui::TestAppContext, window: gpui::AnyWindowHandle) {
+    fn draw(cx: &mut ev_gui::TestAppContext, window: ev_gui::AnyWindowHandle) {
         window
             .update(cx, |_, window, cx| {
                 window.refresh();
@@ -1185,7 +1185,7 @@ mod tests {
     }
 
     /// The blocks in view, top to bottom, by their bounds.
-    fn in_view(list: &ListState, texts: &Texts) -> Vec<(usize, gpui::Bounds<Pixels>)> {
+    fn in_view(list: &ListState, texts: &Texts) -> Vec<(usize, ev_gui::Bounds<Pixels>)> {
         let view = list.viewport_bounds();
         texts
             .borrow()
@@ -1202,12 +1202,12 @@ mod tests {
     /// place: before every height above is measured, rounding may put a
     /// block a device pixel off.
     fn near(
-        shown: &[(usize, gpui::Bounds<Pixels>)],
-        expected: &[(usize, gpui::Bounds<Pixels>)],
+        shown: &[(usize, ev_gui::Bounds<Pixels>)],
+        expected: &[(usize, ev_gui::Bounds<Pixels>)],
         at: &str,
     ) {
         let blocks =
-            |v: &[(usize, gpui::Bounds<Pixels>)]| v.iter().map(|b| b.0).collect::<Vec<_>>();
+            |v: &[(usize, ev_gui::Bounds<Pixels>)]| v.iter().map(|b| b.0).collect::<Vec<_>>();
         assert_eq!(blocks(shown), blocks(expected), "blocks in view at {at}");
         for ((b, s), (_, e)) in shown.iter().zip(expected) {
             let off = (s.top() - e.top())
@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     /// Where each block's text was drawn this frame.
-    type Texts = Rc<RefCell<Vec<Option<gpui::Bounds<Pixels>>>>>;
+    type Texts = Rc<RefCell<Vec<Option<ev_gui::Bounds<Pixels>>>>>;
 
     struct ChangingHeights {
         list: ListState,
@@ -1231,13 +1231,13 @@ mod tests {
     impl Render for ChangingHeights {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let (width, pending, changed) =
                 (self.width.clone(), self.pending.clone(), self.changed);
             let navigate = self.navigate.clone();
-            let list = gpui::list(self.list.clone(), move |row, _, _| {
+            let list = ev_gui::list(self.list.clone(), move |row, _, _| {
                 let key = width.get().map(|w| (1, w));
                 let mut column = Column::new("changing".into(), key, None, None).guessed(
                     |_, _| px(40.),
@@ -1249,19 +1249,19 @@ mod tests {
                 );
                 for ix in 0..20 {
                     column.block(
-                        gpui::div()
+                        ev_gui::div()
                             .h(px(if ix == changed { 200. } else { 40. }))
                             .into_any_element(),
                         0..0,
                     );
                 }
                 let (pending, navigate) = (pending.clone(), navigate.clone());
-                gpui::div()
+                ev_gui::div()
                     .relative()
                     .pt(px(17.))
                     .child(column)
                     .child(
-                        gpui::canvas(
+                        ev_gui::canvas(
                             move |_, window, _| {
                                 if pending.borrow().is_some() && navigate.replace(false) {
                                     let mut wanted = window.content_mask().bounds;
@@ -1279,7 +1279,7 @@ mod tests {
                     .into_any_element()
             })
             .size_full();
-            gpui::div().size_full().child(Probe {
+            ev_gui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
                 shift: Some((self.list.clone(), self.pending.clone())),
@@ -1288,7 +1288,7 @@ mod tests {
     }
 
     fn assert_measured_scroll(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
         changed: usize,
         start: f32,
         target: f32,
@@ -1296,16 +1296,16 @@ mod tests {
     ) {
         let list = ListState::new(0, ListAlignment::Top, px(0.));
         let pending: super::Pending = Rc::default();
-        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
+        let window = ev_gui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
             list: list.clone(),
             width: Rc::default(),
             pending: pending.clone(),
             changed,
             navigate: Rc::default(),
         }));
-        cx.simulate_window_resize(window, gpui::size(px(500.), px(100.)));
+        cx.simulate_window_resize(window, ev_gui::size(px(500.), px(100.)));
         list.reset(1);
-        list.scroll_to(gpui::ListOffset {
+        list.scroll_to(ev_gui::ListOffset {
             item_ix: 0,
             offset_in_item: px(start),
         });
@@ -1325,8 +1325,8 @@ mod tests {
         assert_eq!(list.logical_scroll_top().offset_in_item, px(expected));
     }
 
-    #[gpui::test]
-    fn pending_height_growth_keeps_the_reader_on_the_same_text(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn pending_height_growth_keeps_the_reader_on_the_same_text(cx: &mut ev_gui::TestAppContext) {
         for (changed, start, target, expected) in [
             // not pulled back across a block.
             (0, 200., 0., 0.),
@@ -1341,20 +1341,20 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn pending_height_growth_yields_to_same_frame_navigation(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn pending_height_growth_yields_to_same_frame_navigation(cx: &mut ev_gui::TestAppContext) {
         let list = ListState::new(0, ListAlignment::Top, px(0.));
         let navigate = Rc::new(Cell::new(true));
-        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
+        let window = ev_gui::AnyWindowHandle::from(cx.add_window(|_, _| ChangingHeights {
             list: list.clone(),
             width: Rc::default(),
             pending: Rc::default(),
             changed: 0,
             navigate: navigate.clone(),
         }));
-        cx.simulate_window_resize(window, gpui::size(px(500.), px(100.)));
+        cx.simulate_window_resize(window, ev_gui::size(px(500.), px(100.)));
         list.reset(1);
-        list.scroll_to(gpui::ListOffset {
+        list.scroll_to(ev_gui::ListOffset {
             item_ix: 0,
             offset_in_item: px(200.),
         });
@@ -1426,10 +1426,10 @@ mod tests {
     /// A long answer that lands at the tail of a list shows its end at
     /// once, laid out as the whole column lays it out, and keeps it in
     /// place over the frames that measure the blocks above it.
-    #[gpui::test]
-    fn an_answer_that_lands_keeps_its_end_in_place(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn an_answer_that_lands_keeps_its_end_in_place(cx: &mut ev_gui::TestAppContext) {
         let (whole_list, whole_texts, whole) = guessed_window(cx, false);
-        whole_list.scroll_to(gpui::ListOffset {
+        whole_list.scroll_to(ev_gui::ListOffset {
             item_ix: 1,
             offset_in_item: px(0.),
         });
@@ -1439,7 +1439,7 @@ mod tests {
         assert!(expected.len() > 3, "blocks in view: {expected:?}");
 
         let (list, texts, guessed) = guessed_window(cx, true);
-        list.scroll_to(gpui::ListOffset {
+        list.scroll_to(ev_gui::ListOffset {
             item_ix: 1,
             offset_in_item: px(0.),
         });
@@ -1465,8 +1465,8 @@ mod tests {
         assert!(frames > 1, "measured over frames: {frames}");
         // scrolled to the top, the blocks sit where the whole column puts
         // them: every height was measured.
-        list.scroll_to(gpui::ListOffset::default());
-        whole_list.scroll_to(gpui::ListOffset::default());
+        list.scroll_to(ev_gui::ListOffset::default());
+        whole_list.scroll_to(ev_gui::ListOffset::default());
         for window in [guessed, whole] {
             draw(cx, window);
             draw(cx, window);
@@ -1477,8 +1477,8 @@ mod tests {
     /// While the width moves, blocks in view are laid out at the new
     /// width as the whole column lays them out, and nothing out of view
     /// is measured; once it rests, the rest is.
-    #[gpui::test]
-    fn resizing_lays_out_the_blocks_in_view_exactly(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn resizing_lays_out_the_blocks_in_view_exactly(cx: &mut ev_gui::TestAppContext) {
         let (whole_list, whole_texts, whole) = guessed_window(cx, false);
         let (list, texts, guessed) = guessed_window(cx, true);
         draw(cx, whole);
@@ -1489,7 +1489,7 @@ mod tests {
         for step in 1..8u8 {
             let width = px(500. - 20. * f32::from(step));
             for window in [whole, guessed] {
-                cx.simulate_window_resize(window, gpui::size(width, px(400.)));
+                cx.simulate_window_resize(window, ev_gui::size(width, px(400.)));
                 draw(cx, window);
             }
             let sizes = |list: &ListState, texts: &Texts| {
@@ -1519,12 +1519,12 @@ mod tests {
 
     /// A capped width reuses heights during a drag but leaves unknown
     /// offscreen blocks alone until the raw container width rests.
-    #[gpui::test]
-    fn capped_resize_defers_far_blocks_until_container_rests(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn capped_resize_defers_far_blocks_until_container_rests(cx: &mut ev_gui::TestAppContext) {
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let texts: Texts = Rc::default();
         let built = Rc::new(Cell::new(0));
-        let window = gpui::AnyWindowHandle::from(cx.add_window(|_, _| Guessed {
+        let window = ev_gui::AnyWindowHandle::from(cx.add_window(|_, _| Guessed {
             list: list.clone(),
             width: Rc::default(),
             guess: true,
@@ -1533,16 +1533,16 @@ mod tests {
             pending: Rc::default(),
             texts: texts.clone(),
         }));
-        cx.simulate_window_resize(window, gpui::size(px(900.), px(400.)));
+        cx.simulate_window_resize(window, ev_gui::size(px(900.), px(400.)));
         draw(cx, window);
         list.reset(1);
         draw(cx, window);
         let first = built.get();
         let expected = in_view(&list, &texts);
-        assert_ne!(expected, [] as [(usize, gpui::Bounds<Pixels>); 0]);
+        assert_ne!(expected, [] as [(usize, ev_gui::Bounds<Pixels>); 0]);
         for width in [880., 860., 840.] {
             // resizing draws one frame; another draw would test a stable width.
-            cx.simulate_window_resize(window, gpui::size(px(width), px(400.)));
+            cx.simulate_window_resize(window, ev_gui::size(px(width), px(400.)));
             assert!(
                 built.get() <= first,
                 "drag built {} blocks, initial near blocks {first}",
@@ -1570,8 +1570,8 @@ mod tests {
     impl Render for Selectable {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let (width, blocks, pending) = (
                 self.width.clone(),
@@ -1579,7 +1579,7 @@ mod tests {
                 self.pending.clone(),
             );
             let list =
-                gpui::list(self.list.clone(), move |ix, _, _| {
+                ev_gui::list(self.list.clone(), move |ix, _, _| {
                     let (width, blocks, pending) = (width.clone(), blocks.clone(), pending.clone());
                     crate::selection::scope_as("answer".into(), move |selection| {
                         let key = width.get().map(|w| (1, w));
@@ -1599,7 +1599,7 @@ mod tests {
                     .into_any_element()
                 })
                 .size_full();
-            gpui::div().size_full().child(Probe {
+            ev_gui::div().size_full().child(Probe {
                 child: list.into_any_element(),
                 width: self.width.clone(),
                 shift: Some((self.list.clone(), self.pending.clone())),
@@ -1609,8 +1609,8 @@ mod tests {
 
     /// A press over an answer while its column measures blocks out of
     /// view finds only texts laid out in view.
-    #[gpui::test]
-    fn a_press_while_measuring_hits_only_texts_in_view(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_press_while_measuring_hits_only_texts_in_view(cx: &mut ev_gui::TestAppContext) {
         let mut source = String::new();
         for p in 0..40 {
             source.push_str("| a | b |\n|---|---|\n| `x` | y |\n\n");
@@ -1625,13 +1625,13 @@ mod tests {
             blocks: crate::markdown::parse(&source),
         };
         let (_, cx) = cx.add_window_view(|_, _| view);
-        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.simulate_resize(ev_gui::size(px(500.), px(400.)));
         list.reset(1);
-        list.scroll_to(gpui::ListOffset {
+        list.scroll_to(ev_gui::ListOffset {
             item_ix: 1,
             offset_in_item: px(0.),
         });
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -1640,8 +1640,8 @@ mod tests {
         draw(cx);
         // this frame measures blocks above the view.
         draw(cx);
-        let at = gpui::point(px(100.), px(300.));
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        let at = ev_gui::point(px(100.), px(300.));
+        cx.simulate_mouse_down(at, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
     }
 }

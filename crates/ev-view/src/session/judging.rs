@@ -1,10 +1,10 @@
 //! The session's goal and Jev's verdicts on its turns.
 
 use ev_client::Client;
+use ev_gui::{AnyElement, Context, Div, Entity, IntoElement, ParentElement, Styled, Window, div};
 use ev_protocol::{
     Entry, GOAL_CLEAR, GOAL_CLEARED, GOAL_EDIT, GOAL_PAUSE, GOAL_RESUME, GOAL_SET, VERDICT_VERIFIED,
 };
-use gpui::{AnyElement, Context, Div, Entity, IntoElement, ParentElement, Styled, Window, div};
 
 use super::rows::Row;
 use super::{JevContinue, SessionView};

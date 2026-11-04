@@ -4,7 +4,7 @@
 //! and a test implementation of the `ForegroundExecutor` and `BackgroundExecutor` which ensure that your tests run
 //! deterministically even in the face of arbitrary parallelism.
 //!
-//! The output of the `gpui::test` macro is understood by other rust test runners, so you can use it with `cargo test`
+//! The output of the `ev_gui::test` macro is understood by other rust test runners, so you can use it with `cargo test`
 //! or `cargo-nextest`, or another runner of your choice.
 //!
 //! To make it possible to test collaborative user interfaces (like Zed) you can ask for as many different contexts
@@ -15,12 +15,12 @@
 //! ```
 //! use gpui;
 //!
-//! #[gpui::test]
+//! #[ev_gui::test]
 //! async fn test_example(cx: &TestAppContext) {
 //!   assert!(true)
 //! }
 //!
-//! #[gpui::test]
+//! #[ev_gui::test]
 //! async fn test_collaboration_example(cx_a: &TestAppContext, cx_b: &TestAppContext) {
 //!   assert!(true)
 //! }
@@ -36,7 +36,7 @@ use std::{
 };
 
 /// Run the given test function with the configured parameters.
-/// This is intended for use with the `gpui::test` macro
+/// This is intended for use with the `ev_gui::test` macro
 /// and generally should not be used directly.
 pub fn run_test(
     num_iterations: usize,

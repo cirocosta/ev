@@ -5,7 +5,7 @@
 use ev_client::{
     REQUEST_ACCEPTED, REQUEST_DONE, REQUEST_FAILED, REQUEST_RUNNING, VOICE_ERROR, VOICE_MUTED,
 };
-use gpui::{
+use ev_gui::{
     AnyElement, App, Entity, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*, px,
     relative,
 };
@@ -156,8 +156,8 @@ fn problem_row(hub: &Entity<Voice>, text: &str, retry: Box<dyn Fn(&mut App)>) ->
 pub fn quiet_button(
     id: &'static str,
     label: &'static str,
-    hover: gpui::Rgba,
-) -> gpui::Stateful<gpui::Div> {
+    hover: ev_gui::Rgba,
+) -> ev_gui::Stateful<ev_gui::Div> {
     clickable(id)
         .h(px(22.))
         .px_2()

@@ -1,7 +1,7 @@
 //! The document owns its modal; switching documents drops it with the preview.
 use super::FilePreview;
 use crate::{diagram, theme};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, KeyDownEvent, MouseButton, Window, anchored, deferred, div, point,
     prelude::*, px,
 };
@@ -16,7 +16,7 @@ impl FilePreview {
     pub(super) fn modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let hash = self.expanded?;
         let size = window.viewport_size();
-        let close = cx.listener(|preview, _: &gpui::MouseDownEvent, window, cx| {
+        let close = cx.listener(|preview, _: &ev_gui::MouseDownEvent, window, cx| {
             // the scrim's default mouse focus would undo the restored preview focus.
             window.prevent_default();
             cx.stop_propagation();
@@ -46,7 +46,7 @@ impl FilePreview {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.72))
+            .bg(ev_gui::black().opacity(0.72))
             .on_key_down(keys)
             .on_mouse_down(MouseButton::Left, close)
             .child(panel);

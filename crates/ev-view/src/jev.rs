@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use ev_client::Verdict;
+use ev_gui::{Div, Entity, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px, relative};
 use ev_protocol::{
     VERDICT_CHECKING, VERDICT_NOT_DONE, VERDICT_UNAVAILABLE, VERDICT_UNCERTAIN, VERDICT_VERIFIED,
 };
-use gpui::{Div, Entity, FontWeight, ParentElement, Rgba, Styled, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
@@ -93,7 +93,7 @@ pub const RESUME: &str = "Resume working toward the goal: ";
 
 /// A turn that Jev's Continue started, in place of the reader's bubble:
 /// named, with the reason it gave.
-pub fn continued(reason: &str) -> gpui::AnyElement {
+pub fn continued(reason: &str) -> ev_gui::AnyElement {
     div()
         .flex()
         .items_center()
@@ -118,7 +118,7 @@ pub fn continued(reason: &str) -> gpui::AnyElement {
 }
 
 /// A turn that resumed a goal, in place of the steer the server wrote.
-pub fn resumed() -> gpui::AnyElement {
+pub fn resumed() -> ev_gui::AnyElement {
     div()
         .flex()
         .items_center()
@@ -180,7 +180,7 @@ pub fn line(v: &Verdict, open: bool, continues: bool, view: &Entity<SessionView>
         .child(div().flex_1());
     if judged {
         row = row.child(
-            clickable(gpui::ElementId::Name(format!("jev-why/{turn}").into()))
+            clickable(ev_gui::ElementId::Name(format!("jev-why/{turn}").into()))
                 .flex_none()
                 .flex()
                 .items_center()

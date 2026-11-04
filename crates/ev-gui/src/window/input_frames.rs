@@ -102,8 +102,8 @@ mod tests {
 #[cfg(test)]
 mod clock_tests {
     use crate::{
-        self as gpui, Context, IntoElement, Render, ScrollWheelEvent, Styled as _, TestAppContext,
-        VisualTestContext, Window, div, point, px,
+        self as ev_gui, Context, IntoElement, Render, ScrollWheelEvent, Styled as _,
+        TestAppContext, VisualTestContext, Window, div, point, px,
     };
     use std::time::{Duration, Instant};
 
@@ -128,7 +128,7 @@ mod clock_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_scroll_keeps_one_clock_in_an_active_window(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Feed);
         cx.update(|window, _| window.activate_window());
@@ -140,7 +140,7 @@ mod clock_tests {
 
     /// macOS scrolls the window under the pointer whether or not it has
     /// focus, so a reader scrolls ev beside the window they type in.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_scroll_keeps_one_clock_in_an_inactive_window(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Feed);
         assert!(!cx.update(|window, _| window.is_window_active()));
@@ -148,7 +148,7 @@ mod clock_tests {
         assert_eq!(cx.frame_clock_starts(), 0);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn the_clock_stops_once_input_is_old(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Feed);
         scroll(cx);
@@ -167,7 +167,7 @@ mod clock_tests {
 #[cfg(test)]
 mod draw_clock_tests {
     use crate::{
-        self as gpui, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+        self as ev_gui, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
     };
     use std::time::{Duration, Instant};
 
@@ -182,7 +182,7 @@ mod draw_clock_tests {
     /// A streamed answer changes the window every other refresh with no
     /// input: restarting the clock between its updates would show each
     /// one a refresh late.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_stream_of_updates_keeps_one_clock(cx: &mut TestAppContext) {
         let (feed, cx) = cx.add_window_view(|_, _| Feed);
         cx.update(|window, _| {
@@ -204,7 +204,7 @@ mod draw_clock_tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn the_clock_stops_once_drawing_is_old(cx: &mut TestAppContext) {
         let (feed, cx) = cx.add_window_view(|_, _| Feed);
         let old = Instant::now() - Duration::from_secs(2);

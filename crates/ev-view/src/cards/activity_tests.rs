@@ -1,8 +1,8 @@
 //! Activity cards use the production rows and the session's real click handlers.
 
 use super::*;
+use ev_gui::{Context, Render, TestAppContext, VisualTestContext, Window};
 use ev_protocol::{ToolCall, ToolResult};
-use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
 use serde_json::json;
 use std::fmt::Write as _;
 
@@ -72,7 +72,7 @@ impl Render for ChildNavigation {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) = cx.add_window_view(|_, _| ChildNavigation {
@@ -80,14 +80,14 @@ fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext)
         machine: "remote".into(),
         width: 900.,
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(500.)));
     draw(cx);
     let label = cx.debug_bounds("activity-child-name").unwrap();
     assert!(
         label.size.width <= px(360.),
         "long tasks must not fill wide rows"
     );
-    cx.simulate_mouse_move(label.center(), None, gpui::Modifiers::default());
+    cx.simulate_mouse_move(label.center(), None, ev_gui::Modifiers::default());
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
@@ -95,7 +95,7 @@ fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext)
     assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), label);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppContext) {
     let mut id_width = None;
     for width in [360., 900.] {
@@ -122,7 +122,7 @@ fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppConte
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
     cx: &mut TestAppContext,
 ) {
@@ -148,7 +148,7 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
             .expect("subagent name is the navigation target");
         let row = cx.debug_bounds("activity-tool-0-0").unwrap();
         assert!(name.left() > row.left() && name.right() <= row.right());
-        cx.simulate_click(name.center(), gpui::Modifiers::default());
+        cx.simulate_click(name.center(), ev_gui::Modifiers::default());
         assert_eq!(
             opened.borrow().as_slice(),
             &[(
@@ -157,11 +157,11 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
             )]
         );
         let task = cx.debug_bounds("activity-child-task").unwrap();
-        cx.simulate_click(task.center(), gpui::Modifiers::default());
+        cx.simulate_click(task.center(), ev_gui::Modifiers::default());
         assert_eq!(opened.borrow().len(), 1, "the task must not navigate");
         cx.simulate_click(
-            gpui::point(row.left() + px(6.), row.center().y),
-            gpui::Modifiers::default(),
+            ev_gui::point(row.left() + px(6.), row.center().y),
+            ev_gui::Modifiers::default(),
         );
         assert_eq!(
             opened.borrow().len(),
@@ -216,7 +216,7 @@ impl Render for NoteNavigation {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAppContext) {
     let id = "a".repeat(32);
     for recipient_machine in [None, Some(""), Some("remote")] {
@@ -243,7 +243,7 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
         let link = cx
             .debug_bounds("activity-child-name")
             .expect("recipient ID must be a session link");
-        cx.simulate_click(link.center(), gpui::Modifiers::default());
+        cx.simulate_click(link.center(), ev_gui::Modifiers::default());
         assert_eq!(
             opened.borrow().as_slice(),
             &[(
@@ -256,8 +256,8 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
         );
         let row = cx.debug_bounds("activity-tool-0-0").unwrap();
         cx.simulate_click(
-            gpui::point(row.left() + px(6.), row.center().y),
-            gpui::Modifiers::default(),
+            ev_gui::point(row.left() + px(6.), row.center().y),
+            ev_gui::Modifiers::default(),
         );
         assert_eq!(opened.borrow().len(), 1, "disclosure must not navigate");
         cx.update(|window, _| {
@@ -276,7 +276,7 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn session_note_summary_does_not_guess_a_recipient(cx: &mut TestAppContext) {
     for recipients in [
         json!([]),
@@ -434,7 +434,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn unified_running_header_does_not_preview_completed_tools(cx: &mut TestAppContext) {
     let view = session(cx);
     for kind in [
@@ -456,7 +456,7 @@ fn unified_running_header_does_not_preview_completed_tools(cx: &mut TestAppConte
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut TestAppContext) {
     let view = session(cx);
     for width in [360., 720.] {
@@ -511,9 +511,9 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
 }
 
 fn assert_activity_title_fits(
-    card: gpui::Bounds<gpui::Pixels>,
-    disclosure: gpui::Bounds<gpui::Pixels>,
-    title: gpui::Bounds<gpui::Pixels>,
+    card: ev_gui::Bounds<ev_gui::Pixels>,
+    disclosure: ev_gui::Bounds<ev_gui::Pixels>,
+    title: ev_gui::Bounds<ev_gui::Pixels>,
     kind: Kind,
     width: f32,
 ) {
@@ -537,8 +537,8 @@ fn assert_activity_title_fits(
 
 fn assert_failure_status_fits(
     cx: &mut VisualTestContext,
-    title: gpui::Bounds<gpui::Pixels>,
-    card: gpui::Bounds<gpui::Pixels>,
+    title: ev_gui::Bounds<ev_gui::Pixels>,
+    card: ev_gui::Bounds<ev_gui::Pixels>,
     width: f32,
 ) {
     let status = cx.debug_bounds("activity-status").unwrap();
@@ -571,14 +571,14 @@ fn event(
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).expect(selector);
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     draw(cx);
     cx.run_until_parked();
     draw(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_machine_raw_clicks_are_independent_per_call(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let mut panes = crate::layout::Panes::default();
@@ -639,7 +639,7 @@ fn activity_machine_raw_clicks_are_independent_per_call(cx: &mut TestAppContext)
         v.toggle(key(0), cx);
     });
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view.clone()));
-    cx.simulate_resize(gpui::size(px(720.), px(6000.)));
+    cx.simulate_resize(ev_gui::size(px(720.), px(6000.)));
     cx.run_until_parked();
     draw(cx);
     // the column-width probe notifies after the resize's first layout.
@@ -704,7 +704,7 @@ impl Render for Commands {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_expanded_commands_preserve_transport_and_selections_are_independent(
     cx: &mut TestAppContext,
 ) {
@@ -718,11 +718,11 @@ fn activity_expanded_commands_preserve_transport_and_selections_are_independent(
             "activity-command-1"
         };
         let card = cx.debug_bounds(selector).unwrap();
-        let from = card.origin + gpui::point(px(47.), px(39.));
-        let to = from + gpui::point(px(640.), px(0.));
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        let from = card.origin + ev_gui::point(px(47.), px(39.));
+        let to = from + ev_gui::point(px(640.), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         let command = format!("ssh -o BatchMode=yes tokyo 'printf exact-{item}'");
         assert_eq!(
@@ -776,7 +776,7 @@ impl Render for RawPreview {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_raw_true_does_not_bypass_full_false_output_cap(cx: &mut TestAppContext) {
     let view = session(cx);
     let mut heights = Vec::new();
@@ -785,7 +785,7 @@ fn activity_raw_true_does_not_bypass_full_false_output_cap(cx: &mut TestAppConte
             view: view.clone(),
             full,
         });
-        cx.simulate_resize(gpui::size(px(720.), px(2200.)));
+        cx.simulate_resize(ev_gui::size(px(720.), px(2200.)));
         draw(cx);
         heights.push(cx.debug_bounds("activity-raw-preview").unwrap().size.height);
     }
@@ -836,7 +836,7 @@ impl Render for MachineSelections {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_machine_names_and_resources_copy_independently_across_redraws(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) = cx.add_window_view(|_, _| MachineSelections(view));
@@ -851,11 +851,11 @@ fn activity_machine_names_and_resources_copy_independently_across_redraws(cx: &m
     ] {
         draw(cx);
         let bounds = cx.debug_bounds(selector).unwrap();
-        let from = gpui::point(bounds.left(), bounds.center().y);
-        let to = gpui::point(bounds.right(), bounds.center().y);
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        let from = ev_gui::point(bounds.left(), bounds.center().y);
+        let to = ev_gui::point(bounds.right(), bounds.center().y);
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(
@@ -894,7 +894,7 @@ impl Render for LongHost {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_long_host_yields_to_command_and_exit_status_at_360(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) =
@@ -915,9 +915,9 @@ fn activity_long_host_yields_to_command_and_exit_status_at_360(cx: &mut TestAppC
 }
 
 fn assert_shell_action_and_host_fit(
-    title: gpui::Bounds<gpui::Pixels>,
-    action: gpui::Bounds<gpui::Pixels>,
-    host: gpui::Bounds<gpui::Pixels>,
+    title: ev_gui::Bounds<ev_gui::Pixels>,
+    action: ev_gui::Bounds<ev_gui::Pixels>,
+    host: ev_gui::Bounds<ev_gui::Pixels>,
 ) {
     assert!(
         action.size.width > px(0.),
@@ -934,8 +934,8 @@ fn assert_shell_action_and_host_fit(
 }
 
 fn assert_within_row_height(
-    row: gpui::Bounds<gpui::Pixels>,
-    children: &[gpui::Bounds<gpui::Pixels>],
+    row: ev_gui::Bounds<ev_gui::Pixels>,
+    children: &[ev_gui::Bounds<ev_gui::Pixels>],
 ) {
     for bounds in children {
         assert!(bounds.top() >= row.top());
@@ -943,7 +943,7 @@ fn assert_within_row_height(
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_short_host_stays_readable_after_a_long_preview(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) = cx.add_window_view(|_, _| {
@@ -990,13 +990,13 @@ impl Render for AskPreview {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ask_prose_preview_wraps_and_respects_expansion_limit(cx: &mut TestAppContext) {
     let view = session(cx);
     let mut heights = Vec::new();
     for full in [false, true] {
         let (_, cx) = cx.add_window_view(|_, _| AskPreview(view.clone(), full));
-        cx.simulate_resize(gpui::size(px(460.), px(2400.)));
+        cx.simulate_resize(ev_gui::size(px(460.), px(2400.)));
         draw(cx);
         heights.push(cx.debug_bounds("ask-preview").unwrap().size.height);
         let title = cx.debug_bounds("activity-title").unwrap();

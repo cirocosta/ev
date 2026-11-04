@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Context, Render, TestAppContext, Window};
+use ev_gui::{Context, Render, TestAppContext, Window};
 
 #[test]
 fn experiment_details_keep_hypothesis_and_expected_text() {
@@ -51,8 +51,8 @@ impl Render for UserBubble {
     }
 }
 
-fn user_bubble_context(cx: &mut TestAppContext, text: String) -> &mut gpui::VisualTestContext {
-    use gpui::AppContext as _;
+fn user_bubble_context(cx: &mut TestAppContext, text: String) -> &mut ev_gui::VisualTestContext {
+    use ev_gui::AppContext as _;
 
     let view = cx.update(|cx| {
         cx.new(|cx| {
@@ -72,7 +72,7 @@ fn user_bubble_context(cx: &mut TestAppContext, text: String) -> &mut gpui::Visu
     cx
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn user_bubble_renders_code_spans_and_copies_the_raw_prompt(cx: &mut TestAppContext) {
     let text = "Run `git ci`; **keep literal** and [link](https://example.com).";
     let parsed = crate::markdown::code_spans(text);
@@ -99,7 +99,7 @@ fn user_bubble_renders_code_spans_and_copies_the_raw_prompt(cx: &mut TestAppCont
         "inline code in the user bubble uses code styling"
     );
     let copy = cx.debug_bounds("user-copy").expect("copy control renders");
-    cx.simulate_click(copy.center(), gpui::Modifiers::default());
+    cx.simulate_click(copy.center(), ev_gui::Modifiers::default());
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some(text.into())
@@ -125,7 +125,7 @@ impl Render for EditLabel {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn long_file_paths_keep_the_filename_and_location_visible(cx: &mut TestAppContext) {
     let path = format!(
         "/work/{}highlighting_tests.rs:37",

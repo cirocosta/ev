@@ -1,7 +1,7 @@
 //! Independent session columns with aligned compact navigation.
 use super::{Key, Root};
 use crate::theme;
-use gpui::{
+use ev_gui::{
     AnyElement, AnyView, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px,
 };
 impl Root {
@@ -75,7 +75,7 @@ impl Root {
             .child(row)
             .children(inspector)
             .on_drag_move(
-                |event: &gpui::DragMoveEvent<crate::inspector::Resizing>, _, cx| {
+                |event: &ev_gui::DragMoveEvent<crate::inspector::Resizing>, _, cx| {
                     let width = f32::from(event.bounds.right() - event.event.position.x);
                     crate::layout::Panes::drag_to(
                         width,
@@ -101,7 +101,7 @@ impl Root {
             .map(|(key, view)| {
                 (
                     view.entity_id(),
-                    self.dock_target(key).map(gpui::Entity::entity_id),
+                    self.dock_target(key).map(ev_gui::Entity::entity_id),
                 )
             })
             .collect();
@@ -186,7 +186,7 @@ impl Root {
             pane = pane
                 .relative()
                 .on_drag_move(cx.listener(
-                    move |root, event: &gpui::DragMoveEvent<PeerEdge>, _, cx| {
+                    move |root, event: &ev_gui::DragMoveEvent<PeerEdge>, _, cx| {
                         let edge = event.drag(cx).clone();
                         if edge.id == id {
                             let start = edge.start.borrow();
@@ -412,9 +412,9 @@ fn resize_columns(columns: &mut [super::workbench::Column], id: u64, widths: &[f
 pub(super) struct PaneTab(pub(super) Key);
 macro_rules! empty_drag {
     ($name:ident) => {
-        impl gpui::Render for $name {
+        impl ev_gui::Render for $name {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                gpui::Empty
+                ev_gui::Empty
             }
         }
     };
@@ -426,12 +426,12 @@ empty_drag!(PaneTab);
 mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
     fn key(id: usize) -> Key {
         ("mac".into(), format!("{id:032x}"))
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn inactive_file_close_reveals_guard_and_settings_dismisses_path_menu(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -456,8 +456,8 @@ mod tests {
             .debug_bounds("close-conversation-tab-0")
             .unwrap()
             .center();
-        cx.simulate_mouse_move(close, None, gpui::Modifiers::default());
-        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.simulate_mouse_move(close, None, ev_gui::Modifiers::default());
+        cx.simulate_click(close, ev_gui::Modifiers::default());
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert_eq!(root.selected.as_ref(), Some(&key(5)));
@@ -470,8 +470,16 @@ mod tests {
         });
         let tab = cx.debug_bounds("conversation-tab-0").unwrap().center();
         let focus = cx.update(|window, cx| window.focused(cx));
-        cx.simulate_mouse_down(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
-        cx.simulate_mouse_up(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            tab,
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            tab,
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
+        );
         cx.run_until_parked();
         assert!(cx.debug_bounds("file-path-menu").is_some());
         root.update(cx, Root::request_settings);
@@ -488,7 +496,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn file_tabs_single_peer_and_dirty_cache(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -517,7 +525,7 @@ mod tests {
         editor.update(cx, |editor, cx| editor.saved("baseline".into(), cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        let dirty_state = |cx: &mut gpui::VisualTestContext| {
+        let dirty_state = |cx: &mut ev_gui::VisualTestContext| {
             view.read_with(cx, |view, cx| {
                 assert_eq!(view.file_editor().unwrap(), editor);
                 assert!(view.file_tab(cx).unwrap().dirty);
@@ -566,7 +574,7 @@ mod tests {
             root.workbench.beside(&key(6));
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -578,8 +586,8 @@ mod tests {
             .debug_bounds("peer-close-00000000000000000000000000000005")
             .unwrap()
             .center();
-        cx.simulate_mouse_move(close, None, gpui::Modifiers::default());
-        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.simulate_mouse_move(close, None, ev_gui::Modifiers::default());
+        cx.simulate_click(close, ev_gui::Modifiers::default());
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {
             assert!(root.tabs.contains(&key(5)));
@@ -587,7 +595,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn file_tab_menu_copies_inactive_origin_and_dismisses_stale(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -608,17 +616,25 @@ mod tests {
             });
             let tab = cx.debug_bounds("conversation-tab-0").unwrap().center();
             let focus = cx.update(|window, cx| window.focused(cx));
-            cx.simulate_mouse_down(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
-            cx.simulate_mouse_up(tab, gpui::MouseButton::Right, gpui::Modifiers::default());
+            cx.simulate_mouse_down(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
             cx.run_until_parked();
             assert!(cx.debug_bounds("copy-file-path").is_some());
             assert!(cx.debug_bounds("tab-menu-beside").is_none());
             match action {
                 "enter" | "escape" => cx.simulate_keystrokes(action),
                 "outside" => cx.simulate_mouse_down(
-                    gpui::point(px(900.), px(500.)),
-                    gpui::MouseButton::Left,
-                    gpui::Modifiers::default(),
+                    ev_gui::point(px(900.), px(500.)),
+                    ev_gui::MouseButton::Left,
+                    ev_gui::Modifiers::default(),
                 ),
                 "stale" => root.update(cx, |root, cx| {
                     root.retained[&key(5)].update(cx, |view, cx| {
@@ -627,7 +643,7 @@ mod tests {
                 }),
                 _ => {
                     let at = cx.debug_bounds("copy-file-path").unwrap().center();
-                    cx.simulate_click(at, gpui::Modifiers::default());
+                    cx.simulate_click(at, ev_gui::Modifiers::default());
                 }
             }
             cx.run_until_parked();
@@ -658,7 +674,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn unavailable_active_remote_keeps_local_tab_accessible(cx: &mut TestAppContext) {
         for many in [false, true] {
             let remote = ("offline".to_string(), format!("{:032x}", 9));
@@ -680,7 +696,7 @@ mod tests {
                 assert!(!root.retained.contains_key(&remote));
                 root
             });
-            cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+            cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
             cx.run_until_parked();
             cx.update(|window, cx| {
                 window.refresh();
@@ -705,7 +721,7 @@ mod tests {
                     "conversation-tab-0"
                 })
                 .expect("available inactive local tab must remain reachable");
-            cx.simulate_click(tab.center(), gpui::Modifiers::default());
+            cx.simulate_click(tab.center(), ev_gui::Modifiers::default());
             cx.run_until_parked();
             root.read_with(cx, |root, _| {
                 assert_eq!(root.selected.as_ref(), Some(&key(5)));
@@ -714,7 +730,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_an_inactive_tab_across_columns_retains_drafts(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -732,7 +748,7 @@ mod tests {
             root.select_tab(&key(5), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -744,18 +760,22 @@ mod tests {
             .unwrap()
             .center();
         let to = cx.debug_bounds("peer-tabs-2").unwrap().center();
-        cx.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(
+            from,
+            ev_gui::MouseButton::Left,
+            ev_gui::Modifiers::default(),
+        );
         cx.simulate_mouse_move(
-            from + gpui::point(px(12.), px(0.)),
-            Some(gpui::MouseButton::Left),
-            gpui::Modifiers::default(),
+            from + ev_gui::point(px(12.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_move(
             to,
-            Some(gpui::MouseButton::Left),
-            gpui::Modifiers::default(),
+            Some(ev_gui::MouseButton::Left),
+            ev_gui::Modifiers::default(),
         );
-        cx.simulate_mouse_up(to, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {
             assert_eq!(root.workbench.columns[0].active.as_ref(), Some(&key(5)));
@@ -766,7 +786,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn background_creation_keeps_reader_in_destination_column(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -796,7 +816,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn inactive_tab_menu_moves_its_own_tab_and_merges_without_closing(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -810,7 +830,7 @@ mod tests {
             root.select_tab(&key(5), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -821,20 +841,20 @@ mod tests {
             .unwrap();
         cx.simulate_mouse_down(
             tab.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             tab.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
+            ev_gui::MouseButton::Right,
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert_eq!(root.selected.as_ref(), Some(&key(5)));
         });
         let beside = cx.debug_bounds("tab-menu-beside").unwrap();
-        cx.simulate_click(beside.center(), gpui::Modifiers::default());
+        cx.simulate_click(beside.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert_eq!(root.workbench.columns.len(), 2);
@@ -843,11 +863,11 @@ mod tests {
             assert_eq!(root.selected.as_ref(), Some(&key(7)));
         });
         root.update(cx, |root, cx| {
-            root.open_menu(key(5), gpui::point(px(400.), px(100.)), cx);
+            root.open_menu(key(5), ev_gui::point(px(400.), px(100.)), cx);
         });
         cx.run_until_parked();
         let merge = cx.debug_bounds("tab-menu-merge").unwrap();
-        cx.simulate_click(merge.center(), gpui::Modifiers::default());
+        cx.simulate_click(merge.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert_eq!(root.workbench.columns.len(), 1);
@@ -858,12 +878,12 @@ mod tests {
         });
     }
 
-    fn peer_tab_frames(cx: &mut gpui::VisualTestContext) {
+    fn peer_tab_frames(cx: &mut ev_gui::VisualTestContext) {
         for _ in 0..4 {
             cx.run_until_parked();
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(16));
-            cx.simulate_modifiers_change(gpui::Modifiers::default());
+            cx.simulate_modifiers_change(ev_gui::Modifiers::default());
         }
         cx.run_until_parked();
     }
@@ -871,9 +891,9 @@ mod tests {
     fn context_dock_split(
         cx: &mut TestAppContext,
     ) -> (
-        gpui::Entity<Root>,
-        &mut gpui::VisualTestContext,
-        gpui::Entity<crate::session::SessionView>,
+        ev_gui::Entity<Root>,
+        &mut ev_gui::VisualTestContext,
+        ev_gui::Entity<crate::session::SessionView>,
     ) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -890,7 +910,7 @@ mod tests {
             super::super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
             window.activate_window();
         });
-        cx.simulate_resize(gpui::size(px(1450.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1450.), px(900.)));
         peer_tab_frames(cx);
         let single_offset = root.read_with(cx, |root, _| root.tab_scroll.offset());
         cx.update(|window, cx| {
@@ -924,7 +944,7 @@ mod tests {
         (root, cx, source)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn context_dock_split_reveals_retained_active_peer_tab(cx: &mut TestAppContext) {
         let (root, cx, source) = context_dock_split(cx);
         let mounted_offset = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
@@ -952,11 +972,11 @@ mod tests {
             mounted_close.left() >= mounted_strip.left()
                 && mounted_close.right() <= mounted_strip.right()
         );
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: mounted_strip.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(500.), px(0.))),
-            modifiers: gpui::Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(500.), px(0.))),
+            modifiers: ev_gui::Modifiers::default(),
+            touch_phase: ev_gui::TouchPhase::Moved,
         });
         peer_tab_frames(cx);
         assert_eq!(
@@ -997,7 +1017,7 @@ mod tests {
         assert!(close.left() >= strip.left() && close.right() <= strip.right());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn peer_tab_manual_scroll_survives_frames_until_navigation(cx: &mut TestAppContext) {
         let (root, cx, source) = context_dock_split(cx);
         cx.simulate_keystrokes("cmd-alt-[");
@@ -1011,11 +1031,11 @@ mod tests {
         let strip = cx.debug_bounds("peer-tabs-1").unwrap();
         // a reader can deliberately scroll away from the active tab. ordinary
         // frames and typing must not undo that choice, but navigation must.
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: strip.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(500.), px(0.))),
-            modifiers: gpui::Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(500.), px(0.))),
+            modifiers: ev_gui::Modifiers::default(),
+            touch_phase: ev_gui::TouchPhase::Moved,
         });
         peer_tab_frames(cx);
         let manual = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
@@ -1066,7 +1086,7 @@ mod tests {
         assert!(close.left() >= strip.left() && close.right() <= strip.right());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn peer_tab_cache_tracks_title_attention_and_selection_not_unrelated_frames(
         cx: &mut TestAppContext,
     ) {
@@ -1080,10 +1100,10 @@ mod tests {
             root.select_tab(&key(7), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        let renders = |root: &Root, cx: &gpui::App| root.peer_tab_views[&2].read(cx).renders;
+        let renders = |root: &Root, cx: &ev_gui::App| root.peer_tab_views[&2].read(cx).renders;
         let before = root.read_with(cx, renders);
         root.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
@@ -1114,7 +1134,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn standalone_parent_has_no_bottom_child_bar(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
@@ -1136,7 +1156,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn child_links_open_in_either_focused_column(cx: &mut TestAppContext) {
         for focused in [0, 1] {
             let (_, rx) = async_channel::bounded(1);
@@ -1183,7 +1203,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn standalone_resize_draws_transcript_once(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1208,7 +1228,7 @@ mod tests {
         cx.run_until_parked();
         let session = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
         let before = session.read_with(cx, crate::session::SessionView::transcript_render_count);
-        cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1100.), px(900.)));
         cx.run_until_parked();
         let after = session.read_with(cx, crate::session::SessionView::transcript_render_count);
         assert_eq!(
@@ -1218,7 +1238,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn grown_column_divider_moves_without_jumping(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1230,7 +1250,7 @@ mod tests {
             root.select_tab(&key(5), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(2400.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(2400.), px(900.)));
         cx.run_until_parked();
         let left = cx.debug_bounds("peer-column-1").unwrap();
         let right = cx.debug_bounds("peer-column-2").unwrap();
@@ -1249,7 +1269,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragged_columns_contract_after_resize_and_restore(cx: &mut TestAppContext) {
         for count in [2, 3] {
             let (_, rx) = async_channel::bounded(1);
@@ -1264,7 +1284,7 @@ mod tests {
                 root.select_tab(&key(5), cx);
                 root
             });
-            cx.simulate_resize(gpui::size(px(3000.), px(900.)));
+            cx.simulate_resize(ev_gui::size(px(3000.), px(900.)));
             cx.run_until_parked();
             let selectors = ["peer-column-1", "peer-column-2", "peer-column-3"];
             let widths: Vec<_> = selectors[..count]
@@ -1285,7 +1305,7 @@ mod tests {
                         cx.notify();
                     });
                 }
-                cx.simulate_resize(gpui::size(px(2000.), px(900.)));
+                cx.simulate_resize(ev_gui::size(px(2000.), px(900.)));
                 cx.run_until_parked();
                 let row = cx.debug_bounds("workbench-columns").unwrap();
                 let total = selectors[..count]
@@ -1300,7 +1320,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn split_columns_grow_with_available_room(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
@@ -1313,7 +1333,7 @@ mod tests {
             root
         });
         for width in [1800., 2400., 4000.] {
-            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(900.)));
             cx.run_until_parked();
             let row = cx.debug_bounds("workbench-columns").unwrap();
             let left = cx.debug_bounds("peer-column-1").unwrap();
@@ -1331,7 +1351,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn beside_focus_reveals_independent_right_column(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1342,7 +1362,7 @@ mod tests {
             root.workbench.open_right(&key(5), &key(6));
             root
         });
-        cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(900.)));
         cx.run_until_parked();
         root.update(cx, |root, cx| root.select_tab(&key(6), cx));
         cx.run_until_parked();
@@ -1364,7 +1384,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_aligned_columns_swap_and_merge_without_losing_tabs(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1381,7 +1401,7 @@ mod tests {
             root.select_tab(&key(5), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(900.)));
         cx.run_until_parked();
         assert!(cx.debug_bounds("peer-tabs-1").is_some());
         root.update(cx, |root, cx| {
@@ -1427,7 +1447,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn narrow_column_focus_reveals_new_bounds(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1437,7 +1457,7 @@ mod tests {
             root.select_tab(&key(6), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(700.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(700.), px(900.)));
         cx.run_until_parked();
         root.update(cx, |root, cx| {
             root.workbench.beside(&key(6));
@@ -1455,7 +1475,7 @@ mod tests {
         assert!(bounds.left() >= px(0.), "{bounds:?}");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn closing_source_preserves_independent_selected_pane(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1470,7 +1490,7 @@ mod tests {
             root.select_tab(&key(6), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         let child = root.read_with(cx, |root, _| root.retained[&key(6)].clone());
         child.update(cx, |view, cx| view.prefill("retained draft", cx));
@@ -1478,7 +1498,7 @@ mod tests {
         let close = cx
             .debug_bounds("peer-close-00000000000000000000000000000005")
             .expect("owner close control");
-        cx.simulate_click(close.center(), gpui::Modifiers::default());
+        cx.simulate_click(close.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         let visible = root.read_with(cx, |root, _| {
             assert_eq!(root.selected.as_ref(), Some(&key(6)));
@@ -1492,7 +1512,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn clicked_peer_routes_focus_and_typing_without_replacing_entities(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
@@ -1529,7 +1549,7 @@ mod tests {
             root.watch_window(window, cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         let (left, right) = root.read_with(cx, |root, _| {
             (
@@ -1542,7 +1562,7 @@ mod tests {
             .unwrap();
         assert!(bounds.size.width >= px(400.));
         cx.update(|window, cx| left.read(cx).focus_box(window, cx));
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         root.read_with(cx, |root, _| {
             assert_eq!(root.selected.as_ref(), Some(&key(6)));
             assert_eq!(root.session.as_ref(), Some(&right));
@@ -1584,8 +1604,8 @@ mod tests {
         cx.update(|window, cx| left.read(cx).focus_box(window, cx));
         let text = cx.debug_bounds("composer-text").unwrap();
         cx.simulate_click(
-            gpui::point(text.left() + px(1.), text.top() + px(10.)),
-            gpui::Modifiers::default(),
+            ev_gui::point(text.left() + px(1.), text.top() + px(10.)),
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
         cx.update(|window, cx| assert!(right.read(cx).box_focused(window, cx)));
@@ -1595,7 +1615,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn background_peer_question_never_takes_foreground_composer_focus(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -1607,7 +1627,7 @@ mod tests {
             root.select_tab(&key(5), cx);
             root
         });
-        cx.simulate_resize(gpui::size(px(1800.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         let (left, right) = root.read_with(cx, |root, _| {
             (

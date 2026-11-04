@@ -3,7 +3,7 @@
 //! view as the window does, and lines streaming in as they are spoken.
 
 use ev_client::{VOICE_LIVE, VoiceFrame, VoiceLine, VoiceSignal, VoiceState};
-use gpui::{
+use ev_gui::{
     AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render,
     StyleRefinement, Styled, Window, div,
 };
@@ -34,8 +34,8 @@ struct Frame {
 impl Render for Frame {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let mut style = StyleRefinement::default();
-        style.size.width = Some(gpui::relative(1.).into());
-        style.size.height = Some(gpui::relative(1.).into());
+        style.size.width = Some(ev_gui::relative(1.).into());
+        style.size.height = Some(ev_gui::relative(1.).into());
         div()
             .size_full()
             .child(AnyView::from(self.session.clone()).cached(style))

@@ -44,14 +44,14 @@ mod search;
 use buffer::{Buffer, Command, VisualMode};
 use std::ops::Range;
 
-use ev_view_ui::editor::{next_word, previous_word, utf16_to_byte};
-use gpui::{
+use ev_gui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Pixels, Point, Style, TextAlign, TextRun, UTF16Selection, Window,
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
+use ev_view_ui::editor::{next_word, previous_word, utf16_to_byte};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
@@ -389,7 +389,7 @@ impl FileEditor {
         }
     }
     /// measure fresh text, including input that has not been painted yet.
-    fn reveal_horizontal(&mut self, window: &mut Window, style: &gpui::TextStyle) {
+    fn reveal_horizontal(&mut self, window: &mut Window, style: &ev_gui::TextStyle) {
         if !self.reveal_pending {
             return;
         }
@@ -426,7 +426,7 @@ impl FileEditor {
     }
 
     /// moves the viewport by a scroll wheel's movement, pixel for pixel.
-    fn scroll(&mut self, delta: gpui::ScrollDelta, cx: &mut Context<Self>) {
+    fn scroll(&mut self, delta: ev_gui::ScrollDelta, cx: &mut Context<Self>) {
         self.reset_insert_escape();
         let movement = delta.pixel_delta(self.line_height);
         (self.first_line, self.offset) = scrolled(
@@ -1029,9 +1029,9 @@ impl Shaped {
 /// lays out one line of text in the style's font, unwrapped.
 fn shape(
     window: &mut Window,
-    style: &gpui::TextStyle,
+    style: &ev_gui::TextStyle,
     text: String,
-    color: gpui::Hsla,
+    color: ev_gui::Hsla,
 ) -> Option<WrappedLine> {
     let run = TextRun {
         len: text.len(),
@@ -1151,7 +1151,7 @@ impl FileEditorElement {
                     origin + at,
                     size(shaped.bounds.size.width, shaped.line_height),
                 ),
-                gpui::Hsla::from(theme::hover()).opacity(0.45),
+                ev_gui::Hsla::from(theme::hover()).opacity(0.45),
             )
         });
         let cursor = ((editor.selected.is_empty() || editor.buffer.visual_mode().is_some())
@@ -1160,10 +1160,10 @@ impl FileEditorElement {
                 let at = shaped.position(editor.cursor());
                 let caret = Bounds::new(origin + at, size(editor.caret(), shaped.line_height));
                 let opacity = if editor.buffer.insert { 1. } else { 0.4 };
-                let color = gpui::Hsla::from(theme::accent()).opacity(opacity);
+                let color = ev_gui::Hsla::from(theme::accent()).opacity(opacity);
                 fill(caret, color)
             });
-        let color = gpui::Hsla::from(theme::link()).opacity(0.25);
+        let color = ev_gui::Hsla::from(theme::link()).opacity(0.25);
         let mut selection: Vec<_> = ranges
             .iter()
             .flat_map(|range| shaped.cover(range))
@@ -1275,7 +1275,7 @@ impl Element for FileEditorElement {
         cx: &mut App,
     ) {
         // a row scrolled partly out of view must not draw past the edges.
-        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        window.with_content_mask(Some(ev_gui::ContentMask { bounds }), |window| {
             self.paint_clipped(bounds, painted, window, cx);
         });
     }
@@ -1351,7 +1351,7 @@ impl FileEditorElement {
 impl FileEditor {
     fn key_down(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1369,7 +1369,7 @@ impl FileEditor {
         }
     }
 
-    fn document(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn document(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .flex()
             .flex_col()
@@ -1437,7 +1437,7 @@ impl FileEditor {
                     .on_action(cx.listener(|e, _: &Undo, _, cx| e.sync_command("u", cx)))
                     .on_action(cx.listener(|e, _: &Redo, _, cx| e.sync_command("ctrl-r", cx)))
                     .on_key_down(cx.listener(Self::key_down))
-                    .on_scroll_wheel(cx.listener(|editor, e: &gpui::ScrollWheelEvent, _, cx| {
+                    .on_scroll_wheel(cx.listener(|editor, e: &ev_gui::ScrollWheelEvent, _, cx| {
                         editor.scroll(e.delta, cx);
                         cx.stop_propagation();
                     }))
@@ -1522,7 +1522,7 @@ impl Render for FileEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::ScrollDelta;
+    use ev_gui::ScrollDelta;
 
     #[test]
     fn wheel_pixels_move_the_view_pixel_for_pixel() {
@@ -1548,8 +1548,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn wheel_lines_scroll_by_the_row_height(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn wheel_lines_scroll_by_the_row_height(cx: &mut ev_gui::TestAppContext) {
         let text = "x\n".repeat(50);
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
         cx.update(|window, cx| {
@@ -1599,9 +1599,9 @@ mod tests {
 #[cfg(test)]
 mod native_tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn reference_navigation_preserves_text_baseline_and_undo(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (editor, cx) =
@@ -1625,7 +1625,7 @@ mod native_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn focused_native_input_groups_history_and_preserves_newer_typing(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("old".into(), 1, cx));
@@ -1656,10 +1656,10 @@ mod native_tests {
 #[cfg(test)]
 mod boundary_tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
     use std::{cell::RefCell, rc::Rc};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn save_commands_and_noop_input_emit_only_their_events(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("same".into(), 1, cx));
@@ -1690,7 +1690,7 @@ mod boundary_tests {
         assert_eq!(events.borrow().last(), Some(&FileEditorEvent::Changed));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn quit_commands_emit_intent_without_changing_text(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("draft".into(), 1, cx));
@@ -1718,7 +1718,7 @@ mod boundary_tests {
         editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "draft"));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn native_composition_uses_utf16_and_undoes_as_one_block(cx: &mut TestAppContext) {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("😀".into(), 1, cx));
         cx.update(|window, cx| {
@@ -1736,7 +1736,7 @@ mod boundary_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn viewport_and_footer_fill_the_editor_after_resize(cx: &mut TestAppContext) {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("row\n".repeat(200), 1, cx));
         for height in [900., 400., 1200.] {
@@ -1754,7 +1754,7 @@ mod boundary_tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn one_mebibyte_shapes_only_a_viewport(cx: &mut TestAppContext) {
         let row = "a\t😀\n";
         let mut content = row.repeat(1024 * 1024 / row.len());
@@ -1776,8 +1776,10 @@ mod boundary_tests {
 mod hit_tests {
     use super::*;
 
-    #[gpui::test]
-    fn clicking_after_a_tab_positions_at_the_original_unicode_byte(gcx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn clicking_after_a_tab_positions_at_the_original_unicode_byte(
+        gcx: &mut ev_gui::TestAppContext,
+    ) {
         let (editor, cx) = gcx.add_window_view(|_, cx| FileEditor::new("a\t😀z".into(), 1, cx));
         cx.update(|window, cx| window.focus(&editor.read(cx).focus));
         cx.run_until_parked();
@@ -1801,8 +1803,8 @@ mod hit_tests {
         });
     }
 
-    #[gpui::test]
-    fn a_single_mebibyte_line_does_not_shape_a_mebibyte(gcx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_single_mebibyte_line_does_not_shape_a_mebibyte(gcx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =
             gcx.add_window_view(|_, cx| FileEditor::new("x".repeat(1024 * 1024), 1, cx));
         cx.run_until_parked();
@@ -1841,8 +1843,8 @@ mod scope_tests {
         }
     }
 
-    #[gpui::test]
-    fn file_bindings_leave_prompt_enter_and_escape_unchanged(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn file_bindings_leave_prompt_enter_and_escape_unchanged(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             cx.bind_keys(bindings());
             cx.bind_keys([
@@ -1866,8 +1868,8 @@ mod scope_tests {
 mod review_regressions {
     use super::*;
 
-    #[gpui::test]
-    fn narrow_viewport_reveals_new_tabs_and_wide_text(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn narrow_viewport_reveals_new_tabs_and_wide_text(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(String::new(), 1, cx));
         cx.update(|window, cx| {
             for text in [
@@ -1901,8 +1903,8 @@ mod review_regressions {
         });
     }
 
-    #[gpui::test]
-    fn up_at_first_visible_row_is_not_beginning_of_file(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn up_at_first_visible_row_is_not_beginning_of_file(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =
             cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 2, cx));
         cx.run_until_parked();
@@ -1915,8 +1917,8 @@ mod review_regressions {
         });
     }
 
-    #[gpui::test]
-    fn input_before_repaint_moves_to_adjacent_line(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn input_before_repaint_moves_to_adjacent_line(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =
             cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 1, cx));
         cx.run_until_parked();
@@ -1934,8 +1936,8 @@ mod review_regressions {
         });
     }
 
-    #[gpui::test]
-    fn viewport_edges_and_stale_shapes_keep_adjacent_lines(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn viewport_edges_and_stale_shapes_keep_adjacent_lines(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =
             cx.add_window_view(|_, cx| FileEditor::new("abcdef\nxy\nabcdef\nabcdef".into(), 1, cx));
         cx.run_until_parked();
@@ -1956,8 +1958,8 @@ mod review_regressions {
         });
     }
 
-    #[gpui::test]
-    fn crlf_lines_draw_without_the_return_and_enter_keeps_it(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn crlf_lines_draw_without_the_return_and_enter_keeps_it(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(bindings()));
         let (editor, cx) =
             cx.add_window_view(|_, cx| FileEditor::new("ab\r\ncd\r\n".into(), 1, cx));
@@ -1980,8 +1982,8 @@ mod review_regressions {
         });
     }
 
-    #[gpui::test]
-    fn enter_on_the_last_visible_row_scrolls_to_the_new_line(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn enter_on_the_last_visible_row_scrolls_to_the_new_line(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\nb\nc".into(), 3, cx));
         cx.update(|window, cx| {
             editor.update(cx, |editor, cx| {

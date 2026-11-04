@@ -1,6 +1,6 @@
 use super::*;
 use crate::editor::{EditDraft, EditorEvent};
-use gpui::{EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
+use ev_gui::{EntityInputHandler, Focusable, TestAppContext, VisualTestContext};
 
 struct Harness {
     source: Entity<Editor>,
@@ -79,7 +79,7 @@ fn text(owner: &Entity<Harness>, cx: &VisualTestContext) -> String {
     owner.read_with(cx, |owner, cx| owner.source.read(cx).text().to_owned())
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn exact_roundtrip_never_submits_or_opens_a_window(cx: &mut TestAppContext) {
     for original in ["", " \t\n", " first\r\n\t世界 😀 e\u{301}  \r\n"] {
         let (owner, cx) = setup(cx, original);
@@ -104,7 +104,7 @@ fn exact_roundtrip_never_submits_or_opens_a_window(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn save_stays_open_and_discard_keeps_last_save(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     cx.simulate_input("$a saved");
@@ -120,7 +120,7 @@ fn save_stays_open_and_discard_keeps_last_save(cx: &mut TestAppContext) {
     assert_eq!(text(&owner, cx), "original saved");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn stale_save_preserves_both_drafts(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     cx.simulate_input("$a edited");
@@ -137,7 +137,7 @@ fn stale_save_preserves_both_drafts(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn composing_text_must_commit_before_save_and_close(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "draft");
     let view = draft(&owner, cx);
@@ -162,7 +162,7 @@ fn composing_text_must_commit_before_save_and_close(cx: &mut TestAppContext) {
     owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn quick_kj_then_normal_enter_saves_draft_without_sending_or_closing(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "draft");
     cx.simulate_keystrokes("shift-a space");
@@ -174,7 +174,7 @@ fn quick_kj_then_normal_enter_saves_draft_without_sending_or_closing(cx: &mut Te
     assert_eq!(text(&owner, cx), "draft");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_write_and_undo_keep_history_across_saves(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "draft");
     cx.simulate_input("$a edited");
@@ -186,7 +186,7 @@ fn vim_write_and_undo_keep_history_across_saves(cx: &mut TestAppContext) {
     assert_eq!(text(&owner, cx), "draft");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn resize_keeps_feed_above_editor_and_can_use_full_height(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "draft");
     cx.run_until_parked();
@@ -210,28 +210,28 @@ fn resize_keeps_feed_above_editor_and_can_use_full_height(cx: &mut TestAppContex
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn divider_drag_resizes_the_actual_split(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx, "draft");
     cx.run_until_parked();
     let split = cx.debug_bounds("draft-split").unwrap();
     let grip = cx.debug_bounds("draft-resize").unwrap().center();
-    let target = gpui::point(grip.x, split.top() + split.size.height * 0.25);
-    cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+    let target = ev_gui::point(grip.x, split.top() + split.size.height * 0.25);
+    cx.simulate_mouse_down(grip, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(
-        grip - gpui::point(px(0.), px(10.)),
+        grip - ev_gui::point(px(0.), px(10.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     cx.run_until_parked();
-    cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(target, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(target, MouseButton::Left, ev_gui::Modifiers::default());
     cx.run_until_parked();
     let region = cx.debug_bounds("draft-region").unwrap();
     assert!((region.size.height / split.size.height - 0.75).abs() < 0.01);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn closed_origin_keeps_recoverable_text(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx, "draft");
     let source = cx.new(|cx| Editor::new("", cx).composer());
@@ -249,7 +249,7 @@ fn ex(cx: &mut VisualTestContext, command: &str) {
     cx.simulate_keystrokes("enter");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_quit_refuses_dirty_then_force_discards(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     cx.simulate_input("$a edited");
@@ -268,7 +268,7 @@ fn vim_quit_refuses_dirty_then_force_discards(cx: &mut TestAppContext) {
     owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_write_quit_saves_without_sending_and_restores_focus(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     let sends = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -293,7 +293,7 @@ fn vim_write_quit_saves_without_sending_and_restores_focus(cx: &mut TestAppConte
     assert_eq!(text(&owner, cx), "original saved focused");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_stale_write_quit_keeps_editor_and_focus(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     cx.simulate_input("$a edited");
@@ -315,7 +315,7 @@ fn vim_stale_write_quit_keeps_editor_and_focus(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_discard_after_write_keeps_saved_text(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     cx.simulate_input("$a saved");
@@ -328,7 +328,7 @@ fn vim_discard_after_write_keeps_saved_text(cx: &mut TestAppContext) {
     owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_escaped_and_inserted_quit_commands_are_not_commands(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     for command in [":q", ":wq", ":q!"] {
@@ -346,7 +346,7 @@ fn vim_escaped_and_inserted_quit_commands_are_not_commands(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn vim_clean_quit_restores_composer(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "original");
     ex(cx, ":q");
@@ -356,7 +356,7 @@ fn vim_clean_quit_restores_composer(cx: &mut TestAppContext) {
     assert_eq!(text(&owner, cx), "original focused");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn search_prompt_cannot_submit_or_close_the_draft(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "hit hit hit");
     let sends = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -391,7 +391,7 @@ fn search_prompt_cannot_submit_or_close_the_draft(cx: &mut TestAppContext) {
     owner.read_with(cx, |owner, _| assert!(owner.surface.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_substitute_and_case_stay_in_draft_until_save(cx: &mut TestAppContext) {
     let (owner, cx) = setup(cx, "ONE\r\ntwo");
     let submissions = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -423,7 +423,7 @@ fn visual_substitute_and_case_stay_in_draft_until_save(cx: &mut TestAppContext) 
     assert_eq!(submissions.get(), 0);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_reflow_changes_only_draft_until_save_and_undoes(cx: &mut TestAppContext) {
     let original = format!("{}\r\nb c", "a".repeat(78));
     let expected = format!("{} b\r\nc", "a".repeat(78));

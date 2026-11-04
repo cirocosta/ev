@@ -21,11 +21,15 @@ pub(in crate::session) struct ToolCache {
     /// Whether each call's diff is within the session directory, worked
     /// out once: every layout of open turns asks again.
     pub(super) diff_inside: RefCell<FxHashMap<(Key, bool), bool>>,
-    raw_focus: RefCell<FxHashMap<Key, gpui::FocusHandle>>,
+    raw_focus: RefCell<FxHashMap<Key, ev_gui::FocusHandle>>,
 }
 
 impl ToolCache {
-    pub(in crate::session) fn raw_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+    pub(in crate::session) fn raw_focus(
+        &self,
+        key: Key,
+        cx: &mut ev_gui::App,
+    ) -> ev_gui::FocusHandle {
         self.raw_focus
             .borrow_mut()
             .entry(key)

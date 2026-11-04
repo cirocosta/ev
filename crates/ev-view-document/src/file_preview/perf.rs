@@ -1,7 +1,7 @@
 //! Real-platform frames while scrolling bounded file previews.
 use super::{FilePreview, prepare};
 use crate::bench::{self, Case, Sample, Timer};
-use gpui::{App, AppContext as _};
+use ev_gui::{App, AppContext as _};
 
 pub const CASES: &[Case] = &[
     Case::new("preview.markdown_scroll", 8_333, |cx| {

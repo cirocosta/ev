@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use gpui::{
+use ev_gui::{
     App, Context, FocusHandle, ListAlignment, ListState, Task, Window, div, list, prelude::*, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
@@ -40,7 +40,7 @@ pub struct FilePreview {
     sources: Rc<HashSet<u64>>,
     parsing: Option<Task<()>>,
     images:
-        Rc<std::collections::HashMap<String, Result<std::sync::Arc<gpui::RenderImage>, String>>>,
+        Rc<std::collections::HashMap<String, Result<std::sync::Arc<ev_gui::RenderImage>, String>>>,
     loading: Option<Task<()>>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What a diagram's Source switch and a click on it do, made once:
@@ -183,7 +183,7 @@ impl FilePreview {
     fn install_image(
         &mut self,
         source: String,
-        image: Result<std::sync::Arc<gpui::RenderImage>, String>,
+        image: Result<std::sync::Arc<ev_gui::RenderImage>, String>,
         cx: &mut Context<Self>,
     ) {
         Rc::make_mut(&mut self.images).insert(source, image);
@@ -264,7 +264,7 @@ impl Render for FilePreview {
                                     .w_full()
                                     .min_w_0()
                                     .max_w(px(document::measure(block)))
-                                    .line_height(gpui::relative(document::LINE_HEIGHT))
+                                    .line_height(ev_gui::relative(document::LINE_HEIGHT))
                                     .child(markdown::render_block(block, &diagrams)),
                             )
                             .into_any_element()
@@ -277,7 +277,7 @@ impl Render for FilePreview {
         });
         let measured = cx.entity().downgrade();
         let measured_width = self.width;
-        let measure = gpui::canvas(
+        let measure = ev_gui::canvas(
             |_, _, _| {},
             move |bounds, (), _, cx| {
                 let width = f32::from(bounds.size.width);
@@ -307,7 +307,7 @@ impl Render for FilePreview {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::find_key))
-            .capture_scroll_wheel(cx.listener(|preview, _: &gpui::ScrollWheelEvent, _, _| {
+            .capture_scroll_wheel(cx.listener(|preview, _: &ev_gui::ScrollWheelEvent, _, _| {
                 preview.cancel_find_reveal();
             }))
             .child(measure)

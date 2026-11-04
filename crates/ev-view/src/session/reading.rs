@@ -1,7 +1,7 @@
 //! preserve a visible streaming block when its rows become one committed answer.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{
+use ev_gui::{
     AnyElement, Bounds, IntoElement, ParentElement, Pixels, Styled, canvas, div, point, px,
 };
 

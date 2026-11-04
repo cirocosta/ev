@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, FocusHandle,
     GlobalElementId, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
@@ -154,11 +154,12 @@ impl LeafLayout {
                 .chain([line.unwrapped_layout.width])
             {
                 let extra = self.layout.bounds().size.width - (right - left);
-                self.row_offsets.push(if align == gpui::TextAlign::Center {
-                    extra / 2.
-                } else {
-                    extra
-                });
+                self.row_offsets
+                    .push(if align == ev_gui::TextAlign::Center {
+                        extra / 2.
+                    } else {
+                        extra
+                    });
                 left = right;
             }
             offset += logical.len();
@@ -278,7 +279,7 @@ struct Frame {
     lit: bool,
     /// The view that drew this scope, which a change of its selection
     /// draws again: its texts are drawn there or in views within it.
-    view: Option<gpui::EntityId>,
+    view: Option<ev_gui::EntityId>,
     state: Option<Rc<RefCell<State>>>,
     texts: Vec<LeafLayout>,
     backing: Option<Texts>,
@@ -931,7 +932,7 @@ fn rectangles(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<Bound
 fn append_line_rectangles(
     rectangles: &mut Vec<Bounds<Pixels>>,
     layout: &TextLayout,
-    line: &gpui::WrappedLineLayout,
+    line: &ev_gui::WrappedLineLayout,
     logical: &str,
     origin: Point<Pixels>,
     range: Range<usize>,
@@ -954,7 +955,7 @@ fn append_line_rectangles(
 }
 
 fn line_positions<'a>(
-    line: &'a gpui::WrappedLineLayout,
+    line: &'a ev_gui::WrappedLineLayout,
     text: &'a str,
     origin: Point<Pixels>,
     height: Pixels,
@@ -1179,7 +1180,7 @@ impl Element for Scope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.set_cursor_style(gpui::CursorStyle::IBeam, hitbox);
+        window.set_cursor_style(ev_gui::CursorStyle::IBeam, hitbox);
         self.selection.listen(hitbox, window);
         self.child.paint(window, cx);
     }
@@ -1241,7 +1242,7 @@ impl Leaf {
                 }
                 window.paint_quad(fill(
                     bounds,
-                    gpui::Hsla::from(theme::accent()).opacity(0.18),
+                    ev_gui::Hsla::from(theme::accent()).opacity(0.18),
                 ));
             }
         }
@@ -1261,9 +1262,9 @@ impl Leaf {
             if !bounds.intersects(&mask) {
                 continue;
             }
-            let mut quad = fill(bounds, gpui::Hsla::from(theme::accent()).opacity(0.34));
+            let mut quad = fill(bounds, ev_gui::Hsla::from(theme::accent()).opacity(0.34));
             quad.border_widths = px(1.).into();
-            quad.border_color = gpui::Hsla::from(theme::accent()).opacity(0.85);
+            quad.border_color = ev_gui::Hsla::from(theme::accent()).opacity(0.85);
             window.paint_quad(quad);
         }
     }
@@ -1337,14 +1338,14 @@ impl Element for Leaf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
+    use ev_gui::{
         Context, Entity, InteractiveElement, ParentElement, Render, Styled, TestAppContext,
         VisualTestContext, div,
     };
 
     struct Output {
         text: String,
-        align: gpui::TextAlign,
+        align: ev_gui::TextAlign,
         selection: Option<Selection>,
         focus: FocusHandle,
         search: Option<Search>,
@@ -1385,7 +1386,7 @@ mod tests {
     fn fixture(cx: &mut TestAppContext) -> (Entity<Output>, &mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Output {
             text: "hello 世界\nsecond line".into(),
-            align: gpui::TextAlign::Left,
+            align: ev_gui::TextAlign::Left,
             selection: None,
             search: None,
             focus: cx.focus_handle(),
@@ -1405,9 +1406,9 @@ mod tests {
     }
 
     fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
     }
 
     fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
@@ -1415,7 +1416,7 @@ mod tests {
     }
 
     #[cfg(feature = "perf")]
-    #[gpui::test]
+    #[ev_gui::test]
     #[ignore = "manual headless performance comparison"]
     fn bench_workload_selection_rectangles(cx: &mut TestAppContext) {
         use crate::bench::{Timer, headless};
@@ -1428,7 +1429,7 @@ mod tests {
             let bytes = text.len();
             let (view, cx) = cx.add_window_view(|_, cx| Output {
                 text,
-                align: gpui::TextAlign::Left,
+                align: ev_gui::TextAlign::Left,
                 selection: None,
                 search: None,
                 focus: cx.focus_handle(),
@@ -1448,7 +1449,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dense_source_change_invalidates_unchanged_leaf_selection(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1475,7 +1476,7 @@ mod tests {
                         let slot = selection.reserve("text".into(), Join::BLOCK);
                         selection.place(
                             slot,
-                            gpui::div().into_any_element(),
+                            ev_gui::div().into_any_element(),
                             TextLayout::default(),
                         );
                     }
@@ -1485,7 +1486,7 @@ mod tests {
                     2,
                     "offscreen tail allocated layouts"
                 );
-                gpui::div().into_any_element()
+                ev_gui::div().into_any_element()
             });
             drop(scope);
         }
@@ -1512,7 +1513,7 @@ mod tests {
         assert_eq!(display_range("abc", 1..1), 0..0);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn search_clips_large_leaf_but_reports_offscreen_active_geometry(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let reveal = Rc::new(Cell::new(None));
@@ -1547,7 +1548,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn search_reveals_without_copy_focus_and_preserves_clipboard(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let reveal = Rc::new(Cell::new(None));
@@ -1610,7 +1611,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn folded_selection_copy_survives_viewport_scrolling(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| FoldedOutput {
             offset: 0.,
@@ -1636,7 +1637,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn folding_an_existing_selection_excludes_hidden_source(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| FoldedOutput {
             offset: 0.,
@@ -1664,7 +1665,7 @@ mod tests {
         assert!(!copy.contains("line 19"), "folded text is not copied");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn explicit_fold_clip_limits_drag_and_copy_without_changing_source(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1701,7 +1702,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_output_copies_display_text_across_leaves(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1712,7 +1713,7 @@ mod tests {
             Some("hello 世界\nsecond line\n\nlast paragraph".into())
         );
         // release outside the panel ends the drag even if the pointer returns.
-        cx.simulate_mouse_move(at(&selected, 0, 0), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(at(&selected, 0, 0), None, ev_gui::Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(
             clipboard(cx),
@@ -1720,7 +1721,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn reversed_drag_copies_only_the_selected_unicode_text(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1733,14 +1734,14 @@ mod tests {
         assert_eq!(clipboard(cx), Some("sentinel".into()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn focus_query_is_false_before_scope_initialization(cx: &mut TestAppContext) {
         let (_, cx) = fixture(cx);
         let scope = scope_as("uninitialized".into(), |_| div().into_any_element());
         cx.update(|window, _| assert!(!scope.selection.is_focused(window)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn focus_query_tracks_exact_owner_not_selection_range(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1754,7 +1755,7 @@ mod tests {
         cx.update(|window, _| assert!(!selected.is_focused(window)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn selection_does_not_capture_copy_from_another_focus(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -1765,7 +1766,7 @@ mod tests {
         assert_eq!(clipboard(cx), Some("sentinel".into()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn highlights_cover_wrapped_text_and_blank_lines(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         view.update(cx, |view, cx| {
@@ -1787,7 +1788,7 @@ mod tests {
         assert_eq!(rects.last().unwrap().right(), last.x);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn glyph_walk_matches_gpui_positions_for_unicode_and_wraps(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         view.update(cx, |view, cx| {
@@ -1816,7 +1817,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn large_expanded_output_highlight_timing(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         for lines in [100, 1000] {
@@ -1839,21 +1840,21 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn lost_release_cancels_drag_on_reentry(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
         cx.simulate_mouse_down(
             at(&selected, 0, 0),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_move(
             at(&selected, 0, 5),
             Some(MouseButton::Left),
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
-        cx.simulate_mouse_move(at(&selected, 0, 12), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(at(&selected, 0, 12), None, ev_gui::Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("hello".into()));
         assert!(
@@ -1868,7 +1869,7 @@ mod tests {
         );
     }
 
-    fn aligned_wrap(cx: &mut TestAppContext, align: gpui::TextAlign) {
+    fn aligned_wrap(cx: &mut TestAppContext, align: ev_gui::TextAlign) {
         let (view, cx) = fixture(cx);
         view.update(cx, |view, cx| {
             view.text = "abcdefghijxy".into();
@@ -1887,7 +1888,7 @@ mod tests {
             assert_eq!(glyph.index, 10);
             let width = line.unwrapped_layout.width - glyph.position.x;
             let extra = text.layout.bounds().size.width - width;
-            let shift = if align == gpui::TextAlign::Center {
+            let shift = if align == ev_gui::TextAlign::Center {
                 extra / 2.
             } else {
                 extra
@@ -1907,10 +1908,10 @@ mod tests {
         assert_eq!(rects.last().unwrap().right(), to.x);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn aligned_newline_highlights_stop_at_text_box(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
-        for align in [gpui::TextAlign::Center, gpui::TextAlign::Right] {
+        for align in [ev_gui::TextAlign::Center, ev_gui::TextAlign::Right] {
             view.update(cx, |view, cx| {
                 view.text = "abcdefghijxy\n\nz".into();
                 view.align = align;
@@ -1932,7 +1933,7 @@ mod tests {
             );
             let last = text.layout.line_layout_for_index(14).unwrap();
             let extra = text.layout.bounds().size.width - last.unwrapped_layout.width;
-            let shift = if align == gpui::TextAlign::Center {
+            let shift = if align == ev_gui::TextAlign::Center {
                 extra / 2.
             } else {
                 extra
@@ -1941,17 +1942,17 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn centered_short_wrapped_row(cx: &mut TestAppContext) {
-        aligned_wrap(cx, gpui::TextAlign::Center);
+        aligned_wrap(cx, ev_gui::TextAlign::Center);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn right_aligned_short_wrapped_row(cx: &mut TestAppContext) {
-        aligned_wrap(cx, gpui::TextAlign::Right);
+        aligned_wrap(cx, ev_gui::TextAlign::Right);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn changed_output_clears_old_selection(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         let selected = selection(&view, cx);
@@ -2019,23 +2020,23 @@ mod tests {
 
     impl Render for Pair {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let cached = || gpui::StyleRefinement::default().w(px(400.)).h(px(50.));
+            let cached = || ev_gui::StyleRefinement::default().w(px(400.)).h(px(50.));
             div()
                 .flex()
                 .size_full()
-                .child(gpui::AnyView::from(self.0.clone()).cached(cached()))
-                .child(gpui::AnyView::from(self.1.clone()).cached(cached()))
+                .child(ev_gui::AnyView::from(self.0.clone()).cached(cached()))
+                .child(ev_gui::AnyView::from(self.1.clone()).cached(cached()))
         }
     }
 
     /// Dragging a selection, and clearing it, draws again the view that
     /// holds it and reuses the cached view beside it.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_selection_drag_redraws_only_its_view(cx: &mut TestAppContext) {
         LIT.with(|lit| lit.borrow_mut().clear());
         let renders = Rc::new(std::cell::Cell::new(0));
         let (pair, cx) = cx.add_window_view(|_, cx| {
-            use gpui::AppContext as _;
+            use ev_gui::AppContext as _;
             Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
         });
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
@@ -2044,13 +2045,13 @@ mod tests {
         let selection = held.read_with(cx, |held, _| held.0.clone().unwrap());
         let points = [0, 3, 8, 12].map(|byte| at(&selection, 0, byte));
         let before = renders.get();
-        cx.simulate_mouse_down(points[0], MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(points[0], MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         for to in &points[1..] {
-            cx.simulate_mouse_move(*to, Some(MouseButton::Left), gpui::Modifiers::default());
+            cx.simulate_mouse_move(*to, Some(MouseButton::Left), ev_gui::Modifiers::default());
             draw(cx);
         }
-        cx.simulate_mouse_up(points[3], MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(points[3], MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         let lit = held.read_with(cx, |held, _| held.0.as_ref().unwrap().0.borrow().lit);
         assert!(lit, "the held scope paints its highlights");
@@ -2064,12 +2065,12 @@ mod tests {
     /// A cached view whose scope has focus but is no longer lit, as after
     /// other windows' selections pushed it out, lights it on its own next
     /// frame: lighting it in prepaint changes what its render builds.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_focused_scope_lights_again_in_its_next_frame(cx: &mut TestAppContext) {
         LIT.with(|lit| lit.borrow_mut().clear());
         let renders = Rc::new(std::cell::Cell::new(0));
         let (pair, cx) = cx.add_window_view(|_, cx| {
-            use gpui::AppContext as _;
+            use ev_gui::AppContext as _;
             Pair(cx.new(|_| Held(None)), cx.new(|_| Beside(renders.clone())))
         });
         let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear());
@@ -2094,7 +2095,7 @@ mod tests {
 
     /// Only the scope a press begins in gives its texts elements that
     /// paint highlights; a scope that gets focus back lights again.
-    #[gpui::test]
+    #[ev_gui::test]
     fn a_press_lights_only_its_scope(cx: &mut TestAppContext) {
         LIT.with(|lit| lit.borrow_mut().clear());
         let (view, cx) = cx.add_window_view(|_, cx| Two {
@@ -2132,7 +2133,7 @@ mod tests {
                 let layout = text.layout().clone();
                 let selected = selection.clone();
                 let opened = self.opened.clone();
-                let child = gpui::InteractiveText::new("links", text).on_click(
+                let child = ev_gui::InteractiveText::new("links", text).on_click(
                     vec![0..5, 6..12],
                     move |index, _, _| {
                         if !selected.dragged() {
@@ -2150,7 +2151,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_a_reference_does_not_leave_other_references_pending(cx: &mut TestAppContext) {
         let opened = Rc::new(std::cell::Cell::new(0));
         let (view, cx) = cx.add_window_view(|_, _| References {
@@ -2162,8 +2163,8 @@ mod tests {
         drag(cx, at(&selected, 0, 0), at(&selected, 0, 4));
         assert_eq!(opened.get(), 0);
         let second = at(&selected, 0, 8);
-        cx.simulate_mouse_down(second, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(second, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(second, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(second, MouseButton::Left, ev_gui::Modifiers::default());
         assert_eq!(
             opened.get(),
             2,

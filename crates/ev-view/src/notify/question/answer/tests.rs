@@ -1,7 +1,7 @@
 use super::*;
 use crate::notify::{Feed, Items};
 use ev_client::{Client, Endpoint};
-use gpui::{AppContext, Entity, Task, TestAppContext};
+use ev_gui::{AppContext, Entity, Task, TestAppContext};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -110,7 +110,7 @@ fn complete(inbox: &mut Inbox, cx: &mut Context<Inbox>) {
     inbox.pick_answer(&key(), "q", 1, 0, cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn nonempty_steps_and_multiselect_send_full_answer_and_freeze(cx: &mut TestAppContext) {
     let (client, worker) = server(vec![(200, "{}")]);
     let inbox = inbox(cx, client);
@@ -163,7 +163,7 @@ fn nonempty_steps_and_multiselect_send_full_answer_and_freeze(cx: &mut TestAppCo
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn projection_replacement_and_removal_discard_drafts(cx: &mut TestAppContext) {
     let client = Client::new(Endpoint::Tcp("127.0.0.1:1".into()), "viewer");
     let inbox = inbox(cx, client);
@@ -200,7 +200,7 @@ fn projection_replacement_and_removal_discard_drafts(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn explicit_takeover_claims_before_retrying_and_errors_retain_choices(cx: &mut TestAppContext) {
     let (client, worker) = server(vec![
         (409, r#"{"code":"not_controller","error":"another client"}"#),
@@ -239,7 +239,7 @@ fn explicit_takeover_claims_before_retrying_and_errors_retain_choices(cx: &mut T
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn stale_send_completion_cannot_accept_a_replacement_projection(cx: &mut TestAppContext) {
     let (client, worker) = server(vec![(200, "{}")]);
     let inbox = inbox(cx, client);
@@ -267,7 +267,7 @@ fn stale_send_completion_cannot_accept_a_replacement_projection(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn editing_invalidates_takeover_confirmation(cx: &mut TestAppContext) {
     let client = Client::new(Endpoint::Tcp("127.0.0.1:1".into()), "viewer");
     let inbox = inbox(cx, client);

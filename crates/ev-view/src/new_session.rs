@@ -2,10 +2,10 @@
 use std::collections::{HashMap, HashSet};
 
 use ev_client::{Client, Create, WorkProject};
-use ev_protocol::{Input, VolumeInput};
-use gpui::{
+use ev_gui::{
     App, Context, Entity, EventEmitter, FocusHandle, Subscription, Window, div, prelude::*, px,
 };
+use ev_protocol::{Input, VolumeInput};
 
 use crate::{
     editor::{Editor, EditorEvent},
@@ -542,7 +542,7 @@ impl NewSession {
         {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+        let receiver = cx.prompt_for_paths(ev_gui::PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
@@ -781,7 +781,7 @@ impl NewSession {
         }
     }
 
-    fn directory_form(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn directory_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         div().px(px(theme::READING_INSET)).flex().flex_col().gap_2()
             .child("Use an existing directory on the selected machine (no copied inputs or managed outputs)")
             .child(crate::forms::field("Directory", crate::forms::input(&self.directory.path, 32.)))
@@ -844,7 +844,7 @@ impl NewSession {
         cx.notify();
     }
 
-    fn git_form(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn git_form(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         use crate::forms::{field, input};
         div()
             .px(px(theme::READING_INSET))
@@ -877,7 +877,7 @@ impl NewSession {
             )
     }
 
-    fn context_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn context_picker(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut picker = div().flex().flex_col().gap_1();
         if self.picking(cx) {
             let mut group = "";
@@ -908,7 +908,7 @@ impl NewSession {
                                 ),
                         )
                         .on_mouse_down(
-                            gpui::MouseButton::Left,
+                            ev_gui::MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.insert(reference.clone(), cx);
                             }),
@@ -956,7 +956,7 @@ impl NewSession {
         picker
     }
 
-    fn machine_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn machine_controls(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut machines = div().flex().flex_wrap().gap_2();
         for (index, place) in self.places.iter().enumerate() {
             machines = machines.child(
@@ -975,9 +975,9 @@ impl NewSession {
 
     fn prompt_surface(
         &self,
-        picker: gpui::Div,
+        picker: ev_gui::Div,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         div()
             .id("new-session-prompt")
             .relative()
@@ -985,13 +985,13 @@ impl NewSession {
             .min_w_0()
             .child(self.session.clone())
             .when(self.picking(cx), |surface| {
-                surface.child(gpui::deferred(
+                surface.child(ev_gui::deferred(
                     div()
                         .id("context-picker")
                         .absolute()
                         .occlude()
                         .left_0()
-                        .top(gpui::relative(1.))
+                        .top(ev_gui::relative(1.))
                         .w_full()
                         .max_h(px(240.))
                         .overflow_y_scroll()
@@ -1015,11 +1015,11 @@ impl Render for NewSession {
             Focus::None => {}
             Focus::Folder => self.folder(window, cx),
             Focus::Directory => {
-                use gpui::Focusable as _;
+                use ev_gui::Focusable as _;
                 self.directory.path.read(cx).focus_handle(cx).focus(window);
             }
             Focus::Git => {
-                use gpui::Focusable as _;
+                use ev_gui::Focusable as _;
                 self.git.repository.read(cx).focus_handle(cx).focus(window);
             }
         }
@@ -1079,16 +1079,16 @@ impl Render for NewSession {
 }
 
 fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-) -> gpui::Stateful<gpui::Div> {
+    id: impl Into<ev_gui::ElementId>,
+    label: impl Into<ev_gui::SharedString>,
+) -> ev_gui::Stateful<ev_gui::Div> {
     crate::cards::button(id, false).child(label.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Focusable as _;
+    use ev_gui::Focusable as _;
     #[test]
     fn directory_intent_preserves_paths_and_rejects_copied_inputs() {
         for path in ["/remote/Case/雪 work", "~", "~/Work"] {
@@ -1119,9 +1119,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn directory_mentions_use_live_identity_and_pin_the_selected_client(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1186,8 +1186,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn inline_directory_acceptance_closes_context_forms(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn inline_directory_acceptance_closes_context_forms(cx: &mut ev_gui::TestAppContext) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         let submissions = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let captured = submissions.clone();
@@ -1243,8 +1243,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn submission_rejects_conflicting_live_directory_inputs(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn submission_rejects_conflicting_live_directory_inputs(cx: &mut ev_gui::TestAppContext) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
             draft.places = vec![Place {
@@ -1275,9 +1275,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn switching_context_forms_retains_fields_without_blocking_submission(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
@@ -1337,9 +1337,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn directory_form_retains_edits_for_same_query_and_prefills_new_query(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
@@ -1399,8 +1399,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn directory_form_keyboard_retains_path_and_blocks_submission(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn directory_form_keyboard_retains_path_and_blocks_submission(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         draft.update(cx, |draft, cx| {
@@ -1471,8 +1471,8 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn empty_session_pastes_screenshots_into_the_real_composer(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn empty_session_pastes_screenshots_into_the_real_composer(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -1482,8 +1482,8 @@ mod tests {
         image::DynamicImage::new_rgba8(8, 6)
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
-        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.into_inner());
-        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        let image = ev_gui::Image::from_bytes(ev_gui::ImageFormat::Png, bytes.into_inner());
+        cx.write_to_clipboard(ev_gui::ClipboardItem::new_image(&image));
         cx.update(|window, cx| {
             window.draw(cx).clear();
             draft
@@ -1553,9 +1553,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn empty_session_restores_composer_focus_after_closing_the_draft(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|window, cx| {
@@ -1586,8 +1586,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn project_seeding_clears_context_from_previous_server(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn project_seeding_clears_context_from_previous_server(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
             draft.places = ["a", "b"]
@@ -1619,8 +1619,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn long_prompt_keeps_footer_visible_and_escape_retains_draft(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn long_prompt_keeps_footer_visible_and_escape_retains_draft(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -1657,8 +1657,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn tab_focuses_actual_send_with_or_without_suggestions(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn tab_focuses_actual_send_with_or_without_suggestions(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -1682,9 +1682,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn enter_accepts_typed_suggestion_and_second_project_is_rejected(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         cx.update(|_, cx| {
@@ -1724,9 +1724,11 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn explicit_git_form_retains_invalid_fields_and_inserts_a_copy(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
+    #[ev_gui::test]
+    fn explicit_git_form_retains_invalid_fields_and_inserts_a_copy(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
+        use ev_gui::AppContext as _;
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
@@ -1797,9 +1799,9 @@ mod tests {
         assert_eq!(inputs[0].commit, "a".repeat(40));
     }
 
-    #[gpui::test]
-    fn rejected_handoff_retains_prompt_until_explicit_acceptance(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
+    #[ev_gui::test]
+    fn rejected_handoff_retains_prompt_until_explicit_acceptance(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext as _;
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
             draft.places = vec![Place {
@@ -1852,9 +1854,9 @@ mod tests {
         assert_eq!(inputs[0].directory, "/tmp/répo");
         assert_eq!(inputs[1].volume, "volume-id");
     }
-    #[gpui::test]
-    fn opening_and_editing_draft_only_retains_local_state(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
+    #[ev_gui::test]
+    fn opening_and_editing_draft_only_retains_local_state(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext as _;
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
             assert!(!draft.has_draft(cx));

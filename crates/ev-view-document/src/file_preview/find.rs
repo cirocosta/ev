@@ -1,11 +1,11 @@
 //! Display-coordinate find state for a bounded, immutable preview.
 use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc};
 
-use ev_view_editor::find::{self, Bar, Event};
-use gpui::{
+use ev_gui::{
     App, Bounds, Context, Entity, KeyDownEvent, Pixels, SharedString, Subscription, Window,
     prelude::*, px,
 };
+use ev_view_editor::find::{self, Bar, Event};
 
 use super::FilePreview;
 use crate::{
@@ -194,7 +194,7 @@ impl FilePreview {
             return;
         }
         // coarse: the hit's row; the painted hit then corrects within it once.
-        self.list.scroll_to(gpui::ListOffset {
+        self.list.scroll_to(ev_gui::ListOffset {
             item_ix: block,
             offset_in_item: px(0.),
         });
@@ -253,7 +253,7 @@ impl FilePreview {
                     || target.bottom() > viewport.bottom() - margin
                 {
                     let delta = target.top() - (viewport.top() + viewport.size.height / 3.);
-                    let at = |list: &gpui::ListState| {
+                    let at = |list: &ev_gui::ListState| {
                         let top = list.logical_scroll_top();
                         (top.item_ix, top.offset_in_item)
                     };
@@ -426,9 +426,9 @@ fn walk(
                         _ => Join::CELL,
                     };
                     let align = match aligns.get(column) {
-                        Some(markdown::Align::Center) => gpui::TextAlign::Center,
-                        Some(markdown::Align::Right) => gpui::TextAlign::Right,
-                        _ => gpui::TextAlign::Left,
+                        Some(markdown::Align::Center) => ev_gui::TextAlign::Center,
+                        Some(markdown::Align::Right) => ev_gui::TextAlign::Right,
+                        _ => ev_gui::TextAlign::Left,
                     };
                     out.texts.push((cell.text.clone(), join.aligned(align)));
                 }

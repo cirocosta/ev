@@ -8,8 +8,10 @@ impl Render for ChangesSession {
     }
 }
 
-#[gpui::test]
-fn changes_uses_the_full_body_and_preserves_the_conversation_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn changes_uses_the_full_body_and_preserves_the_conversation_draft(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(
@@ -70,8 +72,8 @@ fn changes_uses_the_full_body_and_preserves_the_conversation_draft(cx: &mut gpui
     assert_eq!(cx.debug_bounds("session-changes").unwrap(), changes);
 }
 
-#[gpui::test]
-fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(
@@ -98,8 +100,8 @@ fn escape_closes_overlays_before_it_stops_a_turn(cx: &mut gpui::TestAppContext) 
     });
 }
 
-#[gpui::test]
-fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(
@@ -128,8 +130,8 @@ fn slash_commands_open_changes_and_refuse_an_empty_fork(cx: &mut gpui::TestAppCo
     });
 }
 
-#[gpui::test]
-fn fork_requires_recorded_boundary_without_sending(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn fork_requires_recorded_boundary_without_sending(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(

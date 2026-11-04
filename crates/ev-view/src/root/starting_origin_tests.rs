@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ev_client::{Client, Create};
+use ev_gui::{AppContext as _, Entity, TestAppContext};
 use ev_protocol::Input;
-use gpui::{AppContext as _, Entity, TestAppContext};
 use serde_json::{Value, json};
 
 use super::super::super::{Root, Seen};
@@ -121,7 +121,7 @@ impl Drop for Server {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 #[allow(clippy::too_many_lines)] // one end-to-end retry and ownership scenario.
 fn partial_upload_retry_keeps_one_composer_and_one_first_input(cx: &mut TestAppContext) {
     let server = Server::new();
@@ -290,7 +290,7 @@ fn partial_upload_retry_keeps_one_composer_and_one_first_input(cx: &mut TestAppC
     assert_eq!(inputs[0].1["attachments"].as_array().unwrap().len(), 2);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn discarding_a_listed_origin_binds_it_without_losing_the_next_draft(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {

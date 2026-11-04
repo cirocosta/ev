@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use ev_gui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 fn setup(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
     super::super::exploring::tests::session(cx)
@@ -18,7 +18,7 @@ fn menu(view: &Entity<SessionView>, cx: &mut VisualTestContext, skill: bool, dir
                 "folder/note.txt".into(),
                 directory,
                 false,
-                gpui::point(px(100.), px(100.)),
+                ev_gui::point(px(100.), px(100.)),
                 cx,
             );
             view.exploring.focus.focus(window);
@@ -34,7 +34,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn copy_uses_captured_remote_workspace_and_skill_root(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     for (skill, expected) in [

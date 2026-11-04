@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, IntoElement,
     LayoutId, Pixels, Rgba, SharedString, Style, TextStyle, Window, fill, point, px, quad,
     relative, size,
@@ -87,13 +87,13 @@ impl Element for CodeLine {
         match code.kind {
             Kind::Added => window.paint_quad(fill(bar, theme::added())),
             Kind::Removed => {
-                let mut clear = gpui::Hsla::from(theme::removed());
+                let mut clear = ev_gui::Hsla::from(theme::removed());
                 clear.a = 0.;
                 window.paint_quad(quad(
                     bar,
                     px(0.),
                     clear,
-                    gpui::Edges {
+                    ev_gui::Edges {
                         left: px(2.),
                         ..Default::default()
                     },
@@ -181,7 +181,7 @@ fn shape(
     color: Rgba,
     text: SharedString,
     font_size: Pixels,
-) -> gpui::ShapedLine {
+) -> ev_gui::ShapedLine {
     let mut style = base.clone();
     style.color = color.into();
     let run = style.to_run(text.len());
@@ -192,15 +192,15 @@ fn shape(
 
 /// The runs of the code: its color, with the words that changed on a
 /// stronger fill, as `StyledText` highlights lay them out.
-fn code_text(code: &Code, base: &TextStyle, color: Option<Rgba>) -> Vec<gpui::TextRun> {
+fn code_text(code: &Code, base: &TextStyle, color: Option<Rgba>) -> Vec<ev_gui::TextRun> {
     let mut style = base.clone();
     style.color = theme::code().into();
     let mut runs = Vec::new();
     let mut at = 0;
     if let Some(color) = color {
-        let marked = gpui::HighlightStyle {
+        let marked = ev_gui::HighlightStyle {
             background_color: Some(theme::fade(color, 0.25).into()),
-            ..gpui::HighlightStyle::default()
+            ..ev_gui::HighlightStyle::default()
         };
         for range in &code.marks {
             if at < range.start {

@@ -17,8 +17,8 @@ use ev_client::{
     Activity, Client, Endpoint, Error, Host, Listed, MachineReport, NotifySignal, Server,
     SessionInfo, Signal,
 };
+use ev_gui::{Context, Task};
 use ev_protocol::Version;
-use gpui::{Context, Task};
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);

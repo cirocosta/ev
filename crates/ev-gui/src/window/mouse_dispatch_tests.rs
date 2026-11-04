@@ -1,6 +1,6 @@
 use super::DispatchEventResult;
 use crate::{
-    self as gpui, AnyView, Context, DispatchPhase, Entity, ExternalPaths, FileDropEvent,
+    self as ev_gui, AnyView, Context, DispatchPhase, Entity, ExternalPaths, FileDropEvent,
     FocusHandle, InputEvent, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, Render, ScrollWheelEvent, StyleRefinement, TestAppContext,
     VisualTestContext, Window, canvas, deferred, div, point, prelude::*, px,
@@ -105,7 +105,7 @@ fn dispatch<Event: InputEvent>(cx: &mut VisualTestContext, event: Event) -> Disp
     cx.update(|window, cx| window.dispatch_event(event.to_platform_input(), cx))
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mouse_types_preserve_capture_then_reverse_bubble_order(cx: &mut TestAppContext) {
     use DispatchPhase::{Bubble, Capture};
     let probe = Rc::new(Probe::default());
@@ -143,7 +143,7 @@ fn mouse_types_preserve_capture_then_reverse_bubble_order(cx: &mut TestAppContex
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mouse_propagation_and_default_state_follow_matching_registration_order(cx: &mut TestAppContext) {
     use DispatchPhase::{Bubble, Capture};
     let probe = Rc::new(Probe::default());
@@ -233,7 +233,7 @@ impl Render for CachedParent {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cached_and_deferred_mouse_callbacks_move_across_both_frame_buffers(cx: &mut TestAppContext) {
     use DispatchPhase::{Bubble, Capture};
     let probe = Rc::new(Probe::default());
@@ -318,7 +318,7 @@ fn cached_and_deferred_mouse_callbacks_move_across_both_frame_buffers(cx: &mut T
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn file_drop_translation_uses_move_up_and_exit_listeners(cx: &mut TestAppContext) {
     use DispatchPhase::{Bubble, Capture};
     let probe = Rc::new(Probe::default());
@@ -359,7 +359,7 @@ fn file_drop_translation_uses_move_up_and_exit_listeners(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn a_missing_mouse_up_bucket_still_finishes_an_active_drag(cx: &mut TestAppContext) {
     let probe = Rc::new(Probe::default());
     let (_, cx) = cx.add_window_view(|_, _| ListenerView {
@@ -404,7 +404,7 @@ impl Render for FocusView {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn preventing_default_still_suppresses_automatic_focus(cx: &mut TestAppContext) {
     let prevent = Rc::new(Cell::new(true));
     let (view, cx) = cx.add_window_view(|_, cx| FocusView {

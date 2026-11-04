@@ -11,7 +11,7 @@ ev-validate = { path = "../ev-validate" }
 ev-visuals = { path = "../ev-visuals" }
 ev-view-editor = { path = "../ev-view-editor" }
 ev-view-ui = { path = "../ev-view-ui" }
-gpui.workspace = true
+ev-gui.workspace = true
 image = "0.25"
 pulldown-cmark.workspace = true
 # use gpui's HTTP stack for bounded resource workers.
@@ -22,7 +22,7 @@ serde.workspace = true
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+ev-gui = { workspace = true, features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
 
 [features]

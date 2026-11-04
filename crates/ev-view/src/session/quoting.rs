@@ -20,17 +20,17 @@ impl SessionView {
         &mut self,
         key: Key,
         arguments: bool,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut ev_gui::Context<Self>,
     ) {
         if let Some(text) = self
             .original_tool(key)
             .and_then(|tool| mcp_original(tool, arguments))
         {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(text));
         }
     }
 
-    pub(crate) fn copy_browser_original(&mut self, key: Key, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn copy_browser_original(&mut self, key: Key, cx: &mut ev_gui::Context<Self>) {
         let Some(tool) = self
             .original_tool(key)
             .filter(|tool| tool.call.name == "browser")
@@ -38,7 +38,7 @@ impl SessionView {
             return;
         };
         if let Some(result) = &tool.result {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(result.text.clone()));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(result.text.clone()));
         }
     }
 
@@ -284,7 +284,7 @@ fn blocks_text(blocks: &[Block]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::AppContext as _;
+    use ev_gui::AppContext as _;
 
     fn mcp_tool() -> ev_protocol::ToolCallItem {
         ev_protocol::ToolCallItem {
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(mcp_original(&tool, false), None);
     }
 
-    fn quoting_view(cx: &mut gpui::TestAppContext) -> gpui::Entity<SessionView> {
+    fn quoting_view(cx: &mut ev_gui::TestAppContext) -> ev_gui::Entity<SessionView> {
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = ev_client::Client::new(
@@ -382,8 +382,8 @@ mod tests {
         Key::top(entry, 1)
     }
 
-    #[gpui::test]
-    fn program_whole_quote_uses_source_not_the_folded_preview(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn program_whole_quote_uses_source_not_the_folded_preview(cx: &mut ev_gui::TestAppContext) {
         let view = quoting_view(cx);
         view.update(cx, |view, _| {
             let key = install_tool(view);
@@ -411,9 +411,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn explicit_mcp_whole_quote_keeps_arguments_but_summaries_do_not(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let view = quoting_view(cx);
         view.update(cx, |view, _| {
@@ -438,8 +438,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn mcp_disclosures_toggle_independently(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn mcp_disclosures_toggle_independently(cx: &mut ev_gui::TestAppContext) {
         let view = quoting_view(cx);
         view.update(cx, |view, cx| {
             let key = install_tool(view);
@@ -455,8 +455,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn copy_mcp_original_resolves_top_and_child_keys(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn copy_mcp_original_resolves_top_and_child_keys(cx: &mut ev_gui::TestAppContext) {
         let view = quoting_view(cx);
         let key = view.update(cx, |view, _| {
             let key = install_tool(view);
@@ -497,9 +497,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn copy_browser_original_preserves_uncapped_source_and_child_identity(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let view = quoting_view(cx);
         let original = format!(
@@ -548,7 +548,7 @@ mod tests {
                 panic!("tool")
             };
             tool.call.name = "shell".into();
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("sentinel".into()));
             view.copy_browser_original(key, cx);
         });
         cx.update(|cx| {

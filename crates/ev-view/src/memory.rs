@@ -7,12 +7,12 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use ev_client::{Client, FactChange, FactDraft, MemoryList, Proposal, Tidy};
-use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Time, Version};
-use gpui::{
+use ev_gui::{
     AnyElement, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
     IntoElement, ListAlignment, ListState, ParentElement, Render, Styled, Subscription, Task,
     Window, div, prelude::*, px,
 };
+use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse, Time, Version};
 
 use crate::cards::{self, clickable};
 use crate::editor::{Editor, EditorEvent};
@@ -1096,7 +1096,7 @@ impl MemoryPanel {
         }
     }
 
-    fn group_header(&self, ix: usize, view: &Entity<Self>) -> gpui::Stateful<Div> {
+    fn group_header(&self, ix: usize, view: &Entity<Self>) -> ev_gui::Stateful<Div> {
         let group = &self.groups[ix];
         let key = group.key.clone();
         let open = self.group_open(group);
@@ -1204,7 +1204,7 @@ impl MemoryPanel {
         if let Some(editing) = self.editing.as_mut()
             && std::mem::take(&mut editing.take_focus)
         {
-            gpui::Focusable::focus_handle(editing.editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(editing.editor.read(cx), cx).focus(window);
         }
     }
 }
@@ -1369,7 +1369,7 @@ impl MemoryPanel {
                 .when(f.pinned, |d| d.child(pin))
                 .child(room.w(px(if f.pinned { 40. } else { 60. })));
         }
-        let hidden = |d: gpui::Stateful<Div>| {
+        let hidden = |d: ev_gui::Stateful<Div>| {
             d.opacity(0.)
                 .group_hover(group.to_string(), |s| s.opacity(1.))
         };
@@ -1393,7 +1393,7 @@ impl MemoryPanel {
             ))
     }
 
-    fn pin_button(f: &Fact, view: &Entity<Self>) -> gpui::Stateful<Div> {
+    fn pin_button(f: &Fact, view: &Entity<Self>) -> ev_gui::Stateful<Div> {
         let color = if f.pinned {
             theme::accent()
         } else {
@@ -1660,7 +1660,7 @@ fn note(text: &'static str) -> AnyElement {
 }
 
 /// A small link in a row's second line.
-fn link(id: String, text: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
+fn link(id: String, text: impl Into<ev_gui::SharedString>) -> ev_gui::Stateful<Div> {
     clickable(ElementId::Name(id.into()))
         .flex_none()
         .text_color(theme::muted())
@@ -1687,7 +1687,7 @@ fn editor_box(editor: &Entity<Editor>, saving: bool) -> Div {
 
 // these controls participate in native keyboard focus; clickable cards swallow
 // mouse-down before GPUI's automatic focus handler.
-fn sidebar_control(id: String) -> gpui::Stateful<Div> {
+fn sidebar_control(id: String) -> ev_gui::Stateful<Div> {
     div()
         .id(ElementId::Name(id.into()))
         .focusable()
@@ -1870,11 +1870,11 @@ impl Render for ProjectMemory {
         self.panel
             .update(cx, |panel, cx| panel.take_focus(window, cx));
         let page = cx.entity().downgrade();
-        let items = gpui::list(self.list.clone(), move |ix, _, cx| {
+        let items = ev_gui::list(self.list.clone(), move |ix, _, cx| {
             page.update(cx, |page, cx| page.item(ix, cx))
                 .unwrap_or_else(|_| div().into_any_element())
         })
-        .with_sizing_behavior(gpui::ListSizingBehavior::Auto)
+        .with_sizing_behavior(ev_gui::ListSizingBehavior::Auto)
         .size_full();
         div()
             .size_full()
@@ -1907,7 +1907,7 @@ impl Render for ProjectMemory {
 }
 
 /// A quiet icon button of a fact's row.
-fn action_button(name: &str, id: &str, icon: Icon, color: gpui::Rgba) -> gpui::Stateful<Div> {
+fn action_button(name: &str, id: &str, icon: Icon, color: ev_gui::Rgba) -> ev_gui::Stateful<Div> {
     clickable(ElementId::Name(format!("{name}-{id}").into()))
         .size(px(20.))
         .flex()
@@ -1922,8 +1922,8 @@ fn action_button(name: &str, id: &str, icon: Icon, color: gpui::Rgba) -> gpui::S
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn reconnect_preserves_the_memory_draft_and_control_identity(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn reconnect_preserves_the_memory_draft_and_control_identity(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(|cx| {
             let mut panel =
                 MemoryPanel::detached(crate::bench_client(), Scope::Session("s".into()));
@@ -1947,8 +1947,10 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn reconnect_does_not_let_old_memory_mutations_close_the_draft(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn reconnect_does_not_let_old_memory_mutations_close_the_draft(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         let panel = cx.new(|cx| {
             let mut panel =
                 MemoryPanel::detached(crate::bench_client(), Scope::Session("s".into()));
@@ -2144,8 +2146,8 @@ mod tests {
         (client, rx)
     }
 
-    #[gpui::test]
-    fn rebinding_keeps_drafts_and_ignores_old_write_completions(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn rebinding_keeps_drafts_and_ignores_old_write_completions(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(|_| MemoryPanel::detached(crate::bench_client(), Scope::Machine));
         panel.update(cx, |panel, cx| {
             panel.start_edit("m1".into(), "draft to keep", cx);
@@ -2180,9 +2182,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn uncertain_writes_warning_survives_missing_fact_and_proposal_rows(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (panel, cx) = cx.add_window_view(|_, cx| {
             let mut panel = MemoryPanel::detached(crate::bench_client(), Scope::Machine);
@@ -2212,8 +2214,8 @@ mod tests {
     /// Enter on a fact's editor, through the window's keymap, sends the
     /// change; a refusal keeps the editor and says why beside the fact,
     /// past the listing that follows every change.
-    #[gpui::test]
-    fn a_refused_edit_keeps_the_editor_and_says_why(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_refused_edit_keeps_the_editor_and_says_why(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (client, posts) = refusing_server();
         let key = "github.com/x/y".to_string();
@@ -2228,8 +2230,8 @@ mod tests {
             });
             ProjectMemory::with_panel(key.clone(), panel, cx)
         });
-        cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-        let settle = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
+        let settle = |cx: &mut ev_gui::VisualTestContext| {
             cx.run_until_parked();
             cx.executor().advance_clock(SETTLE);
             cx.run_until_parked();

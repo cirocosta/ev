@@ -3193,12 +3193,13 @@ impl ScrollHandle {
 #[cfg(test)]
 mod scroll_capture_tests {
     use crate::{
-        self as gpui, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-        ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, Window, div, point, px, size,
+        self as ev_gui, AppContext, Context, InteractiveElement, IntoElement, ParentElement,
+        Render, ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, Window, div, point, px,
+        size,
     };
     use std::{cell::Cell, rc::Rc};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn capture_observes_consumed_child_wheel_only_inside_its_bounds(cx: &mut TestAppContext) {
         struct TestView(Rc<Cell<usize>>, Rc<Cell<usize>>);
         impl Render for TestView {

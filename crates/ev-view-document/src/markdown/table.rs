@@ -9,8 +9,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
+use ev_gui::prelude::FluentBuilder as _;
+use ev_gui::{
     AnyElement, Bounds, ElementId, FontId, FontStyle, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, Rgba, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, StrikethroughStyle, Styled, StyledText, TextAlign, TextRun,
@@ -343,7 +343,7 @@ enum Face {
 }
 
 impl Face {
-    fn font(self) -> gpui::Font {
+    fn font(self) -> ev_gui::Font {
         let (family, weight, style) = match self {
             Face::Regular => (theme::SANS, FontWeight::NORMAL, FontStyle::Normal),
             Face::Italic => (theme::SANS, FontWeight::NORMAL, FontStyle::Italic),
@@ -354,10 +354,10 @@ impl Face {
             Face::MonoMediumItalic => (theme::MONO, FontWeight::MEDIUM, FontStyle::Italic),
             Face::MediumItalic => (theme::SANS, FontWeight::MEDIUM, FontStyle::Italic),
         };
-        gpui::Font {
+        ev_gui::Font {
             weight,
             style,
-            ..gpui::font(family)
+            ..ev_gui::font(family)
         }
     }
 
@@ -634,7 +634,7 @@ pub(super) fn render(
         .px(px(BLEED))
         .overflow_x_scroll()
         .track_scroll(&scrolled(key))
-        .line_height(gpui::relative(1.5));
+        .line_height(ev_gui::relative(1.5));
     // a vertical scroll over the table moves the transcript, not the table.
     scroller.style().restrict_scroll_to_axis = Some(true);
     scroller
@@ -931,11 +931,11 @@ mod tests {
     /// A table parsed again each frame, as a comment's is.
     struct Reparsed(String);
 
-    impl gpui::Render for Reparsed {
+    impl ev_gui::Render for Reparsed {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             div().w(px(600.)).child(crate::markdown::render(
                 &parse(&self.0),
@@ -944,8 +944,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn a_table_parsed_again_keeps_its_sideways_scroll(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_table_parsed_again_keeps_its_sideways_scroll(cx: &mut ev_gui::TestAppContext) {
         let source = format!(
             "| {} |\n|{}\n| {} |\n",
             ["head"; 8].join(" | "),
@@ -953,7 +953,7 @@ mod tests {
             ["a fairly long cell of words"; 8].join(" | "),
         );
         let (_, cx) = cx.add_window_view(|_, _| Reparsed(source));
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -961,11 +961,11 @@ mod tests {
         };
         draw(cx);
         let before = cx.debug_bounds("table").expect("a table");
-        let at = before.origin + gpui::point(px(40.), px(10.));
-        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        let at = before.origin + ev_gui::point(px(40.), px(10.));
+        cx.simulate_mouse_move(at, None, ev_gui::Modifiers::default());
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: at,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-120.), px(0.))),
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(-120.), px(0.))),
             ..Default::default()
         });
         draw(cx);

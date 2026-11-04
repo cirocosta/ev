@@ -1,6 +1,6 @@
 use super::*;
 use crate::cards;
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+use ev_gui::{Modifiers, TestAppContext, VisualTestContext, point};
 use serde_json::json;
 
 fn session<'a>(
@@ -40,7 +40,7 @@ fn session<'a>(
         view.editor
             .update(cx, |editor, cx| editor.set_text("unsent draft", cx));
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
     cx.update(|window, cx| view.read(cx).focus_box(window, cx));
     draw(cx);
     cx.run_until_parked();
@@ -84,9 +84,9 @@ fn feed_event(
 fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+        delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
         ..Default::default()
     });
     cx.run_until_parked();
@@ -94,7 +94,7 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
     draw(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mut TestAppContext) {
     cx.update(crate::shortcuts::tests::install_owner);
     let (view, cx) = session(cx, &"Earlier conversation line\n".repeat(200));
@@ -112,7 +112,7 @@ fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mu
         .join("\n");
     cx.update(|window, cx| {
         view.read(cx).focus_box(window, cx);
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(text.clone()));
     });
     cx.simulate_keystrokes("cmd-a cmd-v");
     for keys in ["", "cmd-up", "down", "cmd-down"] {
@@ -142,7 +142,7 @@ fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mu
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
@@ -202,7 +202,7 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn latest_answer_is_expanded_without_disclosure_controls(cx: &mut TestAppContext) {
     let text = "A paragraph in the latest answer.\n\n".repeat(40);
     let (view, cx) = session(cx, &text);
@@ -232,7 +232,7 @@ fn latest_answer_is_expanded_without_disclosure_controls(cx: &mut TestAppContext
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
@@ -316,7 +316,7 @@ fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut 
     check(cx, "turn end");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppContext) {
     let mut text = "Earlier paragraph.\n\n".repeat(30);
     text.push_str("| Reading anchor | Value |\n|---|---|\n| Keep this table still | 42 |\n\n");
@@ -373,7 +373,7 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn stream_preserves_head_through_finalization(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
@@ -426,7 +426,7 @@ fn stream_preserves_head_through_finalization(cx: &mut TestAppContext) {
     check(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn replay_only_opens_latest_and_live_answers_remain_open(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Initial answer.");
     view.update(cx, |view, cx| {
@@ -468,7 +468,7 @@ fn replay_only_opens_latest_and_live_answers_remain_open(cx: &mut TestAppContext
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn latest_stream_stays_expanded_through_finalization_and_local_restore(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Initial answer.");
     feed_event(
@@ -529,7 +529,7 @@ fn latest_stream_stays_expanded_through_finalization_and_local_restore(cx: &mut 
     view.read_with(cx, |view, _| assert!(view.folds.text_full(key)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Initial answer.");
     view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
@@ -560,7 +560,7 @@ fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppCo
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_mermaid_drawing_opens_window_preview(cx: &mut TestAppContext) {
     let (_, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
     let switch = cx.debug_bounds("mermaid-switch").unwrap();
@@ -584,9 +584,9 @@ fn click_mermaid(cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_diagram_dismissal_preserves_draft_focus_and_reading_position(cx: &mut TestAppContext) {
-    use gpui::Focusable;
+    use ev_gui::Focusable;
     let (view, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
     let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
     click_mermaid(cx);
@@ -638,7 +638,7 @@ fn chat_diagram_dismissal_preserves_draft_focus_and_reading_position(cx: &mut Te
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_source_switch_and_source_text_do_not_open_preview(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
     let switch = cx.debug_bounds("mermaid-switch").unwrap();
@@ -659,11 +659,11 @@ fn chat_source_switch_and_source_text_do_not_open_preview(cx: &mut TestAppContex
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut TestAppContext) {
     let text = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 1600\"><rect width=\"400\" height=\"1600\" fill=\"red\"/></svg>\n```";
     let (view, cx) = session(cx, text);
-    cx.simulate_resize(gpui::size(px(1200.), px(1400.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(1400.)));
     draw(cx);
     cx.run_until_parked();
     draw(cx);
@@ -682,7 +682,7 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
         panel.size.height > px(600.),
         "expanded SVG must not retain the inline height cap"
     );
-    cx.simulate_resize(gpui::size(px(320.), px(240.)));
+    cx.simulate_resize(ev_gui::size(px(320.), px(240.)));
     draw(cx);
     let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
     assert!(panel.left() >= px(0.) && panel.top() >= px(0.));
@@ -691,7 +691,7 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut TestAppContext) {
     let text = "```mermaid\nflowchart LR\nA --> B\n```";
     let (view, cx) = session(cx, text);
@@ -739,7 +739,7 @@ fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut Test
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chat_streamed_nested_diagram_can_expand_before_message_arrives(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer");
     view.update(cx, |view, cx| {
@@ -777,7 +777,7 @@ fn chat_streamed_nested_diagram_can_expand_before_message_arrives(cx: &mut TestA
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) {
     let (view, cx) = session(
         cx,
@@ -799,7 +799,7 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
@@ -809,9 +809,9 @@ fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppCo
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let before = view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y);
     cx.simulate_events([-10000., 40.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     }));
@@ -824,7 +824,7 @@ fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppCo
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
@@ -846,7 +846,7 @@ fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
@@ -855,9 +855,9 @@ fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppC
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0.25, -0.1, -10000., 0.25].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -877,7 +877,7 @@ fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppC
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "A short answer");
     view.update(cx, |view, _| {
@@ -901,9 +901,9 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0., 0.25].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -921,7 +921,7 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
     assert!(!view.read_with(cx, |view, _| view.at_tail.get()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
@@ -931,16 +931,18 @@ fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppCont
     cx.simulate_mouse_move(position, None, Modifiers::default());
     view.read_with(cx, |view, _| view.list.reset(view.rows.len()));
     cx.simulate_events_with(
-        [gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
-            ..Default::default()
-        })],
+        [ev_gui::PlatformInput::ScrollWheel(
+            ev_gui::ScrollWheelEvent {
+                position,
+                delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(1.))),
+                ..Default::default()
+            },
+        )],
         |_, _, cx| assert!(!view.read(cx).at_tail.get()),
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn delayed_local_restore_cannot_override_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.update(cx, |view, cx| {
@@ -961,15 +963,15 @@ fn delayed_local_restore_cannot_override_upward_intent(cx: &mut TestAppContext) 
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0., 1.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -989,15 +991,15 @@ fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0., 1.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -1018,15 +1020,15 @@ fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0., 1., 0.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -1046,16 +1048,16 @@ fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "A short answer");
     cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
     draw(cx);
     assert!(!view.read_with(cx, |view, _| view.at_tail.get()));
     let position = point(px(500.), px(250.));
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(10.), px(0.))),
+        delta: ev_gui::ScrollDelta::Pixels(point(px(10.), px(0.))),
         ..Default::default()
     });
     cx.run_until_parked();
@@ -1065,7 +1067,7 @@ fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
@@ -1075,9 +1077,9 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
     let wheel = |cx: &mut VisualTestContext, delta| {
         let at = point(px(500.), px(250.));
         cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: at,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         });
         cx.run_until_parked();
@@ -1111,7 +1113,7 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
@@ -1159,7 +1161,7 @@ fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppCont
     view.read_with(cx, |view, _| assert!(view.at_tail.get()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.update(cx, |view, _| {
@@ -1184,9 +1186,9 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
             json!({"type":"message","message":{"role":"assistant",
             "tool_calls":[{"id":format!("c{call}"),"name":"shell","arguments":{"command":"echo hello"}}]}}),
         );
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: point(px(500.), px(250.)),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1.))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             ..Default::default()
         });
         draw(cx);
@@ -1213,11 +1215,11 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Recorded reply.");
     for width in [1800., 680.] {
-        cx.simulate_resize(gpui::size(px(width), px(860.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(860.)));
         view.update(cx, |view, cx| {
             view.at_tail.set(false);
             view.panes.redraw_transcript(cx);
@@ -1244,7 +1246,7 @@ fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestA
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "answer");
     view.update(cx, |view, cx| {
@@ -1267,7 +1269,7 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
     assert!(stop.top() >= bar.top() && stop.bottom() <= bar.bottom());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut TestAppContext) {
     for long in [true, false] {
         let (view, cx) = session(cx, "old answer");
@@ -1310,7 +1312,7 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
     cx: &mut TestAppContext,
 ) {
@@ -1325,7 +1327,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
     feed_event(
         &view,
         cx,
@@ -1413,7 +1415,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     for round in 0..3 {
@@ -1495,10 +1497,10 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn saved_legacy_tail_restores_actual_offset(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    let top = gpui::ListOffset {
+    let top = ev_gui::ListOffset {
         item_ix: 1,
         offset_in_item: px(80.),
     };
@@ -1529,7 +1531,7 @@ fn saved_legacy_tail_restores_actual_offset(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("jump-to-latest").is_some());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn explicit_latest_reaches_real_bottom_of_cold_lazy_answer(cx: &mut TestAppContext) {
     use std::fmt::Write as _;
 
@@ -1575,7 +1577,7 @@ fn explicit_latest_reaches_real_bottom_of_cold_lazy_answer(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
     let before = view.update(cx, |view, cx| {
@@ -1598,7 +1600,7 @@ fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_latest_correction_yields_to_search(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
     cx.update(|window, cx| {
@@ -1619,7 +1621,7 @@ fn pending_latest_correction_yields_to_search(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
     feed_event(
@@ -1631,7 +1633,7 @@ fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
         view.jump_to_latest();
         view.settle_latest_jump(cx);
         // a valid measured offset distinguishes cancellation from past-end clamping.
-        view.list.scroll_to(gpui::ListOffset { item_ix: 1, offset_in_item: px(80.) });
+        view.list.scroll_to(ev_gui::ListOffset { item_ix: 1, offset_in_item: px(80.) });
         let value = json!({"type":"text","time":"2026-10-25T15:00:00Z","text":{"turn":"stream","offset":0,"delta":"New text\n".repeat(100)}});
         view.apply(vec![Followed::Signal(ev_client::Signal::Event(Box::new(serde_json::from_value(value).unwrap())))], cx);
         assert!(view.latest_jump.get().is_none());
@@ -1650,16 +1652,16 @@ fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_latest_correction_yields_to_wheel(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let mut before = None;
     let events = [0., 40.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
             ..Default::default()
         })
     });
@@ -1689,16 +1691,16 @@ fn pending_latest_correction_yields_to_wheel(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer\n".repeat(200));
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let mut before = None;
     let events = [0., 40.].map(|delta| {
-        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(delta), px(0.))),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(delta), px(0.))),
             ..Default::default()
         })
     });
@@ -1708,7 +1710,7 @@ fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext)
                 view.jump_to_latest();
                 view.settle_latest_jump(cx);
                 // compare a measured reading position, not an unresolved past-end jump.
-                view.list.scroll_to(gpui::ListOffset {
+                view.list.scroll_to(ev_gui::ListOffset {
                     item_ix: 1,
                     offset_in_item: px(80.),
                 });
@@ -1733,7 +1735,7 @@ fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext)
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     feed_event(
@@ -1763,7 +1765,7 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
     );
     view.update(cx, |view, cx| {
         view.folds.open.extend(view.turn_entries());
-        view.list.scroll_to(gpui::ListOffset {
+        view.list.scroll_to(ev_gui::ListOffset {
             item_ix: 0,
             offset_in_item: px(0.),
         });
@@ -1835,7 +1837,7 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer.");
     let (call, _wake) = view.update(cx, |view, cx| {
@@ -1870,7 +1872,7 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
             .iter()
             .position(|row| row.0 == Row::Child(call, rows::Step::Item(0, 0)))
             .unwrap();
-        view.list.scroll_to(gpui::ListOffset {
+        view.list.scroll_to(ev_gui::ListOffset {
             item_ix: ix,
             offset_in_item: px(10.),
         });
@@ -1897,9 +1899,9 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
         ("poll-4", 20., 0.),
     ] {
         let events = [point(px(0.), px(0.)), point(px(x), px(y))].map(|delta| {
-            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
                 position: point(viewport.right() - px(2.), viewport.top() + px(100.)),
-                delta: gpui::ScrollDelta::Pixels(delta),
+                delta: ev_gui::ScrollDelta::Pixels(delta),
                 ..Default::default()
             })
         });
@@ -1938,7 +1940,7 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"Earlier paragraph.\n\n".repeat(4));
     for event in [
@@ -1959,7 +1961,7 @@ fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
             .iter()
             .position(|row| row.0 == Row::Item(0, 0))
             .unwrap();
-        view.list.scroll_to(gpui::ListOffset {
+        view.list.scroll_to(ev_gui::ListOffset {
             item_ix: ix,
             offset_in_item: px(50.),
         });
@@ -1991,7 +1993,7 @@ fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn whitespace_live_keeps_previous_answer_latest(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"meaningful answer ".repeat(500));
     feed_event(

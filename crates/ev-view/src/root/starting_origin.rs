@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{Context, Entity};
+use ev_gui::{Context, Entity};
 
 use super::{Root, State};
 use crate::session::SessionView;

@@ -1,6 +1,6 @@
 use super::{Settings, store};
 use crate::{editor::Editor, theme};
-use gpui::{App, Context, Entity, Focusable, Window, div, prelude::*, px};
+use ev_gui::{App, Context, Entity, Focusable, Window, div, prelude::*, px};
 
 impl Settings {
     pub(super) fn worker_form(&self, cx: &App) -> Vec<store::SSHWorker> {
@@ -91,7 +91,7 @@ impl Settings {
         }
         false
     }
-    pub(super) fn workers_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn workers_section(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let enabled = !(self.busy || self.confirming || self.snapshot.is_none());
         let mut section = div()
             .flex()

@@ -1,7 +1,7 @@
 use super::*;
 
-#[gpui::test]
-fn delete_key_in_normal_mode_deletes(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn delete_key_in_normal_mode_deletes(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
@@ -9,8 +9,8 @@ fn delete_key_in_normal_mode_deletes(cx: &mut gpui::TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "bc"));
 }
 
-#[gpui::test]
-fn typing_replaces_native_selection_in_normal_mode(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn typing_replaces_native_selection_in_normal_mode(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
@@ -19,8 +19,8 @@ fn typing_replaces_native_selection_in_normal_mode(cx: &mut gpui::TestAppContext
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "hello"));
 }
 
-#[gpui::test]
-fn visual_arrow_motion_updates_selection(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn visual_arrow_motion_updates_selection(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
@@ -28,8 +28,8 @@ fn visual_arrow_motion_updates_selection(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "ab");
 }
 
-#[gpui::test]
-fn paste_normalizes_to_document_newlines_and_undoes(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn paste_normalizes_to_document_newlines_and_undoes(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for newline in ["\n", "\r\n"] {
         for clipboard_newline in ["\n", "\r\n"] {
@@ -49,8 +49,8 @@ fn paste_normalizes_to_document_newlines_and_undoes(cx: &mut gpui::TestAppContex
     }
 }
 
-#[gpui::test]
-fn viewport_resize_keeps_cursor_visible(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn viewport_resize_keeps_cursor_visible(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\n".repeat(30), 1, cx));
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
@@ -77,8 +77,8 @@ fn viewport_resize_keeps_cursor_visible(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn marked_navigation_finalizes_composition(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn marked_navigation_finalizes_composition(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ab".into(), 1, cx));
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
@@ -91,8 +91,8 @@ fn marked_navigation_finalizes_composition(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn vim_motion_resets_native_vertical_goal(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn vim_motion_resets_native_vertical_goal(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) =
         cx.add_window_view(|_, cx| FileEditor::new("abcdef\nabcdef\nabcdef".into(), 1, cx));
     editor.update(cx, |editor, cx| {
@@ -109,8 +109,8 @@ fn vim_motion_resets_native_vertical_goal(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn native_deletion_finishes_one_undo_step(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn native_deletion_finishes_one_undo_step(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for (keys, expected) in [
         ("delete", "bc def"),
@@ -133,16 +133,16 @@ fn native_deletion_finishes_one_undo_step(cx: &mut gpui::TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn empty_selection_normal_input_still_runs_vim_commands(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn empty_selection_normal_input_still_runs_vim_commands(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc def".into(), 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
     cx.simulate_input("0x");
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "bc def"));
 }
 
-#[gpui::test]
-fn selected_keydown_replaces_instead_of_running_commands(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn selected_keydown_replaces_instead_of_running_commands(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
@@ -152,8 +152,8 @@ fn selected_keydown_replaces_instead_of_running_commands(cx: &mut gpui::TestAppC
     editor.read_with(cx, |e, _| assert_eq!(e.text(), "abc"));
 }
 
-#[gpui::test]
-fn native_selection_and_paste_finalize_marked_text(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn native_selection_and_paste_finalize_marked_text(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("😀ab".into(), 1, cx));
     cx.update(|window, cx| {
         editor.update(cx, |e, cx| {
@@ -199,8 +199,8 @@ fn long_display_segment_retains_tabs_graphemes_and_byte_map() {
     }
 }
 
-#[gpui::test]
-fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\n".repeat(30), 1, cx));
     cx.update(|window, cx| {
         editor.update(cx, |e, _| {
@@ -226,9 +226,9 @@ fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("line\n".repeat(100), 1, cx));
     cx.update(|window, cx| {
@@ -249,7 +249,7 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
         editor.update(cx, |editor, cx| {
             editor.first_line = 10;
             editor.offset = px(0.);
-            editor.scroll(gpui::ScrollDelta::Pixels(point(px(-3.), px(-7.))), cx);
+            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-3.), px(-7.))), cx);
             let at = editor.buffer.row_start(13);
             editor.move_to(at, cx);
             assert_eq!(
@@ -276,7 +276,7 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
         );
         editor.update(cx, |editor, cx| {
             editor.scroll(
-                gpui::ScrollDelta::Pixels(point(px(-3.), -height * 10. - px(7.))),
+                ev_gui::ScrollDelta::Pixels(point(px(-3.), -height * 10. - px(7.))),
                 cx,
             );
         });
@@ -304,9 +304,9 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn selecting_does_not_enter_insert_and_command_backspace_still_edits_command(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
@@ -322,8 +322,8 @@ fn selecting_does_not_enter_insert_and_command_backspace_still_edits_command(
     });
 }
 
-#[gpui::test]
-fn normal_and_visual_replace_preserve_clipboard(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn normal_and_visual_replace_preserve_clipboard(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for (keys, expected) in [("r x", "xbc"), ("v r x", "xbc"), ("v l r x", "xxc")] {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
@@ -341,8 +341,8 @@ fn normal_and_visual_replace_preserve_clipboard(cx: &mut gpui::TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn replacement_consumes_search_keys_without_opening_prompt(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn replacement_consumes_search_keys_without_opening_prompt(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| {
         cx.bind_keys(bindings());
         cx.bind_keys(crate::editor::bindings());
@@ -374,8 +374,8 @@ fn replacement_consumes_search_keys_without_opening_prompt(cx: &mut gpui::TestAp
     });
 }
 
-#[gpui::test]
-fn counted_word_operators_publish_yanked_text(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn counted_word_operators_publish_yanked_text(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for (keys, expected, yank, insert) in [
         ("d w", "two three four", "one ", false),
@@ -403,8 +403,8 @@ fn counted_word_operators_publish_yanked_text(cx: &mut gpui::TestAppContext) {
     }
 }
 
-#[gpui::test]
-fn empty_delete_motion_preserves_native_clipboard(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn empty_delete_motion_preserves_native_clipboard(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for keys in ["d 0", "d h"] {
         let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));
@@ -424,8 +424,8 @@ fn empty_delete_motion_preserves_native_clipboard(cx: &mut gpui::TestAppContext)
     }
 }
 
-#[gpui::test]
-fn visual_operators_publish_yanked_text(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn visual_operators_publish_yanked_text(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     for (key, expected, insert) in [
         ("d", "c", false),

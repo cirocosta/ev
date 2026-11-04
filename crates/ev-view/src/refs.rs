@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
+use ev_gui::SharedString;
 use ev_protocol::{Entry, Item, Mark, ToolCallItem, Transcript};
-use gpui::SharedString;
 
 use crate::markdown::RefTip;
 use crate::{theme, tools};

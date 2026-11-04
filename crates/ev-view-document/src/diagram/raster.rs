@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use ev_gui::{App, BorrowAppContext, Bounds, EntityId, Global, Pixels, RenderImage, Rgba, Window};
 use ev_mermaid::{Item, Scene, Seg, Stroke};
-use gpui::{App, BorrowAppContext, Bounds, EntityId, Global, Pixels, RenderImage, Rgba, Window};
 use image::{Frame, RgbaImage};
 use resvg::tiny_skia;
 
@@ -114,7 +114,7 @@ pub fn request(
     hash: u64,
     scene: &Scene,
     scale: f32,
-    origin: gpui::Point<Pixels>,
+    origin: ev_gui::Point<Pixels>,
     visible: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,

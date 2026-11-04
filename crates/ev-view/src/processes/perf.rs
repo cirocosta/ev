@@ -2,7 +2,7 @@
 //! Populated cases keep four live commands among 2,000 historical shells.
 
 use ev_client::{SessionShells, Shell};
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div,
     px,
 };

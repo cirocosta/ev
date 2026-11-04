@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use ev_client::SessionInfo;
-use gpui::{AppContext as _, Modifiers, TestAppContext};
+use ev_gui::{AppContext as _, Modifiers, TestAppContext};
 
 use super::*;
 use crate::root::Root;
@@ -210,7 +210,7 @@ fn cache_keeps_aliased_places_unchanged_for_old_forests() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
@@ -235,7 +235,7 @@ fn listing_refresh_retains_both_global_feed_scopes(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn activity_rank_changes_reuse_ownership_shape_without_freezing_display_order(
     cx: &mut TestAppContext,
 ) {
@@ -434,7 +434,7 @@ fn folded_branches_carry_their_most_pressing_mark() {
     assert_eq!(open, [("root", Mark::Quiet), ("agent", Mark::Approval),]);
 }
 
-fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> gpui::Entity<Root> {
+fn root_with(cx: &mut TestAppContext, sessions: Vec<SessionInfo>) -> ev_gui::Entity<Root> {
     let (_, rx) = async_channel::bounded(1);
     cx.new(|cx| {
         let mut root = Root::with_feed(None, rx, seen(), cx);
@@ -463,7 +463,7 @@ fn feed_sessions(root: &Root) -> Vec<(String, u8)> {
         .collect()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
     let mut sessions = family();
     // a branch shows in its root's project, wherever it runs.
@@ -489,7 +489,7 @@ fn reveal_unfolds_every_ancestor_in_the_root_project(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn provenance_never_widens_what_archive_takes(cx: &mut TestAppContext) {
     let root = root_with(cx, family());
     root.update(cx, |root, _| {
@@ -505,7 +505,7 @@ fn provenance_never_widens_what_archive_takes(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
     let mut sessions = family();
     sessions[0].status = "closed".into();
@@ -536,7 +536,7 @@ fn live_fork_of_an_archived_origin_stays_listed_once(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mut TestAppContext) {
     let mut sessions = vec![session("root", None, None)];
     sessions.extend((0..6).map(|n| session(&format!("child-{n}"), Some("root"), None)));
@@ -551,7 +551,7 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
         root.unfolded.insert(("mac".into(), "root".into()));
         root
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
+    let draw = |cx: &mut ev_gui::VisualTestContext| {
         root.read_with(cx, |root, _| root.sidebar_view.clone())
             .update(cx, |_, cx| cx.notify());
         cx.update(|window, cx| window.draw(cx).clear());
@@ -572,8 +572,8 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
     draw(cx);
     root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
     cx.simulate_keystrokes("enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     draw(cx);
     root.read_with(cx, |root, _| {
@@ -581,14 +581,14 @@ fn child_overflow_keeps_hidden_attention_and_supports_mouse_and_keyboard(cx: &mu
         assert_eq!(root.selected, Some(("mac".into(), "root".into())));
     });
     cx.simulate_keystrokes("space");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("space").unwrap(),
     });
     draw(cx);
     root.read_with(cx, |root, _| assert_eq!(feed_sessions(root).len(), 7));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContext) {
     let mut sessions = family();
     sessions[2].status = "question".into();
@@ -600,12 +600,12 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
         root.reveal("mac", "deep");
         root
     });
-    let draw = |cx: &mut gpui::VisualTestContext| {
+    let draw = |cx: &mut ev_gui::VisualTestContext| {
         let sidebar = root.read_with(cx, |root, _| root.sidebar_view.clone());
         sidebar.update(cx, |_, cx| cx.notify());
         cx.update(|window, cx| window.draw(cx).clear());
     };
-    let drawn = |cx: &mut gpui::VisualTestContext| {
+    let drawn = |cx: &mut ev_gui::VisualTestContext| {
         root.read_with(cx, |root, _| {
             let machines = root.machines.as_ref().unwrap();
             root.side
@@ -651,7 +651,7 @@ fn folding_keeps_the_selection_and_shows_hidden_attention(cx: &mut TestAppContex
     assert_eq!(drawn(cx).len(), 5, "the branch opens as it was");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
     let mut sessions = family();
     sessions[4].fork = Some(ev_protocol::Fork {
@@ -691,7 +691,7 @@ fn archived_forks_stay_with_the_archived(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
     let root = root_with(cx, Vec::new());
     root.update(cx, |root, _| {
@@ -715,7 +715,7 @@ fn a_machine_list_starts_branches_at_origins_it_lists(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn replacing_the_listing_forgets_branches_no_longer_listed(cx: &mut TestAppContext) {
     let root = root_with(cx, family());
     root.update(cx, |root, _| {
@@ -754,7 +754,7 @@ fn a_repeated_listing_does_not_draw_the_first_tree_twice() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
     let mut sessions = family();
     // a finished turn the reader has not seen marks the fork unread.

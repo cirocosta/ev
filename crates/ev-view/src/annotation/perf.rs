@@ -1,7 +1,7 @@
 //! Frames at the history limit, including a changing live vector.
 use super::*;
 use crate::bench::{self, Case, Sample, Timer};
-use gpui::{App, AppContext as _};
+use ev_gui::{App, AppContext as _};
 
 pub const CASES: &[Case] = &[Case::new("annotation.drag_256", 8_333, drag)];
 

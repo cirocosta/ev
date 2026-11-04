@@ -6,7 +6,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ev_client::{Client, Endpoint, Signal};
-use gpui::{AppContext as _, Entity, TestAppContext};
+use ev_gui::{AppContext as _, Entity, TestAppContext};
 use serde_json::{Value, json};
 
 use super::SessionView;
@@ -103,7 +103,7 @@ fn session(cx: &mut TestAppContext, client: Client) -> Entity<SessionView> {
     cx.new(|cx| make_session(client, cx))
 }
 
-fn make_session(client: Client, cx: &mut gpui::Context<SessionView>) -> SessionView {
+fn make_session(client: Client, cx: &mut ev_gui::Context<SessionView>) -> SessionView {
     let (_tx, rx) = async_channel::unbounded();
     let mut view = SessionView::with_feed(
         "machine".into(),
@@ -129,7 +129,7 @@ fn make_session(client: Client, cx: &mut gpui::Context<SessionView>) -> SessionV
     view
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn header_goal_action_does_not_own_the_composer(cx: &mut TestAppContext) {
     let (client, worker) = server(200);
     let (view, cx) = cx.add_window_view(|_, cx| make_session(client, cx));
@@ -307,7 +307,7 @@ fn failed_response_after_input_event_does_not_restore_or_clear_a_newer_draft() {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn editing_the_goal_does_not_replace_a_retained_draft(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| make_session(crate::bench_client(), cx));
     view.update_in(cx, |v, window, cx| {

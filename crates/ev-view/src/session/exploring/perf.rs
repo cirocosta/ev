@@ -2,8 +2,8 @@
 use std::fmt::Write as _;
 use std::hint::black_box;
 
+use ev_gui::{App, AppContext as _, Entity, ScrollStrategy};
 use ev_protocol::{DirectoryListing, FileEntry};
-use gpui::{App, AppContext as _, Entity, ScrollStrategy};
 
 use super::{CACHE_LIMIT, Explorer, ROW_LIMIT, SessionView};
 use crate::bench::{self, Case, Sample, Timer};
@@ -130,7 +130,7 @@ fn scroll_tree(cx: &mut App, git: &str) -> Vec<Sample> {
 // frames after each key typed into an open file, in insert mode, with
 // the 10,100-row tree of `scroll` in the inspector.
 fn file_type(cx: &mut App) -> Vec<Sample> {
-    use gpui::EntityInputHandler as _;
+    use ev_gui::EntityInputHandler as _;
     let previous = crate::layout::Panes::of(cx);
     cx.set_global(crate::layout::Panes::default());
     let view = session(cx);

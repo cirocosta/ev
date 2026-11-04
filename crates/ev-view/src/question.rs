@@ -4,11 +4,11 @@
 mod context;
 pub use context::{ContextPanel, QuestionContext, context};
 
-use ev_protocol::{Answer, Query, Question, Reply};
-use gpui::{
+use ev_gui::{
     AnyElement, Div, ElementId, Entity, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
     ParentElement, Styled, div, prelude::*, px,
 };
+use ev_protocol::{Answer, Query, Question, Reply};
 
 use crate::cards::{self, clickable};
 use crate::editor::Editor;
@@ -86,7 +86,7 @@ pub struct Asking {
 }
 
 impl Asking {
-    pub fn new<T>(cx: &mut gpui::Context<T>) -> Self {
+    pub fn new<T>(cx: &mut ev_gui::Context<T>) -> Self {
         Self {
             draft: None,
             editor: cx.new(|cx| {
@@ -99,7 +99,7 @@ impl Asking {
     }
 
     /// Gives the form the keys when it asked for them.
-    pub fn focus_now(&mut self, window: &mut gpui::Window) {
+    pub fn focus_now(&mut self, window: &mut ev_gui::Window) {
         if std::mem::take(&mut self.take_focus) {
             window.focus(&self.focus);
         }
@@ -148,11 +148,11 @@ pub fn composer(
     view: &Entity<SessionView>,
     message_saved: bool,
     height: f32,
-    window: &gpui::Window,
-    cx: &gpui::App,
+    window: &ev_gui::Window,
+    cx: &ev_gui::App,
 ) -> AnyElement {
     use crate::composer::{Mode, center, input_row};
-    use gpui::Focusable as _;
+    use ev_gui::Focusable as _;
     let draft = form.draft;
     let Some(query) = question.questions.get(draft.step) else {
         return div().into_any_element();
@@ -459,7 +459,7 @@ fn actions(question: &Question, form: &Form, view: &Entity<SessionView>) -> Div 
 }
 
 /// The line of a question: its mark, how many it asked, and a state.
-fn line(question: &Question, state: &str, color: gpui::Rgba) -> Div {
+fn line(question: &Question, state: &str, color: ev_gui::Rgba) -> Div {
     div()
         .flex()
         .items_center()

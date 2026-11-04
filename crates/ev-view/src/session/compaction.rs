@@ -1,10 +1,10 @@
 //! Quiet progress and explicit recovery, without changing the draft.
 
-use ev_protocol::{CompactionProgress, Input};
-use gpui::{
+use ev_gui::{
     Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window, div,
     prelude::*, px,
 };
+use ev_protocol::{CompactionProgress, Input};
 
 use super::{Connection, SessionView};
 use crate::{cards, theme};
@@ -82,7 +82,7 @@ impl SessionView {
         self.compaction_clock = started.map(|started| cx.new(|cx| Elapsed::new(started, cx)));
     }
 
-    pub(super) fn compaction_card(&self) -> gpui::AnyElement {
+    pub(super) fn compaction_card(&self) -> ev_gui::AnyElement {
         let Some(progress) = &self.compaction else {
             return cards::compacting();
         };
@@ -185,7 +185,7 @@ impl SessionView {
         &self,
         turn: &ev_protocol::Turn,
         view: &Entity<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         let error = turn.end.as_ref().map_or("", |(_, end)| end.error.as_str());
         // the title says what failed; the detail is why.
         let detail = error.strip_prefix("compaction failed: ").unwrap_or(error);
@@ -200,7 +200,7 @@ impl SessionView {
             .child(
                 div()
                     .text_color(theme::danger())
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(ev_gui::FontWeight::MEDIUM)
                     .child(if paused {
                         "Compaction paused"
                     } else {
@@ -232,7 +232,7 @@ impl SessionView {
     }
 
     /// Resume, spelled out as a take-over when another client has control.
-    fn resume_button(&self, turn: &str, view: &Entity<Self>) -> gpui::Div {
+    fn resume_button(&self, turn: &str, view: &Entity<Self>) -> ev_gui::Div {
         let enabled = self.can_resume_compaction(turn);
         let pending = self
             .sending

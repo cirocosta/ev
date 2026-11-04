@@ -18,7 +18,7 @@ impl SessionView {
         &mut self,
         position: Point<Pixels>,
         twice: bool,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut ev_gui::Context<Self>,
     ) {
         let Some(model) = self.flame_model() else {
             return;
@@ -43,7 +43,7 @@ impl SessionView {
         });
     }
 
-    pub(crate) fn panel_move(&mut self, position: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn panel_move(&mut self, position: Point<Pixels>, cx: &mut ev_gui::Context<Self>) {
         if let Some((anchor, height)) = self.panel.resizing {
             self.panel.height = Some((height + f32::from(position.y) - anchor).clamp(90., 2000.));
             cx.notify();
@@ -77,12 +77,12 @@ impl SessionView {
         cx.notify();
     }
 
-    fn panel_release_at(&mut self, position: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+    fn panel_release_at(&mut self, position: Point<Pixels>, cx: &mut ev_gui::Context<Self>) {
         self.panel_move(position, cx);
         self.panel_release(cx);
     }
 
-    pub(crate) fn panel_release(&mut self, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn panel_release(&mut self, cx: &mut ev_gui::Context<Self>) {
         if let Some(brush) = self.panel.gesture.take() {
             if let Some((start, end)) = brush.preview {
                 self.panel.zoom.push((
@@ -158,7 +158,7 @@ pub(super) fn preview(
     window.paint_quad(outline(
         range,
         Hsla::from(theme::link()),
-        gpui::BorderStyle::Solid,
+        ev_gui::BorderStyle::Solid,
     ));
     let label = range_label((chart.time_at(selected.0), chart.time_at(selected.1)));
     let label_bounds = Bounds::new(
@@ -169,21 +169,21 @@ pub(super) fn preview(
     paint_label(label_bounds, &label, theme::text(), window, cx);
 }
 
-pub(crate) fn interactions(root: Div, cx: &mut gpui::Context<SessionView>) -> Div {
-    root.on_mouse_move(cx.listener(|view, e: &gpui::MouseMoveEvent, _, cx| {
-        if e.pressed_button == Some(gpui::MouseButton::Left) {
+pub(crate) fn interactions(root: Div, cx: &mut ev_gui::Context<SessionView>) -> Div {
+    root.on_mouse_move(cx.listener(|view, e: &ev_gui::MouseMoveEvent, _, cx| {
+        if e.pressed_button == Some(ev_gui::MouseButton::Left) {
             view.panel_move(e.position, cx);
         }
     }))
     .on_mouse_up(
-        gpui::MouseButton::Left,
-        cx.listener(|view, e: &gpui::MouseUpEvent, _, cx| view.panel_release_at(e.position, cx)),
+        ev_gui::MouseButton::Left,
+        cx.listener(|view, e: &ev_gui::MouseUpEvent, _, cx| view.panel_release_at(e.position, cx)),
     )
     .on_mouse_up_out(
-        gpui::MouseButton::Left,
-        cx.listener(|view, e: &gpui::MouseUpEvent, _, cx| view.panel_release_at(e.position, cx)),
+        ev_gui::MouseButton::Left,
+        cx.listener(|view, e: &ev_gui::MouseUpEvent, _, cx| view.panel_release_at(e.position, cx)),
     )
-    .on_drag_move(|e: &gpui::DragMoveEvent<Resizing>, _, cx| {
+    .on_drag_move(|e: &ev_gui::DragMoveEvent<Resizing>, _, cx| {
         let view = e.drag(cx).0.clone();
         let _ = view.update(cx, |view, cx| view.panel_move(e.event.position, cx));
     })

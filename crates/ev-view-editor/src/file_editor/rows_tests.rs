@@ -57,8 +57,8 @@ fn clipped_spans_keep_row_offsets_across_tabs_and_unicode() {
     assert_eq!(line_spans(&spans, start, &[(3, 0)]).count(), 0);
 }
 
-#[gpui::test]
-fn cached_rows_ignore_offscreen_colors_and_reuse_maps(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn cached_rows_ignore_offscreen_colors_and_reuse_maps(cx: &mut ev_gui::TestAppContext) {
     let (_, cx) =
         cx.add_window_view(|_, cx| crate::file_editor::FileEditor::new(String::new(), 1, cx));
     cx.update(|window, _| {

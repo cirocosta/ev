@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AppContext, TestAppContext, VisualTestContext};
+use ev_gui::{AppContext, TestAppContext, VisualTestContext};
 
 fn finished() -> Notification {
     let mut n = crate::notify::fixture(3).remove(2);
@@ -59,7 +59,7 @@ fn card_height(cx: &mut TestAppContext, notification: Notification) -> Pixels {
     cx.debug_bounds("card").expect("card rendered").size.height
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ordinary_finished_row_stays_at_most_66_logical_pixels(cx: &mut TestAppContext) {
     for read in [false, true] {
         let mut n = finished();
@@ -73,7 +73,7 @@ fn ordinary_finished_row_stays_at_most_66_logical_pixels(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn action_rows_are_not_forced_into_the_compact_height(cx: &mut TestAppContext) {
     let mut n = finished();
     n.kind = "approval".into();
@@ -93,7 +93,7 @@ fn draw_center(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn short_center_renders_finished_cards(cx: &mut TestAppContext) {
     let inbox = inbox(cx, vec![finished()]);
     let (center, cx) = cx.add_window_view(|_, cx| Center::new(inbox, cx));
@@ -111,7 +111,7 @@ fn short_center_renders_finished_cards(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn virtualized_center_measures_compact_finished_rows(cx: &mut TestAppContext) {
     let notifications = (0..WHOLE + 8)
         .map(|i| {
@@ -137,7 +137,7 @@ fn virtualized_center_measures_compact_finished_rows(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext) {
     for count in [0, WHOLE] {
         let mut notifications = crate::notify::fixture(count);
@@ -168,7 +168,7 @@ fn local_feedback_wraps_in_short_and_virtualized_centers(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn read_notifications_leave_the_list_and_empty_day_groups(cx: &mut TestAppContext) {
     let mut current = finished();
     current.updated = chrono::Utc::now().fixed_offset();
@@ -188,7 +188,7 @@ fn read_notifications_leave_the_list_and_empty_day_groups(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn marking_all_read_clears_short_and_virtualized_lists(cx: &mut TestAppContext) {
     for count in [1, WHOLE + 8] {
         let notifications = (0..count)
@@ -204,7 +204,7 @@ fn marking_all_read_clears_short_and_virtualized_lists(cx: &mut TestAppContext) 
         let read_all = cx
             .debug_bounds("notification-read-all")
             .expect("mark all read rendered");
-        cx.simulate_click(read_all.center(), gpui::Modifiers::default());
+        cx.simulate_click(read_all.center(), ev_gui::Modifiers::default());
         draw_center(cx);
         assert!(cx.debug_bounds("notifications-caught-up").is_some());
         center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
@@ -212,7 +212,7 @@ fn marking_all_read_clears_short_and_virtualized_lists(cx: &mut TestAppContext) 
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn quiet_notifications_can_be_cleared_without_badging_the_bell(cx: &mut TestAppContext) {
     let mut n = finished();
     n.level = "quiet".into();
@@ -223,7 +223,7 @@ fn quiet_notifications_can_be_cleared_without_badging_the_bell(cx: &mut TestAppC
     let read_all = cx
         .debug_bounds("notification-read-all")
         .expect("quiet item can be cleared");
-    cx.simulate_click(read_all.center(), gpui::Modifiers::default());
+    cx.simulate_click(read_all.center(), ev_gui::Modifiers::default());
     draw_center(cx);
     center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
     assert!(cx.debug_bounds("notifications-caught-up").is_some());
@@ -243,7 +243,7 @@ impl Render for FeedbackView {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn clicking_local_toast_keeps_full_detail_until_marked_read(cx: &mut TestAppContext) {
     let inbox = inbox(cx, Vec::new());
     inbox.update(cx, |inbox, _| inbox.open = false);
@@ -268,7 +268,7 @@ fn clicking_local_toast_keeps_full_detail_until_marked_read(cx: &mut TestAppCont
     let toast = cx
         .debug_bounds("notification-toast")
         .expect("feedback toast rendered");
-    cx.simulate_click(toast.center(), gpui::Modifiers::default());
+    cx.simulate_click(toast.center(), ev_gui::Modifiers::default());
     draw_center(cx);
     inbox.read_with(cx, |inbox, _| assert!(inbox.open));
     center.read_with(cx, |center, _| {
@@ -279,7 +279,7 @@ fn clicking_local_toast_keeps_full_detail_until_marked_read(cx: &mut TestAppCont
     center.read_with(cx, |center, _| assert_eq!(center.rows, Vec::<Row>::new()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn only_waiting_question_forms_require_explicit_session_navigation(cx: &mut TestAppContext) {
     for completed in [false, true] {
         let mut n = finished();
@@ -299,8 +299,8 @@ fn only_waiting_question_forms_require_explicit_session_navigation(cx: &mut Test
         draw_center(cx);
         let card = cx.debug_bounds("card").unwrap();
         cx.simulate_click(
-            gpui::point(card.left() + px(60.), card.top() + px(14.)),
-            gpui::Modifiers::default(),
+            ev_gui::point(card.left() + px(60.), card.top() + px(14.)),
+            ev_gui::Modifiers::default(),
         );
         inbox.read_with(cx, |inbox, _| {
             assert_eq!(
@@ -316,7 +316,7 @@ fn only_waiting_question_forms_require_explicit_session_navigation(cx: &mut Test
             let open = cx
                 .debug_bounds("center-open/layout-machine/finished-layout")
                 .unwrap();
-            cx.simulate_click(open.center(), gpui::Modifiers::default());
+            cx.simulate_click(open.center(), ev_gui::Modifiers::default());
             inbox.read_with(cx, |inbox, _| assert!(!inbox.open));
         }
     }

@@ -3,11 +3,11 @@
 //! turns used of its budget, and Jev's verdicts, with Pause, Resume,
 //! Edit, and Clear.
 
+use ev_gui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px, relative};
 use ev_protocol::{
     GOAL_AUDITING, GOAL_PAUSED, GOAL_VERIFIED, GOAL_WORKING, Goal, VERDICT_NOT_DONE,
     VERDICT_VERIFIED, Verdict,
 };
-use gpui::{Div, Entity, FontWeight, Rgba, Stateful, div, prelude::*, px, relative};
 
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
@@ -235,7 +235,7 @@ fn chip(word: &'static str, color: Rgba) -> Div {
 }
 
 fn quiet(id: String, label: &'static str, primary: bool) -> Stateful<Div> {
-    clickable(gpui::ElementId::Name(id.into()))
+    clickable(ev_gui::ElementId::Name(id.into()))
         .h(px(22.))
         .px_2()
         .flex()

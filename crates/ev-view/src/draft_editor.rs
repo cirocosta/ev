@@ -8,7 +8,7 @@ use crate::{
     file_editor::{FileEditor, FileEditorEvent},
     theme,
 };
-use gpui::{
+use ev_gui::{
     AnyElement, App, Context, DragMoveEvent, Entity, EventEmitter, KeyBinding, MouseButton,
     Subscription, WeakEntity, Window, actions, div, prelude::*, px, relative,
 };
@@ -141,7 +141,7 @@ impl Surface {
 struct Resizing(WeakEntity<DraftEditor>);
 impl Render for Resizing {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+        ev_gui::Empty
     }
 }
 
@@ -250,7 +250,7 @@ impl DraftEditor {
         }
     }
 
-    fn header(cx: &mut Context<Self>) -> gpui::Div {
+    fn header(cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .flex_none()
             .h(px(32.))
@@ -273,7 +273,7 @@ impl DraftEditor {
             )
     }
 
-    fn confirmation(cx: &mut Context<Self>) -> gpui::Div {
+    fn confirmation(cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .debug_selector(|| "draft-close-confirmation".into())
             .px_4()

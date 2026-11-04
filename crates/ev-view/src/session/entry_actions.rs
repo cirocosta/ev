@@ -2,7 +2,7 @@
 use super::SessionView;
 pub(crate) use super::files::Target;
 use crate::theme;
-use gpui::{
+use ev_gui::{
     AnyElement, Context, IntoElement, ParentElement, Pixels, Point, Styled, Window, anchored,
     deferred, div, prelude::*, px,
 };
@@ -125,7 +125,7 @@ impl SessionView {
                         row.cursor_pointer()
                             .hover(|s| s.bg(theme::hover()))
                             .on_click(cx.listener(
-                                move |view, event: &gpui::ClickEvent, _window, cx| {
+                                move |view, event: &ev_gui::ClickEvent, _window, cx| {
                                     if !event.standard_click() {
                                         return;
                                     }
@@ -144,7 +144,7 @@ impl SessionView {
                                         "entry-copy" => {
                                             if let Some(path) = menu.target.absolute_path() {
                                                 cx.write_to_clipboard(
-                                                    gpui::ClipboardItem::new_string(path),
+                                                    ev_gui::ClipboardItem::new_string(path),
                                                 );
                                             }
                                             view.exploring.menu = None;

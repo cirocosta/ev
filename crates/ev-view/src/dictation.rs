@@ -232,7 +232,7 @@ pub fn left_option() -> bool {
 pub fn shortcut(
     key: &str,
     held: bool,
-    modifiers: gpui::Modifiers,
+    modifiers: ev_gui::Modifiers,
     left: impl FnOnce() -> bool,
 ) -> bool {
     key == "space"
@@ -334,9 +334,9 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[gpui::test]
+    #[ev_gui::test]
     fn cues_follow_confirmed_capture_not_requests_or_duplicate_frames(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (mut output, _) = output();
         let take = cx.update(|cx| {
@@ -384,7 +384,7 @@ mod tests {
     }
     #[test]
     fn shortcut_rejects_repeat_right_option_and_extra_modifiers() {
-        let alt = gpui::Modifiers {
+        let alt = ev_gui::Modifiers {
             alt: true,
             ..Default::default()
         };
@@ -395,16 +395,16 @@ mod tests {
             "checked a key that is not space"
         )));
         for modifiers in [
-            gpui::Modifiers { shift: true, ..alt },
-            gpui::Modifiers {
+            ev_gui::Modifiers { shift: true, ..alt },
+            ev_gui::Modifiers {
                 control: true,
                 ..alt
             },
-            gpui::Modifiers {
+            ev_gui::Modifiers {
                 platform: true,
                 ..alt
             },
-            gpui::Modifiers {
+            ev_gui::Modifiers {
                 function: true,
                 ..alt
             },

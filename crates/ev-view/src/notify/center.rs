@@ -3,7 +3,7 @@
 //! with its actions.
 
 use ev_client::Notification;
-use gpui::{
+use ev_gui::{
     AnyElement, Bounds, Context, Div, Entity, FontWeight, IntoElement, ListAlignment, ListState,
     ParentElement, Pixels, Render, Styled, Subscription, Window, anchored, deferred, div, list,
     point, prelude::*, px, size,
@@ -437,7 +437,7 @@ fn card(
                 .child(actions(key, n, inbox, "center", handle)),
         );
     }
-    clickable(gpui::ElementId::Name(
+    clickable(ev_gui::ElementId::Name(
         format!("center/{}/{}", key.0, key.1).into(),
     ))
     .px_2()
@@ -509,9 +509,9 @@ mod tests;
 #[cfg(test)]
 mod navigation_regression {
     use super::*;
-    use gpui::{AppContext, Modifiers, TestAppContext};
+    use ev_gui::{AppContext, Modifiers, TestAppContext};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_text_opens_session_without_context_preview(cx: &mut TestAppContext) {
         let mut n = crate::notify::fixture(1).remove(0);
         n.id = "question".into();

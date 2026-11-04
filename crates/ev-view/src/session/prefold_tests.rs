@@ -110,7 +110,7 @@ fn state(view: &SessionView) -> String {
 
 #[test]
 fn prefolded_replays_leave_the_view_as_folding_here_does() {
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     for (name, events) in fixtures() {
         let here = cx.new(|cx| {
             let mut view = view(cx);
@@ -140,7 +140,7 @@ fn prefolded_replays_leave_the_view_as_folding_here_does() {
 
 #[test]
 fn a_long_first_replay_folds_away_and_later_batches_follow_in_order() {
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     let recorded = fixture("multiturn.jsonl");
     // enough copies to fold away; each keeps its own sequence numbers.
     let mut long = Vec::new();
@@ -193,7 +193,7 @@ fn a_long_first_replay_folds_away_and_later_batches_follow_in_order() {
 
 #[test]
 fn replays_folded_as_they_arrive_leave_the_view_as_folding_here_does() {
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     for (name, events) in fixtures() {
         let (replayed, after) = events.split_at(events.len() - events.len().min(2));
         // the replay handed over whole, with what came after it.
@@ -257,7 +257,7 @@ fn assert_same(here: &str, away: &str, name: &str) {
 #[test]
 fn whole_replay_preserves_latest_answer_defaults_and_live_collapse() {
     use serde_json::json;
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     let event = |mut raw: serde_json::Value, seq: u64| {
         raw["seq"] = seq.into();
         raw["time"] = "2026-10-25T00:00:00Z".into();

@@ -104,7 +104,7 @@ entity-scoped services ([context.rs](../../crates/ev-gui/src/app/context.rs)):
 The `_in` variants (`subscribe_in`, `observe_release_in`)
 also hand the callback the `Window`.
 
-The `AppContext` trait in [gpui.rs](../../crates/ev-gui/src/gpui.rs)
+The `AppContext` trait in [lib.rs](../../crates/ev-gui/src/lib.rs)
 lets generic code (`Entity::update`, `read_with`, `new`) run on any
 context. Its associated `Result<T>` says whether the operation can fail:
 

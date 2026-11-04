@@ -1,6 +1,6 @@
 //! The main pane with no session open: a quiet place to start or resume.
 
-use gpui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
+use ev_gui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
 use super::listing::{Entry, archived, entries, project_name};
@@ -155,7 +155,7 @@ impl Root {
                         .mt_2()
                         .w_full()
                         .text_size(px(12.))
-                        .line_height(gpui::relative(1.5))
+                        .line_height(ev_gui::relative(1.5))
                         .text_color(theme::muted())
                         .debug_selector(|| "empty-destination".into())
                         .child(destination),
@@ -268,7 +268,7 @@ fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
                     div()
                         .mt_4()
                         .text_size(px(20.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .font_weight(ev_gui::FontWeight::MEDIUM)
                         .text_color(theme::text())
                         .debug_selector({
                             let title = title.to_string();
@@ -280,7 +280,7 @@ fn empty_card(title: &str, body: &str, actions: Div) -> AnyElement {
                     div()
                         .mt_2()
                         .text_size(px(13.))
-                        .line_height(gpui::relative(1.5))
+                        .line_height(ev_gui::relative(1.5))
                         .text_color(theme::muted())
                         .child(body.to_string()),
                 )

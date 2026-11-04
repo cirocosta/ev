@@ -1,7 +1,7 @@
 //! Derived Git HEAD markers, computed off the UI thread and never in paint.
 use std::{collections::HashMap, sync::Arc};
 
-use gpui::Context;
+use ev_gui::Context;
 
 use super::FileEditor;
 
@@ -29,7 +29,7 @@ pub(super) struct Changes {
     requested: Option<u64>,
     revision: Option<u64>,
     markers: Vec<Marker>,
-    task: Option<gpui::Task<()>>,
+    task: Option<ev_gui::Task<()>>,
 }
 
 impl Changes {
@@ -298,11 +298,11 @@ fn small_diff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::AppContext as _;
+    use ev_gui::AppContext as _;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn markers_follow_typing_undo_redo_and_save_without_resetting_head(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let editor = cx.new(|cx| {
             let mut editor = FileEditor::new("disk\n".into(), 1, cx);
@@ -352,8 +352,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn in_flight_results_are_fenced_by_revision_and_replacement(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn in_flight_results_are_fenced_by_revision_and_replacement(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("first".into(), 1, cx));
         editor.update(cx, |e, cx| {
             e.set_git_head(Some("old".into()), cx);

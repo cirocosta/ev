@@ -1,13 +1,13 @@
 //! The rows of a transcript: turn headers and footers, messages, tool
 //! calls and groups of them, approvals, and notes.
 
+use ev_gui::{
+    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
+    ParentElement, SharedString, Stateful, Styled, Svg, div, prelude::*, px, relative,
+};
 use ev_protocol::{
     Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, TURN_DONE, ToolCallItem,
     Turn,
-};
-use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontWeight, IntoElement, MouseButton,
-    ParentElement, SharedString, Stateful, Styled, Svg, div, prelude::*, px, relative,
 };
 
 use crate::border;
@@ -247,7 +247,7 @@ const PROMPT_LINES: usize = 6;
 /// An image of a user message, with its thumbnail once decoded.
 pub type Shot<'a> = (
     &'a ev_protocol::Attachment,
-    Option<std::sync::Arc<gpui::RenderImage>>,
+    Option<std::sync::Arc<ev_gui::RenderImage>>,
 );
 
 pub fn user(
@@ -329,7 +329,7 @@ pub fn user(
                     .ml_1()
                     .mt_1()
                     .flex_none()
-                    .when(fork.is_some(), gpui::Styled::flex)
+                    .when(fork.is_some(), ev_gui::Styled::flex)
                     .when(!text.is_empty(), |controls| {
                         controls.child(
                             copy_button(ElementId::NamedInteger("copy".into(), row as u64), text)
@@ -349,7 +349,7 @@ pub fn user(
         .child(message)
         .child(
             div()
-                .when(!text.is_empty(), gpui::Styled::mt_1p5)
+                .when(!text.is_empty(), ev_gui::Styled::mt_1p5)
                 .flex()
                 .flex_wrap()
                 .gap_1p5()
@@ -394,11 +394,12 @@ pub(super) fn thumbnail(
             v.preview_transcript_attachment(&attachment, key, window, cx);
         });
     })
-    .children(
-        image
-            .clone()
-            .map(|image| gpui::img(image).w(px(w - 2.)).h(px(h - 2.)).rounded(px(7.))),
-    )
+    .children(image.clone().map(|image| {
+        ev_gui::img(image)
+            .w(px(w - 2.))
+            .h(px(h - 2.))
+            .rounded(px(7.))
+    }))
     .into_any_element()
 }
 
@@ -427,7 +428,7 @@ pub fn assistant(
                 .absolute()
                 .top(px(-22.))
                 .right_0()
-                .when(fork.is_some(), gpui::Styled::flex)
+                .when(fork.is_some(), ev_gui::Styled::flex)
                 .children(fork)
                 .child(copy_button(
                     ElementId::NamedInteger("copy".into(), row as u64),
@@ -471,7 +472,7 @@ fn tool_icon(name: &str) -> Icon {
 
 #[cfg(test)]
 thread_local! {
-    static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, gpui::Hsla)>>> = const { std::cell::RefCell::new(None) };
+    static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, ev_gui::Hsla)>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -480,7 +481,7 @@ pub(crate) fn capture_rendered_marks() {
 }
 
 #[cfg(test)]
-pub(crate) fn take_rendered_marks() -> Vec<(Icon, Icon, gpui::Hsla)> {
+pub(crate) fn take_rendered_marks() -> Vec<(Icon, Icon, ev_gui::Hsla)> {
     RENDERED_MARKS.with(|marks| marks.borrow_mut().take().unwrap_or_default())
 }
 
@@ -514,7 +515,7 @@ pub fn disclosure(open: bool) -> Svg {
 }
 
 /// The quiet file-location style shared by reads and completed changes.
-fn file_path(hint: String, color: gpui::Rgba) -> Div {
+fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
     div()
         .flex()
         .min_w_0()
@@ -529,7 +530,7 @@ fn file_path(hint: String, color: gpui::Rgba) -> Div {
 
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
-fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
+fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
     let file_location = name == "read_file" && !hint.is_empty();
     let label = div()
         .flex()
@@ -543,11 +544,11 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
         return label;
     }
     let arg = div()
-        .when(!file_location, gpui::Styled::ml_1)
+        .when(!file_location, ev_gui::Styled::ml_1)
         .min_w_0()
         .truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        file_path(hint, color).when(!file_location, gpui::Styled::ml_1)
+        file_path(hint, color).when(!file_location, ev_gui::Styled::ml_1)
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -566,7 +567,7 @@ fn call_text(name: &str, verb: &str, hint: String, color: gpui::Rgba) -> Div {
 
 /// Commands lead with their preview, not a generic action. The original stays in
 /// the expanded body and remains the source for quoting.
-fn activity_text(tool: &ToolCallItem, cwd: &str, color: gpui::Rgba) -> Div {
+fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     if tool.call.name == "ask" {
         return div()
             .flex()
@@ -601,7 +602,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: gpui::Rgba) -> Div {
             .when(labeled, |row| row.child(shell_action(&tool.call)))
             .child(
                 div()
-                    .when(labeled, gpui::Styled::ml_2)
+                    .when(labeled, ev_gui::Styled::ml_2)
                     .min_w_0()
                     .truncate()
                     .font_family(theme::MONO)
@@ -635,7 +636,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: gpui::Rgba) -> Div {
 fn note_label(
     key: Key,
     tool: &ToolCallItem,
-    color: gpui::Rgba,
+    color: ev_gui::Rgba,
     machine: &str,
     view: &Entity<SessionView>,
 ) -> Option<AnyElement> {
@@ -686,7 +687,7 @@ fn activity_label(
     key: Key,
     tool: &ToolCallItem,
     cwd: &str,
-    (color, expanded): (gpui::Rgba, bool),
+    (color, expanded): (ev_gui::Rgba, bool),
     machine: &str,
     view: &Entity<SessionView>,
 ) -> AnyElement {
@@ -919,7 +920,7 @@ impl Listing<'_> {
 fn coordination(
     summary: &str,
     row: usize,
-    show_all: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    show_all: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> Div {
     div()
         .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
@@ -1018,7 +1019,7 @@ pub fn tool(
     if expanded && !shown.inline {
         card = card.flex().flex_col().children(experiment_body(&tool.call));
         let more = view.clone();
-        let show_all = move |_: &mut gpui::Window, cx: &mut gpui::App| {
+        let show_all = move |_: &mut ev_gui::Window, cx: &mut ev_gui::App| {
             more.update(cx, |v, cx| v.toggle_full(key, cx));
         };
         card = if let Some(Listing::Coordination { summary }) = listing {
@@ -1042,7 +1043,7 @@ pub fn tool(
     card.into_any_element()
 }
 
-fn live_hint(mut line: gpui::Stateful<Div>, shown: &Shown) -> gpui::Stateful<Div> {
+fn live_hint(mut line: ev_gui::Stateful<Div>, shown: &Shown) -> ev_gui::Stateful<Div> {
     if let Some((verb, hint)) = &shown.live {
         line = line.child(
             div()
@@ -1350,7 +1351,7 @@ pub fn hang(body: impl IntoElement) -> AnyElement {
 /// The width of the column that holds a test row's icon.
 const TEST_MARK: f32 = 18.;
 
-type Toggle = Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>;
+type Toggle = Box<dyn Fn(&ev_gui::ClickEvent, &mut ev_gui::Window, &mut ev_gui::App) + 'static>;
 
 /// A line of a test run that opens and folds.
 fn test_line(id: ElementId, toggle: Option<Toggle>) -> Stateful<Div> {
@@ -1382,7 +1383,7 @@ fn disclosure_slot(line: Stateful<Div>, opens: bool, open: bool) -> Stateful<Div
     }
 }
 
-fn test_mark(icon: Icon, color: gpui::Rgba) -> Div {
+fn test_mark(icon: Icon, color: ev_gui::Rgba) -> Div {
     div()
         .w(px(TEST_MARK))
         .flex_none()
@@ -1398,7 +1399,7 @@ pub fn test_file(
     file: &TestFile,
     cwd: &str,
     open: bool,
-    toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    toggle: impl Fn(&ev_gui::ClickEvent, &mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> AnyElement {
     let color = if file.failed {
         theme::danger()
@@ -1441,7 +1442,7 @@ pub fn test_case(
     row: usize,
     case: &TestCase,
     open: bool,
-    toggle: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    toggle: impl Fn(&ev_gui::ClickEvent, &mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> AnyElement {
     let (icon, icon_color, color) = match case.status {
         CaseStatus::Pass => (Icon::Check, theme::faint(), theme::muted()),
@@ -1823,8 +1824,12 @@ struct ChildTip {
     task: String,
 }
 
-impl gpui::Render for ChildTip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for ChildTip {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("activity-child-tooltip")
             .debug_selector(|| "activity-child-tooltip".into())
@@ -1861,7 +1866,7 @@ pub fn child_status(text: String) -> AnyElement {
         .into_any_element()
 }
 
-fn output_block(id: &'static str, text: String, color: gpui::Rgba) -> Stateful<Div> {
+fn output_block(id: &'static str, text: String, color: ev_gui::Rgba) -> Stateful<Div> {
     div()
         .id(id)
         .px_3()
@@ -1877,7 +1882,7 @@ fn expanded_body(
     body: &Body,
     row: usize,
     full: bool,
-    show_all: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    show_all: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> Div {
     if let Body::Diff(diff) = body {
         return div().child(crate::diff::block(
@@ -1912,7 +1917,7 @@ fn expanded_body(
 fn output_footer(
     row: usize,
     full: bool,
-    toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    toggle: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> Stateful<Div> {
     let keyboard = std::rc::Rc::new(toggle);
     let click = keyboard.clone();
@@ -2297,7 +2302,7 @@ fn diagram_repair(repair: &ev_protocol::DiagramRepair, status: &str) -> AnyEleme
         .flex()
         .gap_2()
         .text_xs()
-        .text_color(gpui::rgb(0x00b7_791f))
+        .text_color(ev_gui::rgb(0x00b7_791f))
         .child(
             div()
                 .debug_selector(|| "diagram-repair-warning".into())
@@ -2381,7 +2386,7 @@ pub fn thinking(
     truncated: bool,
     interrupted: bool,
     open: bool,
-    on_toggle: impl Fn(&mut gpui::App) + 'static,
+    on_toggle: impl Fn(&mut ev_gui::App) + 'static,
 ) -> AnyElement {
     let label = if interrupted {
         "Thought (interrupted)".to_owned()
@@ -2431,7 +2436,7 @@ pub fn recalled(
     row: usize,
     recall: &ev_protocol::Recall,
     open: bool,
-    on_toggle: impl Fn(&mut gpui::App) + 'static,
+    on_toggle: impl Fn(&mut ev_gui::App) + 'static,
 ) -> AnyElement {
     let n = recall.facts.len();
     let mut levels: Vec<&str> = Vec::new();

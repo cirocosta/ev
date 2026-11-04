@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use image::{Frame, RgbaImage};
 
 use crate::{
-    self as gpui, AnyView, Context, Entity, IntoElement, Render, RenderImage, StyleRefinement,
+    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, RenderImage, StyleRefinement,
     TestAppContext, Window, canvas, div, prelude::*, px,
 };
 
@@ -55,7 +55,7 @@ impl Render for Root {
 /// Dropping an image removes it from the atlas the windows share once,
 /// and draws again only the cached view that painted it, whose chunk
 /// would otherwise still point at the space the image held.
-#[gpui::test]
+#[ev_gui::test]
 fn dropping_an_image_removes_it_once_and_redraws_its_views(cx: &mut TestAppContext) {
     let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(4, 4))]));
     let (pic_renders, other_renders) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
@@ -125,7 +125,7 @@ impl Render for Dropping {
 
 /// An image dropped while a frame paints leaves its tile alone for that
 /// frame, then has the view that painted it draw again in the next.
-#[gpui::test]
+#[ev_gui::test]
 fn an_image_dropped_while_painting_redraws_its_view_next(cx: &mut TestAppContext) {
     let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::new(4, 4))]));
     let renders = Rc::new(Cell::new(0));

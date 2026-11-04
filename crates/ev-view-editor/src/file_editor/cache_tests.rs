@@ -1,7 +1,7 @@
 use super::*;
 
-#[gpui::test]
-fn unchanged_rows_reuse_their_display_maps(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn unchanged_rows_reuse_their_display_maps(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx
         .add_window_view(|_, cx| FileEditor::new("package main\n\nfunc main() {}\n".into(), 1, cx));
     cx.run_until_parked();

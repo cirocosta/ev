@@ -2,8 +2,8 @@
 //! and the model and effort picked for the next message.
 
 use ev_client::Client;
+use ev_gui::{AnyElement, Context, Entity, Subscription};
 use ev_protocol::{Input, QUEUE, STEER};
-use gpui::{AnyElement, Context, Entity, Subscription};
 
 use super::SessionView;
 use super::steering::{Outcome, has_control};
@@ -50,7 +50,7 @@ impl SessionView {
         true
     }
 
-    pub(crate) fn dirty_draft(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn dirty_draft(&self, cx: &ev_gui::App) -> bool {
         self.draft.as_ref().is_some_and(|draft| draft.dirty(cx))
     }
 
@@ -68,7 +68,7 @@ impl SessionView {
     /// Whether closing the view would lose what the reader did here: a
     /// file or message draft (a failed send is back in the box), or a
     /// send still on its way.
-    pub(crate) fn has_local_work(&self, cx: &gpui::App) -> bool {
+    pub(crate) fn has_local_work(&self, cx: &ev_gui::App) -> bool {
         self.fork_composer.is_some()
             || !self.fork_recoveries.is_empty()
             || self.file_blocks_close(cx)
@@ -80,13 +80,13 @@ impl SessionView {
     }
 
     #[cfg(test)]
-    pub(crate) fn box_text(&self, cx: &gpui::App) -> String {
+    pub(crate) fn box_text(&self, cx: &ev_gui::App) -> String {
         self.editor.read(cx).text().to_owned()
     }
 
     #[cfg(test)]
-    pub(crate) fn box_focused(&self, window: &gpui::Window, cx: &gpui::App) -> bool {
-        gpui::Focusable::focus_handle(self.editor.read(cx), cx).is_focused(window)
+    pub(crate) fn box_focused(&self, window: &ev_gui::Window, cx: &ev_gui::App) -> bool {
+        ev_gui::Focusable::focus_handle(self.editor.read(cx), cx).is_focused(window)
     }
 
     /// Takes over what the reader wrote while the session was set up:
@@ -887,7 +887,7 @@ impl SessionView {
 
     /// Stop always targets this session, independently of the draft's destination.
     fn composer_stop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui::{ParentElement as _, Styled as _, div, prelude::*, px};
+        use ev_gui::{ParentElement as _, Styled as _, div, prelude::*, px};
         if !self.transcript.state.can_stop() {
             return None;
         }
@@ -938,7 +938,7 @@ impl SessionView {
     pub(super) fn composer(
         &self,
         view: &Entity<Self>,
-        window: &gpui::Window,
+        window: &ev_gui::Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if let Some(search) = self.search_composer(view, cx) {
@@ -1054,14 +1054,14 @@ fn images(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::AppContext as _;
+    use ev_gui::AppContext as _;
     use serde_json::json;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn production_composers_align_and_compact_empty_footer_keeps_controls(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
-        use gpui::{px, size};
+        use ev_gui::{px, size};
         cx.update(|cx| {
             let mut panes = crate::layout::Panes::of(cx);
             panes.inspector_open = false;
@@ -1121,9 +1121,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn next_message_suggestions_are_gone_but_commands_and_reviews_remain(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn new_general_clears_cwd_and_preserves_picked_settings() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1209,8 +1209,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn grouped_composer_menu_selects_the_current_session(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn grouped_composer_menu_selects_the_current_session(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1229,7 +1229,7 @@ mod tests {
             view.open_picker(Some(Picker::Model), cx);
             view
         });
-        cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1200.), ev_gui::px(800.)));
         cx.run_until_parked();
         view.update(cx, |view, cx| {
             view.models.providers = ["codex", "ai-model-router", "claude"]
@@ -1264,7 +1264,7 @@ mod tests {
         let row = cx
             .debug_bounds("model-option-ai-model-router-shared")
             .unwrap();
-        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.simulate_click(row.center(), ev_gui::Modifiers::default());
         view.update(cx, |view, cx| {
             assert_eq!(view.change().provider, "ai-model-router");
             assert_eq!(view.change().model, "shared");
@@ -1285,7 +1285,7 @@ mod tests {
 
     #[test]
     fn model_picker_refreshes_open_slash_suggestions_for_provider() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1322,7 +1322,7 @@ mod tests {
 
     #[test]
     fn composer_selection_changes_provider_and_model_together() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = Client::new(
@@ -1430,7 +1430,7 @@ mod tests {
                 .unwrap();
                 (request, body)
             });
-            let mut cx = gpui::TestAppContext::single();
+            let mut cx = ev_gui::TestAppContext::single();
             let view = cx.new(|cx| {
                 let (_tx, rx) = async_channel::unbounded();
                 let mut view = SessionView::with_feed(
@@ -1476,7 +1476,7 @@ mod tests {
 
     #[test]
     fn archive_review_needs_no_control_and_consumes_only_its_draft() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1518,7 +1518,7 @@ mod tests {
 
     #[test]
     fn rejected_plan_keeps_the_exact_draft() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -1540,7 +1540,7 @@ mod tests {
 
     #[test]
     fn planning_commands_require_control_and_idle_without_starting_input() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = Client::new(
@@ -1585,7 +1585,7 @@ mod tests {
 
     #[test]
     fn initial_message_that_fails_returns_above_the_draft_with_its_id() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let input = Input {
             id: "first-id".into(),
             text: "/plan first".into(),
@@ -1629,7 +1629,7 @@ mod tests {
 
     #[test]
     fn discard_dispatch_requires_accepted_input_and_never_takes_control() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = Client::new(

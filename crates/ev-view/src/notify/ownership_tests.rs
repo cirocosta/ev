@@ -107,9 +107,9 @@ fn owner_drop_closes_stream_even_with_receiver_retained() {
     assert!(updates.recv_blocking().is_err());
 }
 
-#[gpui::test]
-fn replacing_notification_endpoint_retires_old_stream(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext as _;
+#[ev_gui::test]
+fn replacing_notification_endpoint_retires_old_stream(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::AppContext as _;
 
     let old = Stream::new();
     let replacement = Stream::new();

@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use ev_client::Notification;
-use gpui::{
+use ev_gui::{
     Animation, AnyElement, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Render,
     SharedString, Stateful, Styled, Subscription, Task, WeakEntity, Window, div, ease_out_quint,
     prelude::*, px,
@@ -244,7 +244,7 @@ fn toast(
     let (on_open, on_close) = (me.clone(), me.clone());
     // a card blocks the mouse but lets the wheel through to the stack,
     // which scrolls and keeps it from the pane below.
-    let mut card = clickable(gpui::ElementId::Name(format!("toast/{}", t.id).into()))
+    let mut card = clickable(ev_gui::ElementId::Name(format!("toast/{}", t.id).into()))
         .debug_selector(|| "notification-toast".into())
         .block_mouse_except_scroll()
         .w_full()
@@ -294,7 +294,7 @@ fn toast(
     }
     crate::perf::animate(
         card,
-        gpui::ElementId::Name(format!("toast-in/{}", t.id).into()),
+        ev_gui::ElementId::Name(format!("toast-in/{}", t.id).into()),
         Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
         |card, delta| card.opacity(delta).relative().top(px(10. * (1. - delta))),
     )
@@ -327,9 +327,9 @@ fn summary(n: &Notification) -> Div {
 
 fn close_button(
     id: u64,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&ev_gui::ClickEvent, &mut Window, &mut ev_gui::App) + 'static,
 ) -> Stateful<Div> {
-    clickable(gpui::ElementId::Name(format!("toast-close/{id}").into()))
+    clickable(ev_gui::ElementId::Name(format!("toast-close/{id}").into()))
         .flex_none()
         .size(px(20.))
         .flex()
@@ -436,7 +436,7 @@ pub fn actions(
 /// label, the primary one in full text color.
 pub fn button(id: String, label: &str, primary: bool, armed: bool) -> Stateful<Div> {
     button_base(id, label, primary, armed)
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
 }
 
@@ -447,7 +447,7 @@ pub(super) fn button_base(id: String, label: &str, primary: bool, armed: bool) -
         _ => theme::muted(),
     };
     div()
-        .id(gpui::ElementId::Name(id.into()))
+        .id(ev_gui::ElementId::Name(id.into()))
         .cursor_pointer()
         .flex_none()
         .max_w_full()

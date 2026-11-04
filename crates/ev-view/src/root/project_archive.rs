@@ -2,7 +2,7 @@
 use super::{Key, Root};
 use crate::archive_review::{ConfirmationPhase, Review, ReviewEvent};
 use ev_client::{Client, SessionInfo, WorkProject};
-use gpui::{AppContext as _, Context};
+use ev_gui::{AppContext as _, Context};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
@@ -252,9 +252,9 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[gpui::test]
+    #[ev_gui::test]
     fn project_requires_scope_and_separate_root_reviews_before_catalog(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let id = "f".repeat(32);
         let catalog = WorkProject {
@@ -320,9 +320,9 @@ mod tests {
         assert_eq!(bodies[4]["definition"]["archived"], true);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn empty_project_requires_explicit_catalog_confirmation_and_cancel_has_no_effect(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         for confirm in [false, true] {
             let project = WorkProject {
@@ -389,9 +389,9 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn pending_capture_cannot_submit_and_cancel_invalidates_late_listing(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let project = WorkProject {
             archived: false,

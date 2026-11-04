@@ -48,9 +48,9 @@ fn input_bytes(items: &[Item], query: &str) -> usize {
         + query.len()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 #[ignore = "manual headless performance comparison"]
-fn bench_workload_palette(cx: &mut gpui::TestAppContext) {
+fn bench_workload_palette(cx: &mut ev_gui::TestAppContext) {
     for count in [8, 512, 8192] {
         let items = sessions(count);
         let bytes = input_bytes(&items, "");

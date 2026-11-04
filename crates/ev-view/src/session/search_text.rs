@@ -103,7 +103,7 @@ fn walk(node: &Block, block: usize, out: &mut Vec<Leaf>) {
 mod tests {
     use super::*;
     use crate::{markdown::Diagrams, selection};
-    use gpui::{
+    use ev_gui::{
         Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px,
     };
 
@@ -153,7 +153,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn walker_matches_rendered_and_warmed_reservations(cx: &mut TestAppContext) {
         let source = "# Héading\n\n- first `e\u{301}` [label](https://hidden.example)\n  - nested 世界\n\n> quote\n>\n> ```sh\n> echo hi   \n> ```\n\n| A | B |\n| - | - |\n| | `😀` |\n\n```mermaid\nunsupported diagram\n```\n\n```svg\n<svg/>\n```\n\nAfter.";
         let expected = parse(Kind::Assistant, source);

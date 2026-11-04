@@ -2,7 +2,7 @@
 
 use super::SessionView;
 use crate::{cards::clickable, theme};
-use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
+use ev_gui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Availability {
@@ -139,7 +139,7 @@ impl SessionView {
 mod tests {
     use super::super::SessionView;
     use crate::feed::Followed;
-    use gpui::{AppContext as _, TestAppContext};
+    use ev_gui::{AppContext as _, TestAppContext};
     use serde_json::json;
 
     use super::Availability;
@@ -200,7 +200,7 @@ mod tests {
         (client, worker)
     }
 
-    fn events(view: &gpui::Entity<SessionView>, cx: &mut TestAppContext, kinds: &[&str]) {
+    fn events(view: &ev_gui::Entity<SessionView>, cx: &mut TestAppContext, kinds: &[&str]) {
         view.update(cx, |v, cx| {
             let mut state = v.transcript.state.clone();
             let mut batch = Vec::new();
@@ -217,7 +217,7 @@ mod tests {
         });
     }
 
-    fn settle(view: &gpui::Entity<SessionView>, cx: &mut TestAppContext, state: Availability) {
+    fn settle(view: &ev_gui::Entity<SessionView>, cx: &mut TestAppContext, state: Availability) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             cx.run_until_parked();
@@ -341,7 +341,7 @@ mod tests {
         settle(&view, &mut cx, Availability::Failed);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn planning_recheck_invalidates_cached_composer_before_response(cx: &mut TestAppContext) {
         let (client, worker) = fixture(vec![200]);
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -380,7 +380,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn planning_destination_is_not_an_openable_document_before_verification(
         cx: &mut TestAppContext,
     ) {

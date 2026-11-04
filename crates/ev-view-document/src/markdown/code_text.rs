@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
     Rgba, Style, TextLayout, TextStyle, Window, fill, point, px, size,
 };

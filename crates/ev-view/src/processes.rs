@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use ev_client::{SessionShells, Shell};
-use gpui::{Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
+use ev_gui::{Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use crate::cards::{chevron, link_button, row_button};
 use crate::machine::MachineView;
@@ -134,7 +134,7 @@ fn session_row(
         session: session.id.clone(),
     };
     row_button(
-        gpui::ElementId::Name(format!("command-session/{}", session.id).into()),
+        ev_gui::ElementId::Name(format!("command-session/{}", session.id).into()),
         32.,
     )
     .min_w_0()
@@ -161,7 +161,7 @@ fn shell_row(
     let session_id = session.id.clone();
     let shell_id = shell.id.clone();
     let row = row_button(
-        gpui::ElementId::Name(format!("command/{session_id}/{shell_id}").into()),
+        ev_gui::ElementId::Name(format!("command/{session_id}/{shell_id}").into()),
         32.,
     )
     .min_w_0()
@@ -217,7 +217,7 @@ fn detail(session: &SessionShells, shell: &Shell, cx: &mut Context<MachineView>)
         ));
     }
     let session_id = session.id.clone();
-    let open_session = link_button(gpui::ElementId::Name(
+    let open_session = link_button(ev_gui::ElementId::Name(
         format!("command-open/{}/{}", session.id, shell.id).into(),
     ))
     .mx(px(-4.))
@@ -249,7 +249,7 @@ fn detail(session: &SessionShells, shell: &Shell, cx: &mut Context<MachineView>)
         )
         .child(
             div()
-                .id(gpui::ElementId::Name(
+                .id(ev_gui::ElementId::Name(
                     format!("command-detail/{}/{}", session.id, shell.id).into(),
                 ))
                 .max_h(px(160.))

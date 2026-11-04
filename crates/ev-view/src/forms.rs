@@ -1,6 +1,6 @@
 //! Shared form fields and choices.
 use crate::{cards::clickable, editor::Editor, theme};
-use gpui::{
+use ev_gui::{
     Div, Entity, Focusable, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled,
     div, prelude::*, px,
 };
@@ -26,7 +26,7 @@ fn focusing(editor: &Entity<Editor>, field: Div) -> Div {
     let editor = editor.clone();
     field
         .cursor_text()
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+        .on_mouse_down(ev_gui::MouseButton::Left, move |_, window, cx| {
             editor.read(cx).focus_handle(cx).focus(window);
         })
 }
@@ -46,7 +46,7 @@ pub(crate) fn input(editor: &Entity<Editor>, height: f32) -> Div {
 }
 
 pub(crate) fn chip(id: String, label: &str, on: bool) -> Stateful<Div> {
-    clickable(gpui::ElementId::Name(id.into()))
+    clickable(ev_gui::ElementId::Name(id.into()))
         .tab_index(0)
         .h(px(26.))
         .px_2p5()

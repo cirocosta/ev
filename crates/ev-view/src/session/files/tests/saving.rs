@@ -140,7 +140,7 @@ fn save_mock_waits_for_remaining_request_bytes() {
     assert_eq!(result.unwrap(), "POST /partial HTTP/1.1\r\n");
 }
 
-fn setup(cx: &mut gpui::TestAppContext, client: Client) -> Entity<SessionView> {
+fn setup(cx: &mut ev_gui::TestAppContext, client: Client) -> Entity<SessionView> {
     cx.update(|cx| {
         cx.bind_keys(crate::shortcuts::bindings(
             &std::collections::BTreeMap::default(),
@@ -160,21 +160,21 @@ fn setup(cx: &mut gpui::TestAppContext, client: Client) -> Entity<SessionView> {
     view
 }
 
-fn select_sentinel(cx: &mut gpui::VisualTestContext) {
+fn select_sentinel(cx: &mut ev_gui::VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
     let bounds = cx.debug_bounds("preview-block-3").unwrap();
     cx.simulate_mouse_down(
-        bounds.origin + gpui::point(gpui::px(0.5), gpui::px(15.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::default(),
+        bounds.origin + ev_gui::point(ev_gui::px(0.5), ev_gui::px(15.)),
+        ev_gui::MouseButton::Left,
+        ev_gui::Modifiers::default(),
     );
-    let end = gpui::point(bounds.right(), bounds.bottom() + gpui::px(4.));
+    let end = ev_gui::point(bounds.right(), bounds.bottom() + ev_gui::px(4.));
     cx.simulate_mouse_move(
         end,
-        Some(gpui::MouseButton::Left),
-        gpui::Modifiers::default(),
+        Some(ev_gui::MouseButton::Left),
+        ev_gui::Modifiers::default(),
     );
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -184,12 +184,12 @@ fn select_sentinel(cx: &mut gpui::VisualTestContext) {
     );
 }
 
-fn dispatch_save(cx: &mut gpui::TestAppContext, preview: bool, conflict: bool) {
+fn dispatch_save(cx: &mut ev_gui::TestAppContext, preview: bool, conflict: bool) {
     dispatch_save_selected(cx, preview, conflict, false);
 }
 
 fn dispatch_save_selected(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
     preview: bool,
     conflict: bool,
     selected: bool,
@@ -241,33 +241,33 @@ fn dispatch_save_selected(
     });
 }
 
-#[gpui::test]
-fn editor_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn editor_command_s_saves_current_draft(cx: &mut ev_gui::TestAppContext) {
     dispatch_save(cx, false, false);
 }
 
-#[gpui::test]
-fn preview_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn preview_command_s_saves_current_draft(cx: &mut ev_gui::TestAppContext) {
     dispatch_save(cx, true, false);
 }
 
-#[gpui::test]
-fn preview_command_s_conflict_keeps_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn preview_command_s_conflict_keeps_draft(cx: &mut ev_gui::TestAppContext) {
     dispatch_save(cx, true, true);
 }
 
-#[gpui::test]
-fn selected_preview_command_s_saves_current_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn selected_preview_command_s_saves_current_draft(cx: &mut ev_gui::TestAppContext) {
     dispatch_save_selected(cx, true, false, true);
 }
 
-#[gpui::test]
-fn selected_preview_command_s_conflict_keeps_draft(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn selected_preview_command_s_conflict_keeps_draft(cx: &mut ev_gui::TestAppContext) {
     dispatch_save_selected(cx, true, true, true);
 }
 
-#[gpui::test]
-fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut ev_gui::TestAppContext) {
     let (client, stop, worker) = save_server(false);
     let view = setup(cx, client);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -279,8 +279,8 @@ fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppC
     select_sentinel(cx);
     let diagram = cx.debug_bounds("preview-block-2").unwrap();
     cx.simulate_click(
-        diagram.origin + gpui::point(gpui::px(100.), gpui::px(60.)),
-        gpui::Modifiers::default(),
+        diagram.origin + ev_gui::point(ev_gui::px(100.), ev_gui::px(60.)),
+        ev_gui::Modifiers::default(),
     );
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -319,9 +319,9 @@ fn preview_command_s_does_not_save_from_expanded_diagram(cx: &mut gpui::TestAppC
     });
 }
 
-#[gpui::test]
-fn hidden_preview_command_s_does_not_save_composer_or_search(cx: &mut gpui::TestAppContext) {
-    use gpui::Focusable as _;
+#[ev_gui::test]
+fn hidden_preview_command_s_does_not_save_composer_or_search(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::Focusable as _;
     let (client, stop, worker) = save_server(false);
     let view = setup(cx, client);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -363,7 +363,7 @@ struct OverlayInput {
     input: Entity<crate::editor::Editor>,
 }
 
-impl gpui::Render for OverlayInput {
+impl ev_gui::Render for OverlayInput {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
@@ -373,10 +373,10 @@ impl gpui::Render for OverlayInput {
             .child(
                 div()
                     .absolute()
-                    .top(gpui::px(100.))
+                    .top(ev_gui::px(100.))
                     .right_0()
-                    .w(gpui::px(200.))
-                    .h(gpui::px(60.))
+                    .w(ev_gui::px(200.))
+                    .h(ev_gui::px(60.))
                     .id("foreign-selection")
                     .debug_selector(|| "foreign-selection".into())
                     .child(crate::selection::plain("foreign text")),
@@ -384,9 +384,9 @@ impl gpui::Render for OverlayInput {
     }
 }
 
-#[gpui::test]
-fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::TestAppContext) {
-    use gpui::Focusable as _;
+#[ev_gui::test]
+fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::Focusable as _;
     let (client, stop, worker) = save_server(false);
     let view = setup(cx, client);
     let input = cx.new(|cx| crate::editor::Editor::new("Overlay query", cx));
@@ -402,17 +402,17 @@ fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::Tes
     cx.update(|window, cx| window.draw(cx).clear());
     let foreign = cx.debug_bounds("foreign-selection").unwrap();
     cx.simulate_mouse_down(
-        foreign.origin + gpui::point(gpui::px(0.5), gpui::px(10.)),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::default(),
+        foreign.origin + ev_gui::point(ev_gui::px(0.5), ev_gui::px(10.)),
+        ev_gui::MouseButton::Left,
+        ev_gui::Modifiers::default(),
     );
-    let end = gpui::point(foreign.right(), foreign.top() + gpui::px(10.));
+    let end = ev_gui::point(foreign.right(), foreign.top() + ev_gui::px(10.));
     cx.simulate_mouse_move(
         end,
-        Some(gpui::MouseButton::Left),
-        gpui::Modifiers::default(),
+        Some(ev_gui::MouseButton::Left),
+        ev_gui::Modifiers::default(),
     );
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -449,9 +449,9 @@ fn visible_preview_command_s_does_not_save_from_another_input(cx: &mut gpui::Tes
     input.read_with(cx, |input, _| assert_eq!(input.text(), "local query"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn save_failure_recovery_keeps_draft_and_only_offers_control_when_needed(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let view = view(cx);
     view.update(cx, |v, cx| {

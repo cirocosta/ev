@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{
+use ev_gui::{
     Animation, Bounds, Context, IntoElement, ParentElement, Pixels, Render, Styled, Window, canvas,
     div, point, px, size,
 };
@@ -183,7 +183,7 @@ fn paint_group(
     left: Pixels,
     level: f32,
     time: f32,
-    color: gpui::Rgba,
+    color: ev_gui::Rgba,
 ) {
     let full = bounds.size.height;
     let mut bar = 0.;
@@ -197,7 +197,7 @@ fn paint_group(
         );
         bar += 1.;
         window.paint_quad(
-            gpui::fill(Bounds::new(at, size(px(BAR), height)), color).corner_radii(px(BAR / 2.)),
+            ev_gui::fill(Bounds::new(at, size(px(BAR), height)), color).corner_radii(px(BAR / 2.)),
         );
     }
 }

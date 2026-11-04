@@ -6,8 +6,8 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
+use ev_gui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 use ev_protocol::{Entry, Item};
-use gpui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
 
 /// Fork attempts: the retry identity of each boundary tried, and the one
 /// in flight.
@@ -166,7 +166,7 @@ impl SessionView {
                 })
                 .hover(|b| b.opacity(1.).bg(theme::hover()))
                 .tooltip(|_, cx| cx.new(|_| cards::Tip(TIP)).into())
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                .on_mouse_down(ev_gui::MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
                 })
@@ -187,7 +187,7 @@ impl SessionView {
 
     /// Notes the row under the pointer at `y`, keeping the hovered row
     /// while the pointer moves up to its controls.
-    pub(super) fn point_fork(&mut self, y: Option<gpui::Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn point_fork(&mut self, y: Option<ev_gui::Pixels>, cx: &mut Context<Self>) {
         let row = y.and_then(|y| self.fork_row_at(y));
         if row != self.forking.row {
             self.forking.row = row;
@@ -195,8 +195,8 @@ impl SessionView {
         }
     }
 
-    fn fork_row_at(&self, y: gpui::Pixels) -> Option<usize> {
-        let reach = gpui::px(CONTROLS);
+    fn fork_row_at(&self, y: ev_gui::Pixels) -> Option<usize> {
+        let reach = ev_gui::px(CONTROLS);
         let kept = self.forking.row.filter(|&ix| {
             self.list
                 .bounds_for_item(ix)
@@ -461,7 +461,7 @@ fn fork(
 mod tests {
     use super::*;
     use ev_client::{Client, Endpoint};
-    use gpui::{Entity, TestAppContext};
+    use ev_gui::{Entity, TestAppContext};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::time::Duration;
     fn view(cx: &mut TestAppContext, client: Client) -> Entity<SessionView> {
@@ -543,7 +543,7 @@ mod tests {
         (client, worker)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn linked_message_waits_for_replay_and_overrides_saved_scroll(cx: &mut TestAppContext) {
         let view = view(cx, crate::bench_client());
         view.update(cx, |view, cx| {

@@ -1,9 +1,9 @@
 //! Offline native fixtures for file and machine visibility screenshots.
-use ev_protocol::{DirectoryListing, Event, FileEntry};
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, px, size,
 };
+use ev_protocol::{DirectoryListing, Event, FileEntry};
 use serde_json::{Value, json};
 
 use super::SessionView;
@@ -28,9 +28,9 @@ pub(crate) fn open(cx: &mut App, machine: bool) {
         |window, cx| {
             theme::set_appearance(window.appearance());
             let content = if machine {
-                gpui::AnyView::from(cx.new(crate::machine::MachineView::health_fixture))
+                ev_gui::AnyView::from(cx.new(crate::machine::MachineView::health_fixture))
             } else {
-                gpui::AnyView::from(session(cx))
+                ev_gui::AnyView::from(session(cx))
             };
             cx.new(|_| Preview { content })
         },
@@ -40,7 +40,7 @@ pub(crate) fn open(cx: &mut App, machine: bool) {
 }
 
 struct Preview {
-    content: gpui::AnyView,
+    content: ev_gui::AnyView,
 }
 
 impl Render for Preview {

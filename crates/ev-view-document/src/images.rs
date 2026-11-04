@@ -4,7 +4,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use ev_gui::RenderImage;
 use image::imageops::FilterType;
 use image::{DynamicImage, Frame, ImageFormat, RgbaImage};
 

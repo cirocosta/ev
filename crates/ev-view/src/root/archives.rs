@@ -1,6 +1,6 @@
 //! Archive navigation reuses session readers and the normal creation flow.
 
-use gpui::{AppContext as _, Context};
+use ev_gui::{AppContext as _, Context};
 
 use super::{Page, Root};
 use crate::archives::{Action, Library, Record};
@@ -120,8 +120,8 @@ impl Root {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn archived_owner_keeps_delegated_history_reachable(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archived_owner_keeps_delegated_history_reachable(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let parent = super::super::fixture::session(5);
         let mut child = super::super::fixture::session(7);
@@ -153,7 +153,7 @@ mod tests {
             root.show_archive(None, cx);
             root
         });
-        cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1400.), ev_gui::px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         let row = cx
@@ -163,18 +163,18 @@ mod tests {
             cx.debug_bounds("archive-record/00000000000000000000000000000009")
                 .is_none()
         );
-        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.simulate_click(row.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
         let open = cx.debug_bounds("archive-full-record").unwrap();
-        cx.simulate_click(open.center(), gpui::Modifiers::default());
+        cx.simulate_click(open.center(), ev_gui::Modifiers::default());
         root.read_with(cx, |root, _| {
             assert_eq!(root.selected, Some(("mac".into(), child_id)));
         });
     }
 
-    #[gpui::test]
-    fn full_record_closes_timeline_and_discards_review(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn full_record_closes_timeline_and_discards_review(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -204,8 +204,10 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn navigation_discards_pending_review_and_next_archive_is_fresh(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn navigation_discards_pending_review_and_next_archive_is_fresh(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -251,8 +253,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn navigation_cannot_detach_inflight_archive(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn navigation_cannot_detach_inflight_archive(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -292,8 +294,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn background_tab_eviction_preserves_archive_review(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn background_tab_eviction_preserves_archive_review(cx: &mut ev_gui::TestAppContext) {
         for working in [false, true] {
             let (_, rx) = async_channel::bounded(1);
             let root = cx.new(|cx| {
@@ -349,8 +351,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn archive_review_allows_quit_unless_request_is_inflight(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_review_allows_quit_unless_request_is_inflight(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(

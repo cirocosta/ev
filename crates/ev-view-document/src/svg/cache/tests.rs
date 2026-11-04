@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{
+use ev_gui::{
     AppContext as _, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, div, px,
 };
 
@@ -43,7 +43,7 @@ impl Render for Gallery {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn source_and_unmounted_panels_do_not_admit_jobs(cx: &mut TestAppContext) {
     let (gallery, cx) = cx.add_window_view(|_, _| Gallery {
         first: 0,
@@ -89,7 +89,7 @@ fn source_and_unmounted_panels_do_not_admit_jobs(cx: &mut TestAppContext) {
     }
 }
 
-fn image_ids(cache: &Cache) -> Vec<gpui::ImageId> {
+fn image_ids(cache: &Cache) -> Vec<ev_gui::ImageId> {
     (0..3)
         .map(|hash| {
             let Status::Ready(raster) = &cache.entries[&hash].state else {
@@ -100,7 +100,7 @@ fn image_ids(cache: &Cache) -> Vec<gpui::ImageId> {
         .collect()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn saturated_queue_eventually_draws_every_panel(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Gallery {
         first: 0,
@@ -135,9 +135,9 @@ fn saturated_queue_eventually_draws_every_panel(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn two_views_share_pending_work_and_completed_image(cx: &mut TestAppContext) {
-    struct Pair(gpui::Entity<Gallery>, gpui::Entity<Gallery>);
+    struct Pair(ev_gui::Entity<Gallery>, ev_gui::Entity<Gallery>);
     impl Render for Pair {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().flex().child(self.0.clone()).child(self.1.clone())
@@ -179,7 +179,7 @@ fn two_views_share_pending_work_and_completed_image(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn over_capacity_gallery_quiesces_without_replacing_visible_images(cx: &mut TestAppContext) {
     let (gallery, cx) = cx.add_window_view(|_, _| Gallery {
         first: 0,
@@ -265,7 +265,7 @@ fn insert_ready(cache: &mut Cache, hash: u64, used: u64, cost: usize) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn entry_cap_evicts_lru_but_retains_recent_and_pending_entries(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let mut cache = Cache::default();
@@ -284,7 +284,7 @@ fn entry_cap_evicts_lru_but_retains_recent_and_pending_entries(cx: &mut TestAppC
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn byte_cap_releases_old_images_and_accounts_for_sources(cx: &mut TestAppContext) {
     let old = cx.update(|cx| {
         let mut cache = Cache::default();
@@ -308,7 +308,7 @@ fn byte_cap_releases_old_images_and_accounts_for_sources(cx: &mut TestAppContext
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mounted_images_block_byte_eviction_until_their_element_drops(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let mut cache = Cache::default();
@@ -328,7 +328,7 @@ fn mounted_images_block_byte_eviction_until_their_element_drops(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn failed_preview_is_cached_without_another_worker_job(cx: &mut TestAppContext) {
     struct Invalid;
     impl Render for Invalid {

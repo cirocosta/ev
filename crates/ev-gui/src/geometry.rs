@@ -44,7 +44,7 @@ pub trait Along {
 /// # Examples
 ///
 /// ```
-/// # use gpui::Point;
+/// # use ev_gui::Point;
 /// let point = Point { x: 10, y: 20 };
 /// println!("{:?}", point); // Outputs: Point { x: 10, y: 20 }
 /// ```
@@ -87,7 +87,7 @@ pub struct Point<T: Clone + Debug + Default + PartialEq> {
 /// # Examples
 ///
 /// ```
-/// use gpui::point;
+/// use ev_gui::point;
 /// let p = point(10, 20);
 /// assert_eq!(p.x, 10);
 /// assert_eq!(p.y, 20);
@@ -107,7 +107,7 @@ impl<T: Clone + Debug + Default + PartialEq> Point<T> {
     /// # Examples
     ///
     /// ```
-    /// use gpui::Point;
+    /// use ev_gui::Point;
     /// let p = Point::new(10, 20);
     /// assert_eq!(p.x, 10);
     /// assert_eq!(p.y, 20);
@@ -129,7 +129,7 @@ impl<T: Clone + Debug + Default + PartialEq> Point<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Point;
+    /// # use ev_gui::Point;
     /// let p = Point { x: 3, y: 4 };
     /// let p_float = p.map(|coord| coord as f32);
     /// assert_eq!(p_float, Point { x: 3.0, y: 4.0 });
@@ -171,7 +171,7 @@ impl Point<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Point, Pixels, ScaledPixels};
+    /// # use ev_gui::{Point, Pixels, ScaledPixels};
     /// let p = Point { x: Pixels::from(10.0), y: Pixels::from(20.0) };
     /// let scaled_p = p.scale(1.5);
     /// assert_eq!(scaled_p, Point { x: ScaledPixels::from(15.0), y: ScaledPixels::from(30.0) });
@@ -188,7 +188,7 @@ impl Point<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Pixels, Point};
+    /// # use ev_gui::{Pixels, Point};
     /// let p = Point { x: Pixels::from(3.0), y: Pixels::from(4.0) };
     /// assert_eq!(p.magnitude(), 5.0);
     /// ```
@@ -251,7 +251,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Point;
+    /// # use ev_gui::Point;
     /// let p1 = Point { x: 3, y: 7 };
     /// let p2 = Point { x: 5, y: 2 };
     /// let max_point = p1.max(&p2);
@@ -281,7 +281,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Point;
+    /// # use ev_gui::Point;
     /// let p1 = Point { x: 3, y: 7 };
     /// let p2 = Point { x: 5, y: 2 };
     /// let min_point = p1.min(&p2);
@@ -317,7 +317,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Point;
+    /// # use ev_gui::Point;
     /// let p = Point { x: 10, y: 20 };
     /// let min = Point { x: 0, y: 5 };
     /// let max = Point { x: 15, y: 25 };
@@ -379,7 +379,7 @@ impl<T: Clone + Debug + Default + PartialEq> Size<T> {
 /// # Examples
 ///
 /// ```
-/// use gpui::size;
+/// use ev_gui::size;
 /// let my_size = size(10, 20);
 /// assert_eq!(my_size.width, 10);
 /// assert_eq!(my_size.height, 20);
@@ -408,7 +408,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Size;
+    /// # use ev_gui::Size;
     /// let my_size = Size { width: 10, height: 20 };
     /// let my_new_size = my_size.map(|dimension| dimension as f32 * 1.5);
     /// assert_eq!(my_new_size, Size { width: 15.0, height: 30.0 });
@@ -451,7 +451,7 @@ impl Size<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Size, Pixels, ScaledPixels};
+    /// # use ev_gui::{Size, Pixels, ScaledPixels};
     /// let size = Size { width: Pixels::from(100.0), height: Pixels::from(50.0) };
     /// let scaled_size = size.scale(2.0);
     /// assert_eq!(scaled_size, Size { width: ScaledPixels::from(200.0), height: ScaledPixels::from(100.0) });
@@ -491,7 +491,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Size;
+    /// # use ev_gui::Size;
     /// let size1 = Size { width: 30, height: 40 };
     /// let size2 = Size { width: 50, height: 20 };
     /// let max_size = size1.max(&size2);
@@ -521,7 +521,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Size;
+    /// # use ev_gui::Size;
     /// let size1 = Size { width: 30, height: 40 };
     /// let size2 = Size { width: 50, height: 20 };
     /// let min_size = size1.min(&size2);
@@ -685,7 +685,7 @@ impl Size<Length> {
 /// # Examples
 ///
 /// ```
-/// # use gpui::{Bounds, Point, Size};
+/// # use ev_gui::{Bounds, Point, Size};
 /// let origin = Point { x: 0, y: 0 };
 /// let size = Size { width: 10, height: 20 };
 /// let bounds = Bounds::new(origin, size);
@@ -782,7 +782,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point};
+    /// # use ev_gui::{Bounds, Point};
     /// let top_left = Point { x: 0, y: 0 };
     /// let bottom_right = Point { x: 10, y: 10 };
     /// let bounds = Bounds::from_corners(top_left, bottom_right);
@@ -860,7 +860,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds1 = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 10 },
@@ -905,7 +905,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -935,7 +935,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -967,7 +967,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let mut bounds = Bounds {
     ///     origin: Point { x: 10, y: 10 },
     ///     size: Size { width: 10, height: 10 },
@@ -1039,7 +1039,7 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds1 = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 10 },
@@ -1078,7 +1078,7 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds1 = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 10 },
@@ -1221,7 +1221,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -1245,7 +1245,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -1269,7 +1269,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -1293,7 +1293,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// use gpui::{Bounds, Corner, Point, Size};
+    /// use ev_gui::{Bounds, Corner, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 20 },
@@ -1333,7 +1333,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Point, Bounds, Size};
+    /// # use ev_gui::{Point, Bounds, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 0, y: 0 },
     ///     size: Size { width: 10, height: 10 },
@@ -1368,7 +1368,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 10.0, y: 10.0 },
     ///     size: Size { width: 10.0, height: 20.0 },
@@ -1395,7 +1395,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 10.0, y: 10.0 },
     ///     size: Size { width: 10.0, height: 20.0 },
@@ -1419,7 +1419,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size};
+    /// # use ev_gui::{Bounds, Point, Size};
     /// let bounds = Bounds {
     ///     origin: Point { x: 10.0, y: 10.0 },
     ///     size: Size { width: 10.0, height: 20.0 },
@@ -1507,7 +1507,7 @@ impl Bounds<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Bounds, Point, Size, Pixels, ScaledPixels, DevicePixels};
+    /// # use ev_gui::{Bounds, Point, Size, Pixels, ScaledPixels, DevicePixels};
     /// let bounds = Bounds {
     ///     origin: Point { x: Pixels::from(10.0), y: Pixels::from(20.0) },
     ///     size: Size { width: Pixels::from(30.0), height: Pixels::from(40.0) },
@@ -1566,7 +1566,7 @@ impl<T: Copy + Clone + Debug + Default + PartialEq> Copy for Bounds<T> {}
 /// # Examples
 ///
 /// ```
-/// # use gpui::Edges;
+/// # use ev_gui::Edges;
 /// let edges = Edges {
 ///     top: 10.0,
 ///     right: 20.0,
@@ -1642,7 +1642,7 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Edges;
+    /// # use ev_gui::Edges;
     /// let uniform_edges = Edges::all(10.0);
     /// assert_eq!(uniform_edges.top, 10.0);
     /// assert_eq!(uniform_edges.right, 10.0);
@@ -1675,7 +1675,7 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Edges;
+    /// # use ev_gui::Edges;
     /// let edges = Edges { top: 10, right: 20, bottom: 30, left: 40 };
     /// let edges_float = edges.map(|&value| value as f32 * 1.1);
     /// assert_eq!(edges_float, Edges { top: 11.0, right: 22.0, bottom: 33.0, left: 44.0 });
@@ -1707,7 +1707,7 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Edges;
+    /// # use ev_gui::Edges;
     /// let edges = Edges {
     ///     top: 10,
     ///     right: 0,
@@ -1739,7 +1739,7 @@ impl Edges<Length> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Edges, Length};
+    /// # use ev_gui::{Edges, Length};
     /// let auto_edges = Edges::auto();
     /// assert_eq!(auto_edges.top, Length::Auto);
     /// assert_eq!(auto_edges.right, Length::Auto);
@@ -1767,7 +1767,7 @@ impl Edges<Length> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{DefiniteLength, Edges, Length, Pixels};
+    /// # use ev_gui::{DefiniteLength, Edges, Length, Pixels};
     /// let no_edges = Edges::<Length>::zero();
     /// assert_eq!(no_edges.top, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
     /// assert_eq!(no_edges.right, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
@@ -1797,7 +1797,7 @@ impl Edges<DefiniteLength> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{px, DefiniteLength, Edges};
+    /// # use ev_gui::{px, DefiniteLength, Edges};
     /// let no_edges = Edges::<DefiniteLength>::zero();
     /// assert_eq!(no_edges.top, DefiniteLength::from(px(0.)));
     /// assert_eq!(no_edges.right, DefiniteLength::from(px(0.)));
@@ -1830,7 +1830,7 @@ impl Edges<DefiniteLength> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Edges, DefiniteLength, px, AbsoluteLength, rems, Size};
+    /// # use ev_gui::{Edges, DefiniteLength, px, AbsoluteLength, rems, Size};
     /// let edges = Edges {
     ///     top: DefiniteLength::Absolute(AbsoluteLength::Pixels(px(10.0))),
     ///     right: DefiniteLength::Fraction(0.5),
@@ -1872,7 +1872,7 @@ impl Edges<AbsoluteLength> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AbsoluteLength, Edges, Pixels};
+    /// # use ev_gui::{AbsoluteLength, Edges, Pixels};
     /// let no_edges = Edges::<AbsoluteLength>::zero();
     /// assert_eq!(no_edges.top, AbsoluteLength::Pixels(Pixels::ZERO));
     /// assert_eq!(no_edges.right, AbsoluteLength::Pixels(Pixels::ZERO));
@@ -1904,7 +1904,7 @@ impl Edges<AbsoluteLength> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Edges, AbsoluteLength, Pixels, px, rems};
+    /// # use ev_gui::{Edges, AbsoluteLength, Pixels, px, rems};
     /// let edges = Edges {
     ///     top: AbsoluteLength::Pixels(px(10.0)),
     ///     right: AbsoluteLength::Rems(rems(1.0)),
@@ -1945,7 +1945,7 @@ impl Edges<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Edges, Pixels, ScaledPixels};
+    /// # use ev_gui::{Edges, Pixels, ScaledPixels};
     /// let edges = Edges {
     ///     top: Pixels::from(10.0),
     ///     right: Pixels::from(20.0),
@@ -2014,7 +2014,7 @@ impl Corner {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Axis, Corner};
+    /// # use ev_gui::{Axis, Corner};
     /// let result = Corner::TopLeft.other_side_corner_along(Axis::Horizontal);
     /// assert_eq!(result, Corner::TopRight);
     /// ```
@@ -2075,7 +2075,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::Corners;
+    /// # use ev_gui::Corners;
     /// let uniform_corners = Corners::all(5.0);
     /// assert_eq!(uniform_corners.top_left, 5.0);
     /// assert_eq!(uniform_corners.top_right, 5.0);
@@ -2100,7 +2100,7 @@ where
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Corner, Corners};
+    /// # use ev_gui::{Corner, Corners};
     /// let corners = Corners {
     ///     top_left: 1,
     ///     top_right: 2,
@@ -2134,7 +2134,7 @@ impl Corners<AbsoluteLength> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Corners, AbsoluteLength, Pixels, Rems, Size};
+    /// # use ev_gui::{Corners, AbsoluteLength, Pixels, Rems, Size};
     /// let corners = Corners {
     ///     top_left: AbsoluteLength::Pixels(Pixels::from(15.0)),
     ///     top_right: AbsoluteLength::Rems(Rems(1.0)),
@@ -2175,7 +2175,7 @@ impl Corners<Pixels> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Corners, Pixels, ScaledPixels};
+    /// # use ev_gui::{Corners, Pixels, ScaledPixels};
     /// let corners = Corners {
     ///     top_left: Pixels::from(10.0),
     ///     top_right: Pixels::from(20.0),
@@ -2252,7 +2252,7 @@ impl<T: Clone + Debug + Default + PartialEq> Corners<T> {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{Corners, Pixels, Rems};
+    /// # use ev_gui::{Corners, Pixels, Rems};
     /// let corners = Corners {
     ///     top_left: Pixels::from(10.0),
     ///     top_right: Pixels::from(20.0),
@@ -2407,7 +2407,7 @@ impl From<Percentage> for Radians {
 /// # Examples
 ///
 /// ```
-/// use gpui::{Pixels, ScaledPixels};
+/// use ev_gui::{Pixels, ScaledPixels};
 ///
 /// // Define a length of 10 pixels
 /// let length = Pixels::from(10.0);
@@ -2727,7 +2727,7 @@ impl DevicePixels {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::DevicePixels;
+    /// # use ev_gui::DevicePixels;
     /// let pixels = DevicePixels(10); // 10 device pixels
     /// let bytes_per_pixel = 4; // Assume each pixel is represented by 4 bytes (e.g., RGBA)
     /// let total_bytes = pixels.to_bytes(bytes_per_pixel);
@@ -3042,7 +3042,7 @@ impl AbsoluteLength {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{AbsoluteLength, Pixels, Rems};
+    /// # use ev_gui::{AbsoluteLength, Pixels, Rems};
     /// let length_in_pixels = AbsoluteLength::Pixels(Pixels::from(42.0));
     /// let length_in_rems = AbsoluteLength::Rems(Rems(2.0));
     /// let rem_size = Pixels::from(16.0);
@@ -3170,7 +3170,7 @@ impl DefiniteLength {
     /// # Examples
     ///
     /// ```
-    /// # use gpui::{DefiniteLength, AbsoluteLength, Pixels, px, rems};
+    /// # use ev_gui::{DefiniteLength, AbsoluteLength, Pixels, px, rems};
     /// let length_in_pixels = DefiniteLength::Absolute(AbsoluteLength::Pixels(px(42.0)));
     /// let length_in_rems = DefiniteLength::Absolute(AbsoluteLength::Rems(rems(2.0)));
     /// let length_as_fraction = DefiniteLength::Fraction(0.5);

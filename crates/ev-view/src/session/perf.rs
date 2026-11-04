@@ -10,8 +10,8 @@ use std::hint::black_box;
 use std::rc::Rc;
 
 use ev_client::Signal;
+use ev_gui::{App, AppContext as _, Entity, WindowHandle, px};
 use ev_protocol::{Entry, Event, Item, TYPE_TURN_START, Transcript};
-use gpui::{App, AppContext as _, Entity, WindowHandle, px};
 use serde_json::{Value, json};
 
 use super::rows::{Folds, Row, ToolCache, shaped_rows, wanted_children};
@@ -478,7 +478,7 @@ fn replay(events: &[Event]) -> Vec<Followed> {
 
 /// A session view on a feed that stays open while it lives, as a follow
 /// does.
-fn fed(cx: &mut gpui::Context<SessionView>) -> SessionView {
+fn fed(cx: &mut ev_gui::Context<SessionView>) -> SessionView {
     let (tx, rx) = async_channel::unbounded();
     std::mem::forget(tx);
     SessionView::with_feed(
@@ -538,10 +538,10 @@ pub(crate) fn cadence_view(cx: &mut App, events: &[Event]) -> Entity<SessionView
 /// Puts `view` at the end of its transcript, where a reader scrolls up
 /// from. A replay without `live` opens at the top, where every upward
 /// step is clamped and draws the same frame.
-pub(crate) fn at_end(view: &mut SessionView, cx: &mut gpui::Context<SessionView>) {
+pub(crate) fn at_end(view: &mut SessionView, cx: &mut ev_gui::Context<SessionView>) {
     view.opening = super::listing::Opening::Applied;
     view.at_tail.set(false);
-    view.list.scroll_to(gpui::ListOffset {
+    view.list.scroll_to(ev_gui::ListOffset {
         item_ix: view.rows.len(),
         offset_in_item: px(0.),
     });
@@ -552,14 +552,14 @@ pub(crate) fn at_end(view: &mut SessionView, cx: &mut gpui::Context<SessionView>
 /// did not move: a list clamped at either end draws the same scene, and
 /// the case would time a static redraw instead of scrolling.
 #[derive(Default)]
-pub(crate) struct Moving(Option<(usize, gpui::Pixels)>);
+pub(crate) struct Moving(Option<(usize, ev_gui::Pixels)>);
 
 impl Moving {
     pub(crate) fn step(
         &mut self,
         view: &mut SessionView,
-        by: gpui::Pixels,
-        cx: &mut gpui::Context<SessionView>,
+        by: ev_gui::Pixels,
+        cx: &mut ev_gui::Context<SessionView>,
     ) {
         // layout writes a clamped top back, so this is what was drawn.
         let top = view.list.logical_scroll_top();
@@ -573,7 +573,7 @@ impl Moving {
 
 /// The step of frame `i` of a case that scrolls up from the end for
 /// `frames` frames, then back down as far, and again.
-fn sweep(i: usize, frames: usize) -> gpui::Pixels {
+fn sweep(i: usize, frames: usize) -> ev_gui::Pixels {
     if (i / frames).is_multiple_of(2) {
         px(-SCROLL_STEP)
     } else {
@@ -599,7 +599,7 @@ fn transcript_scroll(cx: &mut App) -> Vec<Sample> {
 /// Scrolls the long transcript a step a frame, drawing each with `frame`.
 fn scroll_frames(
     cx: &mut App,
-    frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
+    frame: fn(&mut App, ev_gui::WindowHandle<SessionView>) -> Sample,
 ) -> Vec<Sample> {
     let view = session_view(cx, &long());
     view.update(cx, at_end);
@@ -1080,7 +1080,7 @@ fn session_stream(cx: &mut App) -> Vec<Sample> {
 /// each with `frame`.
 fn stream_frames(
     cx: &mut App,
-    frame: fn(&mut App, gpui::WindowHandle<SessionView>) -> Sample,
+    frame: fn(&mut App, ev_gui::WindowHandle<SessionView>) -> Sample,
 ) -> Vec<Sample> {
     let (events, turn, last) = streaming_session(20);
     let view = watching_view(cx, &events);
@@ -1650,8 +1650,8 @@ pub(crate) fn answers() -> Vec<Event> {
 
 impl SessionView {
     /// Types `key` into the box, as a key press does.
-    pub(crate) fn type_key(&mut self, key: &str, window: &mut gpui::Window, cx: &mut App) {
-        use gpui::EntityInputHandler as _;
+    pub(crate) fn type_key(&mut self, key: &str, window: &mut ev_gui::Window, cx: &mut App) {
+        use ev_gui::EntityInputHandler as _;
         self.editor.update(cx, |editor, cx| {
             editor.replace_text_in_range(None, key, window, cx);
         });
@@ -2547,7 +2547,7 @@ fn transcript_fork_hover(cx: &mut App) -> Vec<Sample> {
         let first = v.list.logical_scroll_top().item_ix;
         (first..v.list.item_count())
             .filter_map(|ix| v.list.bounds_for_item(ix))
-            .filter(|b| b.size.height > gpui::px(0.))
+            .filter(|b| b.size.height > ev_gui::px(0.))
             .map(|b| b.center().y)
             .take(2)
             .collect()
@@ -2646,7 +2646,7 @@ fn output_frames(cx: &mut App, lines: usize, expanded: bool, full: bool) -> Vec<
         // starts at the end so the first upward wheel steps actually move.
         view.opening = super::listing::Opening::Applied;
         view.at_tail.set(false);
-        view.list.scroll_to(gpui::ListOffset {
+        view.list.scroll_to(ev_gui::ListOffset {
             item_ix: view.rows.len(),
             offset_in_item: px(0.),
         });
@@ -2806,8 +2806,8 @@ fn subagent_stream(cx: &mut App) -> Vec<Sample> {
 mod tests {
     /// Every timed frame of a scroll case moves the transcript: `Moving`
     /// fails a case that starts at an end it then scrolls toward.
-    #[gpui::test]
-    fn scroll_cases_move_every_frame(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn scroll_cases_move_every_frame(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             for case in [
                 super::transcript_scroll,
@@ -2823,8 +2823,8 @@ mod tests {
     }
 
     /// The stream cases show the streamed answer as it grows.
-    #[gpui::test]
-    fn stream_cases_follow_the_answer(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn stream_cases_follow_the_answer(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| assert!(!super::stream_frames(cx, crate::bench::draw).is_empty()));
     }
 

@@ -8,7 +8,7 @@ use ev_client::{
     Activity, Counts, Host, MachineReport, Project, SESSION_APPROVAL, SESSION_IDLE,
     SESSION_QUESTION, SESSION_RUNNING, Server, SessionInfo,
 };
-use gpui::{
+use ev_gui::{
     AnyElement, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement,
     ParentElement, Render, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
@@ -92,8 +92,8 @@ pub struct MachineView {
     sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
     work_projects: Vec<ev_client::WorkProject>,
     session_page: usize,
-    scroll: gpui::ScrollHandle,
-    sessions_anchor: gpui::ScrollAnchor,
+    scroll: ev_gui::ScrollHandle,
+    sessions_anchor: ev_gui::ScrollAnchor,
     /// What the sessions did lately; `None` hides the section.
     activity: Option<Activity>,
     /// What runs on the machine; `None` before the first answer.
@@ -123,9 +123,9 @@ impl MachineView {
                 session: open.session.clone(),
             });
         });
-        let scroll = gpui::ScrollHandle::new();
+        let scroll = ev_gui::ScrollHandle::new();
         Self {
-            sessions_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            sessions_anchor: ev_gui::ScrollAnchor::for_handle(scroll.clone()),
             scroll,
             memory,
             _memory_events: memory_events,
@@ -166,9 +166,9 @@ impl MachineView {
             )
         });
         let memory_events = cx.subscribe(&memory, |_, _, _: &OpenSource, _| {});
-        let scroll = gpui::ScrollHandle::new();
+        let scroll = ev_gui::ScrollHandle::new();
         Self {
-            sessions_anchor: gpui::ScrollAnchor::for_handle(scroll.clone()),
+            sessions_anchor: ev_gui::ScrollAnchor::for_handle(scroll.clone()),
             scroll,
             client: ev_client::Client::new(
                 ev_client::Endpoint::Socket("/nonexistent".into()),
@@ -629,14 +629,14 @@ impl MachineView {
         total: usize,
         position: &str,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::Stateful<Div>> {
+    ) -> Option<ev_gui::Stateful<Div>> {
         if total <= SESSION_PAGE_SIZE {
             return None;
         }
         let page = self.session_page.min(last_session_page(total));
         let start = page * SESSION_PAGE_SIZE;
         let mut row = div()
-            .id(gpui::ElementId::Name(
+            .id(ev_gui::ElementId::Name(
                 format!("machine-pager/{position}").into(),
             ))
             .flex()
@@ -661,7 +661,7 @@ impl MachineView {
             ),
         ] {
             row = row.child(
-                clickable(gpui::ElementId::Name(
+                clickable(ev_gui::ElementId::Name(
                     format!("machine-sessions/{position}/{label}").into(),
                 ))
                 .px_2()
@@ -702,7 +702,7 @@ impl MachineView {
         let title = s.display_title().to_string();
         // the page stays still: a static dot, by the sidebar's colors.
         let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), None);
-        clickable(gpui::ElementId::Name(
+        clickable(ev_gui::ElementId::Name(
             format!("machine-session/{}", s.id).into(),
         ))
         .flex()
@@ -1074,8 +1074,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn providers_survive_failed_health_but_clear_on_empty_success(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn providers_survive_failed_health_but_clear_on_empty_success(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         view.update(cx, |view, cx| {
             view.providers = Some(vec![ev_client::provider_settings::ProviderInfo::default()]);
@@ -1106,8 +1106,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn build_refreshes_without_host_and_failure_marks_last_known(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn build_refreshes_without_host_and_failure_marks_last_known(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         view.update(cx, |view, cx| {
             assert_eq!(view.build_label(), "Server build unknown");
@@ -1150,8 +1150,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn failed_health_preserves_last_machine_report(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn failed_health_preserves_last_machine_report(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         view.update(cx, |view, cx| {
             view.apply(
@@ -1186,9 +1186,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn header_refresh_is_clickable_offline_and_retries_after_failure(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (refresh, next_request) = feed::refresh_fixture();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -1199,8 +1199,8 @@ mod tests {
             );
             view
         });
-        cx.simulate_resize(gpui::size(px(640.), px(600.)));
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(ev_gui::size(px(640.), px(600.)));
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -1210,7 +1210,7 @@ mod tests {
         let button = cx.debug_bounds("machine-refresh").unwrap();
         assert!(button.size.width > px(40.));
         assert!(button.right() <= px(640.));
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         let (machine, reply) = next_request();
         assert_eq!(machine, "fixture-machine");
         view.update(cx, |view, cx| {
@@ -1219,7 +1219,7 @@ mod tests {
         });
         draw(cx);
         let button = cx.debug_bounds("machine-refresh").unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         reply
             .try_send(Err("tailnet down; try again".into()))
             .unwrap();
@@ -1233,7 +1233,7 @@ mod tests {
         });
         draw(cx);
         let button = cx.debug_bounds("machine-refresh").unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         let (machine, reply) = next_request();
         assert_eq!(machine, "fixture-machine");
         view.read_with(cx, |view, _| assert!(view.refreshing));
@@ -1242,8 +1242,8 @@ mod tests {
         view.read_with(cx, |view, _| assert!(!view.refreshing));
     }
 
-    #[gpui::test]
-    fn refreshing_cancels_old_health_and_keeps_page_position(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn refreshing_cancels_old_health_and_keeps_page_position(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         let (old, health) = async_channel::bounded(1);
         let (_reply, answer) = async_channel::bounded(1);
@@ -1263,8 +1263,8 @@ mod tests {
         view.read_with(cx, |view, _| assert!(view.refreshing));
     }
 
-    #[gpui::test]
-    fn discovery_rebinds_client_and_health_finishes_the_check(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn discovery_rebinds_client_and_health_finishes_the_check(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         let client = ev_client::Client::new(
             ev_client::Endpoint::Socket("/nonexistent/new-address".into()),
@@ -1304,8 +1304,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn discovery_error_is_visible_and_a_closed_feed_allows_retry(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn discovery_error_is_visible_and_a_closed_feed_allows_retry(cx: &mut ev_gui::TestAppContext) {
         let view = cx.new(MachineView::commands_fixture);
         let (reply, answer) = async_channel::bounded(1);
         view.update(cx, |view, cx| view.wait_for_refresh(answer, cx));
@@ -1338,9 +1338,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn leaving_and_reopening_machine_does_not_receive_old_completion(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let old = cx.new(MachineView::commands_fixture);
         let (reply, answer) = async_channel::bounded(1);

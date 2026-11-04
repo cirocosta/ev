@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use ev_client::{Client, SESSION_CLOSED, SESSION_IDLE, SESSION_RUNNING, SessionInfo};
-use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING};
-use gpui::{
+use ev_gui::{
     Animation, AnyElement, App, Context, Corner, Div, Font, FontWeight, LineFragment, MouseButton,
     Pixels, Point, SharedString, Stateful, anchored, deferred, div, ease_out_quint, prelude::*, px,
 };
+use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING};
 
 use super::listing::{archived, entries, is_child};
 use super::{Key, Root};
@@ -144,10 +144,10 @@ impl Root {
     pub(super) fn question_context(
         &self,
         cx: &App,
-    ) -> Option<gpui::Entity<crate::question::QuestionContext>> {
+    ) -> Option<ev_gui::Entity<crate::question::QuestionContext>> {
         self.card_context
             .as_ref()
-            .and_then(gpui::WeakEntity::upgrade)
+            .and_then(ev_gui::WeakEntity::upgrade)
             .filter(|context| context.read(cx).is_open())
     }
 
@@ -196,7 +196,7 @@ impl Root {
     /// another client waits for a second click, as the composer does.
     pub(super) fn act(&mut self, key: Key, act: Act, cx: &mut Context<Self>) {
         if act == Act::CopyId {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(key.1));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(key.1));
             self.menu = None;
             self.armed = None;
             self.hide_card(cx);
@@ -667,7 +667,7 @@ impl Root {
         } else {
             label.to_string()
         };
-        clickable(gpui::ElementId::Name(id.into()))
+        clickable(ev_gui::ElementId::Name(id.into()))
             .min_h(px(26.))
             .max_w_full()
             .flex_none()
@@ -1122,11 +1122,11 @@ pub(super) fn beside_row(card: Stateful<Div>) -> AnyElement {
 }
 
 /// The panel scrolls as a whole; disclosures never increase its height.
-#[derive(gpui::IntoElement)]
+#[derive(ev_gui::IntoElement)]
 struct BoundedCard(Stateful<Div>);
 
-impl gpui::RenderOnce for BoundedCard {
-    fn render(self, window: &mut gpui::Window, _: &mut App) -> impl IntoElement {
+impl ev_gui::RenderOnce for BoundedCard {
+    fn render(self, window: &mut ev_gui::Window, _: &mut App) -> impl IntoElement {
         self.0
             .max_h((window.viewport_size().height - px(theme::BAR + 24.)).max(px(0.)))
             .min_h_0()
@@ -1135,7 +1135,7 @@ impl gpui::RenderOnce for BoundedCard {
 }
 
 fn menu_row(id: String) -> Stateful<Div> {
-    clickable(gpui::ElementId::Name(id.into()))
+    clickable(ev_gui::ElementId::Name(id.into()))
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .h(px(26.))
         .mx_1()
@@ -1343,7 +1343,7 @@ fn clamp_width(
     let text = normalized.as_str();
     let font = Font {
         weight,
-        ..gpui::font(theme::SANS)
+        ..ev_gui::font(theme::SANS)
     };
     let mut wrapper = cx.text_system().line_wrapper(font, px(size));
     let fragments = [LineFragment::text(text)];
@@ -1422,19 +1422,19 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Bounds, Entity, Render, TestAppContext, VisualTestContext, Window};
+    use ev_gui::{Bounds, Entity, Render, TestAppContext, VisualTestContext, Window};
 
     use crate::root::Seen;
     use crate::root::fixture::{at, listing, session};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn copy_session_id_is_local_and_targets_the_clicked_inactive_session(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
         root.update(cx, |root, cx| {
             let key = ("offline".into(), "0123456789abcdef0123456789abcdef".into());
             root.selected = Some(("other".into(), "ffffffffffffffffffffffffffffffff".into()));
-            root.menu = Some((key.clone(), gpui::point(px(0.), px(0.))));
+            root.menu = Some((key.clone(), ev_gui::point(px(0.), px(0.))));
             assert!(
                 root.menu(cx).is_some(),
                 "an unlisted tab still has a local menu"
@@ -1460,7 +1460,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn archived_managed_session_can_retry_or_choose_workspace_disposition(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -1495,7 +1495,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn archive_retry_targets_only_owner_but_ordinary_archive_keeps_tree(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
@@ -1539,7 +1539,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn archive_cleanup_menu_follows_folded_lifecycle(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| Root::with_feed(None, rx, Seen::new(at(150)), cx));
@@ -1623,7 +1623,7 @@ mod tests {
         panel.inset(px(13.))
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn card_has_no_footer_actions(cx: &mut TestAppContext) {
         for status in ["running", "idle", "closed"] {
             let mut s = session(2);
@@ -1646,7 +1646,7 @@ mod tests {
         s
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_plan_and_briefing_coexist(cx: &mut TestAppContext) {
         let mut s = detailed_session(&serde_json::json!([
             {"text": "Pending", "status": "pending"},
@@ -1674,7 +1674,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_plan_handles_pending_and_completed(cx: &mut TestAppContext) {
         for status in ["pending", "done"] {
             let s = detailed_session(&serde_json::json!([{"text": "One step", "status": status}]));
@@ -1688,7 +1688,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_plan_long_text_is_bounded(cx: &mut TestAppContext) {
         for text in [
             "unbroken".repeat(100),
@@ -1702,7 +1702,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn location_remains_reachable_in_short_window(cx: &mut TestAppContext) {
         let mut s = detailed_session(
             &serde_json::json!([{"text": "A long current step ".repeat(30), "status": "in_progress"}]),
@@ -1712,7 +1712,7 @@ mod tests {
                 .unwrap(),
         );
         let cx = fixture(cx, s, false);
-        cx.simulate_resize(gpui::size(px(780.), px(180.)));
+        cx.simulate_resize(ev_gui::size(px(780.), px(180.)));
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
@@ -1720,11 +1720,11 @@ mod tests {
         let panel = cx.debug_bounds("session-card").expect("card");
         let before = cx.debug_bounds("card-location").expect("location");
         assert!(before.bottom() > panel.bottom());
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
             position: panel.center(),
-            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1000.))),
-            modifiers: gpui::Modifiers::default(),
-            touch_phase: gpui::TouchPhase::Moved,
+            delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(0.), px(-1000.))),
+            modifiers: ev_gui::Modifiers::default(),
+            touch_phase: ev_gui::TouchPhase::Moved,
         });
         cx.update(|window, cx| {
             window.refresh();
@@ -1752,7 +1752,7 @@ mod tests {
         assert_eq!(briefing_text(&s), Some("Generated context"));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn briefing_shows_without_metadata_or_plan_steps(cx: &mut TestAppContext) {
         let mut s = session(2);
         s.plan.as_mut().unwrap().steps.clear();
@@ -1783,7 +1783,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn decisions_and_failures_replace_generated_briefing(cx: &mut TestAppContext) {
         for i in [0, 1, 11] {
             let mut s = session(i);
@@ -1810,7 +1810,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn clamp_marks_where_long_text_was_cut(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let short = "Short text";
@@ -1830,7 +1830,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn card_text_stays_within_content_width_and_line_limits(cx: &mut TestAppContext) {
         for text in [
             "Short text".into(),

@@ -1,6 +1,6 @@
 //! On-demand AI labels. Title refresh also returns a custom title to auto.
 
-use gpui::{
+use ev_gui::{
     App, Context, Div, Entity, InteractiveElement, Stateful, Styled, Window, prelude::*, px,
 };
 
@@ -61,7 +61,7 @@ impl SessionView {
         let view = view.clone();
         let replaces = id == TITLE && custom;
         if replaces && armed && !pending {
-            return cards::clickable(gpui::ElementId::Name("replace-title".into()))
+            return cards::clickable(ev_gui::ElementId::Name("replace-title".into()))
                 .debug_selector(|| "replace-title".into())
                 .flex_none()
                 .h(px(REFRESH))
@@ -182,7 +182,7 @@ mod tests {
     use super::super::SessionView;
     use super::{SUMMARY, TITLE};
     use ev_client::{Client, Endpoint, Label};
-    use gpui::{AppContext as _, Entity, TestAppContext, px};
+    use ev_gui::{AppContext as _, Entity, TestAppContext, px};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::time::Duration;
 
@@ -507,8 +507,8 @@ mod tests {
         view.read_with(&cx, |v, _| assert!(!v.refreshing_label));
     }
 
-    #[gpui::test]
-    fn refresh_controls_show_on_hover_and_clicks_stay_theirs(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn refresh_controls_show_on_hover_and_clicks_stay_theirs(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (_tx, rx) = async_channel::unbounded();
             SessionView::with_feed(
@@ -520,8 +520,8 @@ mod tests {
                 cx,
             )
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -539,11 +539,11 @@ mod tests {
         assert!(cx.debug_bounds(TITLE).is_none());
         assert!(cx.debug_bounds(SUMMARY).is_none());
         let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
-        cx.simulate_mouse_move(crumbs.center(), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(crumbs.center(), None, ev_gui::Modifiers::default());
         draw(cx);
         view.read_with(cx, |v, _| assert_eq!(v.refresh_hover, Some(TITLE)));
         let button = cx.debug_bounds(TITLE).unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             // the bench client reaches no server: the refresh ran and failed.
             let notice = v.notice.as_deref().unwrap_or_default();
@@ -564,7 +564,7 @@ mod tests {
             });
             draw(cx);
             let button = cx.debug_bounds(SUMMARY).unwrap();
-            cx.simulate_click(button.center(), gpui::Modifiers::default());
+            cx.simulate_click(button.center(), ev_gui::Modifiers::default());
             view.read_with(cx, |v, _| {
                 assert_eq!(v.closed_sections.contains("Summary"), folded);
             });

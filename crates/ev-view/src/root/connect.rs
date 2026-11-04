@@ -6,7 +6,7 @@ use crate::connect_machine::{ConnectMachine, ConnectMachineEvent};
 use crate::icons::Icon;
 use crate::settings::store;
 use crate::theme;
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Div, Entity, FocusHandle, Subscription, Window, div, prelude::*, px,
 };
 
@@ -15,7 +15,7 @@ pub struct Request(pub bool);
 pub(super) struct Surface {
     pub(super) view: Entity<ConnectMachine>,
     return_focus: Option<FocusHandle>,
-    directory: Option<gpui::EntityId>,
+    directory: Option<ev_gui::EntityId>,
     _events: Subscription,
 }
 
@@ -35,9 +35,9 @@ impl Root {
                 .pt(px(72.))
                 .px_4()
                 .pb_4()
-                .bg(gpui::rgba(0x0000_0055))
+                .bg(ev_gui::rgba(0x0000_0055))
                 .on_mouse_down(
-                    gpui::MouseButton::Left,
+                    ev_gui::MouseButton::Left,
                     cx.listener(|root, _, _, cx| {
                         if let Some(surface) = &root.connection {
                             surface.view.update(cx, ConnectMachine::close);
@@ -52,7 +52,7 @@ impl Root {
                         .overflow_y_scroll()
                         .rounded_xl()
                         .shadow_lg()
-                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(view),
                 )
                 .into_any_element(),
@@ -243,7 +243,7 @@ pub(crate) fn controls<T: 'static>(
                     open(this, scan, window, cx);
                 }))
                 .on_key_down(
-                    cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
+                    cx.listener(move |this, e: &ev_gui::KeyDownEvent, window, cx| {
                         if !e.keystroke.modifiers.modified()
                             && matches!(e.keystroke.key.as_str(), "enter" | "space")
                         {
@@ -259,9 +259,9 @@ pub(crate) fn controls<T: 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn onboarding_refresh_preserves_existing_refresh_handles(cx: &mut TestAppContext) {
         let (tx, rx) = async_channel::bounded(1);
         let (refresh, requested) = crate::feed::refresh_fixture();
@@ -291,11 +291,11 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn escape_dismisses_modal_without_losing_directory_page(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.bind_keys(crate::editor::bindings());
-            cx.bind_keys([gpui::KeyBinding::new(
+            cx.bind_keys([ev_gui::KeyBinding::new(
                 "cmd-,",
                 crate::settings::OpenSettings,
                 None,
@@ -328,7 +328,7 @@ mod tests {
                 target.update(cx, Root::request_settings);
             });
             super::super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
-            cx.bind_keys([gpui::KeyBinding::new(
+            cx.bind_keys([ev_gui::KeyBinding::new(
                 "cmd-n",
                 super::super::NewSession,
                 None,
@@ -348,7 +348,7 @@ mod tests {
             assert!(matches!(root.page, Some(super::super::Page::Directory(_))));
         });
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn late_listing_keeps_intent_until_worker_arrives(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -399,12 +399,12 @@ mod tests {
         });
         cx.run_until_parked();
         let button = cx.debug_bounds("start-general").unwrap();
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.simulate_click(button.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(selected.borrow().as_deref(), Some("ssh:late"));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn directory_input_cancels_late_selection(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (_, rx) = async_channel::bounded(1);

@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Render, Window};
+use ev_gui::{App, AppContext as _, Render, Window};
 use serde::{Deserialize, Serialize};
 
 use crate::perf::cpu;
@@ -781,8 +781,12 @@ fn window_open(cx: &mut App) -> Vec<Sample> {
 struct Empty;
 
 impl Render for Empty {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui::div()
+    fn render(
+        &mut self,
+        _: &mut Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl ev_gui::IntoElement {
+        ev_gui::div()
     }
 }
 

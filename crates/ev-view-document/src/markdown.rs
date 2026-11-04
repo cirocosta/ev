@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FontStyle, FontWeight,
     HighlightStyle, InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels,
     Render, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText,
@@ -862,7 +862,7 @@ impl Builder {
 /// Switches a diagram, by its hash, between drawing and source.
 pub type Toggle = Rc<dyn Fn(u64, &mut Window, &mut App)>;
 
-pub type PreviewImages = Rc<HashMap<String, Result<Arc<gpui::RenderImage>, String>>>;
+pub type PreviewImages = Rc<HashMap<String, Result<Arc<ev_gui::RenderImage>, String>>>;
 
 /// What a reader may do with a message's diagrams: see one as source,
 /// by its hash, and switch between the two.
@@ -889,7 +889,7 @@ pub struct Diagrams {
     depth: usize,
     /// When the parts of the last paragraph drawn appeared, as a streamed
     /// answer's growing paragraph fades them in.
-    pub reveal: Option<Rc<gpui::Reveal>>,
+    pub reveal: Option<Rc<ev_gui::Reveal>>,
 }
 
 impl Diagrams {
@@ -1037,7 +1037,7 @@ pub fn render_parts(parts: &[&[Block]], diagrams: &Diagrams) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(if diagrams.document { 12. } else { 10. }))
-        .line_height(gpui::relative(if diagrams.document {
+        .line_height(ev_gui::relative(if diagrams.document {
             document::LINE_HEIGHT
         } else {
             1.5
@@ -1235,7 +1235,7 @@ fn visual_panel(
     switch_id: &'static str,
     diagrams: &Diagrams,
     visual: impl FnOnce() -> AnyElement,
-) -> gpui::Div {
+) -> ev_gui::Div {
     let showing_source = diagrams.sources.contains(&hash);
     let mut switch = div()
         .id(ElementId::NamedInteger(switch_id.into(), hash))
@@ -1264,7 +1264,7 @@ fn visual_panel(
         div()
             .font_family(theme::MONO)
             .text_xs()
-            .line_height(gpui::relative(1.5))
+            .line_height(ev_gui::relative(1.5))
             .text_color(theme::code())
             .child(diagram_source(diagrams, |diagrams| {
                 selectable_text(source.trim_end(), diagrams, None)
@@ -1355,7 +1355,7 @@ fn selectable_text_exact(
     }
 }
 
-fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::Div {
+fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> ev_gui::Div {
     if diagrams.document {
         return div()
             .w_full()
@@ -1372,7 +1372,7 @@ fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::
                     .border_b_1()
                     .border_color(theme::border())
                     .text_size(px(12.))
-                    .line_height(gpui::relative(1.5))
+                    .line_height(ev_gui::relative(1.5))
                     .text_color(theme::muted())
                     .child(label.to_string())
             }))
@@ -1381,7 +1381,7 @@ fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::
                     .p(px(18.))
                     .font_family(theme::MONO)
                     .text_size(px(14.))
-                    .line_height(gpui::relative(1.6))
+                    .line_height(ev_gui::relative(1.6))
                     .text_color(theme::code())
                     .child(selectable_text(text, diagrams, language)),
             );
@@ -1394,7 +1394,7 @@ fn code_block(text: &str, diagrams: &Diagrams, language: Option<&str>) -> gpui::
         .py_2()
         .font_family(theme::MONO)
         .text_xs()
-        .line_height(gpui::relative(1.5))
+        .line_height(ev_gui::relative(1.5))
         .text_color(theme::code())
         .child(selectable_text(text, diagrams, language))
 }
@@ -1420,7 +1420,7 @@ pub fn render_item(
     index: usize,
     item: &[Block],
     diagrams: &Diagrams,
-) -> gpui::Div {
+) -> ev_gui::Div {
     let diagrams = &diagrams.inset(22.);
     let Some(selection) = &diagrams.selection else {
         return list_item(start, index, render(item, diagrams));
@@ -1435,7 +1435,7 @@ pub fn render_item(
 }
 
 /// Item `index` of a list that starts at `start`, with its marker.
-fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> gpui::Div {
+fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> ev_gui::Div {
     let marker = match start {
         Some(first) => format!("{}.", first + index as u64),
         None => "•".to_string(),
@@ -1573,10 +1573,10 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
 /// face: regular, or medium where the text around it is bold.
 fn code_runs(
     text: &str,
-    style: &gpui::TextStyle,
+    style: &ev_gui::TextStyle,
     highlights: &[(Range<usize>, HighlightStyle)],
     code: &[Range<usize>],
-) -> Vec<gpui::TextRun> {
+) -> Vec<ev_gui::TextRun> {
     let mut cuts: Vec<usize> = highlights
         .iter()
         .flat_map(|(r, _)| [r.start, r.end])
@@ -1755,7 +1755,7 @@ impl Clicks {
 mod tests {
     use super::*;
 
-    use gpui::{MouseButton, TestAppContext, VisualTestContext, point};
+    use ev_gui::{MouseButton, TestAppContext, VisualTestContext, point};
 
     struct SelectableMarkdown {
         blocks: Vec<Block>,
@@ -1773,7 +1773,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn mermaid_source_switch_does_not_expand_the_panel(cx: &mut TestAppContext) {
         use std::cell::Cell;
 
@@ -1795,11 +1795,11 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let switch = cx.debug_bounds("mermaid-switch").unwrap();
-        cx.simulate_click(switch.center(), gpui::Modifiers::default());
+        cx.simulate_click(switch.center(), ev_gui::Modifiers::default());
         assert_eq!(toggles.get(), 1);
         assert_eq!(expansions.get(), 0, "Source must not expand its parent");
 
-        cx.simulate_click(point(px(100.), px(65.)), gpui::Modifiers::default());
+        cx.simulate_click(point(px(100.), px(65.)), ev_gui::Modifiers::default());
         assert_eq!(expansions.get(), 1, "the drawing remains expandable");
 
         view.update(cx, |view, cx| {
@@ -1810,10 +1810,10 @@ mod tests {
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(point(px(100.), px(40.)), gpui::Modifiers::default());
+        cx.simulate_click(point(px(100.), px(40.)), ev_gui::Modifiers::default());
         assert_eq!(expansions.get(), 1, "source text must not expand");
         let switch = cx.debug_bounds("mermaid-switch").unwrap();
-        cx.simulate_click(switch.center(), gpui::Modifiers::default());
+        cx.simulate_click(switch.center(), ev_gui::Modifiers::default());
         assert_eq!(toggles.get(), 2, "Diagram still switches back");
         assert_eq!(expansions.get(), 1);
     }
@@ -1822,21 +1822,21 @@ mod tests {
         cx.simulate_mouse_down(
             point(px(from.0), px(from.1)),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_move(
             point(px(to.0), px(to.1)),
             Some(MouseButton::Left),
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.simulate_mouse_up(
             point(px(to.0), px(to.1)),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_markdown_copies_styled_paragraphs_as_display_text(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
             blocks: parse("**Bold** and *italic* with `inline code`.\n\nNext ~~removed~~ and [label](https://example.com)."),
@@ -1851,7 +1851,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_across_a_link_selects_it_without_opening(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
             blocks: parse("[documentation](https://example.com/docs)"),
@@ -1869,7 +1869,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_markdown_copies_code_and_table_between_paragraphs(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
             blocks: parse("Before.\n\n```sh\necho hello\necho world\n```\n\n| Name | Value |\n| --- | --- |\n| **alpha** | `beta` |\n\nAfter."),
@@ -1884,7 +1884,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_markdown_copies_lists_with_their_markers(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| SelectableMarkdown {
             blocks: parse(
@@ -1920,9 +1920,9 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let text_width = cx.update(|window, _| {
-            let run = gpui::TextRun {
+            let run = ev_gui::TextRun {
                 len: 6,
-                font: gpui::font(theme::SANS),
+                font: ev_gui::font(theme::SANS),
                 color: theme::text().into(),
                 background_color: None,
                 underline: None,
@@ -1951,17 +1951,17 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_right_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
         aligned_table_selection(cx, "---:", false);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dragging_center_aligned_table_glyphs_copies_text(cx: &mut TestAppContext) {
         aligned_table_selection(cx, ":---:", true);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn markdown_ref_click_opens_but_drag_within_ref_only_selects(cx: &mut TestAppContext) {
         let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
         let calls = opened.clone();
@@ -1986,7 +1986,7 @@ mod tests {
         };
         let (_, cx) = cx.add_window_view(move |_, _| SelectableMarkdown { blocks, diagrams });
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(point(px(2.), px(5.)), gpui::Modifiers::default());
+        cx.simulate_click(point(px(2.), px(5.)), ev_gui::Modifiers::default());
         assert_eq!(*opened.borrow(), vec![at]);
         // both endpoints lie inside this one reference, not outside its hit range.
         drag_markdown(cx, (2., 5.), (80., 5.));
@@ -2002,7 +2002,7 @@ mod tests {
             vec![at],
             "drag must not open the reference"
         );
-        cx.simulate_click(point(px(2.), px(5.)), gpui::Modifiers::default());
+        cx.simulate_click(point(px(2.), px(5.)), ev_gui::Modifiers::default());
         assert_eq!(
             *opened.borrow(),
             vec![at, at],

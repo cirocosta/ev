@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use ev_gui::{TestAppContext, VisualTestContext};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 fn setup<'a>(
@@ -17,7 +17,7 @@ fn setup<'a>(
     (editor, cx)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn quick_kj_finishes_insert_without_changing_text_or_history(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "😀draft");
     cx.simulate_keystrokes("a");
@@ -42,7 +42,7 @@ fn quick_kj_finishes_insert_without_changing_text_or_history(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn slow_kj_and_a_lone_k_are_literal(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     cx.simulate_keystrokes("i k");
@@ -58,7 +58,7 @@ fn slow_kj_and_a_lone_k_are_literal(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn kj_boundary_and_noop_insert_preserve_redo(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "original");
     cx.simulate_keystrokes("x u i k");
@@ -73,7 +73,7 @@ fn kj_boundary_and_noop_insert_preserve_redo(cx: &mut TestAppContext) {
     editor.read_with(cx, |e, _| assert_eq!(e.text(), "riginal"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn explicit_replacement_and_unmark_break_kj(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     cx.simulate_keystrokes("i k");
@@ -95,7 +95,7 @@ fn explicit_replacement_and_unmark_break_kj(cx: &mut TestAppContext) {
 
 actions!(mapping_tests, [GlobalShortcut]);
 
-#[gpui::test]
+#[ev_gui::test]
 fn global_shortcuts_break_kj_even_without_changing_editor_state(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     cx.update(|_, cx| {
@@ -109,7 +109,7 @@ fn global_shortcuts_break_kj_even_without_changing_editor_state(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn intervening_keys_break_kj_even_when_the_cursor_returns(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     for (keys, expected) in [
@@ -129,7 +129,7 @@ fn intervening_keys_break_kj_even_when_the_cursor_returns(cx: &mut TestAppContex
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn paste_batches_selection_and_ime_do_not_trigger_kj(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     cx.simulate_keystrokes("i");
@@ -160,7 +160,7 @@ fn paste_batches_selection_and_ime_do_not_trigger_kj(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn focus_loss_and_document_navigation_break_kj(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "");
     cx.simulate_keystrokes("i k");
@@ -177,7 +177,7 @@ fn focus_loss_and_document_navigation_break_kj(cx: &mut TestAppContext) {
     editor.read_with(cx, |e, _| assert_eq!(e.text(), "kjjk"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn normal_enter_saves_but_insert_visual_and_ex_keep_their_meaning(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx, "draft");
     let events = Rc::new(RefCell::new(Vec::new()));

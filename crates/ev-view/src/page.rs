@@ -1,7 +1,7 @@
 //! Shared machine selection and page presentation.
 use crate::{cards::window_bar, theme};
 use ev_client::Client;
-use gpui::{App, Div, div, prelude::*};
+use ev_gui::{App, Div, div, prelude::*};
 
 #[derive(Debug, Clone)]
 pub struct Place {

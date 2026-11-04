@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Rgba, SharedString, Styled, Svg, px, svg};
+use ev_gui::{AssetSource, Rgba, SharedString, Styled, Svg, px, svg};
 
 /// Declares the icons: each variant of `Icon` and the Lucide file it
 /// draws, so that adding an icon is one line here and its SVG in
@@ -123,7 +123,7 @@ pub fn icon(icon: Icon, size: f32, color: Rgba) -> Svg {
 pub struct Assets;
 
 impl AssetSource for Assets {
-    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+    fn load(&self, path: &str) -> ev_gui::Result<Option<Cow<'static, [u8]>>> {
         let name = path
             .strip_prefix("icons/")
             .and_then(|p| p.strip_suffix(".svg"));
@@ -133,7 +133,7 @@ impl AssetSource for Assets {
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
 
-    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+    fn list(&self, path: &str) -> ev_gui::Result<Vec<SharedString>> {
         Ok(FILES
             .iter()
             .map(|(name, _)| SharedString::from(format!("icons/{name}.svg")))

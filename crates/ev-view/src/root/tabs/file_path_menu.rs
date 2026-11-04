@@ -1,6 +1,6 @@
 //! The context menu of a file tab's path.
 
-use gpui::{Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use ev_gui::{Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 
 use super::super::{Key, Root};
 use crate::{
@@ -12,9 +12,9 @@ use crate::{
 pub(in crate::root) struct FilePathMenu {
     key: Key,
     file: crate::session::FileTab,
-    at: gpui::Point<gpui::Pixels>,
-    focus: gpui::FocusHandle,
-    return_focus: Option<gpui::FocusHandle>,
+    at: ev_gui::Point<ev_gui::Pixels>,
+    focus: ev_gui::FocusHandle,
+    return_focus: Option<ev_gui::FocusHandle>,
 }
 
 impl Root {
@@ -22,7 +22,7 @@ impl Root {
         &mut self,
         key: Key,
         file: crate::session::FileTab,
-        at: gpui::Point<gpui::Pixels>,
+        at: ev_gui::Point<ev_gui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -77,7 +77,7 @@ impl Root {
                 .absolute_path
                 .clone()
         {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(path));
         }
         self.dismiss_file_path_menu(window, cx);
     }
@@ -86,7 +86,7 @@ impl Root {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Option<ev_gui::AnyElement> {
         if self.file_path_menu.is_some() && (!self.valid_file_path_menu() || self.menu.is_some()) {
             self.dismiss_file_path_menu(window, cx);
         }
@@ -104,14 +104,16 @@ impl Root {
             .border_1()
             .border_color(theme::border())
             .shadow_md()
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "enter" => root.copy_file_path(window, cx),
-                    "escape" => root.dismiss_file_path_menu(window, cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
+            .on_key_down(
+                cx.listener(|root, event: &ev_gui::KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" => root.copy_file_path(window, cx),
+                        "escape" => root.dismiss_file_path_menu(window, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }),
+            )
             .on_mouse_down_out(
                 cx.listener(|root, _, window, cx| root.dismiss_file_path_menu(window, cx)),
             )
@@ -152,8 +154,8 @@ impl Root {
                     }),
             );
         Some(
-            gpui::deferred(
-                gpui::anchored()
+            ev_gui::deferred(
+                ev_gui::anchored()
                     .position(at)
                     .snap_to_window_with_margin(px(8.))
                     .child(panel),

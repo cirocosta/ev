@@ -4,7 +4,7 @@
 
 use ev_client::{REQUEST_DONE, REQUEST_FAILED, REQUEST_RUNNING, VOICE_MUTED, VoiceLine};
 
-use gpui::{AnyElement, Context, Entity, Subscription};
+use ev_gui::{AnyElement, Context, Entity, Subscription};
 
 use super::SessionView;
 use crate::voice::{self, Target, Voice, VoiceEvent};
@@ -57,7 +57,7 @@ impl SessionView {
     }
 
     /// Where the voice stands on this session.
-    pub(super) fn voice_here(&self, cx: &gpui::App) -> Here {
+    pub(super) fn voice_here(&self, cx: &ev_gui::App) -> Here {
         let Some(hub) = self.hub() else {
             return Here::Off;
         };
@@ -279,11 +279,11 @@ impl SessionView {
 
     /// The voice's bar over the box, while it is on this session or failed
     /// there.
-    pub(super) fn voice_bar(&self, view: &Entity<Self>, cx: &gpui::App) -> Option<AnyElement> {
+    pub(super) fn voice_bar(&self, view: &Entity<Self>, cx: &ev_gui::App) -> Option<AnyElement> {
         let hub = self.hub()?;
         let retry = {
             let view = view.clone();
-            Box::new(move |cx: &mut gpui::App| view.update(cx, super::SessionView::toggle_voice))
+            Box::new(move |cx: &mut ev_gui::App| view.update(cx, super::SessionView::toggle_voice))
         };
         let bar = voice::bar(
             voice::Bar {
@@ -348,7 +348,7 @@ impl SessionView {
     }
 
     /// The inspector's voice line, while the voice is on this session.
-    pub(super) fn voice_line(&self, cx: &gpui::App) -> Option<AnyElement> {
+    pub(super) fn voice_line(&self, cx: &ev_gui::App) -> Option<AnyElement> {
         let hub = self.hub()?;
         let voice = hub.read(cx);
         let state = voice.on(&self.id)?;

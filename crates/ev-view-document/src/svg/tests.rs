@@ -1,6 +1,6 @@
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
-use gpui::{
+use ev_gui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
     Window, div, px,
 };
@@ -58,13 +58,13 @@ impl Render for Panel {
     }
 }
 
-fn status(panel: &gpui::Entity<Panel>, window: &mut Window, cx: &mut App) -> Status {
+fn status(panel: &ev_gui::Entity<Panel>, window: &mut Window, cx: &mut App) -> Status {
     let (_, hash, _) = panel.read(cx).identity();
     let _ = window;
     cache::tests::peek(hash, cx)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn markdown_completion_draws_image_and_reuses_it_across_frames(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, _| Panel::new(SOURCE));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -102,7 +102,7 @@ fn markdown_completion_draws_image_and_reuses_it_across_frames(cx: &mut TestAppC
 
 /// The height `source` takes in the 320 px fixture: while it is prepared,
 /// then once drawn.
-fn heights(cx: &mut TestAppContext, source: &str) -> (gpui::Pixels, gpui::Pixels) {
+fn heights(cx: &mut TestAppContext, source: &str) -> (ev_gui::Pixels, ev_gui::Pixels) {
     let (panel, cx) = cx.add_window_view(|_, _| {
         let mut panel = Panel::new(source);
         panel.framed = false;
@@ -126,7 +126,7 @@ fn heights(cx: &mut TestAppContext, source: &str) -> (gpui::Pixels, gpui::Pixels
     (pending.height, drawn.height)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visuals_hold_the_place_they_take_once_drawn(cx: &mut TestAppContext) {
     // sized: no wider than itself.
     assert_eq!(heights(cx, SOURCE), (px(50.), px(50.)));
@@ -141,14 +141,14 @@ fn visuals_hold_the_place_they_take_once_drawn(cx: &mut TestAppContext) {
     assert_eq!(heights(cx, tall), (px(600.), px(600.)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn unhinted_visual_holds_a_placeholder_until_drawn(cx: &mut TestAppContext) {
     let em = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10em" height="5em"><rect width="10" height="5"/></svg>"#;
     // other units give no hint, and fill the column like a view box.
     assert_eq!(heights(cx, em), (px(120.), px(160.)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn invalid_svg_draws_actionable_error_and_source_toggle_keeps_failure(cx: &mut TestAppContext) {
     let source = "<svg>\n<style>.heading { fill: red }</style>\n<text class='heading' style='font-size:16px'>Title</text>\n</svg>";
     let (panel, cx) = cx.add_window_view(|_, _| Panel::new(source));
@@ -188,7 +188,7 @@ fn invalid_svg_draws_actionable_error_and_source_toggle_keeps_failure(cx: &mut T
     assert_eq!(drawn[0].0.as_ref(), source);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn closing_window_during_preparation_is_safe(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, _| {
         let mut panel = Panel::new(SOURCE);
@@ -207,7 +207,7 @@ fn closing_window_during_preparation_is_safe(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn whitespace_viewbox_reserves_the_rendered_height(cx: &mut TestAppContext) {
     let source = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-20\t-10\n400\r100'><rect width='400' height='100'/></svg>";
     assert_eq!(heights(cx, source), (px(80.), px(80.)));

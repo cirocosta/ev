@@ -1954,16 +1954,16 @@ mod setup_tests {
     use super::*;
 
     struct SetupDisclosure {
-        view: gpui::Entity<crate::session::SessionView>,
+        view: ev_gui::Entity<crate::session::SessionView>,
         setup: ev_protocol::Setup,
     }
 
-    impl gpui::Render for SetupDisclosure {
+    impl ev_gui::Render for SetupDisclosure {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+            _: &mut ev_gui::Window,
+            cx: &mut ev_gui::Context<Self>,
+        ) -> impl ev_gui::IntoElement {
             crate::cards::setup(
                 0,
                 0,
@@ -1975,8 +1975,8 @@ mod setup_tests {
     }
     #[test]
     fn setup_toggle_remeasures_the_view() {
-        use gpui::AppContext as _;
-        let mut cx = gpui::TestAppContext::single();
+        use ev_gui::AppContext as _;
+        let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = ev_client::Client::new(

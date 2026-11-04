@@ -2,7 +2,7 @@
 //! the branch and the changes of its work tree.
 
 use ev_client::Project;
-use gpui::{Div, ParentElement, Styled, div, px};
+use ev_gui::{Div, ParentElement, Styled, div, px};
 
 use crate::inspector::tilde;
 use crate::theme;
@@ -39,7 +39,7 @@ pub fn heading(title: &'static str, detail: String) -> Div {
         .child(div().ml_auto().text_xs().child(detail))
 }
 
-pub fn note(text: impl Into<gpui::SharedString>) -> Div {
+pub fn note(text: impl Into<ev_gui::SharedString>) -> Div {
     div()
         .py_2()
         .text_sm()
@@ -61,11 +61,11 @@ pub fn table_row() -> Div {
     div().flex().items_center().h(px(28.)).gap_4().text_sm()
 }
 
-pub fn cell(width: f32, text: impl Into<gpui::SharedString>) -> Div {
+pub fn cell(width: f32, text: impl Into<ev_gui::SharedString>) -> Div {
     div().w(px(width)).flex_none().truncate().child(text.into())
 }
 
-pub fn cell_flex(text: impl Into<gpui::SharedString>) -> Div {
+pub fn cell_flex(text: impl Into<ev_gui::SharedString>) -> Div {
     div().flex_1().min_w_0().truncate().child(text.into())
 }
 

@@ -10,7 +10,7 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use gpui::{
+use ev_gui::{
     AnyView, Context, IntoElement, ParentElement, Render, Styled, WeakEntity, Window, div,
     prelude::*, px,
 };
@@ -91,7 +91,7 @@ impl Root {
     pub(super) fn test_tab_strip_state(
         &self,
         window: &Window,
-        cx: &gpui::App,
+        cx: &ev_gui::App,
     ) -> (u64, u64, usize) {
         let strip = self.tab_view.as_ref().unwrap().read(cx);
         (self.tabs_shown(window), strip.shown, strip.renders)
@@ -110,7 +110,7 @@ impl Root {
     }
 
     /// Redraws `view` only when the digest of what it shows changed.
-    fn sync_strip(view: gpui::Entity<Strip>, shown: u64, cx: &mut Context<Self>) -> AnyView {
+    fn sync_strip(view: ev_gui::Entity<Strip>, shown: u64, cx: &mut Context<Self>) -> AnyView {
         if view.read(cx).shown != shown {
             view.update(cx, |strip, cx| {
                 strip.shown = shown;
@@ -233,7 +233,7 @@ impl Root {
         selected: bool,
         peer: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         let select = key.clone();
         let title = self.tab_title(key).to_owned();
         let file = self.tab_file(key);
@@ -278,7 +278,7 @@ impl Root {
             .border_color(if selected {
                 theme::muted()
             } else {
-                gpui::transparent_black().into()
+                ev_gui::transparent_black().into()
             })
             .text_size(px(12.))
             .text_color(if selected {
@@ -288,11 +288,11 @@ impl Root {
             })
             .hover(|tab| tab.bg(theme::hover()))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(move |root, event: &gpui::ClickEvent, _, cx| {
+            .on_click(cx.listener(move |root, event: &ev_gui::ClickEvent, _, cx| {
                 if !event.standard_click() {
                     return;
                 }
@@ -304,8 +304,8 @@ impl Root {
                 |tab, _, _, cx| cx.new(|_| tab.clone()),
             )
             .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |root, e: &gpui::MouseDownEvent, window, cx| {
+                ev_gui::MouseButton::Right,
+                cx.listener(move |root, e: &ev_gui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     if let Some(file) = root.tab_file(&menu) {
                         root.open_file_path_menu(menu.clone(), file, e.position, window, cx);
@@ -329,7 +329,7 @@ impl Root {
         peer: bool,
         close_hint: &'static str,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         let close = key.clone();
         let close_debug = key.1.clone();
         div()
@@ -352,7 +352,7 @@ impl Root {
             .group_hover("conversation-tab", |button| button.opacity(1.))
             .hover(|button| button.opacity(1.).bg(theme::hover()))
             .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(close_hint)).into())
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
@@ -411,7 +411,7 @@ impl Root {
                 .local_tabs()
                 .iter()
                 .position(|tab| tab == &key)
-            && let Some(strip) = self.tab_view.as_ref().map(gpui::Entity::downgrade)
+            && let Some(strip) = self.tab_view.as_ref().map(ev_gui::Entity::downgrade)
         {
             self.tab_scroll.scroll_to_item(index);
             // notifying during prepaint cannot schedule the next display frame.
@@ -509,7 +509,7 @@ impl Root {
 
     /// Asks the box of the session now selected to take the keys.
     pub(super) fn focus_selected_composer(&mut self) {
-        self.composer_focus = self.session.as_ref().map(gpui::Entity::entity_id);
+        self.composer_focus = self.session.as_ref().map(ev_gui::Entity::entity_id);
     }
 
     pub(super) fn close_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
@@ -705,19 +705,19 @@ impl Render for TabHint {
     }
 }
 
-fn tab_label(title: String, file: Option<crate::session::FileTab>) -> gpui::Div {
+fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Div {
     if let Some(file) = file {
-        let ground: gpui::Hsla = theme::ground().into();
-        let fade = gpui::linear_gradient(
+        let ground: ev_gui::Hsla = theme::ground().into();
+        let fade = ev_gui::linear_gradient(
             90.,
-            gpui::linear_color_stop(ground.opacity(0.), 0.),
-            gpui::linear_color_stop(ground, 1.),
+            ev_gui::linear_color_stop(ground.opacity(0.), 0.),
+            ev_gui::linear_color_stop(ground, 1.),
         );
-        let hovered: gpui::Hsla = theme::hover().into();
-        let hover_fade = gpui::linear_gradient(
+        let hovered: ev_gui::Hsla = theme::hover().into();
+        let hover_fade = ev_gui::linear_gradient(
             90.,
-            gpui::linear_color_stop(hovered.opacity(0.), 0.),
-            gpui::linear_color_stop(hovered, 1.),
+            ev_gui::linear_color_stop(hovered.opacity(0.), 0.),
+            ev_gui::linear_color_stop(hovered, 1.),
         );
         div()
             .flex()
