@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use axum::response::Response;
-use ev_protocol::{Answer, Decision, Input};
+use ev_protocol::{Answer, Decision, Input, authority::text};
 use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -463,9 +463,6 @@ fn child_notification(
         },
         ..Notification::default()
     })
-}
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 pub(crate) struct Presence {

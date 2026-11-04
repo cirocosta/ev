@@ -1,4 +1,5 @@
 use crate::{Error, controller::Update};
+use ev_protocol::authority::text;
 use serde_json::Value;
 use std::collections::HashMap;
 #[derive(Clone, Debug)]
@@ -21,9 +22,6 @@ pub(crate) struct Tracked {
     pub update: Update,
     pub input: String,
     pub status: String,
-}
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 impl Tracker {
     pub fn track(&mut self, request: Request) {

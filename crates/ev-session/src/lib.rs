@@ -40,7 +40,7 @@ pub use goals::GoalAuditor;
 pub(crate) use unload::UNLOAD_AFTER;
 
 pub use error::{ErrorCode, Result, SessionError};
-use ev_protocol::authority::AuthoritativeState;
+use ev_protocol::authority::{AuthoritativeState, text};
 pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
@@ -2044,9 +2044,6 @@ fn validate_id(id: &str) -> Result<()> {
 }
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-}
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex

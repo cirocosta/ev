@@ -1499,7 +1499,8 @@ fn payload<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
         .filter(|v| v.is_object())
         .ok_or_else(|| format!("missing {key}"))
 }
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+/// The string at `key`, or "" when it is missing or not a string.
+pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 fn number(v: &Value, key: &str) -> u64 {

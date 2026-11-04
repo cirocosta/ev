@@ -2,7 +2,7 @@
 //! Session descriptions are supplied by the runtime; this module owns no sessions.
 use crate::{Error, Result, fs, invalid};
 use chrono::{Duration, Utc};
-use ev_protocol::Time;
+use ev_protocol::{Time, authority::text};
 use flume::{Receiver, Sender as SyncSender};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -622,9 +622,6 @@ fn apply(saved: &mut Saved, slot: &str, change: Change) -> Frame {
     next.version = saved.version;
     saved.notifications.push(next.clone());
     upsert(next, saved.version)
-}
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 fn line(value: &str, limit: usize) -> String {
     let value = value
