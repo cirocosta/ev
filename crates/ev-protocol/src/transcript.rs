@@ -124,6 +124,12 @@ pub struct Turn {
     /// first item it added, and its model call, `None` in logs from
     /// older servers.
     pub calls: Vec<Response>,
+    /// What its requests were prepared with, as a range of
+    /// [`Transcript::prompts`]. An unchanged prompt is recorded only once, by
+    /// an earlier turn, so the range opens with that record until one of the
+    /// turn's own comes before its first reply. A turn that ended with neither
+    /// may have sent nothing, and has none.
+    pub prompts: std::ops::Range<usize>,
 }
 
 /// An assistant message as a step of its turn.
@@ -489,6 +495,14 @@ impl Transcript {
                 // longer holds.
                 if let Some(prompt) = &self.state.prompt {
                     self.prompts.push((e.seq, e.time, prompt.clone()));
+                    if let Some(turn) = open_turn(&mut self.entries) {
+                        // before any reply, the turn's first request used
+                        // this record rather than the one it inherited.
+                        if turn.calls.is_empty() && !has_own_prompt(turn, &self.prompts) {
+                            turn.prompts.start = self.prompts.len() - 1;
+                        }
+                        turn.prompts.end = self.prompts.len();
+                    }
                 }
             }
             crate::TYPE_SESSION => self.start_setup(e),
@@ -910,12 +924,14 @@ impl Transcript {
             self.entries.len(),
             self.state.session.settings.model.clone(),
         ));
+        let prompts = self.prompts.len();
         self.entries.push(Entry::Turn(Turn {
             id,
             start,
             end: None,
             items: Vec::new(),
             calls: Vec::new(),
+            prompts: prompts.saturating_sub(1)..prompts,
         }));
     }
 
@@ -1298,7 +1314,10 @@ impl Transcript {
     }
 
     fn end_turn(&mut self, time: Time, end: TurnEnd) {
-        if let Some(turn) = self.open_turn() {
+        if let Some(turn) = open_turn(&mut self.entries) {
+            if turn.calls.is_empty() && !has_own_prompt(turn, &self.prompts) {
+                turn.prompts.end = turn.prompts.start;
+            }
             for item in &mut turn.items {
                 if let Item::Thinking {
                     ended: false,
@@ -1402,6 +1421,13 @@ fn open_turn(entries: &mut [Entry]) -> Option<&mut Turn> {
         Some(Entry::Turn(turn)) if turn.end.is_none() => Some(turn),
         _ => None,
     }
+}
+
+/// Whether a turn's range of prompts opens with a record of its own.
+fn has_own_prompt(turn: &Turn, prompts: &[(u64, Time, std::sync::Arc<crate::Prompt>)]) -> bool {
+    prompts
+        .get(turn.prompts.start)
+        .is_some_and(|(_, _, prompt)| prompt.turn == turn.id)
 }
 
 fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<usize> {

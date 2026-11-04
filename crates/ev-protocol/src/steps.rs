@@ -238,6 +238,7 @@ mod tests {
                 end: None,
                 items: Vec::new(),
                 calls: Vec::new(),
+                prompts: 0..0,
             };
             inferred_model(&turn, time(10_000), &mut out);
             assert_eq!(&out[..busy.len()], original);
@@ -270,6 +271,7 @@ mod tests {
                         call: None,
                     })
                     .collect(),
+                prompts: 0..0,
             };
             let mut out = vec![Step {
                 kind: StepKind::Tool,

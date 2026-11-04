@@ -6,7 +6,7 @@ use ev_gui::{
     ListState, ParentElement, SharedString, StyledText, Window, anchored, deferred, div, list,
     point, prelude::*, px,
 };
-use ev_protocol::{Entry, InstructionSource, Prompt, Turn};
+use ev_protocol::{Entry, InstructionSource, Prompt};
 
 use super::SessionView;
 use crate::{selection, theme};
@@ -116,32 +116,6 @@ fn sources_text(
     text
 }
 
-/// What a turn's requests were prepared with. An unchanged prompt is recorded
-/// only once, by an earlier turn, so the turn's first request sent that one if
-/// no record of its own came before its first reply. With no reply and no
-/// record, a turn that ended may have sent nothing.
-fn revisions(prompts: &[Record], turn: &Turn) -> Vec<Record> {
-    let mut records: Vec<_> = prompts
-        .iter()
-        .filter(|(_, _, prompt)| prompt.turn == turn.id)
-        .cloned()
-        .collect();
-    let replied = turn.calls.first().map(|call| call.time);
-    let inherited = match records.first() {
-        Some((_, time, _)) => replied.is_some_and(|replied| replied < *time),
-        None => replied.is_some() || turn.end.is_none(),
-    };
-    if inherited {
-        // at, not before, its start: an earlier turn's record may share the
-        // timestamp, a later turn's cannot come before this turn's start.
-        let earlier = prompts
-            .iter()
-            .rfind(|(_, time, prompt)| *time <= turn.start && prompt.turn != turn.id);
-        records.splice(0..0, earlier.cloned());
-    }
-    records
-}
-
 impl SessionView {
     /// Opens a turn's recorded revisions, or the first turn from setup.
     pub(crate) fn inspect_prompt(
@@ -161,7 +135,9 @@ impl SessionView {
             .turns()
             .position(|candidate| turn.is_some_and(|turn| turn.id == candidate.id))
             .map_or(0, |n| n + 1);
-        let records = turn.map_or_else(Vec::new, |turn| revisions(&self.transcript.prompts, turn));
+        let records = turn.map_or_else(Vec::new, |turn| {
+            self.transcript.prompts[turn.prompts.clone()].to_vec()
+        });
         let (instructions, instruction_sources) = self.transcript.instructions();
         let (_, skills) = self.transcript.skills();
         let sources = sources_text(instruction_sources, instructions, skills);
