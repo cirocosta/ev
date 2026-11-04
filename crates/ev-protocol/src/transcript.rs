@@ -196,7 +196,7 @@ pub enum Item {
         time: Time,
         text: String,
         interrupted: bool,
-        /// Its refs and file links, empty from servers without
+        /// Its refs and file links, empty unless the journal recorded
         /// annotations.
         marks: Vec<Mark>,
     },

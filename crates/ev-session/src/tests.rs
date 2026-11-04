@@ -88,14 +88,10 @@ fn private_config(directory: PathBuf) -> Config {
     config
 }
 fn fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
-    fixture_annotations(script, false)
-}
-fn fixture_annotations(script: &Script, annotations: bool) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
     config.runtime = Some(Arc::new(script.clone()));
-    config.annotations = annotations;
     config.user_home = root.clone();
     config.config_directory = root.join("home");
     let manager = Manager::open(config).unwrap();
@@ -1412,43 +1408,6 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
     assert!(!events.iter().any(|event| event["type"] == "memory"));
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn annotations_bind_final_answer_to_shell_facts_only_when_enabled() {
-    for enabled in [false, true] {
-        let script = Script::new(vec![
-            Message {
-                role: "assistant".into(),
-                tool_calls: vec![ToolCall {
-                    id: "printed".into(),
-                    name: "shell".into(),
-                    arguments: json!({"action":"run","command":"printf hi","yield_ms":1000}),
-                }],
-                ..Default::default()
-            },
-            Message {
-                role: "assistant".into(),
-                text: "[printed hi](ev:ref/sh1)".into(),
-                ..Default::default()
-            },
-        ]);
-        let (root, manager, session) = fixture_annotations(&script, enabled);
-        session.submit("client", input("print hi")).unwrap();
-        done(&session);
-        let events = session.events();
-        let message = events
-            .iter()
-            .find(|event| event["message"]["text"] == "[printed hi](ev:ref/sh1)")
-            .unwrap();
-        if enabled {
-            assert_eq!(message["message"]["marks"][0]["calls"], json!(["printed"]));
-        } else {
-            assert!(message["message"]["marks"].is_null());
-        }
-        manager.shutdown().unwrap();
-        fs::remove_dir_all(root).unwrap();
-    }
 }
 
 struct PanickingProvider;

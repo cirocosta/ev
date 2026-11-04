@@ -17,7 +17,6 @@ mod files;
 mod goals;
 mod journal;
 mod lifecycle;
-mod marks;
 mod memory;
 mod operations;
 mod origins;
@@ -87,7 +86,6 @@ pub struct Config {
     pub config_directory: PathBuf,
     pub user_home: PathBuf,
     pub build: String,
-    pub annotations: bool,
     pub(crate) claude_executable: Option<PathBuf>,
     pub(crate) bugs: Option<Arc<bugs::BugService>>,
     pub memory: Option<Arc<ev_store::memory::Store>>,
@@ -133,7 +131,6 @@ impl Config {
             config_directory,
             user_home,
             build: env!("CARGO_PKG_VERSION").into(),
-            annotations: false,
             claude_executable: None,
             bugs: None,
         }
