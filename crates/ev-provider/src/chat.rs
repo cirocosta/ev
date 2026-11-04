@@ -260,9 +260,7 @@ impl Provider for Chat {
 /// requests to them go without.
 fn lock_refused() -> std::sync::MutexGuard<'static, BTreeSet<String>> {
     static REFUSED: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
-    REFUSED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    crate::lock(&REFUSED)
 }
 fn refuses_breakpoints(error: &Error) -> bool {
     matches!(error, Error::Provider { status: 400 | 422, message, .. } if message.contains("cache_control"))

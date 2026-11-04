@@ -225,9 +225,7 @@ pub fn initialize() {
 pub fn snapshot(window: u64) -> ProviderMetrics {
     // clone only bounded retained state under the lock; sorting stays outside it.
     let (collector, at) = {
-        let mut collector = global()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut collector = crate::lock(global());
         let at = now();
         collector.prune(at);
         (collector.clone(), at)
@@ -250,9 +248,7 @@ struct Flight<'a> {
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
         if self.tracked {
-            let mut c = global()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut c = crate::lock(global());
             if let Some(row) = c.rows.get_mut(self.key) {
                 row.in_flight = row.in_flight.saturating_sub(1);
             }
@@ -261,10 +257,7 @@ impl Drop for Flight<'_> {
 }
 impl Measured {
     fn call(&self, call: impl FnOnce() -> Result<Response, Error>) -> Result<Response, Error> {
-        let tracked = global()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .begin(&self.key, now());
+        let tracked = crate::lock(global()).begin(&self.key, now());
         let mut flight = Flight {
             key: &self.key,
             tracked,
@@ -274,10 +267,7 @@ impl Measured {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         let completed = now();
         if tracked {
-            global()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .finish(&self.key, completed, &result, elapsed);
+            crate::lock(global()).finish(&self.key, completed, &result, elapsed);
             flight.tracked = false;
         }
         result
