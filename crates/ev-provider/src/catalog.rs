@@ -334,31 +334,24 @@ mod live_tests {
         });
         (base, thread)
     }
+    fn describe(base: &str, id: &str, cancel: &AtomicBool) -> Result<Model, Error> {
+        let home = Path::new("/nonexistent");
+        describe_remote(home, "openrouter", "openrouter", id, base, cancel)
+    }
+    fn window(base: &str, id: &str) -> usize {
+        describe(base, id, &AtomicBool::new(false))
+            .unwrap()
+            .context_tokens
+    }
     #[test]
     fn unknown_openrouter_metadata_is_lazy_cached_per_endpoint_and_never_authenticated() {
         let response=serde_json::json!({"data":[{"id":"new-model","context_length":2_000_000,"architecture":{"input_modalities":["text"]}}]}).to_string();
         let (base, server) = fixture(vec![(200, response)]);
         let cancel = AtomicBool::new(false);
         let home = Path::new("/nonexistent");
-        let known = describe_remote(
-            home,
-            "openrouter",
-            "openrouter",
-            "z-ai/glm-5.3",
-            &base,
-            &cancel,
-        )
-        .unwrap();
+        let known = describe(&base, "z-ai/glm-5.3", &cancel).unwrap();
         assert_eq!(known.vision, Some(false));
-        let metadata = describe_remote(
-            home,
-            "openrouter",
-            "openrouter",
-            "new-model",
-            &base,
-            &cancel,
-        )
-        .unwrap();
+        let metadata = describe(&base, "new-model", &cancel).unwrap();
         assert_eq!(metadata.context_tokens, 2_000_000);
         assert_eq!(metadata.vision, Some(false));
         assert_eq!(
@@ -374,19 +367,7 @@ mod live_tests {
             .context_tokens,
             2_000_000
         );
-        assert_eq!(
-            describe_remote(
-                home,
-                "openrouter",
-                "openrouter",
-                "not-listed",
-                &base,
-                &cancel
-            )
-            .unwrap()
-            .context_tokens,
-            128_000
-        );
+        assert_eq!(window(&base, "not-listed"), 128_000);
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
@@ -413,19 +394,7 @@ mod live_tests {
             (200, listing(&[])),
             (200, listing(&[("m", 1_000_000)])),
         ]);
-        let window = || {
-            let cancel = AtomicBool::new(false);
-            describe_remote(
-                Path::new("/nonexistent"),
-                "openrouter",
-                "openrouter",
-                "m",
-                &base,
-                &cancel,
-            )
-            .unwrap()
-            .context_tokens
-        };
+        let window = || window(&base, "m");
         assert_eq!(window(), 900_000);
         assert_eq!(window(), 900_000);
         age(&base);
@@ -445,19 +414,7 @@ mod live_tests {
             (200, listing(&[("old", 900_000)])),
             (200, listing(&[("old", 900_000), ("new", 700_000)])),
         ]);
-        let window = |id| {
-            let cancel = AtomicBool::new(false);
-            describe_remote(
-                Path::new("/nonexistent"),
-                "openrouter",
-                "openrouter",
-                id,
-                &base,
-                &cancel,
-            )
-            .unwrap()
-            .context_tokens
-        };
+        let window = |id| window(&base, id);
         assert_eq!(window("old"), 900_000);
         assert_eq!(window("new"), 128_000);
         let wait = crate::lock(LIVE.get().unwrap())[&base].fetch_at - Instant::now();
@@ -480,22 +437,11 @@ mod live_tests {
                 fetch_at: now,
             },
         );
-        let describe = |cancel: &AtomicBool| {
-            describe_remote(
-                Path::new("/nonexistent"),
-                "openrouter",
-                "openrouter",
-                "m",
-                &base,
-                cancel,
-            )
-        };
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
-            let refreshing = scope.spawn(|| describe(&cancel));
+            let refreshing = scope.spawn(|| describe(&base, "m", &cancel));
             let _fetch = listener.accept().unwrap();
-            let other = describe(&AtomicBool::new(false)).unwrap();
-            assert_eq!(other.context_tokens, 900_000);
+            assert_eq!(window(&base, "m"), 900_000);
             listener.set_nonblocking(true).unwrap();
             assert!(listener.accept().is_err(), "a second turn fetched too");
             cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -506,24 +452,11 @@ mod live_tests {
     fn failed_model_discovery_waits_before_it_is_tried_again() {
         let response=serde_json::json!({"data":[{"id":"unknown","context_length":900_000,"architecture":{"input_modalities":["text","image"]}}]}).to_string();
         let (base, server) = fixture(vec![(503, "{}".into()), (200, response)]);
-        let cancel = AtomicBool::new(false);
-        let home = Path::new("/nonexistent");
-        assert_eq!(
-            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel)
-                .unwrap()
-                .context_tokens,
-            128_000
-        );
+        assert_eq!(window(&base, "unknown"), 128_000);
         // a turn during an outage does not wait out another timeout.
-        assert_eq!(
-            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel)
-                .unwrap()
-                .context_tokens,
-            128_000
-        );
+        assert_eq!(window(&base, "unknown"), 128_000);
         age(&base);
-        let metadata =
-            describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel).unwrap();
+        let metadata = describe(&base, "unknown", &AtomicBool::new(false)).unwrap();
         assert_eq!(metadata.context_tokens, 900_000);
         assert_eq!(metadata.vision, Some(true));
         assert_eq!(server.join().unwrap().len(), 2);
