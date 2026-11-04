@@ -506,9 +506,7 @@ impl Providers {
                     },
                     cx,
                 )
-                .when(i == self.selected, |s| {
-                    s.border_1().border_color(theme::accent())
-                })
+                .when(i == self.selected, |s| s.bg(theme::selected()))
             }))
     }
     fn connections(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -664,7 +662,7 @@ impl Providers {
         body
     }
     fn defaults_body(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = div().flex().flex_col().gap_4();
+        let mut body = div().w_full().max_w(px(840.)).flex().flex_col().gap_4();
         let editable = !self.busy && self.snapshot.as_ref().is_some_and(|s| s.can_set_defaults);
         for (i, (name, capability)) in ROLES.iter().enumerate() {
             body = body.child(self.role(i, name, capability, editable, cx));
@@ -816,8 +814,10 @@ impl Providers {
             .flex()
             .flex_col()
             .gap_2()
-            .pt_3()
-            .border_t_1()
+            .p_2()
+            .rounded_md()
+            .bg(theme::raised())
+            .border_1()
             .border_color(theme::border())
             .child(header);
         let mut connections = div().flex().flex_wrap().gap_2();
@@ -846,6 +846,7 @@ impl Providers {
                         move |this, cx| this.choose_connection(i, &id, cx),
                         cx,
                     )
+                    .when(a.connection == p.id, |s| s.bg(theme::selected()))
                     .debug_selector(move || selector.clone()),
                 );
             }
@@ -889,13 +890,14 @@ impl Providers {
 }
 impl Render for Providers {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&gpui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
-            .child(self.machines(cx))
-            .child("Machine-owned settings apply to new work. Existing sessions retain their model; running tasks are unchanged.")
-            .when_some(self.snapshot.as_ref(),|s,snapshot|s.when(!snapshot.overrides.is_empty(),|s|s.child(format!("Environment overrides: {}. Saved defaults below may differ from effective settings.",snapshot.overrides.join(", ")))))
-            .when(self.snapshot.is_some(),|s|s.child(if self.defaults{self.defaults_body(cx)}else{self.connections(cx)}))
-            .child(div().text_color(theme::muted()).child(self.status.clone()))
-            .child(div().flex().flex_wrap().gap_2()
+        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&gpui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().flex().flex_col()
+            .child(div().id("provider-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
+                .child(self.machines(cx))
+                .child("Machine-owned settings apply to new work. Existing sessions retain their model; running tasks are unchanged.")
+                .when_some(self.snapshot.as_ref(),|s,snapshot|s.when(!snapshot.overrides.is_empty(),|s|s.child(format!("Environment overrides: {}. Saved defaults below may differ from effective settings.",snapshot.overrides.join(", ")))))
+                .when(self.snapshot.is_some(),|s|s.child(if self.defaults{self.defaults_body(cx)}else{self.connections(cx)})))
+            .child(div().px_8().py_3().border_t_1().border_color(theme::border()).flex().flex_wrap().items_center().gap_2()
+                .child(div().text_color(theme::muted()).child(if self.status.is_empty() && self.dirty(cx) { "Unsaved changes".to_string() } else { self.status.clone() }))
                 .child(Self::button("provider-save",if self.busy{"Working..."}else{"Save"},!self.busy&&self.dirty(cx),Providers::save,cx))
                 .child(Self::button("provider-discard","Discard edits",!self.busy,Providers::discard,cx))
                 .child(Self::button("provider-reload",if self.confirm_reload{"Confirm reload (discard edits)"}else{"Reload"},!self.busy,|this,cx|{if this.blocked(cx)&&!this.confirm_reload{this.confirm_reload=true;this.status="Reload will discard your edits. Click Confirm reload to continue.".into();}else{this.key.update(cx,|e,cx|e.set_text("",cx));this.load(cx);}},cx)))
