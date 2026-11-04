@@ -863,8 +863,7 @@ impl AuthoritativeState {
 
     fn check_memory(&self, v: &Value) -> Result<()> {
         // decode independently of the viewer's tolerant optional payload decoder.
-        let _: crate::Version =
-            serde_json::from_value(v.clone()).map_err(|e| format!("invalid memory: {e}"))?;
+        crate::Version::deserialize(v).map_err(|e| format!("invalid memory: {e}"))?;
         let id = text(v, "id");
         if id.is_empty() {
             return Err("missing fact".into());
@@ -1035,8 +1034,7 @@ impl AuthoritativeState {
             return Err("invalid companion exchange".into());
         }
         let r = &x["reply"];
-        let _: model::Message = serde_json::from_value(r.clone())
-            .map_err(|e| format!("invalid companion reply: {e}"))?;
+        model::Message::deserialize(r).map_err(|e| format!("invalid companion reply: {e}"))?;
         if text(r, "role") != "assistant"
             || !list(r, "tool_calls").is_empty()
             || !text(r, "tool_call_id").is_empty()
@@ -1221,12 +1219,12 @@ impl AuthoritativeState {
     fn retain_mail(&mut self, raw: &Value, kind: &str) {
         if kind == "mail" {
             self.inbox.push(Inbound {
-                mail: serde_json::from_value(raw["mail"].clone()).expect("validated mail"),
+                mail: peer::Mail::deserialize(&raw["mail"]).expect("validated mail"),
                 delivered: false,
             });
         } else {
             self.outbox
-                .push(serde_json::from_value(raw["mail_sent"].clone()).expect("validated send"));
+                .push(peer::MailSent::deserialize(&raw["mail_sent"]).expect("validated send"));
         }
     }
 
@@ -1245,8 +1243,7 @@ impl AuthoritativeState {
     }
 
     fn check_mail(&self, v: &Value) -> Result<()> {
-        let mail: peer::Mail =
-            serde_json::from_value(v.clone()).map_err(|e| format!("invalid mail: {e}"))?;
+        let mail = peer::Mail::deserialize(v).map_err(|e| format!("invalid mail: {e}"))?;
         mail.check()?;
         if mail.to.session != text(&self.session, "id") {
             return Err("mail is addressed to another session".into());
@@ -1267,8 +1264,7 @@ impl AuthoritativeState {
     }
 
     fn check_mail_sent(&self, v: &Value) -> Result<()> {
-        let sent: peer::MailSent =
-            serde_json::from_value(v.clone()).map_err(|e| format!("invalid sent mail: {e}"))?;
+        let sent = peer::MailSent::deserialize(v).map_err(|e| format!("invalid sent mail: {e}"))?;
         sent.check()?;
         if self.turn.as_deref() != Some(sent.turn.as_str()) {
             return Err("sent mail outside its turn".into());
@@ -1835,8 +1831,7 @@ fn check_volume(s: &Value) -> Result<()> {
     Ok(())
 }
 fn check_voice(v: &Value) -> Result<()> {
-    let _: crate::Voice =
-        serde_json::from_value(v.clone()).map_err(|e| format!("invalid voice: {e}"))?;
+    crate::Voice::deserialize(v).map_err(|e| format!("invalid voice: {e}"))?;
     match text(v, "action") {
         "start" | "end" => {}
         "utterance" => {
@@ -1890,8 +1885,7 @@ fn normalize_review(r: &Value) -> Result<Value> {
 
 impl AuthoritativeState {
     fn check_diagram(&self, r: &Value) -> Result<()> {
-        let _: crate::DiagramRepair = serde_json::from_value(r.clone())
-            .map_err(|e| format!("invalid diagram repair: {e}"))?;
+        crate::DiagramRepair::deserialize(r).map_err(|e| format!("invalid diagram repair: {e}"))?;
         if self.turn.as_deref() != Some(text(r, "turn")) || text(r, "turn").is_empty() {
             return Err("diagram repair outside its turn".into());
         }

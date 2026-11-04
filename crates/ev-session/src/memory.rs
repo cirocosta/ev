@@ -678,7 +678,7 @@ mod tests {
         session.recall(&query, false).unwrap();
         let owner = lock(&session.inner);
         let last = owner.state.message_records.last().unwrap().value();
-        let recall: Recall = serde_json::from_value(last["memory"].clone()).unwrap();
+        let recall = Recall::deserialize(&last["memory"]).unwrap();
         let ids = recall
             .facts
             .iter()
