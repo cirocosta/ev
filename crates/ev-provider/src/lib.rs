@@ -478,14 +478,80 @@ pub(crate) fn shared() -> Result<&'static Shared, Error> {
         codex,
     }))
 }
+/// How long after its first failure a call may start another attempt: a bound
+/// for runs no one is watching. An interrupt ends the wait sooner.
+const RETRY_BUDGET: Duration = Duration::from_secs(600);
+/// The longest wait between attempts after a transport failure.
+const TRANSPORT_MAX_DELAY: Duration = Duration::from_secs(30);
+/// How many attempts a provider may answer in one ordinary call.
+pub(crate) const MAX_ATTEMPTS: usize = 5;
+/// What one call may still retry. An attempt the provider answered may be
+/// billed, so `limit` counts those. One that got no answer costs only time, so
+/// an outage is bounded by `RETRY_BUDGET`. A stall may rerun a whole reply and
+/// waits out the idle window each time, so it gets one more try.
+pub(crate) struct Retries {
+    limit: usize,
+    answered: usize,
+    unanswered: usize,
+    stalled: bool,
+    started: Option<Instant>,
+}
+impl Retries {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            answered: 0,
+            unanswered: 0,
+            stalled: false,
+            started: None,
+        }
+    }
+    /// The wait before another attempt after `error`, if one should follow.
+    /// `answered` says whether this attempt got a response.
+    pub(crate) fn next(&mut self, error: &Error, answered: bool) -> Option<Duration> {
+        if self.limit <= 1 {
+            return None;
+        }
+        let attempt = match error {
+            Error::Stalled(_) => {
+                if std::mem::replace(&mut self.stalled, true) {
+                    return None;
+                }
+                1
+            }
+            Error::Transport(_) if !answered => {
+                self.unanswered += 1;
+                self.unanswered
+            }
+            _ => {
+                self.answered += 1;
+                if self.answered >= self.limit {
+                    return None;
+                }
+                self.answered
+            }
+        };
+        let delay = retry_delay(attempt, error)?;
+        let started = *self.started.get_or_insert_with(Instant::now);
+        (started.elapsed() + delay < RETRY_BUDGET).then(|| jitter(delay))
+    }
+}
+/// `delay` plus up to a quarter, so parallel agents do not retry together.
+/// Only ever longer, as a provider's hint must not be cut short.
+fn jitter(delay: Duration) -> Duration {
+    let spread = u64::try_from((delay / 4).as_millis()).unwrap_or(u64::MAX);
+    let random =
+        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), ());
+    delay + Duration::from_millis(random % spread.saturating_add(1))
+}
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
+    if let Error::Transport(_) | Error::Stalled(_) = error {
+        return Some(Duration::from_millis(200 << (attempt - 1).min(8)).min(TRANSPORT_MAX_DELAY));
+    }
     if attempt >= 5 {
         return None;
     }
     match error {
-        Error::Transport(_) | Error::Stalled(_) => {
-            Some(Duration::from_millis(200 << (attempt - 1)))
-        }
         Error::Provider { code, .. } if QUOTA_CODES.contains(&code.as_str()) => None,
         Error::Provider {
             status,
@@ -539,19 +605,38 @@ pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, 
 
 /// The longest wait before retrying a rate-limited request.
 const RATE_LIMIT_MAX_DELAY: Duration = Duration::from_secs(60);
+/// An Anthropic account past its spend cap: a 429 of the same type as a rate
+/// limit, that keeps failing until the cap resets.
+const SPEND_CAP: &str = "enforced_spend_limit_reached";
 /// 429 codes that waiting cannot fix: the account is out of quota.
-const QUOTA_CODES: [&str; 2] = ["insufficient_quota", "usage_limit_reached"];
+const QUOTA_CODES: [&str; 3] = ["insufficient_quota", "usage_limit_reached", SPEND_CAP];
 
-/// A response's `Retry-After` in seconds, at most the longest wait.
+/// A response's `Retry-After`, at most the longest wait.
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let secs = headers
-        .get("Retry-After")?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()?;
-    Some(Duration::from_secs(secs).min(RATE_LIMIT_MAX_DELAY))
+    parse_retry_after(headers.get("Retry-After")?.to_str().ok()?)
+}
+/// Seconds or an HTTP date; a date that has passed asks for no wait.
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    let value = value.trim();
+    let wait = match value.parse() {
+        Ok(secs) => Duration::from_secs(secs),
+        Err(_) => (chrono::DateTime::parse_from_rfc2822(value).ok()?.to_utc() - chrono::Utc::now())
+            .to_std()
+            .unwrap_or_default(),
+    };
+    Some(wait.min(RATE_LIMIT_MAX_DELAY))
+}
+/// The `Retry-After` a failure in a stream relays in its `headers`. No provider
+/// documents this, so anything unreadable leaves the ordinary backoff.
+pub(crate) fn streamed_retry_after(value: &serde_json::Value) -> Option<Duration> {
+    let headers = value.get("headers")?.as_object()?;
+    let (_, advice) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
+    match advice {
+        serde_json::Value::String(advice) => parse_retry_after(advice),
+        advice => Some(Duration::from_secs(advice.as_u64()?).min(RATE_LIMIT_MAX_DELAY)),
+    }
 }
 
 #[cfg(test)]
@@ -683,6 +768,64 @@ mod retry_tests {
     }
 
     #[test]
+    fn answered_attempts_are_counted_and_an_outage_is_timed() {
+        let transport = || Error::Transport(String::new());
+        let drops = |limit| {
+            let mut retries = Retries::new(limit);
+            (0..9)
+                .take_while(|_| retries.next(&transport(), true).is_some())
+                .count()
+        };
+        // 5 attempts make 4 retries.
+        assert_eq!(drops(MAX_ATTEMPTS), 4);
+        assert_eq!(drops(3), 2);
+        assert_eq!(drops(1), 0);
+
+        let mut outage = Retries::new(MAX_ATTEMPTS);
+        let waits: Vec<_> = (0..12)
+            .map(|_| outage.next(&transport(), false).unwrap())
+            .collect();
+        let s = Duration::from_secs;
+        assert!(waits[0] < Duration::from_millis(251), "{waits:?}");
+        assert!(waits[11] >= s(30) && waits[11] <= s(38), "{waits:?}");
+        // answers after an outage still have their own attempts.
+        assert!(outage.next(&provider(503, "", None), true).is_some());
+        // the budget ends the outage, whatever it counted.
+        outage.started = Instant::now().checked_sub(RETRY_BUDGET);
+        assert_eq!(outage.next(&transport(), false), None);
+        assert_eq!(Retries::new(1).next(&transport(), false), None);
+
+        let stalled = || Error::Stalled(String::new());
+        let mut stalls = Retries::new(MAX_ATTEMPTS);
+        assert!(stalls.next(&stalled(), false).is_some());
+        assert_eq!(stalls.next(&stalled(), true), None);
+    }
+
+    #[test]
+    fn jitter_varies_and_never_shortens_a_wait() {
+        let delay = Duration::from_secs(8);
+        let waits: std::collections::BTreeSet<_> = (0..64).map(|_| jitter(delay)).collect();
+        assert!(waits.len() > 1);
+        assert!(
+            waits
+                .iter()
+                .all(|wait| (delay..=delay * 5 / 4).contains(wait))
+        );
+    }
+
+    #[test]
+    fn a_spend_cap_is_not_a_rate_limit() {
+        let capped = serde_json::json!({"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits","details":{"error_code":"enforced_spend_limit_reached"}}});
+        assert_eq!(retry_delay(1, &fault(429, &capped, None)), None);
+        let raw = capped.to_string();
+        let relayed = serde_json::json!({"error":{"code":429,"message":"Provider returned error","metadata":{"raw":raw}}});
+        assert_eq!(retry_delay(1, &fault(429, &relayed, None)), None);
+        let limited =
+            serde_json::json!({"error":{"type":"rate_limit_error","message":"slow down"}});
+        assert!(retry_delay(1, &fault(429, &limited, None)).is_some());
+    }
+
+    #[test]
     fn upstream_details_are_selected_and_bounded_without_truncating_secrets() {
         let secret = "credential".repeat(300);
         let error = fault(
@@ -708,8 +851,16 @@ mod retry_tests {
         assert_eq!(h("45"), Some(s(45)));
         assert_eq!(h(" 7 "), Some(s(7)));
         assert_eq!(h("600"), Some(s(60)));
-        // an HTTP date or garbage is no hint
-        assert_eq!(h("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+        // an HTTP date is a wait from now; one that has passed asks for none
+        let date = |after: i64| {
+            (chrono::Utc::now() + chrono::TimeDelta::seconds(after))
+                .format("%a, %d %b %Y %H:%M:%S GMT")
+                .to_string()
+        };
+        let wait = h(&date(30)).unwrap();
+        assert!(wait > s(25) && wait <= s(30), "{wait:?}");
+        assert_eq!(h(&date(600)), Some(s(60)));
+        assert_eq!(h("Wed, 21 Oct 2015 07:28:00 GMT"), Some(s(0)));
         assert_eq!(h("soon"), None);
         assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
     }
@@ -762,13 +913,24 @@ pub(crate) fn fault(
     retry_after: Option<Duration>,
 ) -> Error {
     let e = value.get("error").unwrap_or(value);
-    let code = e
+    let retry_after = retry_after
+        .or_else(|| streamed_retry_after(e))
+        .or_else(|| streamed_retry_after(value));
+    let spend_capped = |detail: &serde_json::Value| {
+        detail
+            .pointer("/details/error_code")
+            .is_some_and(|code| code == SPEND_CAP)
+    };
+    let mut code = e
         .get("code")
         .filter(|v| !v.is_null())
         .or_else(|| e.get("type"))
         .map_or(String::new(), |v| {
             v.as_str().map_or_else(|| v.to_string(), str::to_owned)
         });
+    if spend_capped(e) {
+        code = SPEND_CAP.into();
+    }
     let mut message = e
         .get("message")
         .and_then(serde_json::Value::as_str)
@@ -788,6 +950,9 @@ pub(crate) fn fault(
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
         let raw = decoded.as_ref().unwrap_or(raw);
         let detail = raw.get("error").unwrap_or(raw);
+        if spend_capped(detail) {
+            code = SPEND_CAP.into();
+        }
         for (field, label) in [
             ("message", "upstream message"),
             ("code", "upstream code"),

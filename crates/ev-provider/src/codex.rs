@@ -126,17 +126,18 @@ impl Codex {
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut usage = Usage::default();
-        let max_attempts = if request.single_attempt {
+        let mut retries = crate::Retries::new(if request.single_attempt {
             1
         } else if compact {
             COMPACTION_MAX_ATTEMPTS
         } else {
-            5
-        };
+            crate::MAX_ATTEMPTS
+        });
         let client = &self.client;
-        let mut stalled = false;
         let compressed = compress(&json)?.map(bytes::Bytes::from);
-        for attempt in 1..=max_attempts {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
                 let send = client
@@ -165,6 +166,7 @@ impl Codex {
                 }
             };
             let mut request_id = None;
+            let mut answered = false;
             let result=async {
                 let zstd = compressed.is_some() && COMPRESS.load(std::sync::atomic::Ordering::Relaxed);
                 let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
@@ -177,6 +179,7 @@ impl Codex {
                         COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
+                answered = true;
                 let status=response.status().as_u16();
                 request_id=crate::request_id(response.headers());
                 if status!=200 {
@@ -225,14 +228,8 @@ impl Codex {
                         let error = auth.credentials(true, cancel).err().unwrap_or(error);
                         return Err(error.with_usage(usage));
                     }
-                    // a stall reruns a whole billed reply, so it gets one more try.
-                    let repeated =
-                        matches!(error, Error::Stalled(_)) && std::mem::replace(&mut stalled, true);
-                    if attempt == max_attempts || repeated {
+                    let Some(delay) = retries.next(&error, answered) else {
                         return Err(error.after_attempts(attempt).with_usage(usage));
-                    }
-                    let Some(delay) = crate::retry_delay(attempt, &error) else {
-                        return Err(error.with_usage(usage));
                     };
                     if !compact {
                         progress(Progress::Retry {
@@ -248,7 +245,6 @@ impl Codex {
                 }
             }
         }
-        Err(Error::Protocol("Codex retry budget exhausted".into()))
     }
 }
 impl Provider for Codex {
@@ -546,7 +542,10 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
-        let mut value: Value = serde_json::from_slice(data)?;
+        // a lost terminal event ends the stream, and that attempt is retried.
+        let Ok(mut value) = serde_json::from_slice::<Value>(data) else {
+            return Ok(false);
+        };
         let kind = value["type"]
             .as_str()
             .ok_or_else(|| Error::Protocol("missing Codex event type".into()))?;
@@ -627,7 +626,7 @@ impl<'a> Stream<'a> {
                         value["response"]["incomplete_details"]["reason"]
                     )));
                 }
-                let mut error = crate::fault(0, fault, None);
+                let mut error = crate::fault(0, fault, crate::streamed_retry_after(&value));
                 error = crate::with_request_id(error, value["request_id"].as_str());
                 return Err(error);
             }
@@ -937,6 +936,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn streamed_failures_carry_retry_advice_or_none() {
+        let advice = json!({"retry-after":"7"});
+        let cases = [
+            (
+                json!({"type":"response.failed","response":{"error":{"code":"server_error","headers":advice}}}),
+                true,
+            ),
+            (
+                json!({"type":"response.failed","headers":advice,"response":{"error":{"code":"server_error"}}}),
+                true,
+            ),
+            (
+                json!({"type":"error","error":{"code":"server_error","headers":{"Retry-After":7}}}),
+                true,
+            ),
+            (
+                json!({"type":"error","code":"server_error","headers":advice}),
+                true,
+            ),
+            // undocumented, so anything else leaves the ordinary backoff.
+            (
+                json!({"type":"error","code":"server_error","headers":{"retry-after":"soon"}}),
+                false,
+            ),
+            (
+                json!({"type":"error","code":"server_error","headers":"retry-after: 7"}),
+                false,
+            ),
+            (json!({"type":"error","code":"server_error"}), false),
+        ];
+        for (event, advised) in cases {
+            let Err(Error::Provider { retry_after, .. }) = run(vec![event.clone()], false) else {
+                panic!("{event}");
+            };
+            assert_eq!(
+                retry_after,
+                advised.then(|| Duration::from_secs(7)),
+                "{event}"
+            );
+        }
+    }
     #[test]
     fn explicit_empty_and_null_terminal_output_discard_streamed_work() {
         for terminal in [Value::Null, json!([])] {

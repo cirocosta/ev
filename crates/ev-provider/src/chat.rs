@@ -150,7 +150,14 @@ impl Chat {
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut failed_usage = Usage::default();
-        for attempt in 1..=5 {
+        let mut retries = crate::Retries::new(if request.single_attempt {
+            1
+        } else {
+            crate::MAX_ATTEMPTS
+        });
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
             let mut state = Stream::new(&self.config.name, &self.config.model, progress, start);
             let mut send = self
                 .client
@@ -166,8 +173,10 @@ impl Chat {
                 send = send.header(name, value);
             }
             let mut request_id = None;
+            let mut answered = false;
             let result=async{
                 let response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=send.send()=>r?};
+                answered = true;
                 request_id=crate::request_id(response.headers());
                 if response.status().as_u16()!=200{
                     let status=response.status().as_u16();let delay=crate::retry_after(response.headers());
@@ -204,10 +213,7 @@ impl Chat {
                         continue;
                     }
                     failed_usage.add(usage);
-                    if request.single_attempt {
-                        return Err(error.with_usage(failed_usage));
-                    }
-                    let Some(delay) = crate::retry_delay(attempt, &error) else {
+                    let Some(delay) = retries.next(&error, answered) else {
                         return Err(error.after_attempts(attempt).with_usage(failed_usage));
                     };
                     progress(Progress::Retry {
@@ -222,7 +228,6 @@ impl Chat {
                 }
             }
         }
-        Err(Error::Protocol("chat retry budget exhausted".into()))
     }
 }
 impl Provider for Chat {

@@ -1087,7 +1087,6 @@ fn codex_terminal_stream_failures_keep_header_request_ids() {
         event(
             json!({"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}),
         ),
-        "data: not-json\n\n".into(),
         event(
             json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call","name":"read","arguments":"not-json"}]}}),
         ),
@@ -1116,6 +1115,47 @@ fn codex_terminal_stream_failures_keep_header_request_ids() {
         assert!(!message.contains(&token), "{message}");
         assert!(message.contains("[redacted]"), "{message}");
     }
+}
+
+#[test]
+fn codex_skips_an_unreadable_event_and_retries_a_lost_terminal_one() {
+    let done = event(
+        json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+    );
+    let unreadable = "data: not-json\n\n";
+    for (replies, retries) in [
+        (vec![(200, format!("{unreadable}{done}"))], 0),
+        (vec![(200, unreadable.to_owned()), (200, done.clone())], 1),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let (address, handle, _) = server(replies);
+        let response = codex_fixture(&temp, &address)
+            .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        handle.join().unwrap();
+        assert_eq!(response.message.text, "done");
+        assert_eq!(response.stats.retries, retries);
+    }
+}
+
+/// Connections that end before any answer, as in an outage of a few seconds.
+#[test]
+fn a_short_outage_does_not_end_the_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/chat", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for _ in 0..5 {
+            drop(listener.accept().unwrap());
+        }
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        reply(&mut stream, 200, &finish());
+    });
+    let response = chat(address)
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(response.message.text, "answer");
+    assert_eq!(response.stats.retries, 5);
 }
 
 #[test]

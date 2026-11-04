@@ -156,14 +156,26 @@ fn retries_preserve_wire_key_lookup_usage_and_callback_order() {
     assert_eq!(response.usage, tokens());
     assert_eq!(response.stats.retries, 1);
     assert!(response.stats.retry_wait > Duration::ZERO);
+    let Progress::Retry {
+        attempt,
+        delay,
+        error,
+    } = progress.remove(0)
+    else {
+        panic!("the retry comes first");
+    };
+    assert_eq!(attempt, 2);
+    assert!(
+        (Duration::from_millis(200)..=Duration::from_millis(250)).contains(&delay),
+        "{delay:?}"
+    );
+    assert_eq!(
+        error,
+        "provider HTTP 503: busy; the provider failed; retry later"
+    );
     assert_eq!(
         progress,
         vec![
-            Progress::Retry {
-                attempt: 2,
-                delay: Duration::from_millis(200),
-                error: "provider HTTP 503: busy; the provider failed; retry later".into()
-            },
             Progress::Thinking,
             Progress::Reasoning("thinking".into()),
             Progress::Text("answer".into())
