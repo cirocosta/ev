@@ -98,7 +98,6 @@ pub enum Error {
     Io(std::io::Error),
     Json(serde_json::Error),
     Conflict,
-    Disabled(String),
     Partial {
         usage: Usage,
         source: Box<Error>,
@@ -114,8 +113,7 @@ impl fmt::Display for Error {
             Self::ContextLimit(s)
             | Self::Credentials(s)
             | Self::Protocol(s)
-            | Self::Transport(s)
-            | Self::Disabled(s) => f.write_str(s),
+            | Self::Transport(s) => f.write_str(s),
             Self::Provider {
                 status,
                 code,
