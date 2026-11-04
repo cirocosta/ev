@@ -29,6 +29,14 @@ pub fn work_projects() -> Vec<ev_client::WorkProject> {
         .collect()
 }
 
+/// A root with no session open and a closed feed: the sender drops
+/// with the unbound `_`, so no listing ever arrives.
+#[cfg(test)]
+pub fn root(seen: crate::attention::Seen, cx: &mut ev_gui::Context<super::Root>) -> super::Root {
+    let (_, rx) = async_channel::bounded(1);
+    super::Root::with_feed(None, rx, seen, cx)
+}
+
 pub fn at(minutes_ago: i64) -> ev_protocol::Time {
     (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).fixed_offset()
 }

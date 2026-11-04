@@ -487,10 +487,7 @@ mod tests {
         target.update(cx, |view, cx| apply(view, json!({"type":"text","text":{"offset":view.streamed.text.len(),"delta":"\n".repeat(400)}}), cx));
         cx.run_until_parked();
         cx.simulate_resize(ev_gui::size(px(460.), px(480.)));
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let shell = cx.debug_bounds("context-dock-shell").unwrap();
         let send = cx.debug_bounds("composer-send-button").unwrap();
         let answer = cx.debug_bounds("context-dock-answer").unwrap();

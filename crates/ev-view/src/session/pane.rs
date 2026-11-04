@@ -1308,10 +1308,7 @@ mod tests {
         let wrong = height.map(|height| height + px(40.));
         view.update(cx, |view, _| view.panes.size.height.set(wrong));
         // an ancestor's redraw caches the box at the height last noted.
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(view.read_with(cx, |view, _| view.panes.size.stale.get()));
         cx.simulate_vsync();
         let (_, drawn) = boxed(&view, cx);

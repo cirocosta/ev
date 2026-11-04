@@ -167,10 +167,7 @@ fn feed_search_native_navigation_reveals_folded_tool_and_preserves_draft(cx: &mu
         assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
         assert!(!view.at_tail.get());
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert!(cx.debug_bounds("search-tool-window").is_some());
     cx.simulate_keystrokes("n n");
     settle(&view, cx);
@@ -207,10 +204,7 @@ fn feed_search_cancel_edit_restores_decorated_committed_match(cx: &mut TestAppCo
             0
         );
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert!(
         cx.debug_bounds("search-tool-window").is_some(),
         "unmatched preview keeps the original tool context"
@@ -221,10 +215,7 @@ fn feed_search_cancel_edit_restores_decorated_committed_match(cx: &mut TestAppCo
         assert_eq!(view.search_hit().unwrap().document.kind, search::Kind::Tool);
         assert_eq!(view.feed_search.as_ref().unwrap().active, Some(1));
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert!(cx.debug_bounds("search-tool-window").is_some());
 }
 
@@ -394,10 +385,7 @@ fn feed_search_reveals_a_deep_warmed_answer_block(cx: &mut TestAppContext) {
         frame(cx);
     }
     find(&view, cx, "deep_target");
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let state = view.feed_search.as_ref().unwrap();
         assert_eq!(state.results.as_ref().unwrap().hits.len(), 1);
@@ -426,10 +414,7 @@ fn feed_search_reveals_original_tool_text_past_normal_caps(cx: &mut TestAppConte
         apply(view, cx, json!({"type":"turn.end","turn_end":{"id":"raw","status":"done"}}));
     });
     find(&view, cx, "distant-世界-target");
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let state = view.feed_search.as_ref().unwrap();
         let hit = view.search_hit().unwrap();
@@ -574,10 +559,7 @@ fn feed_search_review_payload_keeps_literal_backticks_and_reveals_the_hit(cx: &m
         apply(view, cx, json!({"type":"turn.end","turn_end":{"id":"review-turn","status":"done"}}));
     });
     find(&view, cx, "`review_target`");
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     view.read_with(cx, |view, _| {
         assert_eq!(
             view.search_hit().unwrap().document.kind,
@@ -618,10 +600,7 @@ fn feed_search_warmed_diagram_source_keeps_leaf_ids_and_restores_copy(cx: &mut T
         view.list.scroll_to(ev_gui::ListOffset { item_ix: row, offset_in_item: px(0.) }); cx.notify();
     });
     settle(&view, cx);
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let id = crate::cards::hashed("answer-selection", key);
     let before = crate::selection::drawn(&id).unwrap();
     assert!(
@@ -630,19 +609,13 @@ fn feed_search_warmed_diagram_source_keeps_leaf_ids_and_restores_copy(cx: &mut T
             .any(|(text, _)| text.as_ref().contains("flowchart LR"))
     );
     find(&view, cx, "diagram_target");
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     let leaf = view.read_with(cx, |view, _| view.search_hit().unwrap().leaf);
     let during = crate::selection::drawn(&id).unwrap();
     assert_eq!(during[leaf].0.as_ref(), "diagram_target");
     cx.simulate_keystrokes("escape");
     settle(&view, cx);
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     assert_eq!(crate::selection::drawn(&id).unwrap(), before);
 }
 
@@ -661,10 +634,7 @@ fn feed_search_centers_in_the_pane_not_the_whole_window(cx: &mut TestAppContext)
         apply(view, cx, json!({"type":"turn.end","turn_end":{"id":"split","status":"done"}}));
     });
     find(&view, cx, "split_target");
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let viewport = view.list.viewport_bounds();
         let bounds = view

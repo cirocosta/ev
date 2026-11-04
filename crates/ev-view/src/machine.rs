@@ -1158,10 +1158,7 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(640.), px(600.)));
         let draw = |cx: &mut ev_gui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         draw(cx);
         let button = cx.debug_bounds("machine-refresh").unwrap();

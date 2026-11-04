@@ -954,10 +954,7 @@ mod tests {
         );
         let (_, cx) = cx.add_window_view(|_, _| Reparsed(source));
         let draw = |cx: &mut ev_gui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         draw(cx);
         let before = cx.debug_bounds("table").expect("a table");

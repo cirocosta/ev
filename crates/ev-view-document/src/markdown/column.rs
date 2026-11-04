@@ -1036,10 +1036,7 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(800.), px(600.)));
         let draw = |cx: &mut ev_gui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         draw(cx);
         draw(cx);
@@ -1632,10 +1629,7 @@ mod tests {
             offset_in_item: px(0.),
         });
         let draw = |cx: &mut ev_gui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         draw(cx);
         // this frame measures blocks above the view.

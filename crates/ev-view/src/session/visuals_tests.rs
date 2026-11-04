@@ -33,24 +33,17 @@ fn session<'a>(
     });
     cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
     cx.update(|window, cx| view.read(cx).focus_box(window, cx));
-    draw(cx);
+    cx.redraw();
     cx.run_until_parked();
-    draw(cx);
+    cx.redraw();
     (view, cx)
-}
-
-fn draw(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
 }
 
 /// Draws once diagrams laid out on workers have landed.
 fn draw_laid_out(cx: &mut VisualTestContext) {
-    draw(cx);
+    cx.redraw();
     cx.run_until_parked();
-    draw(cx);
+    cx.redraw();
 }
 
 fn feed_event(
@@ -81,8 +74,8 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
         ..Default::default()
     });
     cx.run_until_parked();
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
 }
 
 #[ev_gui::test]
@@ -111,7 +104,7 @@ fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mu
             cx.simulate_keystrokes(keys);
         }
         cx.run_until_parked();
-        draw(cx);
+        cx.redraw();
         let viewport = cx.debug_bounds("composer-text").unwrap();
         assert_eq!(
             scroll.bounds(),
@@ -146,19 +139,19 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
         cx,
         json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":" \n"}}),
     );
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("thinking-toggle").is_none());
     feed_event(
         &view,
         cx,
         json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":"Readable, plain **not markdown**."}}),
     );
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("thinking-toggle").is_some());
     assert!(cx.debug_bounds("thinking-text").is_none());
     let toggle = cx.debug_bounds("thinking-toggle").unwrap();
     cx.simulate_click(toggle.center(), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     let height = cx.debug_bounds("thinking-text").unwrap().size.height;
     let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
     feed_event(
@@ -166,7 +159,7 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
         cx,
         json!({"type":"thinking","thinking":{"op":"delta","turn":"thinking-turn","segment":"stable","delta":"\nAnother line.\n".repeat(8)}}),
     );
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("thinking-text").unwrap().size.height > height);
     view.read_with(cx, |view, _| {
         assert!(view.folds.calls.contains(&Key::top(1, 0)));
@@ -179,14 +172,14 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
     });
     let toggle = cx.debug_bounds("thinking-toggle").unwrap().center();
     cx.simulate_click(toggle, Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("thinking-text").is_none());
     feed_event(
         &view,
         cx,
         json!({"type":"thinking","thinking":{"op":"end","turn":"thinking-turn","segment":"stable","duration_ms":1500,"truncated":true,"interrupted":false}}),
     );
-    draw(cx);
+    cx.redraw();
     assert!(cx.debug_bounds("thinking-text").is_none());
     view.read_with(cx, |view, _| {
         assert!(!view.folds.calls.contains(&Key::top(1, 0)));
@@ -200,7 +193,7 @@ fn latest_answer_is_expanded_without_disclosure_controls(cx: &mut TestAppContext
     assert!(cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP));
     assert!(cx.debug_bounds("answer-more").is_none());
     view.update(cx, |view, cx| view.toggle_full(Key::top(0, 0), cx));
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| assert!(view.folds.text_full(Key::top(0, 0))));
     assert!(cx.debug_bounds("answer-more").is_none());
     feed_event(
@@ -246,13 +239,13 @@ fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut 
         json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}}),
     );
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.update(cx, |view, cx| {
         view.jump_to_latest();
         view.panes.redraw_transcript(cx);
     });
-    draw(cx);
+    cx.redraw();
     feed_wheel(cx, 25.);
     let anchor = cx
         .debug_bounds("table-viewport")
@@ -264,7 +257,7 @@ fn paused_stream_keeps_visible_content_through_append_and_finalization(cx: &mut 
     });
     let check = |cx: &mut VisualTestContext, stage: &str| {
         for _ in 0..3 {
-            draw(cx);
+            cx.redraw();
         }
         let after = cx
             .debug_bounds("table-viewport")
@@ -324,13 +317,13 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
         json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}}),
     );
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.update(cx, |view, cx| {
         view.jump_to_latest();
         view.panes.redraw_transcript(cx);
     });
-    draw(cx);
+    cx.redraw();
     feed_wheel(cx, 25.);
     feed_event(
         &view,
@@ -338,7 +331,7 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
         json!({"type":"message","message":{"role":"assistant","text":text}}),
     );
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     for displacement in [8., -8., 0.75, -0.75, 25., -25.] {
         let before = cx.debug_bounds("table-viewport").unwrap();
@@ -353,7 +346,7 @@ fn reading_anchor_corrects_small_and_fractional_displacements(cx: &mut TestAppCo
             }));
         });
         for _ in 0..4 {
-            draw(cx);
+            cx.redraw();
         }
         let after = cx.debug_bounds("table-viewport").unwrap();
         assert!(
@@ -381,7 +374,7 @@ fn stream_preserves_head_through_finalization(cx: &mut TestAppContext) {
     let mut text = String::new();
     let check = |cx: &mut VisualTestContext| {
         for _ in 0..3 {
-            draw(cx);
+            cx.redraw();
         }
         view.read_with(cx, |view, _| {
             assert!(!view.at_tail.get());
@@ -542,7 +535,7 @@ fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppCo
     );
     view.update(cx, SessionView::cancel_feed_search);
     for _ in 0..3 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         assert!(view.feed_search.is_none());
@@ -559,7 +552,7 @@ fn chat_mermaid_drawing_opens_window_preview(cx: &mut TestAppContext) {
         point(px(400.), switch.bottom() + px(40.)),
         Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     assert!(
         cx.debug_bounds("chat-diagram-preview").is_some(),
         "clicking a chat diagram must expand it"
@@ -572,7 +565,7 @@ fn click_mermaid(cx: &mut VisualTestContext) {
         point(px(400.), switch.bottom() + px(40.)),
         Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
 }
 
 #[ev_gui::test]
@@ -593,13 +586,13 @@ fn chat_diagram_dismissal_preserves_draft_focus_and_reading_position(cx: &mut Te
         assert!(view.composer_hidden());
     });
     view.update(cx, |_, cx| cx.notify());
-    draw(cx);
+    cx.redraw();
     // the panel must absorb inside clicks, not dismiss through the backdrop.
     let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
     cx.simulate_click(panel.center(), Modifiers::default());
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
     cx.simulate_keystrokes("escape");
-    draw(cx);
+    cx.redraw();
     cx.update(|window, cx| {
         let view = view.read(cx);
         assert!(view.diagram_preview.is_none());
@@ -634,7 +627,7 @@ fn chat_source_switch_and_source_text_do_not_open_preview(cx: &mut TestAppContex
     let (view, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
     let switch = cx.debug_bounds("mermaid-switch").unwrap();
     cx.simulate_click(switch.center(), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         assert!(view.diagram_preview.is_none());
         assert_eq!(view.folds.sources.len(), 1);
@@ -645,7 +638,7 @@ fn chat_source_switch_and_source_text_do_not_open_preview(cx: &mut TestAppContex
     );
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
     cx.simulate_click(switch.center(), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     click_mermaid(cx);
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
 }
@@ -655,9 +648,9 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
     let text = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 1600\"><rect width=\"400\" height=\"1600\" fill=\"red\"/></svg>\n```";
     let (view, cx) = session(cx, text);
     cx.simulate_resize(ev_gui::size(px(1200.), px(1400.)));
-    draw(cx);
+    cx.redraw();
     cx.run_until_parked();
-    draw(cx);
+    cx.redraw();
     let inline = cx.debug_bounds("svg-expand").unwrap();
     assert!(inline.size.height <= px(600.));
     let clip = cx.debug_bounds("answer-clip").unwrap();
@@ -666,7 +659,7 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
         point(inline.center().x, clip.center().y),
         Modifiers::default(),
     );
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
     let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
     assert!(
@@ -674,7 +667,7 @@ fn chat_svg_expands_beyond_inline_cap_and_stays_inside_resized_window(cx: &mut T
         "expanded SVG must not retain the inline height cap"
     );
     cx.simulate_resize(ev_gui::size(px(320.), px(240.)));
-    draw(cx);
+    cx.redraw();
     let panel = cx.debug_bounds("chat-diagram-panel").unwrap();
     assert!(panel.left() >= px(0.) && panel.top() >= px(0.));
     assert!(panel.right() <= px(320.) && panel.bottom() <= px(240.));
@@ -783,7 +776,7 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
     );
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_none()));
     cx.simulate_click(switch.center(), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         assert!(view.diagram_preview.is_none());
         assert_eq!(view.folds.sources.len(), 1);
@@ -794,8 +787,8 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let before = view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y);
@@ -819,8 +812,8 @@ fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppCo
 fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     feed_wheel(cx, 0.25);
     view.read_with(cx, |view, _| {
         assert!(
@@ -841,8 +834,8 @@ fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
 fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0.25, -0.1, -10000., 0.25].map(|delta| {
@@ -887,8 +880,8 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
         );
         view.relayout(true);
     });
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     let events = [0., 0.25].map(|delta| {
@@ -916,8 +909,8 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
 fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let position = point(px(500.), px(250.));
     cx.simulate_mouse_move(position, None, Modifiers::default());
     view.read_with(cx, |view, _| view.list.reset(view.rows.len()));
@@ -1043,7 +1036,7 @@ fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppConte
 fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "A short answer");
     cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     assert!(!view.read_with(cx, |view, _| view.at_tail.get()));
     let position = point(px(500.), px(250.));
     cx.simulate_event(ev_gui::ScrollWheelEvent {
@@ -1063,8 +1056,8 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let wheel = |cx: &mut VisualTestContext, delta| {
         let at = point(px(500.), px(250.));
         cx.simulate_mouse_move(at, None, Modifiers::default());
@@ -1074,7 +1067,7 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
             ..Default::default()
         });
         cx.run_until_parked();
-        draw(cx);
+        cx.redraw();
     };
     wheel(cx, 40.);
     view.read_with(cx, |view, _| {
@@ -1108,7 +1101,7 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
 fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
     cx.simulate_click(point(px(500.), px(250.)), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
     let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
     view.update(cx, |view, cx| {
@@ -1121,7 +1114,7 @@ fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppCont
             cx,
         );
     });
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let after = view.list.logical_scroll_top();
         assert_eq!(before.item_ix, after.item_ix);
@@ -1138,7 +1131,7 @@ fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppCont
             cx,
         );
     });
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let after = view.list.logical_scroll_top();
         assert_eq!(before.item_ix, after.item_ix);
@@ -1148,7 +1141,7 @@ fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppCont
         .debug_bounds("jump-to-latest")
         .expect("paused reader has a return action");
     cx.simulate_click(jump.center(), Modifiers::default());
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| assert!(view.at_tail.get()));
 }
 
@@ -1163,8 +1156,8 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
         turn.end = None;
     });
     view.read_with(cx, |view, _| view.jump_to_latest());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     feed_wheel(cx, 40.);
     let (before, painted_top) = view.read_with(cx, |view, _| {
         let top = view.list.logical_scroll_top();
@@ -1182,15 +1175,15 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
             delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(1.))),
             ..Default::default()
         });
-        draw(cx);
+        cx.redraw();
         feed_event(
             &view,
             cx,
             json!({"type":"message","message":{"role":"tool",
             "tool_call_id":format!("c{call}"),"text":"hello", "facts":{"process":{"exit_code":0}}}}),
         );
-        draw(cx);
-        draw(cx);
+        cx.redraw();
+        cx.redraw();
         view.read_with(cx, |view, _| {
             assert!(!view.at_tail.get());
             let after = view.list.logical_scroll_top();
@@ -1215,7 +1208,7 @@ fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestA
             view.at_tail.set(false);
             view.panes.redraw_transcript(cx);
         });
-        draw(cx);
+        cx.redraw();
         let jump = cx.debug_bounds("jump-to-latest").unwrap();
         let composer = cx.debug_bounds("session-composer").unwrap();
         assert!(
@@ -1228,7 +1221,7 @@ fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestA
             window.focus_next();
         });
         crate::cards::press(cx, "enter");
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |view, _| {
             assert!(view.at_tail.get(), "keyboard performs a one-shot jump");
             assert!(view.latest_jump.get().is_none(), "short content settles");
@@ -1244,7 +1237,7 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
         view.transcript.state.turn = Some("running".into());
         cx.notify();
     });
-    draw(cx);
+    cx.redraw();
     let stop = cx
         .debug_bounds("composer-stop-button")
         .expect("running turn has Stop");
@@ -1254,7 +1247,7 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.find_feed(&super::FindFeed, window, cx));
     });
-    draw(cx);
+    cx.redraw();
     let stop = cx.debug_bounds("stop").expect("search retains Stop");
     let bar = cx.debug_bounds("session-bar").unwrap();
     assert!(stop.top() >= bar.top() && stop.bottom() <= bar.bottom());
@@ -1286,9 +1279,9 @@ fn saved_thread_opens_at_last_question_but_short_turns_follow_the_end(cx: &mut T
             view.at_tail.set(true);
             cx.notify();
         });
-        draw(cx);
+        cx.redraw();
         cx.run_until_parked();
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |view, _| {
             assert_eq!(view.at_tail.get(), !long);
             if long {
@@ -1339,7 +1332,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
             );
         }
     }
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         assert!(!view.replayed);
         assert_eq!(view.list.logical_scroll_top().item_ix, 0);
@@ -1347,7 +1340,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
     feed_event(&view, cx, json!({"type":"live","live":{}}));
     for _ in 0..4 {
         cx.run_until_parked();
-        draw(cx);
+        cx.redraw();
     }
     let question = view.read_with(cx, |view, _| {
         assert_eq!(view.transcript.state.turn.as_deref(), Some("t9"));
@@ -1384,7 +1377,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
     ] {
         feed_event(&view, cx, event);
         cx.run_until_parked();
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |view, _| {
             let after = view.list.logical_scroll_top();
             assert_eq!(
@@ -1417,8 +1410,8 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
         } else {
             cx.simulate_click(jump.center(), Modifiers::default());
         }
-        draw(cx);
-        draw(cx);
+        cx.redraw();
+        cx.redraw();
         assert!(
             cx.debug_bounds("jump-to-latest").is_none(),
             "round {round}, hint={}, generation={}",
@@ -1441,7 +1434,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
             cx,
             json!({"type":"text","text":{"turn":format!("next{round}"),"offset":0,"delta":"new answer\n".repeat(100)}}),
         );
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |view, _| {
             let after = view.list.logical_scroll_top();
             assert_eq!(
@@ -1455,14 +1448,14 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
             cx,
             json!({"type":"message","message":{"role":"assistant","text":"new answer\n".repeat(100)}}),
         );
-        draw(cx);
+        cx.redraw();
         let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
         feed_event(
             &view,
             cx,
             json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":format!("c{round}"),"name":"shell","arguments":{"command":"echo hello"}}]}}),
         );
-        draw(cx);
+        cx.redraw();
         view.read_with(cx, |view, _| {
             let after = view.list.logical_scroll_top();
             assert_eq!(
@@ -1475,7 +1468,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
             cx,
             json!({"type":"turn.end","turn_end":{"id":format!("next{round}"),"status":"done"}}),
         );
-        draw(cx);
+        cx.redraw();
     }
 }
 
@@ -1499,9 +1492,9 @@ fn saved_legacy_tail_restores_actual_offset(cx: &mut TestAppContext) {
             cx,
         );
     });
-    draw(cx);
+    cx.redraw();
     cx.run_until_parked();
-    draw(cx);
+    cx.redraw();
     view.read_with(cx, |view, _| {
         let actual = view.list.logical_scroll_top();
         assert_eq!(
@@ -1542,7 +1535,7 @@ fn explicit_latest_reaches_real_bottom_of_cold_lazy_answer(cx: &mut TestAppConte
         view.panes.redraw_transcript(cx);
     });
     for _ in 0..24 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         let bottom = view
@@ -1571,7 +1564,7 @@ fn pending_latest_correction_yields_to_reveal(cx: &mut TestAppContext) {
         view.list.logical_scroll_top()
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         let after = view.list.logical_scroll_top();
@@ -1595,7 +1588,7 @@ fn pending_latest_correction_yields_to_search(cx: &mut TestAppContext) {
         });
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         assert!(view.latest_jump.get().is_none());
@@ -1622,7 +1615,7 @@ fn pending_latest_correction_yields_to_new_text(cx: &mut TestAppContext) {
         view.list.logical_scroll_top()
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         let after = view.list.logical_scroll_top();
@@ -1659,7 +1652,7 @@ fn pending_latest_correction_yields_to_wheel(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         let before = before.unwrap();
@@ -1703,7 +1696,7 @@ fn pending_latest_correction_yields_to_horizontal_wheel(cx: &mut TestAppContext)
     });
     cx.run_until_parked();
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     view.read_with(cx, |view, _| {
         let before = before.unwrap();
@@ -1755,14 +1748,14 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
         view.panes.redraw_transcript(cx);
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     let header = cx
         .debug_bounds("terminal-header")
         .expect("terminal header painted");
     cx.simulate_click(header.center(), Modifiers::default());
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     let terminal = cx
         .debug_bounds("process-terminal")
@@ -1800,7 +1793,7 @@ fn paused_narration_stays_put_when_preceding_terminal_grows(cx: &mut TestAppCont
         );
         cx.run_until_parked();
         for _ in 0..4 {
-            draw(cx);
+            cx.redraw();
         }
         let after = cx
             .debug_bounds("table-viewport")
@@ -1862,12 +1855,12 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
         cx.notify();
         (call, wake)
     });
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let header = cx.debug_bounds("terminal-header").unwrap();
     cx.simulate_click(header.center(), Modifiers::default());
-    draw(cx);
-    draw(cx);
+    cx.redraw();
+    cx.redraw();
     let before = cx.debug_bounds("table-viewport").unwrap();
     let terminal = cx.debug_bounds("process-terminal").unwrap();
     let viewport = view.read_with(cx, |view, _| view.list.viewport_bounds());
@@ -1909,8 +1902,8 @@ fn child_terminal_growth_keeps_paused_narration(cx: &mut TestAppContext) {
             });
         });
         expected_top += px(y);
-        draw(cx);
-        draw(cx);
+        cx.redraw();
+        cx.redraw();
         let after = cx.debug_bounds("table-viewport").unwrap();
         let height = cx.debug_bounds("process-terminal").unwrap().size.height;
         assert!(height > terminal.size.height, "terminal must grow");
@@ -1951,7 +1944,7 @@ fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
         cx.notify();
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     let before = cx.debug_bounds("table-viewport").unwrap();
     view.update(cx, |view, cx| {
@@ -1965,7 +1958,7 @@ fn passive_row_removal_preserves_visible_narration(cx: &mut TestAppContext) {
         cx.notify();
     });
     for _ in 0..4 {
-        draw(cx);
+        cx.redraw();
     }
     let after = cx.debug_bounds("table-viewport").unwrap();
     assert!(

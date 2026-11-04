@@ -162,11 +162,8 @@ mod tests {
         client: Option<Client>,
         with_session: bool,
     ) -> (ev_gui::Entity<Root>, &mut ev_gui::VisualTestContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -201,10 +198,7 @@ mod tests {
 
     fn draw_drag(cx: &mut ev_gui::VisualTestContext) {
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
     }
 
     const DRAG_SESSION: &str = "mac/00000000000000000000000000000005";
@@ -516,11 +510,8 @@ mod tests {
 
     #[ev_gui::test]
     fn late_duplicate_move_response_cannot_erase_newer_retry_identity(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -549,11 +540,8 @@ mod tests {
 
     #[ev_gui::test]
     fn general_group_routes_to_retained_prompt_without_setup(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -704,11 +692,8 @@ mod tests {
 
     #[ev_gui::test]
     fn project_and_general_starts_defer_all_provisioning(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );

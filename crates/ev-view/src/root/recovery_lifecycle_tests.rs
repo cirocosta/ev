@@ -216,10 +216,7 @@ fn recovery_close_after_prior_file_editor_unmount_uses_mounted_composer(cx: &mut
     });
     session.update(cx, |view, cx| assert!(view.close_file_view(cx)));
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear();
-    });
+    cx.redraw();
     cx.update(|window, cx| assert!(!root.read(cx).focus.contains(&prior, window)));
     // Reacquire the recovery surface through its dimmer, then explicitly close.
     cx.simulate_click(

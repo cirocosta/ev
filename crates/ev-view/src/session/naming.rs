@@ -347,15 +347,6 @@ mod tests {
         Followed::Signal(Signal::Event(Box::new(e)))
     }
 
-    /// Draws every view again: ev-gui records debug bounds only for views
-    /// it paints, not for cached views it reuses.
-    fn redraw(cx: &mut ev_gui::VisualTestContext) {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
-    }
-
     fn ordinary_draw(cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear());
     }
@@ -505,10 +496,10 @@ mod tests {
             view
         });
         cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
-        redraw(cx);
+        cx.redraw();
         let title = cx.debug_bounds("inspector-title").expect("sidebar title");
         cx.simulate_click(title.center(), ev_gui::Modifiers::default());
-        redraw(cx);
+        cx.redraw();
         view.update(cx, |v, cx| {
             let naming = v.naming_of(Field::Title).expect("title editor");
             assert_eq!(naming.editor.read(cx).text(), "Auto title");
@@ -520,10 +511,10 @@ mod tests {
             assert!(v.naming.is_none());
             assert_eq!(v.title(), "Auto title");
         });
-        redraw(cx);
+        cx.redraw();
         let title = cx.debug_bounds("crumb-title").expect("top-bar title");
         cx.simulate_click(title.center(), ev_gui::Modifiers::default());
-        redraw(cx);
+        cx.redraw();
         assert!(cx.debug_bounds("crumb-naming").is_some());
         view.update(cx, |v, _| {
             assert_eq!(v.naming_of(Field::Title).unwrap().surface, Surface::Bar);
@@ -608,7 +599,7 @@ mod tests {
             view
         });
         cx.simulate_resize(ev_gui::size(px(1200.), px(1800.)));
-        redraw(cx);
+        cx.redraw();
         let overview = cx.debug_bounds("inspector-overview").unwrap();
         let mut bottom = overview.top();
         for selector in [

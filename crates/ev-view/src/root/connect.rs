@@ -301,11 +301,8 @@ mod tests {
                 None,
             )]);
         });
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -350,11 +347,8 @@ mod tests {
     }
     #[ev_gui::test]
     fn late_listing_keeps_intent_until_worker_arrives(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );
@@ -407,11 +401,8 @@ mod tests {
     #[ev_gui::test]
     fn directory_input_cancels_late_selection(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             );

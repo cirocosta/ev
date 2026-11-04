@@ -444,10 +444,7 @@ mod tests {
             cx.add_window_view(|_, cx| crate::session::closed_view("test", "test", cx));
         cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         let draw = |cx: &mut ev_gui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
         };
         view.update(cx, |v, cx| {
             v.label = Some(ev_client::Label {

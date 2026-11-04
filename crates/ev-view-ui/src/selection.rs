@@ -2068,10 +2068,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(clipboard(cx), Some("fir".into()));
         LIT.with(|lit| lit.borrow_mut().clear());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(lit_scopes(&view, cx), [false, false]);
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(lit_scopes(&view, cx), [true, false]);

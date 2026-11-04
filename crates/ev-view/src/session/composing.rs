@@ -1208,10 +1208,7 @@ mod tests {
                 .collect();
             view.open_picker(Some(Picker::Model), cx);
         });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         for selector in [
             "model-provider-codex",
             "model-provider-ai-model-router",
@@ -1239,10 +1236,7 @@ mod tests {
             assert_eq!(view.picker, None);
             view.open_picker(Some(Picker::Model), cx);
         });
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(
             cx.debug_bounds("model-selected-ai-model-router-shared")
                 .is_some()

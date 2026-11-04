@@ -1273,13 +1273,6 @@ fn chip_button(id: ElementId, icon: Icon) -> ev_gui::Stateful<ev_gui::Div> {
 mod tests {
     use super::*;
 
-    fn redraw(cx: &mut ev_gui::VisualTestContext) {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
-    }
-
     #[ev_gui::test]
     fn program_source_open_starts_collapsed_result_thumbnails(cx: &mut ev_gui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
@@ -1374,7 +1367,7 @@ mod tests {
                 .insert("abc".into(), Loaded::Ready(thumb));
             v.toggle(key, cx);
         });
-        redraw(cx);
+        cx.redraw();
         // the row number is presentation-only; find the screenshot in the small fixture.
         let shots = [
             "shot-0-1", "shot-1-1", "shot-2-1", "shot-3-1", "shot-4-1", "shot-5-1",
@@ -1392,7 +1385,7 @@ mod tests {
         });
         cx.update(|window, cx| view.update(cx, |v, cx| v.close_preview(window, cx)));
         view.update(cx, |v, cx| v.toggle(key, cx));
-        redraw(cx);
+        cx.redraw();
         cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             assert!(!v.folds.calls.contains(&key));
@@ -1406,7 +1399,7 @@ mod tests {
             );
         });
         view.update(cx, |v, cx| v.toggle(key, cx));
-        redraw(cx);
+        cx.redraw();
         cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             assert_eq!(
@@ -1657,7 +1650,7 @@ mod tests {
                 },
             });
         });
-        redraw(cx);
+        cx.redraw();
         let bounds = cx
             .debug_bounds("shot-0-0")
             .expect("child screenshot click target");

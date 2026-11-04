@@ -599,11 +599,8 @@ pub(super) mod tests {
             (200, serde_json::json!({})),
             (200, serde_json::json!({})),
         ]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -668,11 +665,8 @@ pub(super) mod tests {
                 cleanup_only: false,
             })
             .collect::<Vec<_>>();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -718,11 +712,8 @@ pub(super) mod tests {
     #[ev_gui::test]
     fn archive_action_submits_without_opening_review(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -759,11 +750,8 @@ pub(super) mod tests {
         cx: &mut ev_gui::TestAppContext,
     ) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -802,11 +790,8 @@ pub(super) mod tests {
     #[ev_gui::test]
     fn direct_archive_completion_keeps_settings_open(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -836,11 +821,8 @@ pub(super) mod tests {
 
     #[ev_gui::test]
     fn slash_archive_closes_last_tab_without_opening_review(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -871,11 +853,8 @@ pub(super) mod tests {
     fn direct_archive_closes_tree_tabs_and_selects_most_recent_survivor(
         cx: &mut ev_gui::TestAppContext,
     ) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -945,11 +924,8 @@ pub(super) mod tests {
                 serde_json::json!([{"id":owner.id,"cwd":owner.cwd,"status":"idle","updated":owner.updated}]),
             ),
         ]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -1011,11 +987,8 @@ pub(super) mod tests {
                 responses.extend([(200, serde_json::json!({})), (200, serde_json::json!({}))]);
             }
             let (client, task) = stub(responses);
-            let (_, rx) = async_channel::bounded(1);
             let root = cx.new(|cx| {
-                Root::with_feed(
-                    None,
-                    rx,
+                crate::root::fixture::root(
                     crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                     cx,
                 )
@@ -1099,11 +1072,8 @@ pub(super) mod tests {
         assert!(outcome.result.is_ok());
         // cleanup sends no body, so it cannot change what archive decided.
         assert_eq!(task.join().unwrap(), vec![serde_json::Value::Null]);
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -1174,11 +1144,8 @@ pub(super) mod tests {
             "the owner cannot run after an uncertain child cleanup"
         );
         assert!(outcomes[0].result.is_err());
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -1227,11 +1194,8 @@ pub(super) mod tests {
 
     #[ev_gui::test]
     fn inspection_targets_dirty_workspace_and_discards_review(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -1257,11 +1221,8 @@ pub(super) mod tests {
 
     #[ev_gui::test]
     fn confirmed_approval_survives_cancellation_before_feed(cx: &mut ev_gui::TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )

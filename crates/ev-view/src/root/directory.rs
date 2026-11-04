@@ -112,11 +112,8 @@ mod tests {
     #[test]
     fn quick_general_uses_local_or_explicit_machine_and_never_auto_places() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )
@@ -147,11 +144,8 @@ mod tests {
     #[test]
     fn directory_draft_survives_navigation_and_blocks_quit() {
         let mut cx = TestAppContext::single();
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            Root::with_feed(
-                None,
-                rx,
+            crate::root::fixture::root(
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
             )

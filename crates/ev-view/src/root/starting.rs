@@ -1003,9 +1003,8 @@ mod tests {
     use ev_gui::TestAppContext;
 
     fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut ev_gui::VisualTestContext) {
-        let (_, rx) = async_channel::bounded(1);
         cx.add_window_view(|_, cx| {
-            Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
+            crate::root::fixture::root(Seen::new(chrono::Utc::now().fixed_offset()), cx)
         })
     }
 

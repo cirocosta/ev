@@ -458,9 +458,8 @@ mod tests {
 
     #[ev_gui::test]
     fn inactive_file_close_reveals_guard_and_settings_dismisses_path_menu(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.retained[&key(5)].update(cx, |view, cx| {
@@ -473,10 +472,7 @@ mod tests {
             root
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let close = cx
             .debug_bounds("file-close-00000000000000000000000000000005")
             .unwrap()
@@ -489,10 +485,7 @@ mod tests {
         });
         assert!(cx.debug_bounds("file-discard").is_some());
         assert!(cx.debug_bounds("file-keep").is_some());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let tab = cx
             .debug_bounds("file-tab-00000000000000000000000000000005")
             .unwrap()
@@ -527,9 +520,8 @@ mod tests {
     #[ev_gui::test]
     fn file_and_conversation_are_visible_together(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::file_editor::bindings()));
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -540,10 +532,7 @@ mod tests {
             view.show_file("src/main.rs", "text".into(), cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(cx.debug_bounds("file-name").is_some());
         let file = cx.debug_bounds("file-pane").unwrap();
         let composer = cx.debug_bounds("session-composer").unwrap();
@@ -569,10 +558,7 @@ mod tests {
         );
         root.update(cx, |root, cx| root.select_tab(&key(6), cx));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(
             cx.debug_bounds("file-pane").is_some(),
             "switching the conversation must leave the file visible"
@@ -581,9 +567,8 @@ mod tests {
 
     #[ev_gui::test]
     fn independent_file_retains_owner_and_guards_cancel_close(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -615,10 +600,7 @@ mod tests {
         });
         root.update(cx, Root::close_selected_tab);
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let cancel = cx.debug_bounds("file-keep").unwrap().center();
         cx.simulate_click(cancel, ev_gui::Modifiers::default());
         cx.run_until_parked();
@@ -633,10 +615,7 @@ mod tests {
         });
         root.update(cx, Root::close_selected_tab);
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let discard = cx.debug_bounds("file-discard").unwrap().center();
         cx.simulate_click(discard, ev_gui::Modifiers::default());
         cx.run_until_parked();
@@ -653,9 +632,8 @@ mod tests {
 
     #[ev_gui::test]
     fn blocked_file_switch_keeps_layout_draft_and_focused_session(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -714,9 +692,8 @@ mod tests {
 
     #[ev_gui::test]
     fn independent_file_moves_reopens_and_reveals_in_narrow_window(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -740,10 +717,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         root.read_with(cx, |root, _| {
             assert_eq!(root.workbench.columns.len(), 1);
             assert_eq!(
@@ -773,9 +747,8 @@ mod tests {
 
     #[ev_gui::test]
     fn file_tabs_single_peer_and_dirty_cache(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -787,10 +760,7 @@ mod tests {
             view.show_file("src/main.rs", "text".into(), cx);
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(cx.debug_bounds("file-name").is_some());
         assert!(cx.debug_bounds("file-header").is_none());
         let editor = view.read_with(cx, |view, _| view.file_editor().unwrap());
@@ -844,9 +814,8 @@ mod tests {
 
     #[ev_gui::test]
     fn file_tab_menu_copies_inactive_origin_and_dismisses_stale(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.retained[&key(5)].update(cx, |view, cx| {
@@ -859,10 +828,7 @@ mod tests {
         for action in ["enter", "escape", "outside", "stale", "click"] {
             root.update(cx, |root, cx| root.select_tab(&key(6), cx));
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             let tab = cx
                 .debug_bounds("file-tab-00000000000000000000000000000005")
                 .unwrap()
@@ -933,9 +899,8 @@ mod tests {
     fn unavailable_active_remote_keeps_local_tab_accessible(cx: &mut TestAppContext) {
         for many in [false, true] {
             let remote = ("offline".to_string(), format!("{:032x}", 9));
-            let (_, rx) = async_channel::bounded(1);
             let (root, cx) = cx.add_window_view(|_, cx| {
-                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
                 root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
                 root.select_tab(&key(5), cx);
                 if many {
@@ -953,10 +918,7 @@ mod tests {
             });
             cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
             cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
+            cx.redraw();
             let strip = cx
                 .debug_bounds(if many {
                     "peer-tabs-1"
@@ -990,9 +952,8 @@ mod tests {
 
     #[ev_gui::test]
     fn dragging_an_inactive_tab_across_columns_retains_drafts(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1008,10 +969,7 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let retained = root.read_with(cx, |root, _| root.retained[&key(7)].clone());
         let from = cx
             .debug_bounds("peer-tab-00000000000000000000000000000007")
@@ -1052,9 +1010,8 @@ mod tests {
 
     #[ev_gui::test]
     fn background_creation_keeps_reader_in_destination_column(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1089,9 +1046,8 @@ mod tests {
 
     #[ev_gui::test]
     fn inactive_tab_menu_moves_its_own_tab_and_merges_without_closing(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1103,10 +1059,7 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let tab = cx
             .debug_bounds("peer-tab-00000000000000000000000000000007")
             .unwrap();
@@ -1172,9 +1125,8 @@ mod tests {
         &mut ev_gui::VisualTestContext,
         ev_gui::Entity<crate::session::SessionView>,
     ) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..9).map(fixture::session)));
             for id in 5..8 {
                 root.select_tab(&key(id), cx);
@@ -1190,10 +1142,7 @@ mod tests {
         cx.simulate_resize(ev_gui::size(px(1450.), px(900.)));
         peer_tab_frames(cx);
         let single_offset = root.read_with(cx, |root, _| root.tab_scroll.offset());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.tab_scroll.offset()),
             single_offset
@@ -1225,10 +1174,7 @@ mod tests {
     fn context_dock_split_reveals_retained_active_peer_tab(cx: &mut TestAppContext) {
         let (root, cx, source) = context_dock_split(cx);
         let mounted_offset = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             mounted_offset
@@ -1270,10 +1216,7 @@ mod tests {
         });
         cx.update(|window, cx| assert!(source.read(cx).box_focused(window, cx)));
         let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             settled,
@@ -1301,10 +1244,7 @@ mod tests {
         peer_tab_frames(cx);
         assert!(source.read_with(cx, |view, cx| view.box_text(cx) == "retained C draft"));
         let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let strip = cx.debug_bounds("peer-tabs-1").unwrap();
         // a reader can deliberately scroll away from the active tab. ordinary
         // frames and typing must not undo that choice, but navigation must.
@@ -1329,10 +1269,7 @@ mod tests {
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             manual
         );
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             manual
@@ -1345,10 +1282,7 @@ mod tests {
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             settled
         );
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert_eq!(
             root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
             settled
@@ -1367,9 +1301,8 @@ mod tests {
     fn peer_tab_cache_tracks_title_attention_and_selection_not_unrelated_frames(
         cx: &mut TestAppContext,
     ) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1413,9 +1346,8 @@ mod tests {
 
     #[ev_gui::test]
     fn standalone_parent_has_no_bottom_child_bar(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             let mut child = fixture::session(6);
             child.parent = Some(ev_protocol::Parent {
                 session: key(5).1,
@@ -1436,9 +1368,8 @@ mod tests {
     #[ev_gui::test]
     fn child_links_open_in_either_focused_column(cx: &mut TestAppContext) {
         for focused in [0, 1] {
-            let (_, rx) = async_channel::bounded(1);
             let (root, cx) = cx.add_window_view(|_, cx| {
-                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
                 root.machines = Ok(fixture::listing((5..8).map(|id| {
                     let mut session = fixture::session(id);
                     if id == 6 {
@@ -1488,9 +1419,8 @@ mod tests {
 
     #[ev_gui::test]
     fn standalone_resize_draws_transcript_once(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
             let (_, feed) = async_channel::unbounded();
             let clients = root.clients.clone();
@@ -1523,9 +1453,8 @@ mod tests {
 
     #[ev_gui::test]
     fn grown_column_divider_moves_without_jumping(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1555,9 +1484,8 @@ mod tests {
     #[ev_gui::test]
     fn dragged_columns_contract_after_resize_and_restore(cx: &mut TestAppContext) {
         for count in [2, 3] {
-            let (_, rx) = async_channel::bounded(1);
             let (root, cx) = cx.add_window_view(|_, cx| {
-                let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+                let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
                 root.machines = Ok(fixture::listing((5..5 + count).map(fixture::session)));
                 root.select_tab(&key(5), cx);
                 for id in 6..5 + count {
@@ -1605,9 +1533,8 @@ mod tests {
 
     #[ev_gui::test]
     fn split_columns_grow_with_available_room(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1636,9 +1563,8 @@ mod tests {
 
     #[ev_gui::test]
     fn beside_focus_reveals_independent_right_column(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.ensure_tab(key(6), &root.client_for("mac").unwrap(), cx);
@@ -1669,9 +1595,8 @@ mod tests {
 
     #[ev_gui::test]
     fn compact_aligned_columns_swap_and_merge_without_losing_tabs(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..9).map(|id| {
                 let mut session = fixture::session(id);
                 session.title =
@@ -1700,10 +1625,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("auxiliary-controls").is_none());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let left = cx.debug_bounds("peer-tabs-1").unwrap();
         let right = cx.debug_bounds("peer-tabs-3").unwrap();
         assert_eq!(left.top(), right.top());
@@ -1736,9 +1658,8 @@ mod tests {
 
     #[ev_gui::test]
     fn narrow_column_focus_reveals_new_bounds(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);
@@ -1764,9 +1685,8 @@ mod tests {
 
     #[ev_gui::test]
     fn closing_source_preserves_independent_selected_pane(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(7), cx);
@@ -1801,9 +1721,8 @@ mod tests {
 
     #[ev_gui::test]
     fn clicked_peer_routes_focus_and_typing_without_replacing_entities(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             // controlled feeds keep network failure timing out of the render assertion.
             for id in 5..7 {
@@ -1904,9 +1823,8 @@ mod tests {
 
     #[ev_gui::test]
     fn background_peer_question_never_takes_foreground_composer_focus(cx: &mut TestAppContext) {
-        let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.select_tab(&key(6), cx);

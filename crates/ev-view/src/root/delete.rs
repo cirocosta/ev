@@ -836,11 +836,8 @@ mod tests {
     #[ev_gui::test]
     fn live_parent_blocks_child(cx: &mut ev_gui::TestAppContext) {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -887,11 +884,8 @@ mod tests {
 
     fn root(cx: &mut ev_gui::TestAppContext) -> ev_gui::Entity<Root> {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -1030,11 +1024,8 @@ mod tests {
         cx: &mut ev_gui::TestAppContext,
     ) {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -1083,11 +1074,8 @@ mod tests {
     #[ev_gui::test]
     fn archive_library_records_match_captured_delete_targets(cx: &mut ev_gui::TestAppContext) {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -1206,11 +1194,8 @@ mod tests {
             }
         }
 
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -1235,10 +1220,7 @@ mod tests {
         assert!(cx.debug_bounds("archive/mac/live").is_some());
         let kid = cx.debug_bounds("mac/kid").expect("subagent row");
         cx.simulate_mouse_move(kid.center(), None, Modifiers::default());
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         assert!(cx.debug_bounds("delete/mac/kid").is_none());
         assert!(cx.debug_bounds("archive/mac/kid").is_none());
         let row = cx.debug_bounds("mac/chosen").expect("session row");
@@ -1271,11 +1253,8 @@ mod tests {
     #[ev_gui::test]
     fn confirmation_captures_targets_without_sending(cx: &mut ev_gui::TestAppContext) {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );
@@ -1303,11 +1282,8 @@ mod tests {
     #[ev_gui::test]
     fn managed_workspace_does_not_change_history_confirmation(cx: &mut ev_gui::TestAppContext) {
         use ev_gui::AppContext;
-        let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
-            let mut root = Root::with_feed(
-                None,
-                rx,
+            let mut root = super::super::fixture::root(
                 crate::root::Seen::new(super::super::fixture::at(150)),
                 cx,
             );

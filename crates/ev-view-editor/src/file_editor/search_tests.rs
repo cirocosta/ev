@@ -75,10 +75,7 @@ fn forward_find_reveals_complete_match_lines_above_search_bar(cx: &mut TestAppCo
     cx.simulate_input("Cmd-F");
     settle(&editor, cx);
     let check = |cx: &mut ev_gui::VisualTestContext, row: usize| {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
+        cx.redraw();
         let bar = cx.debug_bounds("document-find").unwrap();
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.cursor_line(), row);
