@@ -76,7 +76,9 @@ impl Session {
             return Err(fatal);
         }
         let mut result = match outcome {
-            Ok(value) => ToolResult::text(value),
+            // not a lower program limit: failing here would come after the
+            // program's effects, and the model might run them again.
+            Ok(value) => ToolResult::text(ev_tools::cap_at(&value, ev_tools::MAX_OUTPUT)),
             Err(error) => ToolResult::failure(format!(
                 "{}\n{}",
                 ev_tools::cap_at(&error.to_string(), 4096),
