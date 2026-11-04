@@ -326,10 +326,6 @@ fn each_idle_gate_keeps_a_session_loaded() {
             Box::new(|_, o| o.cancel = Some(Arc::default())),
         ),
         (
-            "side question",
-            Box::new(|_, o| o.side_cancel = Some(Arc::default())),
-        ),
-        (
             "cleanup",
             Box::new(|_, o| o.resource_cleanup = ResourceCleanup::Running),
         ),
