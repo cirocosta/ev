@@ -3,8 +3,8 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use serde_json::json;
 
-use crate::routes::{Call, Reply};
-use crate::{api::json_response, error::ServerError};
+use crate::error::ServerError;
+use crate::routes::{Call, Reply, json_response};
 
 pub(crate) fn ssh_aliases(_: &Call) -> Reply {
     let home = std::env::var_os("HOME")

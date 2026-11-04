@@ -8,8 +8,7 @@ use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{done, json_response};
-use crate::routes::{Call, Pending, Reply};
+use crate::routes::{Call, Pending, Reply, done, json_response};
 use crate::{App, error::ServerError};
 
 pub(crate) struct Queue {

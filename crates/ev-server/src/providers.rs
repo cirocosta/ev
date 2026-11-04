@@ -3,8 +3,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::routes::{Call, Reply};
-use crate::{App, api::json_response, error::ServerError};
+use crate::routes::{Call, Reply, json_response};
+use crate::{App, error::ServerError};
 
 pub(crate) fn models(call: &Call) -> Reply {
     Ok(json_response(call.app.providers.catalog()?))
@@ -27,7 +27,7 @@ pub(crate) fn provider_settings(call: &Call) -> Reply {
 }
 pub(crate) fn save_provider_settings(call: &Call) -> Reply {
     let app = &call.app;
-    let request: ProviderSave<ev_provider::config::Config> = decode_secret(&call.body)?;
+    let request: ProviderSave = decode_secret(&call.body)?;
     Ok(json_response(provider_snapshot(
         app,
         app.providers.save(&request.revision, request.config)?,
@@ -68,9 +68,9 @@ fn provider_snapshot(app: &App, mut snapshot: Value) -> Value {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProviderSave<T> {
+struct ProviderSave {
     revision: String,
-    config: T,
+    config: ev_provider::config::Config,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

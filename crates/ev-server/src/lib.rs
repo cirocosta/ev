@@ -108,7 +108,6 @@ pub async fn run(config: Config) -> Result<(), ServerError> {
 }
 
 /// Runs with a caller-owned shutdown future.
-#[allow(clippy::too_many_lines)] // explicit startup and teardown order stays together
 pub(crate) async fn run_until(
     config: Config,
     stopped: impl Future<Output = ()> + Send + 'static,
