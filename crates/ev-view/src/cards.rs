@@ -14,6 +14,7 @@ use crate::border;
 
 mod browser;
 mod change;
+pub(crate) mod colors;
 pub(crate) mod disclosure;
 mod group_summary;
 mod layer;
@@ -532,9 +533,9 @@ fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
         .font_family(theme::MONO)
         .font_weight(FontWeight::NORMAL)
         .text_xs()
-        .text_color(color)
+        .text_color(colors::target(color))
         .debug_selector(|| "file-path".into())
-        .child(PathText::new(hint).directory_color(theme::faint()))
+        .child(PathText::new(hint).directory_color(colors::directory(theme::faint())))
 }
 
 /// What a call did in words: the verb, then its argument, a command in
@@ -552,12 +553,18 @@ fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
                 .min_w_0()
                 .truncate()
                 .debug_selector(|| "activity-action".into())
+                .text_color(colors::action(color))
                 .child(verb.to_string()),
         );
     if hint.is_empty() {
         return label;
     }
-    let arg = div().ml_1().flex_1().min_w_0().truncate();
+    let arg = div()
+        .ml_1()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .text_color(colors::target(color));
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
         file_path(hint, color).ml_1().flex_1()
     } else if name == "memory" {
@@ -621,6 +628,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
                     .max_w(relative(0.45))
                     .min_w_0()
                     .truncate()
+                    .text_color(colors::action(color))
                     .debug_selector(|| "activity-shell-action".into())
                     .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
             )
@@ -632,7 +640,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
                     .truncate()
                     .font_family(theme::MONO)
                     .text_xs()
-                    .text_color(theme::faint())
+                    .text_color(colors::target(theme::faint()))
                     .debug_selector(|| "activity-command-preview".into())
                     .child(tools::shell_hint(&tool.call)),
             )

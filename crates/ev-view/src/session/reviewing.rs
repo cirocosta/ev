@@ -50,10 +50,14 @@ pub struct Reviewing {
 
 impl Reviewing {
     pub fn new(machine: &str, session: &str, cx: &mut Context<SessionView>) -> Self {
+        Self::with_drafts(review::Drafts::load(machine, session), cx)
+    }
+
+    pub fn with_drafts(drafts: review::Drafts, cx: &mut Context<SessionView>) -> Self {
         let comment_editor = cx.new(|cx| Editor::new("Write a comment", cx).composer());
         let events = SessionView::comment_events(&comment_editor, cx);
         Self {
-            drafts: review::Drafts::load(machine, session),
+            drafts,
             drafts_version: 0,
             placement: Rc::default(),
             placed_for: None,
@@ -212,6 +216,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.showcase.offline() {
+            return;
+        }
         let (spot, from) = match (&self.reviewing.composing, spot.part) {
             (Some(c), Part::Line(line)) if extend && same_item(c.spot, spot) => {
                 let Part::Line(end) = c.spot.part else {

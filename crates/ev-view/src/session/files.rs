@@ -340,6 +340,9 @@ impl SessionView {
         from: &OpenFrom,
         cx: &mut Context<Self>,
     ) {
+        if self.showcase.offline() {
+            return;
+        }
         let skill = match from {
             OpenFrom::Skill(location) => Some(location.clone()),
             _ => None,

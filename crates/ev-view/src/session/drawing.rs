@@ -73,6 +73,7 @@ impl SessionView {
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>, cx: &mut App) -> AnyElement {
+        let _colors = cards::colors::scope(self.showcase.semantic());
         let _trace = crate::perf::span(c"row");
         let empty = || div().into_any_element();
         let Some((row, _)) = self.rows.get(ix).copied() else {

@@ -51,6 +51,7 @@ mod root;
 mod session;
 mod settings;
 mod shortcuts;
+mod showcase;
 mod skills;
 mod sound;
 mod subagent;
@@ -78,7 +79,7 @@ type SessionKey = (String, String);
 
 actions!(ev_view, [Quit]);
 
-const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test]";
+const USAGE: &str = "usage: ev-view [open [--local] SESSION | settings | sessions | dump [--full] FILE | dump [--full] --live SESSION | sound-test | showcase]";
 
 fn main() {
     perf::started();
@@ -99,6 +100,7 @@ fn main() {
         ["settings"] => open_window(instance::Request::Settings),
         ["sessions"] => exit_on_error(cli::sessions()),
         ["sound-test"] => exit_on_error(sound::demo()),
+        ["showcase"] => showcase::open(),
         ["dump", rest @ ..] => dump_command(rest),
         #[cfg(feature = "perf")]
         ["perf", rest @ ..] => {
@@ -154,6 +156,11 @@ fn setup(cx: &mut App) {
     if let Some(mtm) = objc2::MainThreadMarker::new() {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     }
+    setup_fonts(cx);
+    cx.set_global(layout::Panes::load());
+}
+
+fn setup_fonts(cx: &mut App) {
     let fonts = theme::FONTS
         .iter()
         .map(|font| std::borrow::Cow::Borrowed(*font))
@@ -163,7 +170,6 @@ fn setup(cx: &mut App) {
     }
     perf::startup("fonts");
     markdown::use_text_system(cx.text_system().clone());
-    cx.set_global(layout::Panes::load());
 }
 
 fn full_session_id(id: &str) -> bool {

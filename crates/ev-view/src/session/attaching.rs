@@ -683,6 +683,9 @@ impl SessionView {
 
     /// Fetches and decodes wanted thumbnails off the UI thread.
     pub(super) fn load_thumbs(&mut self, cx: &mut Context<Self>) {
+        if self.showcase.offline() {
+            return;
+        }
         if self.attaching.loading || self.attaching.wanted.is_empty() {
             return;
         }
@@ -768,6 +771,9 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.showcase.offline() {
+            return;
+        }
         let thumb = self.attaching.thumb(&a.reference).map(|t| t.image.clone());
         let id = self.open_preview(
             Preview {
