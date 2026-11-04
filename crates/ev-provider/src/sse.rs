@@ -4,6 +4,12 @@ use std::sync::atomic::AtomicBool;
 
 const LIMIT: usize = 8 << 20;
 const BOM: &[u8] = b"\xef\xbb\xbf";
+/// The JSON of one stream event. One that cannot be read fails the attempt:
+/// skipping it could truncate text or damage a tool's arguments.
+pub(crate) fn event(data: &[u8]) -> Result<serde_json::Value, Error> {
+    serde_json::from_slice(data)
+        .map_err(|_| Error::Transport("provider sent an unreadable stream event".into()))
+}
 pub(crate) async fn read(
     response: reqwest::Response,
     cancel: &AtomicBool,

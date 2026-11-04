@@ -367,6 +367,18 @@ fn single_attempt_preserves_each_partial_output_and_usage() {
         matches!(error.cause(), Error::Protocol(message) if message == "invalid chat tool index")
     );
 }
+/// A relayed stream can garble an event as easily as a direct one.
+#[test]
+fn an_unreadable_event_is_retried_and_counted_against_the_limit() {
+    let damaged = || metered() + "data: not-json\n\n";
+    let (result, _, requests) = run(vec![(200, damaged()), (200, finish())], false);
+    assert_eq!(result.unwrap().stats.retries, 1);
+    assert_eq!(requests.len(), 2);
+    let (result, _, requests) = run(vec![(200, damaged()); 5], false);
+    assert_eq!(requests.len(), 5);
+    let error = result.unwrap_err();
+    assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
+}
 #[test]
 fn terminal_errors_keep_cause_usage_and_default_wrapping() {
     for usage in [String::new(), metered()] {
