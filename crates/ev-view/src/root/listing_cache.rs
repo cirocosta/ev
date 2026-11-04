@@ -37,7 +37,7 @@ pub(super) fn relisted(machines: &[MachineSessions], update: &[MachineSessions])
 #[derive(Default)]
 pub(super) struct ListedAt {
     built: Option<u64>,
-    at: rustc_hash::FxHashMap<u64, (usize, usize)>,
+    at: rustc_hash::FxHashMap<u64, sidebar::At>,
     pub(super) orders: Orders,
 }
 
@@ -48,7 +48,7 @@ impl ListedAt {
         changes: u64,
         machines: &[MachineSessions],
         key: &Key,
-    ) -> Option<(usize, usize)> {
+    ) -> Option<sidebar::At> {
         let listing = listing_hash(changes, machines);
         if self.built != Some(listing) {
             self.at.clear();

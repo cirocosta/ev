@@ -4,7 +4,10 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, px};
 
-use super::rows::{Row, Step, TestRow, row_entry};
+use super::rows::{
+    Row, Step, TestRow, activity_group, activity_header, activity_key, activity_ranges, row_entry,
+    stream_key,
+};
 use super::{Key, SessionView};
 use crate::collections::flip;
 
@@ -85,7 +88,7 @@ impl SessionView {
                         .map(|item| Key::top(entry, item))
                 })
         } else {
-            super::rows::stream_key(&self.transcript)
+            stream_key(&self.transcript)
         };
         if let Some(key) = key {
             self.auto_expand_answer(key);
@@ -176,16 +179,12 @@ impl SessionView {
         let Entry::Turn(turn) = source.entries.get(key.entry)? else {
             return None;
         };
-        super::rows::activity_ranges(turn)
+        activity_ranges(turn)
             .into_iter()
             .find(|(start, end)| *start <= key.item && key.item < *end)
             .map(|(item, _)| Key { item, ..key })
             .filter(|key| {
-                super::rows::activity_group(
-                    turn,
-                    self.activity_context(source, *key),
-                    &self.tool_views,
-                )
+                activity_group(turn, self.activity_context(source, *key), &self.tool_views)
             })
     }
 
@@ -203,11 +202,11 @@ impl SessionView {
                 }
                 let Entry::Turn(turn) = value else { continue };
                 keys.extend(
-                    super::rows::activity_ranges(turn)
+                    activity_ranges(turn)
                         .into_iter()
                         .map(|(item, _)| Key { item, ..key })
                         .filter(|key| {
-                            super::rows::activity_group(
+                            activity_group(
                                 turn,
                                 self.activity_context(source, *key),
                                 &self.tool_views,
@@ -230,11 +229,11 @@ impl SessionView {
             Row::Child((e, i), _) => self.containing_activity(Key::top(e, i)),
             _ => None,
         };
-        let key = parent.or_else(|| self.containing_activity(super::rows::activity_key(row)?))?;
+        let key = parent.or_else(|| self.containing_activity(activity_key(row)?))?;
         if target.is_some_and(|e| e != key.row_entry()) {
             return None;
         }
-        Some(super::rows::activity_header(key))
+        Some(activity_header(key))
     }
 
     pub fn toggle_activity(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -244,14 +243,12 @@ impl SessionView {
             self.rows
                 .get(self.list.logical_scroll_top().item_ix)
                 .and_then(|(row, _)| {
-                    let own =
-                        super::rows::activity_key(*row).and_then(|k| self.containing_activity(k));
+                    let own = activity_key(*row).and_then(|k| self.containing_activity(k));
                     let parent = match row {
                         Row::Child((e, i), _) => self.containing_activity(Key::top(*e, *i)),
                         _ => None,
                     };
-                    (own == Some(key) || parent == Some(key))
-                        .then_some(super::rows::activity_header(key))
+                    (own == Some(key) || parent == Some(key)).then_some(activity_header(key))
                 })
         };
         flip(&mut self.folds.activities, key);
