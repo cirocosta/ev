@@ -161,41 +161,74 @@ fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
         vec![calls(&[snap()]), reply("saw five")],
         vec![reply("done")],
     ];
-    let recording = Recording::default();
-    let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
-    fs::create_dir(&root).unwrap();
-    mcp_server(&root);
-    let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(recording.clone()));
-    config.tool_extensions = Some(Arc::new(|session: &Session| {
-        vec![Arc::new(Camera(session.me.clone())) as Arc<dyn ev_tools::ToolExtension>]
-    }));
-    let manager = Manager::open(config).unwrap();
-    let mut session = manager
-        .create(
-            &new_id(),
-            root.to_str().unwrap(),
-            vec!["PATH=/usr/bin:/bin".into()],
-            Settings {
-                provider: "test".into(),
-                model: "test-model".into(),
-                permissions: "full-access".into(),
-                ..Settings::default()
-            },
-            None,
-        )
-        .unwrap();
+    let mut scene = Scene::new(|_| {});
+    mcp_server(&scene.root);
     let mut starts = Vec::new();
     for (index, replies) in turns.into_iter().enumerate() {
-        starts.push(lock(&recording.requests).len());
-        lock(&recording.replies).extend(replies);
+        starts.push(lock(&scene.recording.requests).len());
         let mut submitted = input(&format!("turn {index}"));
-        submitted.mode = "queue".into();
         if index == 0 {
             submitted.attachments =
-                vec![serde_json::from_value(session.put_blob(GIF).unwrap()).unwrap()];
+                vec![serde_json::from_value(scene.session.put_blob(GIF).unwrap()).unwrap()];
         }
-        session.submit("client", submitted).unwrap();
+        scene.turn(submitted, replies);
+        if reload {
+            scene = scene.reload();
+        }
+    }
+    check(&scene.requests(), &starts);
+    scene.end();
+}
+
+/// A session in a directory of its own, with the provider recording it.
+struct Scene {
+    recording: Recording,
+    root: PathBuf,
+    manager: Manager,
+    session: Arc<Session>,
+    turns: usize,
+}
+impl Scene {
+    fn new(setup: impl FnOnce(&mut Config)) -> Self {
+        let recording = Recording::default();
+        let root = std::env::temp_dir().join(format!("ev-prefix-{}", new_id()));
+        fs::create_dir(&root).unwrap();
+        let mut config = private_config(root.join("sessions"));
+        config.runtime = Some(Arc::new(recording.clone()));
+        config.tool_extensions = Some(Arc::new(|session: &Session| {
+            vec![Arc::new(Camera(session.me.clone())) as Arc<dyn ev_tools::ToolExtension>]
+        }));
+        setup(&mut config);
+        let manager = Manager::open(config).unwrap();
+        let session = manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec!["PATH=/usr/bin:/bin".into()],
+                Settings {
+                    provider: "test".into(),
+                    model: "test-model".into(),
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap();
+        Self {
+            recording,
+            root,
+            manager,
+            session,
+            turns: 0,
+        }
+    }
+    /// Run a turn to its end, its provider answering with `replies`.
+    fn turn(&mut self, mut submitted: Input, replies: Vec<Message>) {
+        lock(&self.recording.replies).extend(replies);
+        submitted.mode = "queue".into();
+        self.session.submit("client", submitted).unwrap();
+        self.turns += 1;
+        let (session, turns) = (&self.session, self.turns);
         wait(|| {
             text(&session.info(), "status") == "idle"
                 && session
@@ -203,20 +236,29 @@ fn conversation(reload: bool, check: impl FnOnce(&[Request], &[usize])) {
                     .iter()
                     .filter(|e| text(e, "type") == "turn.end")
                     .count()
-                    == index + 1
+                    == turns
         });
-        if reload {
-            let id = text(&session.info(), "id").to_owned();
-            drop(session);
-            wait(|| manager.unload_idle(std::time::Duration::ZERO).len() == 1);
-            session = manager.get(&id).unwrap();
-        }
     }
-    let requests = lock(&recording.requests).clone();
-    assert!(lock(&recording.replies).is_empty(), "a reply was not used");
-    check(&requests, &starts);
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
+    /// Unload the session and load it again, as a return to it does.
+    fn reload(self) -> Self {
+        let id = text(&self.session.info(), "id").to_owned();
+        drop(self.session);
+        wait(|| self.manager.unload_idle(std::time::Duration::ZERO).len() == 1);
+        let session = self.manager.get(&id).unwrap();
+        Self { session, ..self }
+    }
+    /// Every request so far; every reply was used.
+    fn requests(&self) -> Vec<Request> {
+        assert!(
+            lock(&self.recording.replies).is_empty(),
+            "a reply was not used"
+        );
+        lock(&self.recording.requests).clone()
+    }
+    fn end(self) {
+        self.manager.shutdown().unwrap();
+        fs::remove_dir_all(self.root).unwrap();
+    }
 }
 
 /// A request as a provider reads it: the settings that must match, and
