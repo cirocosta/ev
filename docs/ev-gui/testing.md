@@ -60,8 +60,7 @@ An `async fn` test runs through `executor.block_test(...)`. Arguments:
 `retries = N`, and `on_failure = "path::to::fn"`. The `SEED` and
 `ITERATIONS` environment variables override them, and a run of several
 seeds prints `failing seed: N` so you can replay one exactly. Several
-`TestAppContext` parameters model several clients, as Zed's collaboration
-tests do; ev-view uses one.
+`TestAppContext` parameters model several clients; ev-view uses one.
 
 ## The deterministic dispatcher
 
