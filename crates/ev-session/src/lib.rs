@@ -161,7 +161,7 @@ mod manager_state {
         pub(crate) operations: operations::Operations,
         pub(crate) stopped: AtomicBool,
         /// Summaries of unloaded sessions, kept across restarts.
-        pub(crate) peeks: Mutex<summaries::Peeks>,
+        pub(crate) peeks: Mutex<summaries::KeptSummaries>,
         /// One listing at a time fills `peeks`; a concurrent one, such as the
         /// background tick at startup, then reads them instead of decoding the
         /// same journals again. It holds the summaries the last listing
@@ -208,9 +208,9 @@ impl Manager {
             sessions: Mutex::default(),
             operations: operations::Operations::default(),
             stopped: AtomicBool::new(false),
-            peeks: Mutex::new(summaries::Peeks {
+            peeks: Mutex::new(summaries::KeptSummaries {
                 pending: true,
-                ..summaries::Peeks::default()
+                ..summaries::KeptSummaries::default()
             }),
             listing: Mutex::default(),
             stamped: Mutex::default(),
@@ -874,7 +874,7 @@ impl Manager {
     /// The kept summaries, read from their file on first use rather than
     /// at open: parsing them there delayed startup by about 6 ms per
     /// thousand sessions before the server served anything.
-    pub(crate) fn peeks(&self) -> MutexGuard<'_, summaries::Peeks> {
+    pub(crate) fn peeks(&self) -> MutexGuard<'_, summaries::KeptSummaries> {
         let mut peeks = lock(&self.peeks);
         if peeks.pending {
             *peeks = summaries::load(&self.config.directory);

@@ -17,7 +17,7 @@ const MAX_BYTES: u64 = 64 << 20;
 /// Summaries by session id, each with the stamp of the journal it came
 /// from. Listings share them while they stand.
 #[derive(Default)]
-pub(crate) struct Peeks {
+pub(crate) struct KeptSummaries {
     pub map: HashMap<String, (String, Arc<Value>)>,
     /// A summary was added since the last snapshot to write.
     pub changed: bool,
@@ -36,7 +36,7 @@ pub(crate) const VERSION: u64 = 4;
 
 /// The summaries `directory` keeps for this format; none when it keeps
 /// none, they are unreadable, or another format wrote them.
-pub(crate) fn load(directory: &Path) -> Peeks {
+pub(crate) fn load(directory: &Path) -> KeptSummaries {
     let path = directory.join(FILE);
     let read = || -> Option<HashMap<String, (String, Arc<Value>)>> {
         if fs::symlink_metadata(&path).ok()?.len() > MAX_BYTES {
@@ -59,9 +59,9 @@ pub(crate) fn load(directory: &Path) -> Peeks {
                 .collect(),
         )
     };
-    Peeks {
+    KeptSummaries {
         map: read().unwrap_or_default(),
-        ..Peeks::default()
+        ..KeptSummaries::default()
     }
 }
 
@@ -87,7 +87,7 @@ pub(crate) struct Snapshot {
 
 /// The summaries of `ids` to write, when one was added since the last
 /// snapshot.
-pub(crate) fn snapshot(peeks: &mut Peeks, ids: &[String]) -> Option<Snapshot> {
+pub(crate) fn snapshot(peeks: &mut KeptSummaries, ids: &[String]) -> Option<Snapshot> {
     if !peeks.changed {
         return None;
     }
@@ -158,7 +158,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ev-summaries-{}", crate::new_id()));
         fs::create_dir(&root).unwrap();
         let directory = root.as_path();
-        let mut peeks = Peeks::default();
+        let mut peeks = KeptSummaries::default();
         peeks.map.insert(
             "a".into(),
             ("1:2:3".into(), Arc::new(json!({"id":"a","title":"kept"}))),
