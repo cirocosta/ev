@@ -693,7 +693,7 @@ struct Batch {
 }
 fn observation_eligible(owner: &Inner) -> Result<()> {
     let s = &owner.state;
-    if owner.stopping || s.closed || s.archive.is_some() || s.delete.is_some() {
+    if owner.stopping || s.closed {
         return Err(SessionError::closed());
     }
     if let Some(error) = &owner.broken {

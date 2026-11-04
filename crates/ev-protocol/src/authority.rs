@@ -889,7 +889,7 @@ impl AuthoritativeState {
         if !self.closed {
             return Err("archive cleanup requires a closed session".into());
         }
-        if self.archive.as_ref().is_some_and(|a| flag(a, "complete")) {
+        if self.archive_complete() {
             return Err("archive cleanup already completed".into());
         }
         Ok(())
@@ -1248,7 +1248,7 @@ impl AuthoritativeState {
         if mail.to.session != text(&self.session, "id") {
             return Err("mail is addressed to another session".into());
         }
-        if self.closed || self.archive.is_some() {
+        if self.closed {
             return Err("a closed session does not accept mail".into());
         }
         if self.inbox.iter().any(|m| m.mail.id == mail.id) {

@@ -4,8 +4,8 @@ use crate::error::dirty_as_conflict;
 use crate::journal::AppendClass;
 use crate::{
     Arc, AuthoritativeState, Duration, HashMap, Inner, Journal, Manager, MutexGuard, Ordering,
-    Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value, fs, json, lock,
-    new_id, now, text, valid_id, validate_id,
+    Path, PathBuf, ResourceCleanup, Result, Session, SessionError, Settings, Value,
+    check_controller, fs, json, lock, new_id, now, text, valid_id, validate_id,
 };
 use ev_store::project::{Provisioner, RemovalPolicy, WorkspaceIntent};
 use serde::Serialize;
@@ -1071,21 +1071,15 @@ impl Session {
     /// Close and record the archive complete, with `keep` as its workspace choice.
     fn close_archived(&self, client: &str, keep: bool) -> Result<()> {
         let mut owner = self.settle_close(lock(&self.inner), client)?;
-        match owner.state.archive.as_ref() {
-            Some(archive) if archive["complete"].as_bool() == Some(true) => {
-                if archive["keep_workspace"].as_bool().unwrap_or(false) != keep {
-                    return Err(SessionError::invalid(
-                        "archive cleanup already completed with a different workspace choice",
-                    ));
-                }
-            }
-            _ => self.append(
+        check_workspace_choice(&owner.state, keep)?;
+        if !owner.state.archive_complete() {
+            self.append(
                 &mut owner,
                 "archive",
                 "archive",
                 json!({"keep_workspace":keep,"complete":true}),
                 AppendClass::Finalization,
-            )?,
+            )?;
         }
         self.release_closed(owner)
     }
@@ -1108,12 +1102,7 @@ impl Session {
             if client.is_empty() {
                 return Err(SessionError::invalid("a client identity is required"));
             }
-            if !owner.controller.is_empty() && owner.controller != client {
-                return Err(SessionError::new(
-                    ErrorCode::NotController,
-                    "another client controls this session",
-                ));
-            }
+            check_controller(&owner, client)?;
         } else {
             self.action(&owner, client)?;
         }
@@ -1183,12 +1172,7 @@ impl Session {
         keep: bool,
     ) -> Result<()> {
         let mut owner = lock(&self.inner);
-        if !owner.controller.is_empty() && owner.controller != client {
-            return Err(SessionError::new(
-                ErrorCode::NotController,
-                "another client controls this session",
-            ));
-        }
+        check_controller(&owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -1200,14 +1184,7 @@ impl Session {
                 "reviewed archives cannot keep the workspace",
             ));
         }
-        if let Some(archive) = &owner.state.archive
-            && archive["complete"].as_bool() == Some(true)
-            && archive["keep_workspace"].as_bool().unwrap_or(false) != keep
-        {
-            return Err(SessionError::invalid(
-                "archive cleanup already completed with a different workspace choice",
-            ));
-        }
+        check_workspace_choice(&owner.state, keep)?;
         if let Some(mut review) = review {
             if let Some(previous) = &owner.state.review {
                 if review_content(previous) != review_content(&review) {
@@ -1247,6 +1224,19 @@ impl Session {
         self.manager()?
             .verify_lifecycle_binding(&description, workspace.as_ref())
     }
+}
+
+/// A completed archive already chose what happens to its workspace.
+fn check_workspace_choice(state: &AuthoritativeState, keep: bool) -> Result<()> {
+    if let Some(archive) = &state.archive
+        && state.archive_complete()
+        && archive["keep_workspace"].as_bool().unwrap_or(false) != keep
+    {
+        return Err(SessionError::invalid(
+            "archive cleanup already completed with a different workspace choice",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Serialize, serde::Deserialize, Default)]

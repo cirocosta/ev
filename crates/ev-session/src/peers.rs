@@ -449,7 +449,7 @@ fn duplicate(state: &AuthoritativeState, mail: &Mail) -> Result<Option<MailRecei
 }
 
 fn admissible(state: &AuthoritativeState) -> Result<()> {
-    if state.closed || state.archive.is_some() || state.delete.is_some() {
+    if state.closed {
         return Err(SessionError::closed());
     }
     if state.inbox.len() >= ev_protocol::peer::MAX_RECEIPTS {
