@@ -545,12 +545,7 @@ impl Session {
     fn coordination_identity(&self) -> Result<CoordinationIdentity> {
         let machine = crate::peers::machine_name(&self.config);
         let owner = lock(&self.inner);
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
+        crate::check_loaded(&owner)?;
         Ok(CoordinationIdentity {
             address: PeerAddress {
                 session: owner.state.view.session.id.clone(),

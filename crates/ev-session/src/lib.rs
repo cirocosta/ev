@@ -1663,12 +1663,7 @@ impl Session {
     }
     /// Refuse a write to a broken or unloaded session, and mark it active.
     fn admit_append(owner: &mut Inner) -> Result<()> {
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
+        check_loaded(owner)?;
         owner.active = std::time::Instant::now();
         Ok(())
     }
@@ -2089,6 +2084,16 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a session whose journal failed or that has unloaded.
+fn check_loaded(owner: &Inner) -> Result<()> {
+    if let Some(error) = &owner.broken {
+        return Err(error.clone());
+    }
+    if owner.unloaded {
+        return Err(SessionError::closed());
+    }
+    Ok(())
+}
 /// Whether a client may claim the session.
 fn claimable(owner: &Inner) -> bool {
     // a closed pod session whose workspace has not come back is claimed

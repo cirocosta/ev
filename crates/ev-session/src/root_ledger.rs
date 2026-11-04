@@ -38,13 +38,24 @@ fn check_owner(owner: &Inner) -> Result<()> {
             "a subagent budget belongs to a root session",
         ));
     }
-    if let Some(error) = &owner.broken {
-        return Err(error.clone());
+    crate::check_loaded(owner)
+}
+
+/// This identity's earlier reservation, refusing one for different content.
+fn prior_reservation(
+    owner: &Inner,
+    request: &AdmissionRequest,
+) -> Result<Option<SubagentReservation>> {
+    let budget = &owner.state.view.subagent_budget;
+    let Some(previous) = budget.reservations.get(&request.child.session) else {
+        return Ok(None);
+    };
+    if reservation(request, &previous.decision) != *previous {
+        return Err(SessionError::conflict(
+            "subagent admission identity belongs to different content",
+        ));
     }
-    if owner.unloaded {
-        return Err(SessionError::closed());
-    }
-    Ok(())
+    Ok(Some(previous.clone()))
 }
 
 impl Session {
@@ -52,19 +63,8 @@ impl Session {
     pub(crate) fn settled_subagent(&self, request: &AdmissionRequest) -> Result<AdmissionProbe> {
         let owner = lock(&self.inner);
         check_owner(&owner)?;
-        if let Some(previous) = owner
-            .state
-            .view
-            .subagent_budget
-            .reservations
-            .get(&request.child.session)
-        {
-            if reservation(request, &previous.decision) != *previous {
-                return Err(SessionError::conflict(
-                    "subagent admission identity belongs to different content",
-                ));
-            }
-            return Ok(AdmissionProbe::Reservation(previous.clone()));
+        if let Some(previous) = prior_reservation(&owner, request)? {
+            return Ok(AdmissionProbe::Reservation(previous));
         }
         if owner.state.closed || owner.state.archive.is_some() {
             return Ok(AdmissionProbe::Closed);
@@ -83,21 +83,10 @@ impl Session {
     ) -> Result<Option<SubagentReservation>> {
         let mut owner = lock(&self.inner);
         check_owner(&owner)?;
-        if let Some(previous) = owner
-            .state
-            .view
-            .subagent_budget
-            .reservations
-            .get(&request.child.session)
-        {
-            if reservation(request, &previous.decision) != *previous {
-                return Err(SessionError::conflict(
-                    "subagent admission identity belongs to different content",
-                ));
-            }
-            // retries of all decisions, including released/refused, do not
-            // append and cannot reapply an obsolete budget update.
-            return Ok(Some(previous.clone()));
+        // retries of all decisions, including released/refused, do not
+        // append and cannot reapply an obsolete budget update.
+        if let Some(previous) = prior_reservation(&owner, request)? {
+            return Ok(Some(previous));
         }
         if owner.state.closed || owner.state.archive.is_some() {
             return Ok(None);
@@ -247,12 +236,7 @@ impl Session {
         }
         let machine = crate::peers::machine_name(&self.config);
         let owner = lock(&self.inner);
-        if let Some(error) = &owner.broken {
-            return Err(error.clone());
-        }
-        if owner.unloaded {
-            return Err(SessionError::closed());
-        }
+        crate::check_loaded(&owner)?;
         binding_from_journal(
             &owner.state.view,
             owner.journal.lines(),
