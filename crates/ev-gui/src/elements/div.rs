@@ -1864,7 +1864,10 @@ impl Interactivity {
             let current_view = window.current_view();
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                 let hovered = hitbox.is_hovered(window);
-                if phase == DispatchPhase::Capture && hovered != was_hovered {
+                if phase == DispatchPhase::Capture
+                    && (hovered != was_hovered
+                        || hovered && has_drag_over_styles && cx.has_active_drag())
+                {
                     cx.notify(current_view);
                 }
             });

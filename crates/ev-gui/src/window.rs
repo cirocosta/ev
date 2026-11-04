@@ -3300,6 +3300,7 @@ impl Window {
                             cursor_offset: position,
                             cursor_style: None,
                         });
+                        self.refresh();
                     }
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
@@ -3370,7 +3371,7 @@ impl Window {
             if event.is::<MouseMoveEvent>() {
                 // If this was a mouse move event, redraw the window so that the
                 // active drag can follow the mouse cursor.
-                self.refresh();
+                self.invalidator.set_dirty(true);
             } else if event.is::<MouseUpEvent>() {
                 // If this was a mouse up event, cancel the active drag and redraw
                 // the window.
