@@ -152,28 +152,28 @@ impl std::ops::Deref for Manager {
 #[doc(hidden)]
 pub struct ManagerState {
     config: Arc<Config>,
-    sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
-    operations: Arc<operations::Operations>,
-    stopped: Arc<AtomicBool>,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    operations: operations::Operations,
+    stopped: AtomicBool,
     /// Summaries of unloaded sessions, kept across restarts.
-    peeks: Arc<Mutex<summaries::Peeks>>,
+    peeks: Mutex<summaries::Peeks>,
     /// One listing at a time fills `peeks`; a concurrent one, such as the
     /// background tick at startup, then reads them instead of decoding the
     /// same journals again. It holds the summaries the last listing
     /// shared, which the next shares again while their sources stand.
-    listing: Arc<Mutex<Shared>>,
+    listing: Mutex<Shared>,
     /// When a listing last read the metadata of every journal it kept a
     /// summary for, and the sessions loaded since, whose journals this
     /// manager may have written. Until the next pass, the other kept
     /// summaries stand without a `stat` each: over tens of thousands of
     /// journals those took most of a listing.
-    stamped: Arc<Mutex<Stamped>>,
+    stamped: Mutex<Stamped>,
     /// The last `ev compute` listing, and the checks it runs.
     compute: Arc<pods::Listing>,
     /// The environments of sessions unloaded while idle: a session's
     /// journal does not keep its environment, which can hold secrets, so a
     /// reload takes it from here. A restart loses it, as before.
-    environments: Arc<Mutex<HashMap<String, BTreeMap<String, String>>>>,
+    environments: Mutex<HashMap<String, BTreeMap<String, String>>>,
     /// Bumped after anything a listing shows may have changed: a loaded
     /// session's summary or shells, or which sessions are loaded.
     generation: Arc<AtomicU64>,
@@ -182,9 +182,9 @@ pub struct ManagerState {
     /// The local children parents follow, on threads they share.
     followers: Arc<delegation::Followers>,
     /// What passive peer reads folded from unloaded journals.
-    passive: Arc<peers::Passive>,
+    passive: peers::Passive,
     /// Repository origins `git` reported for session directories.
-    origins: Arc<origins::Origins>,
+    origins: origins::Origins,
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
@@ -199,22 +199,22 @@ impl Manager {
         }
         let manager = Self(Arc::new(ManagerState {
             config: Arc::new(config),
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-            operations: Arc::default(),
-            stopped: Arc::new(AtomicBool::new(false)),
-            peeks: Arc::new(Mutex::new(summaries::Peeks {
+            sessions: Mutex::default(),
+            operations: operations::Operations::default(),
+            stopped: AtomicBool::new(false),
+            peeks: Mutex::new(summaries::Peeks {
                 pending: true,
                 ..summaries::Peeks::default()
-            })),
-            listing: Arc::default(),
-            stamped: Arc::default(),
+            }),
+            listing: Mutex::default(),
+            stamped: Mutex::default(),
             compute: Arc::default(),
-            environments: Arc::default(),
+            environments: Mutex::default(),
             generation: Arc::default(),
             dormancy: Arc::default(),
             followers: Arc::default(),
-            passive: Arc::default(),
-            origins: Arc::default(),
+            passive: peers::Passive::default(),
+            origins: origins::Origins::default(),
         }));
         manager.recover_lifecycle()?;
         // finish volume creations and removals a crash interrupted; later
