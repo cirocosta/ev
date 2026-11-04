@@ -4,7 +4,7 @@ use arrayvec::ArrayVec;
 pub use cursor::{Cursor, FilterCursor, Iter};
 use std::marker::PhantomData;
 use std::mem;
-use std::{cmp::Ordering, fmt, iter::FromIterator, sync::Arc};
+use std::{cmp::Ordering, fmt, sync::Arc};
 
 #[cfg(test)]
 pub const TREE_BASE: usize = 2;
@@ -18,13 +18,6 @@ pub trait Item: Clone {
     type Summary: Summary;
 
     fn summary(&self, cx: <Self::Summary as Summary>::Context<'_>) -> Self::Summary;
-}
-
-/// An [`Item`] whose summary has a specific key that can be used to identify it
-pub trait KeyedItem: Item {
-    type Key: for<'a> Dimension<'a, Self::Summary> + Ord;
-
-    fn key(&self) -> Self::Key;
 }
 
 /// A type that describes the Sum of all [`Item`]s in a subtree of the [`SumTree`]
@@ -374,15 +367,6 @@ impl<T: Item> SumTree<T> {
         FilterCursor::new(self, cx, filter_node)
     }
 
-    #[allow(dead_code)]
-    pub fn first(&self) -> Option<&T> {
-        self.leftmost_leaf().0.items().first()
-    }
-
-    pub fn last(&self) -> Option<&T> {
-        self.rightmost_leaf().0.items().last()
-    }
-
     pub fn summary(&self) -> &T::Summary {
         match self.0.as_ref() {
             Node::Internal { summary, .. } => summary,
@@ -402,18 +386,6 @@ impl<T: Item> SumTree<T> {
         I: IntoIterator<Item = T>,
     {
         self.append(Self::from_iter(iter, cx), cx);
-    }
-
-    pub fn push(&mut self, item: T, cx: <T::Summary as Summary>::Context<'_>) {
-        let summary = item.summary(cx);
-        self.append(
-            SumTree(Arc::new(Node::Leaf {
-                summary: summary.clone(),
-                items: ArrayVec::from_iter(Some(item)),
-                item_summaries: ArrayVec::from_iter(Some(summary)),
-            })),
-            cx,
-        );
     }
 
     pub fn append(&mut self, other: Self, cx: <T::Summary as Summary>::Context<'_>) {
@@ -569,24 +541,6 @@ impl<T: Item> SumTree<T> {
             child_trees,
         }))
     }
-
-    fn leftmost_leaf(&self) -> &Self {
-        match *self.0 {
-            Node::Leaf { .. } => self,
-            Node::Internal {
-                ref child_trees, ..
-            } => child_trees.first().unwrap().leftmost_leaf(),
-        }
-    }
-
-    fn rightmost_leaf(&self) -> &Self {
-        match *self.0 {
-            Node::Leaf { .. } => self,
-            Node::Internal {
-                ref child_trees, ..
-            } => child_trees.last().unwrap().rightmost_leaf(),
-        }
-    }
 }
 
 impl<T: Item + PartialEq> PartialEq for SumTree<T> {
@@ -596,31 +550,6 @@ impl<T: Item + PartialEq> PartialEq for SumTree<T> {
 }
 
 impl<T: Item + Eq> Eq for SumTree<T> {}
-
-impl<T: KeyedItem> SumTree<T> {
-    pub fn insert_or_replace<'a, 'b>(
-        &'a mut self,
-        item: T,
-        cx: <T::Summary as Summary>::Context<'b>,
-    ) -> Option<T> {
-        let mut replaced = None;
-        {
-            let mut cursor = self.cursor::<T::Key>(cx);
-            let mut new_tree = cursor.slice(&item.key(), Bias::Left);
-            if let Some(cursor_item) = cursor.item()
-                && cursor_item.key() == item.key()
-            {
-                replaced = Some(cursor_item.clone());
-                cursor.next();
-            }
-            new_tree.push(item, cx);
-            new_tree.append(cursor.suffix(), cx);
-            drop(cursor);
-            *self = new_tree
-        };
-        replaced
-    }
-}
 
 impl<T, S> Default for SumTree<T>
 where
@@ -1071,14 +1000,6 @@ mod tests {
                 contains_even: (*self & 1) == 0,
                 max: *self,
             }
-        }
-    }
-
-    impl KeyedItem for u8 {
-        type Key = u8;
-
-        fn key(&self) -> Self::Key {
-            *self
         }
     }
 
