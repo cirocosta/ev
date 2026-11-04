@@ -29,9 +29,6 @@ pub(super) fn diff_inside(cwd: &str, path: &str) -> bool {
     }
     let cwd = Path::new(cwd);
     let path = Path::new(path);
-    if !cwd.is_absolute() || path.as_os_str().is_empty() {
-        return false;
-    }
     // ordinary paths need no owned buffers; only parent steps need resolution.
     if !cwd
         .components()
@@ -40,20 +37,19 @@ pub(super) fn diff_inside(cwd: &str, path: &str) -> bool {
     {
         return !path.is_absolute() || path.starts_with(cwd);
     }
-    let Some(root) = normalized_absolute(cwd, Path::new("/")) else {
+    let top = Path::new("/");
+    let Some((root, _)) = normalized(cwd, top, top) else {
         return false;
     };
-    let (Some(path), Some(path_without_escape)) = (
-        normalized_absolute(path, cwd),
-        normalized_beneath(path, cwd, &root),
-    ) else {
+    let Some((path, escaped)) = normalized(path, cwd, &root) else {
         return false;
     };
-    path.starts_with(root) && path_without_escape
+    path.starts_with(root) && !escaped
 }
 
-/// Resolves a path only when its components never escape `base`.
-fn normalized_beneath(path: &Path, base: &Path, root: &Path) -> Option<bool> {
+/// Resolves components lexically without probing the filesystem, and says
+/// whether a parent step ever left `root` on the way.
+fn normalized(path: &Path, base: &Path, root: &Path) -> Option<(PathBuf, bool)> {
     let mut resolved = if path.is_absolute() {
         PathBuf::from("/")
     } else {
@@ -73,27 +69,5 @@ fn normalized_beneath(path: &Path, base: &Path, root: &Path) -> Option<bool> {
             Component::Prefix(_) => return None,
         }
     }
-    Some(!escaped)
-}
-
-/// Resolves components lexically without probing the filesystem.
-fn normalized_absolute(path: &Path, base: &Path) -> Option<PathBuf> {
-    let mut resolved = if path.is_absolute() {
-        PathBuf::from("/")
-    } else {
-        base.to_path_buf()
-    };
-    for component in path.components() {
-        match component {
-            Component::RootDir | Component::CurDir => {}
-            Component::ParentDir => {
-                if !resolved.pop() {
-                    return None;
-                }
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::Prefix(_) => return None,
-        }
-    }
-    Some(resolved)
+    Some((resolved, escaped))
 }
