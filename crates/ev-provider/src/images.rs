@@ -48,6 +48,11 @@ pub(crate) fn messages(request: &Request) -> impl Iterator<Item = Arc<Message>> 
 }
 /// The most images a request shows; earlier ones become notes.
 const SHOWN: usize = 8;
+/// The most image bytes a request shows, about 24 MiB once encoded. An endpoint
+/// refusing a large body refuses every later request too, as history repeats
+/// the images. This leaves room for the conversation under a 32 MiB limit, and
+/// one image of the largest size a session stores still fits.
+const SHOWN_BYTES: u64 = 18 << 20;
 /// Images leave the request this many at a time. A provider caches a
 /// prompt only as far as the next request repeats it, and an image that
 /// becomes a note rewrites the history after it: aging one image per
@@ -58,16 +63,35 @@ const AGING: usize = 4;
 fn left_out(count: usize) -> usize {
     count.saturating_sub(SHOWN).div_ceil(AGING) * AGING
 }
+/// `left_out`, then further chunks while the rest exceed `SHOWN_BYTES`, always
+/// keeping the newest image. As images only arrive, the cut only moves forward.
+fn left_out_of(request: &Request) -> usize {
+    let sizes = || {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| &message.attachments)
+            .map(|attachment| u64::try_from(attachment.size).unwrap_or_default())
+    };
+    let count = sizes().count();
+    let mut skip = left_out(count);
+    let mut shown: u64 = sizes().skip(skip).sum();
+    while shown > SHOWN_BYTES && skip + 1 < count {
+        let chunk = AGING.min(count - 1 - skip);
+        shown -= sizes().skip(skip).take(chunk).sum::<u64>();
+        skip += chunk;
+    }
+    skip
+}
 pub(crate) struct Budget<'a> {
     request: &'a Request,
     skip: usize,
 }
 impl<'a> Budget<'a> {
     pub(crate) fn new(request: &'a Request) -> Self {
-        let count: usize = request.messages.iter().map(|m| m.attachments.len()).sum();
         Self {
             request,
-            skip: left_out(count),
+            skip: left_out_of(request),
         }
     }
     pub(crate) fn parts(
@@ -203,6 +227,44 @@ mod tests {
         }
         // 32 images beyond the first 8 age out in 8 steps, not 32.
         assert_eq!(changes, 8);
+    }
+    /// The images a request shows, of ones of these sizes in MiB.
+    fn shown(sizes: &[i64]) -> Vec<String> {
+        let attachments = sizes.iter().enumerate().map(|(index, size)| Attachment {
+            size: size << 20,
+            ..image(index)
+        });
+        let request = Request {
+            messages: vec![Arc::new(Message {
+                role: "user".into(),
+                attachments: attachments.collect(),
+                ..Message::default()
+            })],
+            blobs: Some(Arc::new(|id: &str| Ok(id.as_bytes().to_vec()))),
+            ..Request::default()
+        };
+        Budget::new(&request)
+            .parts(&request.messages[0], false, None, "model")
+            .iter()
+            .filter(|part| part["type"] == "input_image")
+            .map(|part| part["image_url"].as_str().unwrap().to_owned())
+            .collect()
+    }
+    #[test]
+    fn images_beyond_the_byte_budget_age_out_in_chunks() {
+        // 8 images fit the count, but no request could carry their bytes.
+        assert_eq!(shown(&[16; 8]).len(), 1);
+        // under the budget, nothing changes.
+        assert_eq!(shown(&[2; 8]).len(), 8);
+        assert_eq!(shown(&[1, 2, 3, 4, 8]).len(), 5);
+        // a chunk leaves together, so earlier images keep their place until
+        // the next one must.
+        assert_eq!(shown(&[6, 6, 6, 6, 1]).len(), 1);
+        assert_eq!(shown(&[6, 6, 6, 6, 1, 1, 1, 1, 1, 1]).len(), 6);
+        // the newest image stays, even where a chunk would take it too.
+        let newest = shown(&[1, 1, 16, 16]);
+        assert_eq!(newest.len(), 1);
+        assert!(newest[0].ends_with(&STANDARD.encode("3")), "{newest:?}");
     }
     #[test]
     fn latest_images_are_loaded_and_missing_blobs_become_notes() {
