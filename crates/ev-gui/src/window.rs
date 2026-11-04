@@ -869,11 +869,6 @@ pub struct Window {
     /// text system's lock or the atlas's. Glyph tiles stay in the atlas.
     glyph_tiles: FxHashMap<RenderGlyphParams, Option<(Bounds<DevicePixels>, crate::AtlasTile)>>,
     text_system: Arc<WindowTextSystem>,
-    rem_size: Pixels,
-    /// The stack of override values for the window's rem size.
-    ///
-    /// This is used by `with_rem_size` to allow rendering an element tree with
-    /// a given rem size.
     pub(crate) viewport_size: Size<Pixels>,
     layout_engine: Option<LayoutEngine>,
     pub(crate) root: Option<AnyView>,
@@ -1235,7 +1230,6 @@ impl Window {
             painted_images: Vec::new(),
             glyph_tiles: FxHashMap::default(),
             text_system,
-            rem_size: px(16.),
             viewport_size: content_size,
             layout_engine: Some(LayoutEngine::new()),
             root: None,
@@ -1836,10 +1830,9 @@ impl Window {
         self.scale_factor
     }
 
-    /// The size of an em for the base font of the application. Adjusting this value allows the
-    /// UI to scale, just like zooming a web page.
+    /// The size of a rem, the unit of `Rems` lengths. It is fixed at 16px.
     pub fn rem_size(&self) -> Pixels {
-        self.rem_size
+        px(16.)
     }
 
     /// Acquire a globally unique identifier for the given ElementId.
