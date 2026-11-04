@@ -158,7 +158,10 @@ impl SessionView {
                     .and_then(|t| t.entries.get(key.entry))
                     && let Some(Item::Tool(tool)) = turn.items.get(key.item)
                 {
-                    terminal.set_metadata(crate::cards::experiment_metadata(&tool.call));
+                    terminal.set_metadata(
+                        crate::cards::experiment_metadata(&tool.call),
+                        tool.call.name == "experiment",
+                    );
                 }
                 terminal.on_resize(Rc::new(move |cx| {
                     let _ = resize.update(cx, |view, cx| {

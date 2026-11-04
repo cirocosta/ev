@@ -132,6 +132,7 @@ pub(crate) struct Terminal {
     command: String,
     timing: Option<String>,
     metadata: Option<String>,
+    experiment: bool,
     title: String,
     id: String,
     seen: usize,
@@ -155,6 +156,7 @@ impl Terminal {
             command,
             timing: None,
             metadata: None,
+            experiment: false,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -167,8 +169,29 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn set_metadata(&mut self, metadata: Option<String>) {
+    pub(crate) fn set_metadata(&mut self, metadata: Option<String>, experiment: bool) {
         self.metadata = metadata;
+        self.experiment = experiment;
+    }
+
+    fn action_title(&self) -> String {
+        let action = if self.tail.completed {
+            "Ran"
+        } else if self.tail.running == Some(true) {
+            "Started"
+        } else if self.tail.observed {
+            "Observed"
+        } else {
+            "Requested"
+        };
+        let subject = if self.experiment {
+            " experiment:"
+        } else if matches!(action, "Requested" | "Observed") {
+            " command"
+        } else {
+            ""
+        };
+        format!("{action}{subject} {}", self.title)
     }
 
     fn status_detail(&self) -> Option<String> {
@@ -411,11 +434,7 @@ impl Terminal {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(if self.collapsed {
-                                self.title.clone()
-                            } else {
-                                "Terminal".into()
-                            }),
+                            .child(self.action_title()),
                     ),
             )
             .child(
