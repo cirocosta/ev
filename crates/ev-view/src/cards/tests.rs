@@ -222,6 +222,7 @@ fn approval_identity_requires_both_call_id_and_callable_in_this_turn() {
         end: None,
         items: vec![ev_protocol::Item::Tool(tool)],
         calls: vec![],
+        prompts: 0..0,
     };
     assert_eq!(
         approval_label(&turn, &approval).as_deref(),
@@ -258,6 +259,7 @@ fn approval_bar_scopes_paths_without_changing_commands_or_identity() {
             end: None,
             items: vec![ev_protocol::Item::Tool(tool)],
             calls: vec![],
+            prompts: 0..0,
         };
         assert_eq!(approval_hint(&turn, &approval, ""), Some(expected.clone()));
         let scoped = if name == "read_file" {
