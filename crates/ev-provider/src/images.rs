@@ -64,7 +64,10 @@ fn left_out(count: usize) -> usize {
     count.saturating_sub(SHOWN).div_ceil(AGING) * AGING
 }
 /// `left_out`, then further chunks while the rest exceed `SHOWN_BYTES`, always
-/// keeping the newest image. As images only arrive, the cut only moves forward.
+/// keeping the newest image. That clip moves the cut off the chunk grid, so large
+/// images rewrite more history: 5 MiB ones about every other new image, and ones
+/// over 9 MiB each new image. This costs only cache. The cut moves forward as
+/// images arrive, and back when compaction shrinks the history.
 fn left_out_of(request: &Request) -> usize {
     let sizes = || {
         request
@@ -75,11 +78,8 @@ fn left_out_of(request: &Request) -> usize {
     };
     let count = sizes().count();
     let mut skip = left_out(count);
-    let mut shown: u64 = sizes().skip(skip).sum();
-    while shown > SHOWN_BYTES && skip + 1 < count {
-        let chunk = AGING.min(count - 1 - skip);
-        shown -= sizes().skip(skip).take(chunk).sum::<u64>();
-        skip += chunk;
+    while skip + 1 < count && sizes().skip(skip).sum::<u64>() > SHOWN_BYTES {
+        skip += AGING.min(count - 1 - skip);
     }
     skip
 }
