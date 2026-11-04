@@ -127,6 +127,25 @@ fn program_sums_a_complete_window_and_reads_uncapped_shell_data() {
 }
 
 #[test]
+fn a_program_result_enters_context_capped_and_its_end_survives() {
+    let source = r#"(concat
+        (get (call "shell" (object "action" "run" "command" "head -c 300000 /dev/zero | tr '\\0' x" "yield_ms" 5000)) "data" "output")
+        "the end")"#;
+    let script = Script::new(vec![program("outer", source)]);
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("measure")).unwrap();
+    done(&session);
+    let result = outer(&session, "outer");
+    assert_eq!(result["failed"], false);
+    let shown = text(&result, "text");
+    assert!(shown.len() <= ev_tools::MAX_OUTPUT, "{}", shown.len());
+    assert!(shown.contains("bytes omitted"));
+    assert!(shown.trim_end_matches('"').ends_with("the end"));
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn nested_effects_are_journaled_before_approval_and_denial_stops_the_program() {
     let source = r#"(do (call "write_file" (object "path" "first" "content" "x"))
                         (call "write_file" (object "path" "second" "content" "y")))"#;
