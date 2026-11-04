@@ -1164,43 +1164,71 @@ fn codex_completion_retries_after_output() {
     assert_eq!(requests[0], requests[1]);
 }
 #[test]
-fn codex_compaction_idle_timeout_bounds_headers_stream_and_error_body() {
-    for head in [
-        "",
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
-        "HTTP/1.1 503 Busy\r\nContent-Length: 1000\r\n\r\n",
-    ] {
-        let temp = tempfile::tempdir().unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}/responses", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            stream.write_all(head.as_bytes()).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
-            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-        });
-        let mut provider = codex_fixture(&temp, &address);
-        provider.set_compaction_read_timeout(Duration::from_millis(100));
-        let error = provider
-            .compact(
-                &Request {
-                    single_attempt: true,
-                    ..Request::default()
-                },
-                &AtomicBool::new(false),
-            )
+fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
+    let single = Request {
+        single_attempt: true,
+        ..Request::default()
+    };
+    for compact in [false, true] {
+        for head in [
+            "",
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
+            "HTTP/1.1 503 Busy\r\nContent-Length: 1000\r\n\r\n",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = format!("http://{}/responses", listener.local_addr().unwrap());
+            let handle = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                stream.write_all(head.as_bytes()).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+            });
+            let mut provider = codex_fixture(&temp, &address);
+            provider.set_read_timeout(Duration::from_millis(100));
+            let cancel = AtomicBool::new(false);
+            let error = if compact {
+                provider.compact(&single, &cancel)
+            } else {
+                provider.complete(&single, &cancel, &mut |_| {})
+            }
             .unwrap_err();
-        handle.join().unwrap();
-        assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
-        assert!(error.to_string().contains("timed out"), "{error}");
-        assert!(!matches!(error.cause(), Error::Cancelled));
+            handle.join().unwrap();
+            assert!(matches!(error.cause(), Error::Stalled(_)), "{error:?}");
+            assert!(error.to_string().contains("timed out"), "{error}");
+        }
     }
 }
+/// A stalled attempt is a billed rerun of a whole reply, so it gets one more.
 #[test]
-fn codex_compaction_read_timeout_resets_on_heartbeats() {
+fn codex_stall_is_retried_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/responses", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            held.push(stream);
+        }
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(listener.accept().is_err(), "a third attempt arrived");
+    });
+    let mut provider = codex_fixture(&temp, &address);
+    provider.set_read_timeout(Duration::from_millis(100));
+    let error = provider
+        .complete(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    handle.join().unwrap();
+    assert!(matches!(error.cause(), Error::Stalled(_)), "{error:?}");
+}
+#[test]
+fn codex_read_timeout_resets_on_heartbeats() {
     let temp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/responses", listener.local_addr().unwrap());
@@ -1217,7 +1245,7 @@ fn codex_compaction_read_timeout_resets_on_heartbeats() {
         stream.write_all(body.as_bytes()).unwrap();
     });
     let mut provider = codex_fixture(&temp, &address);
-    provider.set_compaction_read_timeout(Duration::from_secs(1));
+    provider.set_read_timeout(Duration::from_secs(1));
     let started = Instant::now();
     let response = provider
         .compact(
