@@ -2363,7 +2363,11 @@ mod compaction_tests {
                     output_tokens: 2,
                     ..Default::default()
                 },
-                ..Default::default()
+                stats: ev_provider::Stats {
+                    retries: 2,
+                    retry_wait: std::time::Duration::from_millis(600),
+                    ..Default::default()
+                },
             })
         }
     }
@@ -2394,9 +2398,11 @@ mod compaction_tests {
                 .collect();
             assert_eq!(finished.len(), 2);
             for attempt in finished {
+                let call = &attempt["compact_attempt"]["call"];
+                assert_eq!(call["usage"]["input_tokens"], 7);
                 assert_eq!(
-                    attempt["compact_attempt"]["call"]["usage"]["input_tokens"],
-                    7
+                    (&call["retries"], &call["retry_wait_ms"]),
+                    (&json!(2), &json!(600))
                 );
             }
         });
