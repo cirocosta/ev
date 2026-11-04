@@ -60,7 +60,7 @@ the ground up; read them in order if you are new to gpui. The
 | [Async](ev-gui/async.md) | Executors, tasks, cancellation, timers, the dispatcher |
 | [Elements](ev-gui/elements.md) | Views, components, the element phases, `div` |
 | [Custom elements](ev-gui/custom-elements.md) | Writing your own element, phase by phase |
-| [Layout and style](ev-gui/layout-and-style.md) | `Style`, the fluent API, refinements, taffy, units |
+| [Layout and style](ev-gui/layout-and-style.md) | `Style`, the fluent API, refinements, the layout engine, units |
 | [Frames](ev-gui/frames.md) | Invalidation, the frame clock, view caching, hit testing |
 | [Input](ev-gui/input.md) | Mouse and key dispatch, focus, actions, keymaps, IME |
 | [Text](ev-gui/text.md) | Fonts, shaping, line layout caches, wrapping |
