@@ -4,7 +4,7 @@ mod context;
 pub use binding::*;
 pub use context::*;
 
-use crate::{Action, AsKeystroke, Keystroke, is_no_action};
+use crate::{Action, AsKeystroke};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use smallvec::SmallVec;
 use std::any::TypeId;
@@ -19,7 +19,6 @@ pub struct KeymapVersion(usize);
 pub struct Keymap {
     bindings: Vec<KeyBinding>,
     binding_indices_by_action_id: HashMap<TypeId, SmallVec<[usize; 3]>>,
-    no_action_binding_indices: Vec<usize>,
     version: KeymapVersion,
 }
 
@@ -44,14 +43,10 @@ impl Keymap {
     pub fn add_bindings<T: IntoIterator<Item = KeyBinding>>(&mut self, bindings: T) {
         for binding in bindings {
             let action_id = binding.action().as_any().type_id();
-            if is_no_action(&*binding.action) {
-                self.no_action_binding_indices.push(self.bindings.len());
-            } else {
-                self.binding_indices_by_action_id
-                    .entry(action_id)
-                    .or_default()
-                    .push(self.bindings.len());
-            }
+            self.binding_indices_by_action_id
+                .entry(action_id)
+                .or_default()
+                .push(self.bindings.len());
             self.bindings.push(binding);
         }
 
@@ -62,7 +57,6 @@ impl Keymap {
     pub fn clear(&mut self) {
         self.bindings.clear();
         self.binding_indices_by_action_id.clear();
-        self.no_action_binding_indices.clear();
         self.version.0 += 1;
     }
 
@@ -90,39 +84,8 @@ impl Keymap {
                 return None;
             }
 
-            for null_ix in &self.no_action_binding_indices {
-                if null_ix > ix {
-                    let null_binding = &self.bindings[*null_ix];
-                    if null_binding.keystrokes == binding.keystrokes {
-                        let null_binding_matches =
-                            match (&null_binding.context_predicate, &binding.context_predicate) {
-                                (None, _) => true,
-                                (Some(_), None) => false,
-                                (Some(null_predicate), Some(predicate)) => {
-                                    null_predicate.is_superset(predicate)
-                                }
-                            };
-                        if null_binding_matches {
-                            return None;
-                        }
-                    }
-                }
-            }
-
             Some(binding)
         })
-    }
-
-    /// Returns all bindings that might match the input without checking context. The bindings
-    /// returned in precedence order (reverse of the order they were added to the keymap).
-    pub fn all_bindings_for_input(&self, input: &[Keystroke]) -> Vec<KeyBinding> {
-        self.bindings()
-            .rev()
-            .filter_map(|binding| {
-                binding.match_keystrokes(input).filter(|pending| !pending)?;
-                Some(binding.clone())
-            })
-            .collect()
     }
 
     /// Returns a list of bindings that match the given input, and a boolean indicating whether or
@@ -135,10 +98,6 @@ impl Keymap {
     ///
     /// In the case of multiple bindings at the same depth, the ones added to the keymap later take
     /// precedence. User bindings are added after built-in bindings so that they take precedence.
-    ///
-    /// If a user has disabled a binding with `"x": null` it will not be returned. Disabled bindings
-    /// are evaluated with the same precedence rules so you can disable a rule in a given context
-    /// only.
     pub fn bindings_for_input(
         &self,
         input: &[impl AsKeystroke],
@@ -170,20 +129,6 @@ impl Keymap {
         let mut first_binding_index = None;
 
         for (_, ix, binding) in matched_bindings {
-            if is_no_action(&*binding.action) {
-                // Only break if this is a user-defined NoAction binding
-                // This allows user keymaps to override base keymap NoAction bindings
-                if let Some(meta) = binding.meta {
-                    if meta.0 == 0 {
-                        break;
-                    }
-                } else {
-                    // If no meta is set, assume it's a user binding for safety
-                    break;
-                }
-                // For non-user NoAction bindings, continue searching for user overrides
-                continue;
-            }
             bindings.push(binding.clone());
             first_binding_index.get_or_insert(ix);
         }
@@ -193,10 +138,6 @@ impl Keymap {
             if let Some(binding_ix) = first_binding_index
                 && binding_ix > ix
             {
-                continue;
-            }
-            if is_no_action(&*binding.action) {
-                pending.remove(&&binding.keystrokes);
                 continue;
             }
             pending.insert(&binding.keystrokes);
@@ -218,19 +159,16 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_gui::NoAction;
+    use crate::Keystroke;
 
-    actions!(
-        test_only,
-        [ActionAlpha, ActionBeta, ActionGamma, ActionDelta,]
-    );
+    actions!(test_only, [ActionAlpha, ActionBeta, ActionGamma,]);
 
     #[test]
     fn test_keymap() {
         let bindings = [
             KeyBinding::new("ctrl-a", ActionAlpha {}, None),
             KeyBinding::new("ctrl-a", ActionBeta {}, Some("pane")),
-            KeyBinding::new("ctrl-a", ActionGamma {}, Some("editor && mode==full")),
+            KeyBinding::new("ctrl-a", ActionGamma {}, Some("editor && full")),
         ];
 
         let mut keymap = Keymap::default();
@@ -239,29 +177,26 @@ mod tests {
         // global bindings are enabled in all contexts
         assert_eq!(keymap.binding_enabled(&bindings[0], &[]), Some(0));
         assert_eq!(
-            keymap.binding_enabled(&bindings[0], &[KeyContext::parse("terminal").unwrap()]),
+            keymap.binding_enabled(&bindings[0], &[KeyContext::from("terminal")]),
             Some(1)
         );
 
         // contextual bindings are enabled in contexts that match their predicate
         assert_eq!(
-            keymap.binding_enabled(&bindings[1], &[KeyContext::parse("barf x=y").unwrap()]),
+            keymap.binding_enabled(&bindings[1], &[KeyContext::from("barf x")]),
             None
         );
         assert_eq!(
-            keymap.binding_enabled(&bindings[1], &[KeyContext::parse("pane x=y").unwrap()]),
+            keymap.binding_enabled(&bindings[1], &[KeyContext::from("pane x")]),
             Some(1)
         );
 
         assert_eq!(
-            keymap.binding_enabled(&bindings[2], &[KeyContext::parse("editor").unwrap()]),
+            keymap.binding_enabled(&bindings[2], &[KeyContext::from("editor")]),
             None
         );
         assert_eq!(
-            keymap.binding_enabled(
-                &bindings[2],
-                &[KeyContext::parse("editor mode=full").unwrap()]
-            ),
+            keymap.binding_enabled(&bindings[2], &[KeyContext::from("editor full")]),
             Some(1)
         );
     }
@@ -278,10 +213,7 @@ mod tests {
 
         let (result, pending) = keymap.bindings_for_input(
             &[Keystroke::parse("ctrl-a").unwrap()],
-            &[
-                KeyContext::parse("pane").unwrap(),
-                KeyContext::parse("editor").unwrap(),
-            ],
+            &[KeyContext::from("pane"), KeyContext::from("editor")],
         );
 
         assert!(!pending);
@@ -291,259 +223,9 @@ mod tests {
     }
 
     #[test]
-    fn test_keymap_disabled() {
-        let bindings = [
-            KeyBinding::new("ctrl-a", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-b", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-a", NoAction {}, Some("editor && mode==full")),
-            KeyBinding::new("ctrl-b", NoAction {}, None),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // binding is only enabled in a specific context
-        assert!(
-            keymap
-                .bindings_for_input(
-                    &[Keystroke::parse("ctrl-a").unwrap()],
-                    &[KeyContext::parse("barf").unwrap()],
-                )
-                .0
-                .is_empty()
-        );
-        assert!(
-            !keymap
-                .bindings_for_input(
-                    &[Keystroke::parse("ctrl-a").unwrap()],
-                    &[KeyContext::parse("editor").unwrap()],
-                )
-                .0
-                .is_empty()
-        );
-
-        // binding is disabled in a more specific context
-        assert!(
-            keymap
-                .bindings_for_input(
-                    &[Keystroke::parse("ctrl-a").unwrap()],
-                    &[KeyContext::parse("editor mode=full").unwrap()],
-                )
-                .0
-                .is_empty()
-        );
-
-        // binding is globally disabled
-        assert!(
-            keymap
-                .bindings_for_input(
-                    &[Keystroke::parse("ctrl-b").unwrap()],
-                    &[KeyContext::parse("barf").unwrap()],
-                )
-                .0
-                .is_empty()
-        );
-    }
-
-    #[test]
-    /// Tests for https://github.com/zed-industries/zed/issues/30259
-    fn test_multiple_keystroke_binding_disabled() {
-        let bindings = [
-            KeyBinding::new("space w w", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("space w w", NoAction {}, Some("editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let space = || Keystroke::parse("space").unwrap();
-        let w = || Keystroke::parse("w").unwrap();
-
-        let space_w = [space(), w()];
-        let space_w_w = [space(), w(), w()];
-
-        let workspace_context = || [KeyContext::parse("workspace").unwrap()];
-
-        let editor_workspace_context = || {
-            [
-                KeyContext::parse("workspace").unwrap(),
-                KeyContext::parse("editor").unwrap(),
-            ]
-        };
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let space_workspace = keymap.bindings_for_input(&[space()], &workspace_context());
-        assert!(space_workspace.0.is_empty());
-        assert!(space_workspace.1);
-
-        let space_editor = keymap.bindings_for_input(&[space()], &editor_workspace_context());
-        assert!(space_editor.0.is_empty());
-        assert!(!space_editor.1);
-
-        // Ensure `space w` results in pending input on the workspace, but not editor
-        let space_w_workspace = keymap.bindings_for_input(&space_w, &workspace_context());
-        assert!(space_w_workspace.0.is_empty());
-        assert!(space_w_workspace.1);
-
-        let space_w_editor = keymap.bindings_for_input(&space_w, &editor_workspace_context());
-        assert!(space_w_editor.0.is_empty());
-        assert!(!space_w_editor.1);
-
-        // Ensure `space w w` results in the binding in the workspace, but not in the editor
-        let space_w_w_workspace = keymap.bindings_for_input(&space_w_w, &workspace_context());
-        assert!(!space_w_w_workspace.0.is_empty());
-        assert!(!space_w_w_workspace.1);
-
-        let space_w_w_editor = keymap.bindings_for_input(&space_w_w, &editor_workspace_context());
-        assert!(space_w_w_editor.0.is_empty());
-        assert!(!space_w_w_editor.1);
-
-        // Now test what happens if we have another binding defined AFTER the NoAction
-        // that should result in pending
-        let bindings = [
-            KeyBinding::new("space w w", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("space w w", NoAction {}, Some("editor")),
-            KeyBinding::new("space w x", ActionAlpha {}, Some("editor")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let space_editor = keymap.bindings_for_input(&[space()], &editor_workspace_context());
-        assert!(space_editor.0.is_empty());
-        assert!(space_editor.1);
-
-        // Now test what happens if we have another binding defined BEFORE the NoAction
-        // that should result in pending
-        let bindings = [
-            KeyBinding::new("space w w", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("space w x", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("space w w", NoAction {}, Some("editor")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let space_editor = keymap.bindings_for_input(&[space()], &editor_workspace_context());
-        assert!(space_editor.0.is_empty());
-        assert!(space_editor.1);
-
-        // Now test what happens if we have another binding defined at a higher context
-        // that should result in pending
-        let bindings = [
-            KeyBinding::new("space w w", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("space w x", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("space w w", NoAction {}, Some("editor")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let space_editor = keymap.bindings_for_input(&[space()], &editor_workspace_context());
-        assert!(space_editor.0.is_empty());
-        assert!(space_editor.1);
-    }
-
-    #[test]
-    fn test_override_multikey() {
-        let bindings = [
-            KeyBinding::new("ctrl-w left", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-w", NoAction {}, Some("editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-w").unwrap()],
-            &[KeyContext::parse("editor").unwrap()],
-        );
-        assert!(result.is_empty());
-        assert!(pending);
-
-        let bindings = [
-            KeyBinding::new("ctrl-w left", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-w", ActionBeta {}, Some("editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-w").unwrap()],
-            &[KeyContext::parse("editor").unwrap()],
-        );
-        assert_eq!(result.len(), 1);
-        assert!(!pending);
-    }
-
-    #[test]
-    fn test_simple_disable() {
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-x", NoAction {}, Some("editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x").unwrap()],
-            &[KeyContext::parse("editor").unwrap()],
-        );
-        assert!(result.is_empty());
-        assert!(!pending);
-    }
-
-    #[test]
-    fn test_fail_to_disable() {
-        // disabled at the wrong level
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionAlpha {}, Some("editor")),
-            KeyBinding::new("ctrl-x", NoAction {}, Some("workspace")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x").unwrap()],
-            &[
-                KeyContext::parse("workspace").unwrap(),
-                KeyContext::parse("editor").unwrap(),
-            ],
-        );
-        assert_eq!(result.len(), 1);
-        assert!(!pending);
-    }
-
-    #[test]
-    fn test_disable_deeper() {
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionAlpha {}, Some("workspace")),
-            KeyBinding::new("ctrl-x", NoAction {}, Some("editor")),
-        ];
-
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        // Ensure `space` results in pending input on the workspace, but not editor
-        let (result, pending) = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x").unwrap()],
-            &[
-                KeyContext::parse("workspace").unwrap(),
-                KeyContext::parse("editor").unwrap(),
-            ],
-        );
-        assert_eq!(result.len(), 0);
-        assert!(!pending);
-    }
-
-    #[test]
     fn test_pending_match_enabled() {
         let bindings = [
-            KeyBinding::new("ctrl-x", ActionBeta, Some("vim_mode == normal")),
+            KeyBinding::new("ctrl-x", ActionBeta, Some("normal")),
             KeyBinding::new("ctrl-x 0", ActionAlpha, Some("Workspace")),
         ];
         let mut keymap = Keymap::default();
@@ -552,11 +234,10 @@ mod tests {
         let matched = keymap.bindings_for_input(
             &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
             &[
-                KeyContext::parse("Workspace"),
-                KeyContext::parse("Pane"),
-                KeyContext::parse("Editor vim_mode=normal"),
-            ]
-            .map(Result::unwrap),
+                KeyContext::from("Workspace"),
+                KeyContext::from("Pane"),
+                KeyContext::from("Editor normal"),
+            ],
         );
         assert_eq!(matched.0.len(), 1);
         assert!(matched.0[0].action.partial_eq(&ActionBeta));
@@ -564,52 +245,10 @@ mod tests {
     }
 
     #[test]
-    fn test_pending_match_enabled_extended() {
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionBeta, Some("vim_mode == normal")),
-            KeyBinding::new("ctrl-x 0", NoAction, Some("Workspace")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let matched = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
-            &[
-                KeyContext::parse("Workspace"),
-                KeyContext::parse("Pane"),
-                KeyContext::parse("Editor vim_mode=normal"),
-            ]
-            .map(Result::unwrap),
-        );
-        assert_eq!(matched.0.len(), 1);
-        assert!(matched.0[0].action.partial_eq(&ActionBeta));
-        assert!(!matched.1);
-        let bindings = [
-            KeyBinding::new("ctrl-x", ActionBeta, Some("Workspace")),
-            KeyBinding::new("ctrl-x 0", NoAction, Some("vim_mode == normal")),
-        ];
-        let mut keymap = Keymap::default();
-        keymap.add_bindings(bindings);
-
-        let matched = keymap.bindings_for_input(
-            &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
-            &[
-                KeyContext::parse("Workspace"),
-                KeyContext::parse("Pane"),
-                KeyContext::parse("Editor vim_mode=normal"),
-            ]
-            .map(Result::unwrap),
-        );
-        assert_eq!(matched.0.len(), 1);
-        assert!(matched.0[0].action.partial_eq(&ActionBeta));
-        assert!(!matched.1);
-    }
-
-    #[test]
     fn test_overriding_prefix() {
         let bindings = [
             KeyBinding::new("ctrl-x 0", ActionAlpha, Some("Workspace")),
-            KeyBinding::new("ctrl-x", ActionBeta, Some("vim_mode == normal")),
+            KeyBinding::new("ctrl-x", ActionBeta, Some("normal")),
         ];
         let mut keymap = Keymap::default();
         keymap.add_bindings(bindings);
@@ -617,11 +256,10 @@ mod tests {
         let matched = keymap.bindings_for_input(
             &[Keystroke::parse("ctrl-x")].map(Result::unwrap),
             &[
-                KeyContext::parse("Workspace"),
-                KeyContext::parse("Pane"),
-                KeyContext::parse("Editor vim_mode=normal"),
-            ]
-            .map(Result::unwrap),
+                KeyContext::from("Workspace"),
+                KeyContext::from("Pane"),
+                KeyContext::from("Editor normal"),
+            ],
         );
         assert_eq!(matched.0.len(), 1);
         assert!(matched.0[0].action.partial_eq(&ActionBeta));
@@ -643,10 +281,7 @@ mod tests {
         // Test with context stack: [Workspace, Editor] (Editor is deeper)
         let (result, _) = keymap.bindings_for_input(
             &[Keystroke::parse("cmd-r").unwrap()],
-            &[
-                KeyContext::parse("Workspace").unwrap(),
-                KeyContext::parse("Editor").unwrap(),
-            ],
+            &[KeyContext::from("Workspace"), KeyContext::from("Editor")],
         );
 
         // Both bindings should be returned, but Editor binding should be first (highest precedence)
@@ -659,17 +294,13 @@ mod tests {
     fn test_bindings_for_action() {
         let bindings = [
             KeyBinding::new("ctrl-a", ActionAlpha {}, Some("pane")),
-            KeyBinding::new("ctrl-b", ActionBeta {}, Some("editor && mode == full")),
             KeyBinding::new("ctrl-c", ActionGamma {}, Some("workspace")),
-            KeyBinding::new("ctrl-a", NoAction {}, Some("pane && active")),
-            KeyBinding::new("ctrl-b", NoAction {}, Some("editor")),
         ];
 
         let mut keymap = Keymap::default();
         keymap.add_bindings(bindings);
 
         assert_bindings(&keymap, &ActionAlpha {}, &["ctrl-a"]);
-        assert_bindings(&keymap, &ActionBeta {}, &[]);
         assert_bindings(&keymap, &ActionGamma {}, &["ctrl-c"]);
 
         #[track_caller]
@@ -684,24 +315,21 @@ mod tests {
 
     #[test]
     fn test_source_precedence_sorting() {
-        // KeybindSource precedence: User (0) > Vim (1) > Base (2) > Default (3)
         // Test that user keymaps take precedence over default keymaps at the same context depth
         let mut keymap = Keymap::default();
 
         // Add a default keymap binding first
-        let mut default_binding = KeyBinding::new("cmd-r", ActionAlpha {}, Some("Editor"));
-        default_binding.set_meta(KeyBindingMetaIndex(3)); // Default source
+        let default_binding = KeyBinding::new("cmd-r", ActionAlpha {}, Some("Editor"));
         keymap.add_bindings([default_binding]);
 
         // Add a user keymap binding
-        let mut user_binding = KeyBinding::new("cmd-r", ActionBeta {}, Some("Editor"));
-        user_binding.set_meta(KeyBindingMetaIndex(0)); // User source
+        let user_binding = KeyBinding::new("cmd-r", ActionBeta {}, Some("Editor"));
         keymap.add_bindings([user_binding]);
 
         // Test with Editor context stack
         let (result, _) = keymap.bindings_for_input(
             &[Keystroke::parse("cmd-r").unwrap()],
-            &[KeyContext::parse("Editor").unwrap()],
+            &[KeyContext::from("Editor")],
         );
 
         // User binding should take precedence over default binding

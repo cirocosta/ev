@@ -9,7 +9,6 @@ use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::{
     cell::RefCell,
-    path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -41,7 +40,6 @@ struct TestPrompt {
 #[derive(Default)]
 pub(crate) struct TestPrompts {
     multiple_choice: VecDeque<TestPrompt>,
-    new_path: VecDeque<(PathBuf, oneshot::Sender<Result<Option<PathBuf>>>)>,
 }
 
 impl TestPlatform {
@@ -61,20 +59,6 @@ impl TestPlatform {
             text_system,
             sprite_atlas: Arc::new(super::TestAtlas::new()),
         })
-    }
-
-    pub(crate) fn simulate_new_path_selection(
-        &self,
-        select_path: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
-    ) {
-        let (path, tx) = self
-            .prompts
-            .borrow_mut()
-            .new_path
-            .pop_front()
-            .expect("no pending new path prompt");
-        self.background_executor().set_waiting_hint(None);
-        tx.send(Ok(select_path(&path))).ok();
     }
 
     #[track_caller]
@@ -151,10 +135,6 @@ impl TestPlatform {
             })
             .detach();
     }
-
-    pub(crate) fn did_prompt_for_new_path(&self) -> bool {
-        !self.prompts.borrow().new_path.is_empty()
-    }
 }
 
 impl Platform for TestPlatform {
@@ -176,23 +156,11 @@ impl Platform for TestPlatform {
 
     fn quit(&self) {}
 
-    fn restart(&self, _: Option<PathBuf>) {
-        //
-    }
-
     fn activate(&self, _ignoring_other_apps: bool) {
         //
     }
 
     fn hide(&self) {
-        unimplemented!()
-    }
-
-    fn hide_other_apps(&self) {
-        unimplemented!()
-    }
-
-    fn unhide_other_apps(&self) {
         unimplemented!()
     }
 
@@ -245,25 +213,6 @@ impl Platform for TestPlatform {
         unimplemented!()
     }
 
-    fn prompt_for_new_path(
-        &self,
-        directory: &std::path::Path,
-        _suggested_name: Option<&str>,
-    ) -> oneshot::Receiver<Result<Option<std::path::PathBuf>>> {
-        let (tx, rx) = oneshot::channel();
-        self.background_executor()
-            .set_waiting_hint(Some(format!("PROMPT FOR PATH: {:?}", directory)));
-        self.prompts
-            .borrow_mut()
-            .new_path
-            .push_back((directory.to_path_buf(), tx));
-        rx
-    }
-
-    fn can_select_mixed_files_and_dirs(&self) -> bool {
-        true
-    }
-
     fn on_quit(&self, _callback: Box<dyn FnMut()>) {}
 
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {
@@ -278,20 +227,8 @@ impl Platform for TestPlatform {
 
     fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn crate::Action) -> bool>) {}
 
-    fn app_path(&self) -> Result<std::path::PathBuf> {
-        unimplemented!()
-    }
-
-    fn path_for_auxiliary_executable(&self, _name: &str) -> Result<std::path::PathBuf> {
-        unimplemented!()
-    }
-
     fn set_cursor_style(&self, style: crate::CursorStyle) {
         *self.active_cursor.lock() = style;
-    }
-
-    fn should_auto_hide_scrollbars(&self) -> bool {
-        false
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {

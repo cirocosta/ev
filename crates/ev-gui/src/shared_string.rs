@@ -1,12 +1,7 @@
 use derive_more::{Deref, DerefMut};
 
 use crate::util::arc_cow::ArcCow;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::{
-    borrow::{Borrow, Cow},
-    sync::Arc,
-};
+use std::{borrow::Borrow, sync::Arc};
 
 /// A shared string is an immutable string that can be cheaply cloned in ev-gui
 /// tasks. Essentially an abstraction over an `Arc<str>` and `&'static str`,
@@ -27,20 +22,6 @@ impl SharedString {
     /// Get a &str from the underlying string.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-}
-
-impl JsonSchema for SharedString {
-    fn inline_schema() -> bool {
-        String::inline_schema()
-    }
-
-    fn schema_name() -> Cow<'static, str> {
-        String::schema_name()
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        String::json_schema(generator)
     }
 }
 
@@ -122,24 +103,5 @@ impl<T: Into<ArcCow<'static, str>>> From<T> for SharedString {
 impl From<SharedString> for String {
     fn from(val: SharedString) -> Self {
         val.0.to_string()
-    }
-}
-
-impl Serialize for SharedString {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_str(self.as_ref())
-    }
-}
-
-impl<'de> Deserialize<'de> for SharedString {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        Ok(SharedString::from(s))
     }
 }

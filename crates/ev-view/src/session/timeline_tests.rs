@@ -58,15 +58,7 @@ fn populated(view: &mut SessionView, cx: &mut Context<SessionView>) {
 fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("test", "test", cx)
     });
     cx.simulate_resize(ev_gui::size(px(1200.), px(2200.)));
     view.update(cx, populated);
@@ -122,15 +114,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
 fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("test", "test", cx)
     });
     cx.simulate_resize(ev_gui::size(px(1000.), px(2200.)));
     view.update(cx, populated);
@@ -163,15 +147,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
 fn summary_discloses_newer_activity_while_companion_catches_up(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
-        let (_tx, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
+        crate::session::closed_view("test", "test", cx)
     });
     cx.simulate_resize(ev_gui::size(px(1200.), px(1200.)));
     view.update(cx, |view, cx| {
@@ -188,15 +164,7 @@ fn summary_discloses_newer_activity_while_companion_catches_up(cx: &mut TestAppC
 fn listing_cannot_overwrite_accepted_observation_with_stale_summary() {
     let mut cx = TestAppContext::single();
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "test", cx);
         let accepted = ev_client::Label {
             summary: "Accepted".into(),
             through: 10,
@@ -220,15 +188,7 @@ fn listing_cannot_overwrite_accepted_observation_with_stale_summary() {
 fn listing_titles_redraw_only_for_linked_children() {
     let mut cx = TestAppContext::single();
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "test", cx);
         view.summary.children = vec![("mac".into(), "child".into(), "running".into())];
         view
     });
@@ -271,9 +231,7 @@ fn listing_titles_redraw_only_for_linked_children() {
 fn observation_event_updates_sidebar_and_preserves_human_metadata_and_plan() {
     let mut cx = TestAppContext::single();
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed("test".into(), "test".into(), crate::bench_client(),
-            crate::subagent::Clients::default(), rx, cx);
+        let mut view = crate::session::closed_view("test", "test", cx);
         populated(&mut view, cx);
         let plan = ev_protocol::Plan { title: "Human plan".into(), goal: "Keep this".into(), steps: vec![] };
         view.transcript.state.plan = Some(plan.clone());
@@ -300,15 +258,7 @@ fn observation_event_updates_sidebar_and_preserves_human_metadata_and_plan() {
 fn goal_prefers_explicit_objective_then_human_description_then_companion() {
     let mut cx = TestAppContext::single();
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "test", cx);
         assert!(
             view.description().is_none(),
             "empty session must not invent a goal"

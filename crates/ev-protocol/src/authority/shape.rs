@@ -491,10 +491,7 @@ mod tests {
     fn assert_mutations_alike(text: &str) {
         let step = (text.len() / 64).max(1);
         for at in (0..=text.len()).step_by(step) {
-            let mut at = at;
-            while !text.is_char_boundary(at) {
-                at -= 1;
-            }
+            let at = text.floor_char_boundary(at);
             assert_same_verdict(&text[..at]);
             assert_same_verdict(&format!("{}\0{}", &text[..at], &text[at..]));
         }

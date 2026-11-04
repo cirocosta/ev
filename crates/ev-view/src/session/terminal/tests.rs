@@ -67,17 +67,7 @@ fn recorded_process_rows_hide_empty_polls_but_keep_narration_tests_and_errors() 
 
 #[ev_gui::test]
 fn child_reset_evicts_only_that_childs_terminal_resources(cx: &mut TestAppContext) {
-    let (_tx, rx) = async_channel::unbounded();
-    let view = cx.new(|cx| {
-        SessionView::with_feed(
-            "synthetic".into(),
-            "parent".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let view = cx.new(|cx| crate::session::test_view("synthetic", "parent", cx));
     let handle = view.clone();
     view.update(cx, |view, cx| {
         let _wake = view.stage_inline_child(cx);
@@ -116,17 +106,8 @@ fn child_reset_evicts_only_that_childs_terminal_resources(cx: &mut TestAppContex
 fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_calls(
     cx: &mut TestAppContext,
 ) {
-    let (_tx, rx) = async_channel::unbounded();
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        SessionView::with_feed(
-            "synthetic".into(),
-            "synthetic-terminal".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let (view, cx) = cx
+        .add_window_view(|_, cx| crate::session::test_view("synthetic", "synthetic-terminal", cx));
     cx.simulate_resize(ev_gui::size(px(1100.), px(1000.)));
     let all = events();
     let boundary = all
@@ -230,17 +211,7 @@ fn assert_search_exposes_originals(view: &Entity<SessionView>, cx: &mut VisualTe
 
 #[ev_gui::test]
 fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppContext) {
-    let (_tx, rx) = async_channel::unbounded();
-    let view = cx.new(|cx| {
-        SessionView::with_feed(
-            "synthetic".into(),
-            "history".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let view = cx.new(|cx| crate::session::test_view("synthetic", "history", cx));
     view.update(cx, |view, cx| {
         let all = events();
         let mut history = all[..12].to_vec();
@@ -266,8 +237,7 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
         let next = result.seq + 1;
         view.replayed = true;
         view.connection = super::super::Connection::Live;
-        let batch = |events: Vec<ev_protocol::Event>| events.into_iter()
-            .map(|e| Followed::Signal(Signal::Event(Box::new(e)))).collect();
+        let batch = |events: Vec<ev_protocol::Event>| crate::session::batch(events);
         view.apply(batch(history), cx);
         let origin = location(&view.transcript, "build");
         let origin_row = Row::Item(origin.0, origin.1);

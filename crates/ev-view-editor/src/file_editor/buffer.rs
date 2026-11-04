@@ -1270,7 +1270,3 @@ mod batch_tests;
 #[cfg(test)]
 #[path = "buffer/command_tests.rs"]
 mod command_tests;
-
-#[cfg(all(test, feature = "perf"))]
-#[path = "buffer/workload_perf.rs"]
-mod workload_perf;

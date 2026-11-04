@@ -528,13 +528,6 @@ fn opened_view(cx: &mut App, batch: Vec<Followed>) -> Entity<SessionView> {
     })
 }
 
-/// Start the offline cadence fixture at a stable end position, not its last question.
-pub(crate) fn cadence_view(cx: &mut App, events: &[Event]) -> Entity<SessionView> {
-    let view = session_view(cx, events);
-    view.update(cx, at_end);
-    view
-}
-
 /// Puts `view` at the end of its transcript, where a reader scrolls up
 /// from. A replay without `live` opens at the top, where every upward
 /// step is clamped and draws the same frame.
@@ -2567,7 +2560,7 @@ fn transcript_fork_hover(cx: &mut App) -> Vec<Sample> {
 
 /// Synthetic long sources and structured values through the production program card.
 fn program_frames(cx: &mut App, source: Option<bool>) -> Vec<Sample> {
-    let events: Vec<Event> = include_str!("../terminal_demo/programs.jsonl")
+    let events: Vec<Event> = include_str!("programs.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

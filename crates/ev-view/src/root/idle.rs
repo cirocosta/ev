@@ -1,8 +1,7 @@
 //! The idle check: a window with nothing running must draw no frames.
 //! An animation left running, or a timer that notifies for nothing,
 //! would redraw the window all the time, spending battery while the
-//! reader looks elsewhere. A window whose sessions wait for the reader
-//! breathes their dots, and only the dots.
+//! reader looks elsewhere.
 
 use std::time::{Duration, Instant};
 
@@ -272,18 +271,11 @@ fn animations_are_counted() {
                 dirs.push(path);
                 continue;
             }
-            if path.ends_with("perf.rs") && path.parent().unwrap().ends_with("src") {
-                continue;
-            }
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             for (n, line) in text.lines().enumerate() {
-                if [
-                    "with_animation(",
-                    "with_animations(",
-                    "request_animation_frame(",
-                ]
-                .iter()
-                .any(|call| line.contains(call))
+                if ["with_animation(", "request_animation_frame("]
+                    .iter()
+                    .any(|call| line.contains(call))
                     && !line.trim_start().starts_with("//")
                     && !path.ends_with("idle.rs")
                 {
@@ -317,9 +309,7 @@ fn sidebar_status_labels_do_not_request_animation() {
         .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
     let (root, cx) = window(&mut cx, listing(quiet), true);
     frame(&root, cx);
-    root.read_with(cx, |root, _| {
-        assert!(root.breath.is_none(), "an idle window asks for frames");
-    });
+    assert_eq!(idle(cx).frames, 0, "an idle window asks for frames");
 
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
@@ -328,17 +318,14 @@ fn sidebar_status_labels_do_not_request_animation() {
         root.probe = Some(AnyView::from(probe.clone()));
     });
     frame(&root, cx);
-    let interval = root.read_with(cx, |root, _| root.breath.as_ref().map(|(every, _)| *every));
-    assert!(interval.is_none());
     assert_eq!(idle(cx).frames, 0);
-    let (halos, sidebar) = root.read_with(cx, |root, _| {
-        (root.halos.clone(), root.sidebar_view.clone())
+    let (toasts, sidebar) = root.read_with(cx, |root, _| {
+        (root.toasts.clone(), root.sidebar_view.clone())
     });
     let count = |cx: &mut VisualTestContext| {
         (
             probe.read_with(cx, |p, _| p.0),
             sidebar.read_with(cx, |s, _| s.renders),
-            halos.read_with(cx, |h, _| h.frames),
         )
     };
     let drawn = sidebar.read_with(cx, |s, _| s.renders);
@@ -350,16 +337,16 @@ fn sidebar_status_labels_do_not_request_animation() {
     );
     let before = count(cx);
     assert!(before.0 > 0 && before.1 > 0, "nothing drew: {before:?}");
+    let frames = perf::counters().frames;
     for _ in 0..30 {
-        halos.update(cx, |_, cx| cx.notify());
+        toasts.update(cx, |_, cx| cx.notify());
     }
-    let after = count(cx);
+    assert_eq!(perf::counters().frames, frames + 30, "no overlay frames");
     assert_eq!(
-        (after.0, after.1),
-        (before.0, before.1),
-        "a breath redrew more than the halos"
+        count(cx),
+        before,
+        "a frame of an overlay redrew the sidebar or the session"
     );
-    assert_eq!(after.2, before.2 + 30, "a breath is one frame of the halos");
     // filtering every session out must leave the sidebar idle too.
     root.update(cx, |root, cx| {
         root.session_filter_event(
@@ -368,7 +355,7 @@ fn sidebar_status_labels_do_not_request_animation() {
         );
     });
     frame(&root, cx);
-    root.read_with(cx, |root, _| assert!(root.breath.is_none()));
+    assert_eq!(idle(cx).frames, 0);
 }
 
 #[test]
@@ -378,11 +365,7 @@ fn hiding_and_showing_sidebar_keeps_status_labels_idle() {
         let waiting = session(0);
         let (root, cx) = window(&mut cx, listing(std::iter::once(waiting)), true);
         frame(&root, cx);
-        let halos = root.read_with(cx, |root, _| {
-            assert!(root.spots.borrow().is_empty());
-            assert!(root.breath.is_none());
-            root.halos.clone()
-        });
+        assert_eq!(idle(cx).frames, 0);
         root.update(cx, |_, cx| {
             if collapse {
                 crate::layout::Panes::drag_sidebar_to(0., 300., cx);
@@ -390,25 +373,9 @@ fn hiding_and_showing_sidebar_keeps_status_labels_idle() {
                 crate::layout::Panes::toggle_sidebar(cx);
             }
         });
-        root.read_with(cx, |root, _| {
-            assert!(
-                root.spots.borrow().is_empty(),
-                "hidden dots retain coordinates"
-            );
-            assert!(root.dot_interval.get().is_none());
-            assert!(root.breath.is_none());
-        });
-        let before = halos.read_with(cx, |h, _| h.frames);
-        halos.update(cx, |_, cx| cx.notify());
-        cx.executor().advance_clock(Duration::from_millis(100));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert_eq!(halos.read_with(cx, |h, _| h.frames), before);
+        assert_eq!(idle(cx).frames, 0, "a hidden sidebar asks for frames");
         root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
-        root.read_with(cx, |root, _| {
-            assert!(root.spots.borrow().is_empty());
-            assert!(root.breath.is_none());
-        });
+        assert_eq!(idle(cx).frames, 0, "a shown sidebar asks for frames");
     }
 }
 
@@ -422,16 +389,11 @@ fn question_sidebar_is_idle_without_animation_dots() {
     );
     let (root, cx) = window(&mut cx, listing(std::iter::once(question)), true);
     frame(&root, cx);
-    root.read_with(cx, |root, _| {
-        assert!(root.spots.borrow().is_empty());
-        assert!(root.dot_interval.get().is_none());
-        assert!(root.breath.is_none());
-    });
     assert_eq!(idle(cx).frames, 0);
 }
 
 #[test]
-fn unread_sidebar_has_no_overlay_or_breath() {
+fn unread_sidebar_stays_idle() {
     let mut cx = TestAppContext::single();
     let unread = session(5);
     assert_eq!(
@@ -440,21 +402,12 @@ fn unread_sidebar_has_no_overlay_or_breath() {
     );
     let (root, cx) = window(&mut cx, listing(std::iter::once(unread)), true);
     frame(&root, cx);
-    root.read_with(cx, |root, _| {
-        assert!(root.spots.borrow().is_empty());
-        assert!(root.breath.is_none());
-    });
+    assert_eq!(idle(cx).frames, 0);
     root.update(cx, |_, cx| crate::layout::Panes::toggle_sidebar(cx));
-    let halos = root.read_with(cx, |root, cx| {
+    root.read_with(cx, |_, cx| {
         assert_eq!(crate::layout::Panes::sidebar_width(cx), 0.);
-        assert!(root.spots.borrow().is_empty());
-        assert!(root.breath.is_none());
-        root.halos.clone()
     });
-    let before = halos.read_with(cx, |halos, _| halos.frames);
-    halos.update(cx, |_, cx| cx.notify());
-    cx.update(|window, cx| window.draw(cx).clear());
-    assert_eq!(halos.read_with(cx, |halos, _| halos.frames), before);
+    assert_eq!(idle(cx).frames, 0);
 }
 
 /// A notification that arrives redraws its own views, the toasts and
@@ -685,24 +638,24 @@ fn long_question_toasts_fit_a_short_window() {
     );
 }
 
-/// With no session open, a breath leaves the empty main pane as it was:
-/// building it walks every listed session.
+/// With no session open, a frame of an overlay leaves the empty main pane
+/// as it was: building it walks every listed session.
 #[test]
-fn a_breath_leaves_the_empty_pane() {
+fn an_overlay_frame_leaves_the_empty_pane() {
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
     frame(&root, cx);
-    let (halos, empty) =
-        root.read_with(cx, |root, _| (root.halos.clone(), root.empty_view.clone()));
+    let (toasts, empty) =
+        root.read_with(cx, |root, _| (root.toasts.clone(), root.empty_view.clone()));
     let before = empty.read_with(cx, |e, _| e.renders);
     assert!(before > 0, "the empty pane never drew");
     for _ in 0..30 {
-        halos.update(cx, |_, cx| cx.notify());
+        toasts.update(cx, |_, cx| cx.notify());
     }
     assert_eq!(
         empty.read_with(cx, |e, _| e.renders),
         before,
-        "a breath drew the empty pane again"
+        "an overlay frame drew the empty pane again"
     );
 }
 

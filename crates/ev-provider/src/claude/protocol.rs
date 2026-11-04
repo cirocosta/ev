@@ -374,14 +374,8 @@ fn cap_result(text: String) -> String {
         return text;
     }
     let half = (LIMIT - MARKER.len()) / 2;
-    let mut first = half;
-    let mut last = text.len() - half;
-    while !text.is_char_boundary(first) {
-        first -= 1;
-    }
-    while !text.is_char_boundary(last) {
-        last += 1;
-    }
+    let first = text.floor_char_boundary(half);
+    let last = text.ceil_char_boundary(text.len() - half);
     format!("{}{MARKER}{}", &text[..first], &text[last..])
 }
 

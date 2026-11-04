@@ -14,17 +14,7 @@ fn key() -> Key {
 }
 
 fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
-    let (_tx, rx) = async_channel::unbounded();
-    cx.new(|cx| {
-        SessionView::with_feed(
-            "test".into(),
-            "browser-tests".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    })
+    cx.new(|cx| crate::session::closed_view("test", "browser-tests", cx))
 }
 
 fn snapshot(long: bool) -> tools::BrowserSnapshot {

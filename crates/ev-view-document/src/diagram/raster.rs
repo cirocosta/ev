@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use ev_gui::{App, BorrowAppContext, Bounds, EntityId, Global, Pixels, RenderImage, Rgba, Window};
 use ev_mermaid::{Item, Scene, Seg, Stroke};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use resvg::tiny_skia;
 
 use crate::theme;
@@ -501,7 +501,7 @@ fn draw(run: &Run, (cx, cy): (i32, i32), per_unit: u32, factor: f32) -> Option<T
     crate::svg::straight_bgra(pixmap.data_mut());
     let image = RgbaImage::from_raw(width, height, pixmap.take())?;
     Some(Tile {
-        image: Arc::new(RenderImage::new([Frame::new(image)])),
+        image: Arc::new(RenderImage::new(image)),
         x,
         y,
         width,

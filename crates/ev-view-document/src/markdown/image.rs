@@ -131,7 +131,7 @@ pub(super) fn render(
             // match the preview's empty logical slot, leaving a list marker for real text.
             selection.reserve(ev_gui::SharedString::default(), super::Join::BLOCK);
         }
-        let natural = image.size(0);
+        let natural = image.size();
         #[allow(clippy::cast_precision_loss)] // loader bounds decoded dimensions
         let natural = (natural.width.0 as f32, natural.height.0 as f32);
         let (width, height) = fit(

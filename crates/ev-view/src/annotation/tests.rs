@@ -2,9 +2,7 @@ use super::*;
 use ev_gui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 
 fn image() -> Arc<RenderImage> {
-    Arc::new(RenderImage::new([image::Frame::new(
-        image::RgbaImage::new(1600, 1000),
-    )]))
+    Arc::new(RenderImage::new(image::RgbaImage::new(1600, 1000)))
 }
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Editor>, &mut VisualTestContext) {
@@ -66,9 +64,7 @@ impl Render for Overlay {
 fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppContext) {
     let (overlay, cx) = cx.add_window_view(|window, cx| {
         let editor = cx.new(|cx| {
-            let image = Arc::new(RenderImage::new([image::Frame::new(
-                image::RgbaImage::new(1400, 900),
-            )]));
+            let image = Arc::new(RenderImage::new(image::RgbaImage::new(1400, 900)));
             let editor = Editor::new(image, 1400, 900, cx);
             editor.focus(window);
             editor

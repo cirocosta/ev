@@ -2,9 +2,7 @@
 //! numbers them.
 
 use crate::geom::{AvailableSpace, MaybeMath, Point, Rect, Size};
-use crate::style::{
-    AlignContent, AlignItems, AlignSelf, Display, FlexWrap, JustifyContent, Overflow, Position,
-};
+use crate::style::{AlignItems, Display, FlexWrap, JustifyContent, Overflow, Position};
 use crate::{Engine, LayoutInput, LayoutOutput, NodeId, RunMode, SizingMode};
 
 pub(crate) struct FlexItem {
@@ -12,7 +10,7 @@ pub(crate) struct FlexItem {
     size: Size<Option<f32>>,
     min_size: Size<Option<f32>>,
     max_size: Size<Option<f32>>,
-    align_self: AlignSelf,
+    align_self: AlignItems,
     overflow: Point<Overflow>,
     flex_shrink: f32,
     flex_grow: f32,
@@ -61,9 +59,7 @@ impl FlexLine {
 struct Constants {
     row: bool,
     is_column: bool,
-    reverse: bool,
     is_wrap: bool,
-    is_wrap_reverse: bool,
     min_size: Size<Option<f32>>,
     max_size: Size<Option<f32>>,
     margin: Rect<f32>,
@@ -71,7 +67,6 @@ struct Constants {
     content_box_inset: Rect<f32>,
     gap: Size<f32>,
     align_items: AlignItems,
-    align_content: AlignContent,
     justify_content: Option<JustifyContent>,
     node_outer_size: Size<Option<f32>>,
     node_inner_size: Size<Option<f32>>,
@@ -220,8 +215,7 @@ fn layout_items(
     determine_used_cross_size(engine, &lines, &mut items, &constants);
     distribute_remaining_free_space(&lines, &mut items, &constants);
     resolve_cross_axis_auto_margins(&lines, &mut items, &constants);
-    let total_line_cross_size =
-        determine_container_cross_size(&lines, known_dimensions, &mut constants);
+    determine_container_cross_size(&lines, known_dimensions, &mut constants);
 
     if run_mode == RunMode::ComputeSize {
         return (
@@ -231,7 +225,7 @@ fn layout_items(
         );
     }
 
-    align_flex_lines_per_align_content(&mut lines, &constants, total_line_cross_size);
+    align_flex_lines(&mut lines, &constants);
     final_layout_pass(engine, &lines, &mut items, &constants);
     perform_absolute_layout_on_absolute_children(engine, node, &constants);
 
@@ -254,7 +248,7 @@ fn layout_items(
         let line_items = &items[line.start..line.end];
         line_items
             .iter()
-            .find(|item| constants.is_column || item.align_self == AlignSelf::Baseline)
+            .find(|item| constants.is_column || item.align_self == AlignItems::Baseline)
             .or_else(|| line_items.first())
             .map(|child| {
                 let offset_vertical = if constants.row {
@@ -295,9 +289,7 @@ fn compute_constants(
     Constants {
         row,
         is_column: !row,
-        reverse: dir.is_reverse(),
-        is_wrap: matches!(style.flex_wrap, FlexWrap::Wrap | FlexWrap::WrapReverse),
-        is_wrap_reverse: style.flex_wrap == FlexWrap::WrapReverse,
+        is_wrap: style.flex_wrap == FlexWrap::Wrap,
         min_size: style
             .min_size
             .resolve(parent_size)
@@ -311,7 +303,6 @@ fn compute_constants(
         content_box_inset,
         gap,
         align_items: style.align_items.unwrap_or(AlignItems::Stretch),
-        align_content: style.align_content.unwrap_or(AlignContent::Stretch),
         justify_content: style.justify_content,
         node_outer_size,
         node_inner_size,
@@ -357,7 +348,7 @@ fn generate_anonymous_flex_items(
             margin_is_auto: style.margin.map(crate::style::Dimension::is_auto),
             padding: style.padding.resolve_or_zero(inner.width),
             border: style.border.resolve_or_zero(inner.width),
-            align_self: style.align_self.unwrap_or(constants.align_items),
+            align_self: constants.align_items,
             overflow: style.overflow,
             flex_grow: style.flex_grow,
             flex_shrink: style.flex_shrink,
@@ -437,7 +428,7 @@ fn determine_flex_base_size(
 
         let child_known_dimensions = {
             let mut ckd = child.size.with_main(row, None);
-            if child.align_self == AlignSelf::Stretch && ckd.cross(row).is_none() {
+            if child.align_self == AlignItems::Stretch && ckd.cross(row).is_none() {
                 ckd.set_cross(
                     row,
                     cross_axis_available_space
@@ -741,7 +732,7 @@ fn content_contribution(
             let child_available_space = available_space.with_cross(row, cross_axis_available_space);
             let child_known_dimensions = {
                 let mut ckd = item.size.with_main(row, None);
-                if item.align_self == AlignSelf::Stretch && ckd.cross(row).is_none() {
+                if item.align_self == AlignItems::Stretch && ckd.cross(row).is_none() {
                     ckd.set_cross(
                         row,
                         cross_axis_available_space
@@ -981,13 +972,13 @@ fn calculate_children_base_lines(
         let line_items = &mut items[line.start..line.end];
         let baseline_children = line_items
             .iter()
-            .filter(|child| child.align_self == AlignSelf::Baseline)
+            .filter(|child| child.align_self == AlignItems::Baseline)
             .count();
         if baseline_children <= 1 {
             continue;
         }
         for child in line_items.iter_mut() {
-            if child.align_self != AlignSelf::Baseline {
+            if child.align_self != AlignItems::Baseline {
                 continue;
             }
             // only rows reach here, so the main axis is the width.
@@ -1037,7 +1028,7 @@ fn calculate_cross_size(
             line.cross_size = line_items
                 .iter()
                 .map(|child| {
-                    if child.align_self == AlignSelf::Baseline
+                    if child.align_self == AlignItems::Baseline
                         && !child.margin_is_auto.cross_start(row)
                         && !child.margin_is_auto.cross_end(row)
                     {
@@ -1062,9 +1053,6 @@ fn handle_align_content_stretch(
     node_size: Size<Option<f32>>,
     constants: &Constants,
 ) {
-    if constants.align_content != AlignContent::Stretch {
-        return;
-    }
     let row = constants.row;
     let cross_axis_padding_border = constants.content_box_inset.cross_sum(row);
     let cross_min_size = constants.min_size.cross(row);
@@ -1099,7 +1087,7 @@ fn determine_used_cross_size(
         let line_cross_size = line.cross_size;
         for child in &mut items[line.start..line.end] {
             let style = engine.style(child.node);
-            let stretched = child.align_self == AlignSelf::Stretch
+            let stretched = child.align_self == AlignItems::Stretch
                 && !child.margin_is_auto.cross_start(row)
                 && !child.margin_is_auto.cross_end(row)
                 && style.size.cross(row).is_auto();
@@ -1166,31 +1154,9 @@ fn distribute_remaining_free_space(
         } else {
             let num_items = line_items.len();
             let gap = constants.gap.main(row);
-            let mode = apply_alignment_fallback(
-                free_space,
-                num_items,
-                constants
-                    .justify_content
-                    .unwrap_or(JustifyContent::FlexStart),
-            );
-            let justify = |i: usize, child: &mut FlexItem| {
-                child.offset_main = compute_alignment_offset(
-                    free_space,
-                    num_items,
-                    gap,
-                    mode,
-                    constants.reverse,
-                    i == 0,
-                );
-            };
-            if constants.reverse {
-                for (i, child) in line_items.iter_mut().rev().enumerate() {
-                    justify(i, child);
-                }
-            } else {
-                for (i, child) in line_items.iter_mut().enumerate() {
-                    justify(i, child);
-                }
+            let mode = constants.justify_content.unwrap_or(JustifyContent::Start);
+            for (i, child) in line_items.iter_mut().enumerate() {
+                child.offset_main = justify_offset(free_space, num_items, gap, mode, i == 0);
             }
         }
     }
@@ -1247,30 +1213,13 @@ fn align_along_cross_axis(
     max_baseline: f32,
     constants: &Constants,
 ) -> f32 {
-    let wrap_reverse = constants.is_wrap_reverse;
     match child.align_self {
-        AlignSelf::Start => 0.,
-        AlignSelf::FlexStart | AlignSelf::Stretch => {
-            if wrap_reverse {
-                free_space
-            } else {
-                0.
-            }
-        }
-        AlignSelf::End => free_space,
-        AlignSelf::FlexEnd => {
-            if wrap_reverse {
-                0.
-            } else {
-                free_space
-            }
-        }
-        AlignSelf::Center => free_space / 2.,
-        AlignSelf::Baseline => {
+        AlignItems::FlexStart | AlignItems::Stretch => 0.,
+        AlignItems::FlexEnd => free_space,
+        AlignItems::Center => free_space / 2.,
+        AlignItems::Baseline => {
             if constants.row {
                 max_baseline - child.baseline
-            } else if wrap_reverse {
-                free_space
             } else {
                 0.
             }
@@ -1282,7 +1231,7 @@ fn determine_container_cross_size(
     lines: &[FlexLine],
     node_size: Size<Option<f32>>,
     constants: &mut Constants,
-) -> f32 {
+) {
     let row = constants.row;
     let total_cross_axis_gap = sum_axis_gaps(constants.gap.cross(row), lines.len());
     let total_line_cross_size = lines.iter().map(|line| line.cross_size).sum::<f32>();
@@ -1299,32 +1248,13 @@ fn determine_container_cross_size(
     constants
         .inner_container_size
         .set_cross(row, inner_container_size);
-    total_line_cross_size
 }
 
-fn align_flex_lines_per_align_content(
-    lines: &mut [FlexLine],
-    constants: &Constants,
-    total_cross_size: f32,
-) {
-    let row = constants.row;
-    let num_lines = lines.len();
-    let gap = constants.gap.cross(row);
-    let total_cross_axis_gap = sum_axis_gaps(gap, num_lines);
-    let free_space =
-        constants.inner_container_size.cross(row) - total_cross_size - total_cross_axis_gap;
-    let mode = apply_alignment_fallback(free_space, num_lines, constants.align_content);
-    let wrap_reverse = constants.is_wrap_reverse;
-    if wrap_reverse {
-        for (i, line) in lines.iter_mut().rev().enumerate() {
-            line.offset_cross =
-                compute_alignment_offset(free_space, num_lines, gap, mode, wrap_reverse, i == 0);
-        }
-    } else {
-        for (i, line) in lines.iter_mut().enumerate() {
-            line.offset_cross =
-                compute_alignment_offset(free_space, num_lines, gap, mode, wrap_reverse, i == 0);
-        }
+// lines stretch, so free space never moves them: only the gap separates them.
+fn align_flex_lines(lines: &mut [FlexLine], constants: &Constants) {
+    let gap = constants.gap.cross(constants.row);
+    for (i, line) in lines.iter_mut().enumerate() {
+        line.offset_cross = if i == 0 { 0. } else { gap };
     }
 }
 
@@ -1401,43 +1331,22 @@ fn final_layout_pass(
         let mut total_offset_main = constants.content_box_inset.main_start(row);
         let line_offset_cross = line.offset_cross;
         let line_items = &mut items[line.start..line.end];
-        if constants.reverse {
-            for item in line_items.iter_mut().rev() {
-                calculate_flex_item(
-                    engine,
-                    item,
-                    &mut total_offset_main,
-                    total_offset_cross,
-                    line_offset_cross,
-                    constants.container_size,
-                    constants.node_inner_size,
-                    row,
-                );
-            }
-        } else {
-            for item in line_items.iter_mut() {
-                calculate_flex_item(
-                    engine,
-                    item,
-                    &mut total_offset_main,
-                    total_offset_cross,
-                    line_offset_cross,
-                    constants.container_size,
-                    constants.node_inner_size,
-                    row,
-                );
-            }
+        for item in line_items.iter_mut() {
+            calculate_flex_item(
+                engine,
+                item,
+                &mut total_offset_main,
+                total_offset_cross,
+                line_offset_cross,
+                constants.container_size,
+                constants.node_inner_size,
+                row,
+            );
         }
         total_offset_cross += line_offset_cross + line.cross_size;
     };
-    if constants.is_wrap_reverse {
-        for line in lines.iter().rev() {
-            layout_line(engine, line, items);
-        }
-    } else {
-        for line in lines {
-            layout_line(engine, line, items);
-        }
+    for line in lines {
+        layout_line(engine, line, items);
     }
 }
 
@@ -1461,7 +1370,7 @@ fn perform_absolute_layout_on_absolute_children(
             continue;
         }
         let aspect_ratio = style.aspect_ratio;
-        let align_self = style.align_self.unwrap_or(constants.align_items);
+        let align_self = constants.align_items;
         let margin = style
             .margin
             .map(|margin| margin.resolve_to_option(inset_relative_size.width));
@@ -1590,29 +1499,17 @@ fn perform_absolute_layout_on_absolute_children(
                 - end
                 - resolved_margin.main_end(row)
         } else {
-            match (
-                constants.justify_content.unwrap_or(JustifyContent::Start),
-                constants.is_wrap_reverse,
-            ) {
-                (JustifyContent::SpaceBetween | JustifyContent::Start, _)
-                | (JustifyContent::Stretch | JustifyContent::FlexStart, false)
-                | (JustifyContent::FlexEnd, true) => {
+            match constants.justify_content.unwrap_or(JustifyContent::Start) {
+                JustifyContent::SpaceBetween | JustifyContent::Start => {
                     inset.main_start(row) + resolved_margin.main_start(row)
                 }
-                (JustifyContent::End, _)
-                | (JustifyContent::FlexEnd, false)
-                | (JustifyContent::FlexStart | JustifyContent::Stretch, true) => {
+                JustifyContent::End => {
                     container_main
                         - inset.main_end(row)
                         - final_size.main(row)
                         - resolved_margin.main_end(row)
                 }
-                (
-                    JustifyContent::SpaceEvenly
-                    | JustifyContent::SpaceAround
-                    | JustifyContent::Center,
-                    _,
-                ) => {
+                JustifyContent::Center => {
                     (container_main + inset.main_start(row)
                         - inset.main_end(row)
                         - final_size.main(row)
@@ -1632,21 +1529,17 @@ fn perform_absolute_layout_on_absolute_children(
                 - end
                 - resolved_margin.cross_end(row)
         } else {
-            match (align_self, constants.is_wrap_reverse) {
-                (AlignSelf::Start, _)
-                | (AlignSelf::Baseline | AlignSelf::Stretch | AlignSelf::FlexStart, false)
-                | (AlignSelf::FlexEnd, true) => {
+            match align_self {
+                AlignItems::Baseline | AlignItems::Stretch | AlignItems::FlexStart => {
                     inset.cross_start(row) + resolved_margin.cross_start(row)
                 }
-                (AlignSelf::End, _)
-                | (AlignSelf::Baseline | AlignSelf::Stretch | AlignSelf::FlexStart, true)
-                | (AlignSelf::FlexEnd, false) => {
+                AlignItems::FlexEnd => {
                     container_cross
                         - inset.cross_end(row)
                         - final_size.cross(row)
                         - resolved_margin.cross_end(row)
                 }
-                (AlignSelf::Center, _) => {
+                AlignItems::Center => {
                     (container_cross + inset.cross_start(row)
                         - inset.cross_end(row)
                         - final_size.cross(row)
@@ -1681,80 +1574,22 @@ fn sum_axis_gaps(gap: f32, num_items: usize) -> f32 {
     }
 }
 
-fn apply_alignment_fallback(free_space: f32, num_items: usize, mode: AlignContent) -> AlignContent {
-    if num_items <= 1 || free_space <= 0. {
-        match mode {
-            // the fallbacks are safe alignments: no free space starts them.
-            AlignContent::Stretch | AlignContent::SpaceBetween => {
-                if free_space <= 0. {
-                    AlignContent::Start
-                } else {
-                    AlignContent::FlexStart
-                }
-            }
-            AlignContent::SpaceAround | AlignContent::SpaceEvenly => {
-                if free_space <= 0. {
-                    AlignContent::Start
-                } else {
-                    AlignContent::Center
-                }
-            }
-            _ => mode,
-        }
-    } else {
-        mode
-    }
-}
-
-fn compute_alignment_offset(
+fn justify_offset(
     free_space: f32,
     num_items: usize,
     gap: f32,
-    mode: AlignContent,
-    reversed: bool,
+    mode: JustifyContent,
     is_first: bool,
 ) -> f32 {
     if is_first {
         match mode {
-            AlignContent::Start | AlignContent::Stretch | AlignContent::SpaceBetween => 0.,
-            AlignContent::FlexStart => {
-                if reversed {
-                    free_space
-                } else {
-                    0.
-                }
-            }
-            AlignContent::End => free_space,
-            AlignContent::FlexEnd => {
-                if reversed {
-                    0.
-                } else {
-                    free_space
-                }
-            }
-            AlignContent::Center => free_space / 2.,
-            AlignContent::SpaceAround => {
-                if free_space >= 0. {
-                    (free_space / num_items as f32) / 2.
-                } else {
-                    free_space / 2.
-                }
-            }
-            AlignContent::SpaceEvenly => {
-                if free_space >= 0. {
-                    free_space / (num_items + 1) as f32
-                } else {
-                    free_space / 2.
-                }
-            }
+            JustifyContent::Start | JustifyContent::SpaceBetween => 0.,
+            JustifyContent::End => free_space,
+            JustifyContent::Center => free_space / 2.,
         }
+    } else if mode == JustifyContent::SpaceBetween && num_items > 1 && free_space > 0. {
+        gap + free_space / (num_items - 1) as f32
     } else {
-        let free_space = free_space.max(0.);
-        gap + match mode {
-            AlignContent::SpaceBetween => free_space / (num_items - 1) as f32,
-            AlignContent::SpaceAround => free_space / num_items as f32,
-            AlignContent::SpaceEvenly => free_space / (num_items + 1) as f32,
-            _ => 0.,
-        }
+        gap
     }
 }

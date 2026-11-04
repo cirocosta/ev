@@ -19,19 +19,7 @@ fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<Se
         .collect();
     let mut cx = ev_gui::TestAppContext::single();
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = ev_client::Client::new(
-            ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-            "ev-view-test",
-        );
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "test", cx);
         view.apply(batch, cx);
         check(&mut view, cx);
         view
@@ -332,10 +320,7 @@ fn a_child_batch_leaves_the_rows_of_a_full_layout() {
             "the child's rows show"
         );
         let before = view.rows.clone();
-        let batch = rest
-            .into_iter()
-            .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-            .collect();
+        let batch = crate::session::batch(rest);
         view.child_changed(call, batch, cx);
         assert_ne!(view.rows, before, "the child's rows changed");
         let narrow = view.rows.clone();
@@ -373,10 +358,7 @@ fn child_reset_replays_its_rows() {
             vec![crate::feed::Followed::Signal(ev_client::Signal::Reset)],
             cx,
         );
-        let replay = super::super::fixture::diff_session(4, 1)
-            .into_iter()
-            .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
-            .collect();
+        let replay = crate::session::batch(super::super::fixture::diff_session(4, 1));
         view.child_changed(call, replay, cx);
         assert!(
             view.rows
@@ -387,7 +369,7 @@ fn child_reset_replays_its_rows() {
 }
 
 #[test]
-fn fourth_call_preserves_an_explicitly_opened_small_batch() {
+fn later_call_preserves_an_explicitly_opened_call() {
     with_fixture("shell", |view, cx| {
         let mut complete =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
@@ -415,7 +397,7 @@ fn fourth_call_preserves_an_explicitly_opened_small_batch() {
 }
 
 #[test]
-fn fourth_call_preserves_the_scrolled_call_and_offset() {
+fn later_call_preserves_the_scrolled_call_and_offset() {
     with_fixture("shell", |view, _cx| {
         let complete =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
@@ -571,7 +553,7 @@ fn install_child(view: &mut SessionView, count: usize) {
 }
 
 #[test]
-fn fourth_child_call_preserves_open_output_and_explicit_collapse() {
+fn later_child_call_preserves_open_output_and_explicit_collapse() {
     with_fixture("shell", |view, cx| {
         let call = (0, 1);
         install_child(view, 3);
@@ -602,7 +584,7 @@ fn fourth_child_call_preserves_open_output_and_explicit_collapse() {
 }
 
 #[test]
-fn fourth_child_call_preserves_scrolled_call_offset() {
+fn later_child_call_preserves_scrolled_call_offset() {
     with_fixture("shell", |view, _cx| {
         let call = (0, 1);
         install_child(view, 3);

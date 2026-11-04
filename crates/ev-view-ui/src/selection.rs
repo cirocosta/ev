@@ -1415,40 +1415,6 @@ mod tests {
         cx.read_from_clipboard().and_then(|item| item.text())
     }
 
-    #[cfg(feature = "perf")]
-    #[ev_gui::test]
-    #[ignore = "manual headless performance comparison"]
-    fn bench_workload_selection_rectangles(cx: &mut TestAppContext) {
-        use crate::bench::{Timer, headless};
-        use std::hint::black_box;
-        for (name, text) in [
-            ("small", "hello 世界".to_owned()),
-            ("wrapped", "hello 世界 😀 ".repeat(1024)),
-            ("lines", "hello 世界 😀\n".repeat(1024)),
-        ] {
-            let bytes = text.len();
-            let (view, cx) = cx.add_window_view(|_, cx| Output {
-                text,
-                align: ev_gui::TextAlign::Left,
-                selection: None,
-                search: None,
-                focus: cx.focus_handle(),
-            });
-            cx.update(|window, cx| window.draw(cx).clear());
-            let selection = selection(&view, cx);
-            let mut frame = selection.0.borrow_mut();
-            let leaf = &mut frame.texts[0];
-            assert_eq!(leaf.text.len(), bytes);
-            headless::measure(&format!("selection.rectangles.{name}"), bytes, || {
-                let timer = Timer::start();
-                for _ in 0..4 {
-                    black_box(leaf.rectangles(black_box(0..bytes)));
-                }
-                (timer.stop(), 4)
-            });
-        }
-    }
-
     #[ev_gui::test]
     fn dense_source_change_invalidates_unchanged_leaf_selection(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
@@ -2170,33 +2136,6 @@ mod tests {
             2,
             "the first click on the other reference must open it"
         );
-    }
-}
-
-#[cfg(all(test, feature = "perf"))]
-mod workload_perf {
-    use super::*;
-    use crate::bench::{Timer, headless};
-    use std::hint::black_box;
-
-    #[test]
-    #[ignore = "manual headless performance comparison"]
-    fn bench_workload_selection_boundary() {
-        for (name, text) in [
-            ("small", "a😀e\u{301}".to_owned()),
-            (
-                "large",
-                "a😀e\u{301}👩\u{200d}👩🇺🇸\u{600}a\r\n".repeat(8192),
-            ),
-        ] {
-            headless::measure(&format!("selection.boundary.{name}"), text.len(), || {
-                let timer = Timer::start();
-                for _ in 0..32 {
-                    black_box(boundary(black_box(&text), black_box(text.len() * 3 / 4)));
-                }
-                (timer.stop(), 32)
-            });
-        }
     }
 }
 

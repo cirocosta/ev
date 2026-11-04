@@ -317,7 +317,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
 
 #[test]
 fn activity_nesting_preserves_child_scope_details_and_search_originals() {
-    let t = Transcript::from_events(&crate::terminal_demo::activity::headers(false, true));
+    let t = Transcript::from_events(&crate::session::fixture::headers(false, true));
     let Entry::Turn(turn) = &t.entries[0] else {
         panic!("turn")
     };
@@ -329,8 +329,7 @@ fn activity_nesting_preserves_child_scope_details_and_search_originals() {
             .unwrap(),
     );
     let mut child = Child::new("offline-study".into(), "synthetic-child".into());
-    child.transcript =
-        Transcript::from_events(&crate::terminal_demo::activity::headers(false, false));
+    child.transcript = Transcript::from_events(&crate::session::fixture::headers(false, false));
     let Entry::Turn(turn) = &mut child.transcript.entries[0] else {
         panic!("child turn")
     };
@@ -1034,7 +1033,7 @@ fn failure_cache_preserves_skipped_interrupted_and_exit_status() {
 
 #[test]
 fn program_results_replace_pending_cache_and_keep_individual_rows() {
-    let events: Vec<Event> = include_str!("../../terminal_demo/programs.jsonl")
+    let events: Vec<Event> = include_str!("../programs.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
@@ -1259,71 +1258,6 @@ fn stream_rows_preserve_shapes_for_nested_diagram_toggles() {
     let mut shown = Growing::default();
     let shown_rows = super::stream_rows(&transcript, &folds, &streamed, &mut shown);
     assert_eq!(shown_rows[diagram_part].1, hash);
-}
-
-#[cfg(feature = "perf")]
-#[test]
-#[ignore = "manual headless performance comparison"]
-fn bench_swarm_stream_rows() {
-    use crate::bench::{Timer, headless};
-    use std::hint::black_box;
-
-    const CHUNKS: u32 = 16;
-
-    fn measure(name: &str, transcript: &Transcript, folds: &Folds, frames: &[Streamed]) {
-        headless::measure(name, frames[0].text.len(), || {
-            let mut growing = Growing::default();
-            growing.update(&frames[0].text);
-            let timer = Timer::start();
-            for streamed in &frames[1..] {
-                black_box(super::stream_rows(
-                    transcript,
-                    folds,
-                    streamed,
-                    &mut growing,
-                ));
-            }
-            (timer.stop(), CHUNKS)
-        });
-    }
-
-    for count in [10, 1000] {
-        for nested in [true, false] {
-            let modes: &[&str] = if nested {
-                &["none", "unrelated", "current"]
-            } else {
-                &["none"]
-            };
-            for &mode in modes {
-                let diagram_at = (mode == "current").then_some(count / 2);
-                let (transcript, mut folds, entry) = streaming_transcript();
-                let base = stream_text(count, nested, diagram_at);
-                if mode == "unrelated" {
-                    folds.sources.insert((Key::top(entry, usize::MAX), 123));
-                }
-                if mode == "current" {
-                    let blocks = markdown::parse(&base);
-                    for hash in markdown::diagram_hashes(&blocks) {
-                        folds
-                            .sources
-                            .insert((super::stream_key(&transcript).unwrap(), hash));
-                    }
-                }
-                let mut texts = Vec::with_capacity(CHUNKS as usize + 1);
-                texts.push(base.clone());
-                for chunk in 1..=CHUNKS {
-                    texts.push(format!("{base} {}", "x".repeat(chunk as usize * 3)));
-                }
-                let frames: Vec<Streamed> = texts
-                    .into_iter()
-                    .map(|text| Streamed { text, gap: false })
-                    .collect();
-                let style = if nested { "nested" } else { "plain" };
-                let label = format!("stream_rows.{style}{count}.{mode}");
-                measure(&label, &transcript, &folds, &frames);
-            }
-        }
-    }
 }
 
 fn open_all(t: &Transcript, folds: &mut Folds) {
@@ -2014,19 +1948,7 @@ mod setup_tests {
         use ev_gui::AppContext as _;
         let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = crate::session::SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             let session = serde_json::from_value(serde_json::json!({
                 "seq":1,"time":"2026-10-18T12:00:00Z","type":"session",
                 "session":{"id":"test","cwd":"/work","workspace":{"repository":"repo","base_ref":"main","alias":"origin","endpoint":"local","endpoint_hash":"hash","request_hash":"hash","id":"test","path":"/work","branch":"ev/task/test"}}
@@ -2083,71 +2005,5 @@ mod setup_tests {
         view.update(visual, |v, _| assert!(v.folds.setup.contains(&0)));
         visual.simulate_keystrokes("space");
         view.update(visual, |v, _| assert!(!v.folds.setup.contains(&0)));
-    }
-}
-
-#[cfg(feature = "perf")]
-mod workload_perf {
-    use super::*;
-    use crate::bench::{Timer, headless};
-    use std::hint::black_box;
-
-    #[test]
-    #[ignore = "manual headless performance comparison"]
-    fn bench_workload_run_rows() {
-        for count in [4, 100, 1000] {
-            let mut transcript = Transcript::from_events(&fixture::diff_session(1, 1));
-            let Entry::Turn(turn) = transcript
-                .entries
-                .iter_mut()
-                .find(|e| matches!(e, Entry::Turn(_)))
-                .unwrap()
-            else {
-                panic!("turn")
-            };
-            let mut tool = turn
-                .items
-                .iter()
-                .find(|item| matches!(item, Item::Tool(_)))
-                .unwrap()
-                .clone();
-            if let Item::Tool(call) = &mut tool {
-                call.result = None;
-            }
-            turn.items = (0..count)
-                .flat_map(|_| {
-                    [
-                        tool.clone(),
-                        tool.clone(),
-                        Item::Assistant {
-                            seq: 0,
-                            time: turn.start,
-                            text: "next group".into(),
-                            interrupted: false,
-                            marks: Vec::new(),
-                        },
-                    ]
-                })
-                .collect();
-            let mut folds = Folds::default();
-            for (entry, e) in transcript.entries.iter().enumerate() {
-                if matches!(e, Entry::Turn(_)) {
-                    folds.open.insert(entry);
-                }
-            }
-            let children = HashMap::new();
-            let views = ToolCache::default();
-            headless::measure(&format!("viewer.run_rows.{count}"), count, || {
-                let timer = Timer::start();
-                black_box(rows_with(
-                    black_box(&transcript),
-                    &folds,
-                    &children,
-                    &views,
-                    0,
-                ));
-                (timer.stop(), 1)
-            });
-        }
     }
 }

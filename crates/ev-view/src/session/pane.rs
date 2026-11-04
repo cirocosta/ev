@@ -1,8 +1,7 @@
 //! Parts of the session view drawn as views of their own: the bar, the
 //! transcript, the file, the inspector and the box. Each draws again only when the
 //! session view notifies, so a frame that changes only the rest, such as
-//! a key typed in the box or a frame of the sidebar's dots, reuses them
-//! as they were drawn.
+//! a key typed in the box, reuses them as they were drawn.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -118,12 +117,19 @@ impl SessionView {
         child: AnyElement,
         session: WeakEntity<SessionView>,
     ) -> AnyElement {
-        Surface {
-            child,
-            session,
-            width: self.surface_width.clone(),
-            height: self.surface_height.clone(),
-        }
+        // measured geometry belongs to this surface, not to the window.
+        let (width, height) = (self.surface_width.clone(), self.surface_height.clone());
+        ev_view_ui::controls::on_prepaint(child, move |bounds, _, cx| {
+            let width_changed = width.replace(Some(bounds.size.width)) != Some(bounds.size.width);
+            let height_changed =
+                height.replace(Some(bounds.size.height)) != Some(bounds.size.height);
+            if width_changed || height_changed {
+                let session = session.clone();
+                cx.defer(move |cx| {
+                    let _ = session.update(cx, |_, cx| cx.notify());
+                });
+            }
+        })
         .into_any_element()
     }
 
@@ -586,65 +592,6 @@ impl Element for Measure {
     }
 }
 
-// measured geometry belongs to this surface, not to the window.
-struct Surface {
-    child: AnyElement,
-    session: WeakEntity<SessionView>,
-    width: Rc<Cell<Option<Pixels>>>,
-    height: Rc<Cell<Option<Pixels>>>,
-}
-impl IntoElement for Surface {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-impl Element for Surface {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        bounds: Bounds<Pixels>,
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let width_changed = self.width.replace(Some(bounds.size.width)) != Some(bounds.size.width);
-        let height_changed =
-            self.height.replace(Some(bounds.size.height)) != Some(bounds.size.height);
-        if width_changed || height_changed {
-            let session = self.session.clone();
-            cx.defer(move |cx| {
-                let _ = session.update(cx, |_, cx| cx.notify());
-            });
-        }
-        self.child.prepaint(window, cx);
-    }
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use ev_gui::{EntityInputHandler as _, TestAppContext, VisualTestContext};
@@ -670,24 +617,8 @@ mod tests {
         })
         .collect();
         cx.add_window_view(move |_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            let batch = events
-                .into_iter()
-                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-                .collect();
+            let mut view = crate::session::test_view("test", "test", cx);
+            let batch = crate::session::batch(events);
             view.apply(batch, cx);
             view
         })
@@ -907,15 +838,7 @@ mod tests {
     fn dock_and_draft_controls_stay_inside_a_vertically_split_surface(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         let target = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            let mut target = SessionView::with_feed(
-                "test".into(),
-                "fork".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut target = crate::session::closed_view("test", "fork", cx);
             let reply = "A long recorded reply with enough content to scroll.\n\n".repeat(80);
             for (i, value) in [
                 serde_json::json!({"type":"session","session":{"id":"fork","cwd":"/tmp","fork":{"session":"source","seq":1}}}),

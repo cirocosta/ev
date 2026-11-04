@@ -1,7 +1,7 @@
 //! Benchmark drawing waits for document resources outside the frame timer.
 
 use ev_gui::{AnyWindowHandle, App, Entity, Render};
-pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, headless, represent, window};
+pub use ev_view_ui::bench::{Case, Sample, Timer, WINDOW, close, represent, window};
 
 /// Draws a frame after pending diagram layers have settled.
 pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {

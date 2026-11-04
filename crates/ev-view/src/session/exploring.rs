@@ -19,8 +19,6 @@ use ev_protocol::{DirectoryListing, DirectoryStatus};
 
 #[cfg(feature = "perf")]
 pub(crate) mod perf;
-#[cfg(feature = "perf")]
-pub(crate) mod preview;
 
 const CACHE_LIMIT: usize = 128;
 const LOAD_LIMIT: usize = 8;

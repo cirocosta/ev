@@ -63,15 +63,6 @@ fn recovery_blocks_physical_text(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn recovery_blocks_bound_pane_navigation(cx: &mut TestAppContext) {
-    let (root, cx) = setup(cx);
-    root.update(cx, Root::show_recovery_drafts);
-    cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-alt-[");
-    root.read_with(cx, |root, _| assert_eq!(root.selected, Some(key(7))));
-}
-
-#[ev_gui::test]
 fn recovery_keyboard_toggle_restores_typing_baseline(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);

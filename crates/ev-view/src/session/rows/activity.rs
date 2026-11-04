@@ -47,20 +47,24 @@ fn activity_eligible(turn: &Turn, item: &Item) -> bool {
     }
 }
 
+fn activity_end(turn: &Turn, start: usize) -> usize {
+    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
+    turn.items[start..]
+        .iter()
+        .enumerate()
+        .position(|(n, item)| {
+            !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
+        })
+        .map_or(turn.items.len(), |n| start + n)
+}
+
 pub(in crate::session) fn activity_summary<'a>(
     turn: &'a Turn,
     context: ActivityContext<'_>,
     views: &ToolCache,
 ) -> ActivitySummary<'a> {
     let start = context.key.item;
-    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
-    let end = turn.items[start..]
-        .iter()
-        .enumerate()
-        .position(|(n, item)| {
-            !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
-        })
-        .map_or(turn.items.len(), |n| start + n);
+    let end = activity_end(turn, start);
     let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
     for (index, item) in turn.items[start..end].iter().enumerate() {
         let index = start + index;
@@ -114,13 +118,14 @@ pub(in crate::session) fn activity_summary<'a>(
     }
 }
 
-pub(in crate::session) fn activity_group(
-    turn: &Turn,
-    context: ActivityContext<'_>,
-    views: &ToolCache,
-) -> bool {
-    let summary = activity_summary(turn, context, views);
-    summary.calls.len() + summary.thinking >= 2
+/// counts shown items without reading tool results: a section holds only
+/// thinking, calls and later plan updates.
+pub(in crate::session) fn activity_group(turn: &Turn, context: ActivityContext<'_>) -> bool {
+    let start = context.key.item;
+    (start..activity_end(turn, start))
+        .filter(|&item| !context.hidden(item) && !is_plan(&turn.items[item]))
+        .count()
+        >= 2
 }
 
 pub(in crate::session) struct ActivitySummary<'a> {
@@ -207,7 +212,7 @@ pub(super) fn activity_rows(
                     originals,
                 };
                 // details and attached children do not make a primary item a group.
-                if !activity_group(turn, context, views) {
+                if !activity_group(turn, context) {
                     continue;
                 }
                 shapes.insert(key, activity_shape(turn, context, views));

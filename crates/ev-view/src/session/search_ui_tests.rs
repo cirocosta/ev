@@ -1,22 +1,10 @@
 use super::*;
-use ev_client::{Client, Endpoint};
 use ev_gui::{AppContext, TestAppContext, VisualTestContext};
 
 fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
     cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let view = SessionView::with_feed(
-            "machine".into(),
-            "session".into(),
-            Client::new(
-                Endpoint::Socket("/nonexistent/search-test.sock".into()),
-                "test",
-            ),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let view = crate::session::closed_view("machine", "session", cx);
         view.editor.update(cx, |editor, cx| {
             editor.set_text("first line\nsecond line", cx);
         });

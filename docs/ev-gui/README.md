@@ -9,13 +9,9 @@ window.
 ## What it is
 
 [`crates/ev-gui`](../../crates/ev-gui) started as Zed's gpui 0.2.2
-(Apache-2.0, see [LICENSE-APACHE](../../crates/ev-gui/LICENSE-APACHE)).
-It was first trimmed in a separate fork called nanogpui, which removed
-the Linux, Windows and blade backends and screen capture, and shared
-one GPU context across windows. Commit `7b55e114` ("gui: bring gpui
-into ev as ev-gui") then moved it into this repository. From there it
-is ev's code: its interfaces and internals change for the
-viewer's needs, with the goal stated in
+(Apache-2.0, see [LICENSE-APACHE](../../crates/ev-gui/LICENSE-APACHE)) and is
+now ev's own code. Its interfaces and internals change for the viewer's needs,
+with the goal stated in
 [crates/ev-gui/README.md](../../crates/ev-gui/README.md): the fastest
 renderer for very large sessions, many sessions and many windows.
 
@@ -41,16 +37,10 @@ it does not by itself stop `open_window`.
 
 ### Helper crates
 
-Each helper crate is a vendored copy of the matching gpui 0.2.2 crate.
-The packages are named `ev-gui-*` and their libraries `ev_gui_*`.
-
 | Crate | What it provides |
 | --- | --- |
-| `ev-gui-refineable` | the `Refineable` trait behind `Style`/`StyleRefinement` |
-| `ev-gui-derive-refineable` | `#[derive(Refineable)]` |
-| `ev-gui-macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[ev_gui::test]`, and the style method generators |
-| `ev-gui-sum-tree` | the B-tree used by `list` and `tab_stop` |
-| `ev-gui-http-client` | the `HttpClient` trait, used by `img` for URLs |
+| `ev-gui-macros` | `IntoElement` and `Refineable` derives, and `#[ev_gui::test]` |
+| `ev-gui-layout` | the flexbox, block and leaf layout engine; see [layout-engine.md](layout-engine.md) |
 
 ## The mental model
 
@@ -149,8 +139,8 @@ Read top to bottom the first time. Each page stands alone after that.
 | [rendering.md](rendering.md) | `Scene` primitives, batching, the Metal renderer, the atlas, shaders |
 | [platform.md](platform.md) | the platform traits, the macOS backend, the test platform |
 | [lists-and-animation.md](lists-and-animation.md) | `list`, `uniform_list`, `sum_tree`, scrolling, anchored and deferred, animation |
-| [testing.md](testing.md) | `TestAppContext`, `VisualTestContext`, determinism, leak detection |
-| [performance.md](performance.md) | ev's performance work and where it diverges from upstream gpui |
+| [testing.md](testing.md) | `TestAppContext`, `VisualTestContext`, determinism |
+| [performance.md](performance.md) | what keeps frames cheap and how ev measures it |
 
 The viewer that uses all of this is described in
 [../ev-view/README.md](../ev-view/README.md).
@@ -235,26 +225,3 @@ fn counts(cx: &mut ev_gui::TestAppContext) {
     assert_eq!(counter.read_with(cx, |counter, _| counter.clicks), 1);
 }
 ```
-
-## Where ev differs from gpui 0.2.2
-
-ev has removed what its viewer does not use across the whole crate, so
-no file should be assumed identical to upstream, and
-[app-and-entities.md](app-and-entities.md#how-windows-learn-what-to-redraw)
-describes a change to how `App` tracks reads. The substantive differences
-live mostly in the window, scene, text and Metal code.
-A partial list from `git log -- crates/ev-gui`:
-
-- cached views reuse their paint as sealed scene chunks;
-- element ids are a 64-bit path hash;
-- glyph tiles are cached per window, line layouts are shared across
-  windows;
-- an idle window stops its display link and wakes it when it becomes
-  dirty;
-- glyphs can fade in on the GPU, timed by `animation_clock` and
-  `Reveal` in [reveal.rs](../../crates/ev-gui/src/reveal.rs);
-- the inspector is removed.
-
-[performance.md](performance.md) explains these, and
-[crates/ev-gui/docs/perf-log.md](../../crates/ev-gui/docs/perf-log.md)
-records their measurements.

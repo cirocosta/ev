@@ -6,6 +6,8 @@
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
 CARGO_TARGET_DIR ?= target
+# cargo config must not move the outputs that recipes and scripts read from here.
+export CARGO_TARGET_DIR
 # the viewer runs on macOS only; Linux is the server.
 ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
@@ -61,7 +63,6 @@ check: check-modules
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 check-modules:
-	sh scripts/test-check-crates.sh
 	scripts/check-crates.sh
 
 docs-check:

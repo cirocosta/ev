@@ -6,9 +6,7 @@ You will learn what `App` owns, what an `Entity<T>` really is, how
 `observe`, `subscribe` and `emit` work, why their callbacks run later,
 and which mistakes panic. The code is in
 [app.rs](../../crates/ev-gui/src/app.rs) and
-[app/](../../crates/ev-gui/src/app);
-[_ownership_and_data_flow.rs](../../crates/ev-gui/src/_ownership_and_data_flow.rs)
-holds upstream's tutorial of the same ideas.
+[app/](../../crates/ev-gui/src/app).
 
 ## Why one owner
 
@@ -30,7 +28,6 @@ wrapping a `RefCell<App>`. You configure it, then call `run`:
 | `Application::new()` | builds the app with the macOS platform; asserts the main thread |
 | `Application::headless()` | the same, but `run` calls you at once and spins a bare run loop instead of `NSApplication`; windows are not blocked |
 | `.with_assets(source)` | sets the `AssetSource`, also used by the SVG renderer |
-| `.with_http_client(client)` | replaces the default `NullHttpClient` |
 | `.run(\|cx: &mut App\| ..)` | starts the platform loop; calls you once launched |
 
 `App` owns, among other things, `entities: EntityMap`, `windows`,
@@ -101,8 +98,7 @@ plus the `WeakEntity<T>` it is for. It derefs to `App` and adds
 entity-scoped services ([context.rs](../../crates/ev-gui/src/app/context.rs)):
 `entity()`, `weak_entity()`, `notify()`, `emit()`, `spawn()`,
 `listener()`, `observe*`, `subscribe*`, `on_release`, `on_app_quit`.
-The `_in` variants (`subscribe_in`, `observe_release_in`)
-also hand the callback the `Window`.
+`subscribe_in` also hands the callback the `Window`.
 
 The `AppContext` trait in [lib.rs](../../crates/ev-gui/src/lib.rs)
 lets generic code (`Entity::update`, `read_with`, `new`) run on any
@@ -292,7 +288,4 @@ subscribers added meanwhile and removes those dropped meanwhile.
   stack".
 - `notify` from inside `render`, `prepaint` or `paint`, on an entity the
   drawing window has read, queues no `Notify`: its observers never run.
-- Dropped entities are freed only at the next flush. With the
-  `leak-detection` feature, `AnyWeakEntity::assert_released` reports
-  leaked handles; set `LEAK_BACKTRACE` to see where each was made
-  ([testing.md](testing.md)).
+- Dropped entities are freed only at the next flush.

@@ -54,20 +54,7 @@ impl Render for UserBubble {
 fn user_bubble_context(cx: &mut TestAppContext, text: String) -> &mut ev_gui::VisualTestContext {
     use ev_gui::AppContext as _;
 
-    let view = cx.update(|cx| {
-        cx.new(|cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            SessionView::with_feed(
-                "test".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        })
-    });
+    let view = cx.update(|cx| cx.new(|cx| crate::session::test_view("test", "session", cx)));
     let (_, cx) = cx.add_window_view(move |_, _| UserBubble { text, view });
     cx
 }

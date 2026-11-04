@@ -14,15 +14,13 @@ use std::{
     mem,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicUsize, Ordering::SeqCst},
     },
     thread::panicking,
 };
 
 use super::Context;
 use crate::util::atomic_incr_if_not_zero;
-#[cfg(any(test, feature = "leak-detection"))]
-use rustc_hash::FxHashMap as HashMap;
 
 slotmap::new_key_type! {
     /// A unique identifier for a entity across the application.
@@ -57,8 +55,6 @@ pub(crate) struct EntityMap {
 struct EntityRefCounts {
     counts: SlotMap<EntityId, AtomicUsize>,
     dropped_entity_ids: Vec<EntityId>,
-    #[cfg(any(test, feature = "leak-detection"))]
-    leak_detector: LeakDetector,
 }
 
 impl EntityMap {
@@ -69,11 +65,6 @@ impl EntityMap {
             ref_counts: Arc::new(RwLock::new(EntityRefCounts {
                 counts: SlotMap::with_key(),
                 dropped_entity_ids: Vec::new(),
-                #[cfg(any(test, feature = "leak-detection"))]
-                leak_detector: LeakDetector {
-                    next_handle_id: 0,
-                    entity_handles: HashMap::default(),
-                },
             })),
         }
     }
@@ -216,8 +207,6 @@ pub struct AnyEntity {
     pub(crate) entity_id: EntityId,
     pub(crate) entity_type: TypeId,
     entity_map: Weak<RwLock<EntityRefCounts>>,
-    #[cfg(any(test, feature = "leak-detection"))]
-    handle_id: HandleId,
 }
 
 impl AnyEntity {
@@ -225,14 +214,6 @@ impl AnyEntity {
         Self {
             entity_id: id,
             entity_type,
-            #[cfg(any(test, feature = "leak-detection"))]
-            handle_id: entity_map
-                .clone()
-                .upgrade()
-                .unwrap()
-                .write()
-                .leak_detector
-                .handle_created(id),
             entity_map,
         }
     }
@@ -240,11 +221,6 @@ impl AnyEntity {
     /// Returns the id associated with this entity.
     pub fn entity_id(&self) -> EntityId {
         self.entity_id
-    }
-
-    /// Returns the [TypeId] associated with this entity.
-    pub fn entity_type(&self) -> TypeId {
-        self.entity_type
     }
 
     /// Converts this entity handle into a weak variant, which does not prevent it from being released.
@@ -286,14 +262,6 @@ impl Clone for AnyEntity {
             entity_id: self.entity_id,
             entity_type: self.entity_type,
             entity_map: self.entity_map.clone(),
-            #[cfg(any(test, feature = "leak-detection"))]
-            handle_id: self
-                .entity_map
-                .upgrade()
-                .unwrap()
-                .write()
-                .leak_detector
-                .handle_created(self.entity_id),
         }
     }
 }
@@ -313,14 +281,6 @@ impl Drop for AnyEntity {
                 let mut entity_map = RwLockUpgradableReadGuard::upgrade(entity_map);
                 entity_map.dropped_entity_ids.push(self.entity_id);
             }
-        }
-
-        #[cfg(any(test, feature = "leak-detection"))]
-        if let Some(entity_map) = self.entity_map.upgrade() {
-            entity_map
-                .write()
-                .leak_detector
-                .handle_released(self.entity_id, self.handle_id)
         }
     }
 }
@@ -534,61 +494,7 @@ impl AnyWeakEntity {
             entity_id: self.entity_id,
             entity_type: self.entity_type,
             entity_map: self.entity_ref_counts.clone(),
-            #[cfg(any(test, feature = "leak-detection"))]
-            handle_id: self
-                .entity_ref_counts
-                .upgrade()
-                .unwrap()
-                .write()
-                .leak_detector
-                .handle_created(self.entity_id),
         })
-    }
-
-    /// Assert that entity referenced by this weak handle has been released.
-    #[cfg(any(test, feature = "leak-detection"))]
-    pub fn assert_released(&self) {
-        self.entity_ref_counts
-            .upgrade()
-            .unwrap()
-            .write()
-            .leak_detector
-            .assert_released(self.entity_id);
-
-        if self
-            .entity_ref_counts
-            .upgrade()
-            .and_then(|ref_counts| Some(ref_counts.read().counts.get(self.entity_id)?.load(SeqCst)))
-            .is_some()
-        {
-            panic!(
-                "entity was recently dropped but resources are retained until the end of the effect cycle."
-            )
-        }
-    }
-
-    /// Creates a weak entity that can never be upgraded.
-    pub fn new_invalid() -> Self {
-        /// To hold the invariant that all ids are unique, and considering that slotmap
-        /// increases their IDs from `0`, we can decrease ours from `u64::MAX` so these
-        /// two will never conflict (u64 is way too large).
-        static UNIQUE_NON_CONFLICTING_ID_GENERATOR: AtomicU64 = AtomicU64::new(u64::MAX);
-        let entity_id = UNIQUE_NON_CONFLICTING_ID_GENERATOR.fetch_sub(1, SeqCst);
-
-        Self {
-            // Safety:
-            //   Docs say this is safe but can be unspecified if slotmap changes the representation
-            //   after `1.0.7`, that said, providing a valid entity_id here is not necessary as long
-            //   as we guarantee that `entity_id` is never used if `entity_ref_counts` equals
-            //   to `Weak::new()` (that is, it's unable to upgrade), that is the invariant that
-            //   actually needs to be hold true.
-            //
-            //   And there is no sane reason to read an entity slot if `entity_ref_counts` can't be
-            //   read in the first place, so we're good!
-            entity_id: entity_id.into(),
-            entity_type: TypeId::of::<()>(),
-            entity_ref_counts: Weak::new(),
-        }
     }
 }
 
@@ -722,14 +628,6 @@ impl<T: 'static> WeakEntity<T> {
                 .map(|this| cx.read_entity(&this, read)),
         )
     }
-
-    /// Create a new weak entity that can never be upgraded.
-    pub fn new_invalid() -> Self {
-        Self {
-            any_entity: AnyWeakEntity::new_invalid(),
-            entity_type: PhantomData,
-        }
-    }
 }
 
 impl<T> Hash for WeakEntity<T> {
@@ -761,57 +659,6 @@ impl<T: 'static> Ord for WeakEntity<T> {
 impl<T: 'static> PartialOrd for WeakEntity<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
-    }
-}
-
-#[cfg(any(test, feature = "leak-detection"))]
-static LEAK_BACKTRACE: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("LEAK_BACKTRACE").is_ok_and(|b| !b.is_empty()));
-
-#[cfg(any(test, feature = "leak-detection"))]
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub(crate) struct HandleId {
-    id: u64, // id of the handle itself, not the pointed at object
-}
-
-#[cfg(any(test, feature = "leak-detection"))]
-pub(crate) struct LeakDetector {
-    next_handle_id: u64,
-    entity_handles: HashMap<EntityId, HashMap<HandleId, Option<backtrace::Backtrace>>>,
-}
-
-#[cfg(any(test, feature = "leak-detection"))]
-impl LeakDetector {
-    #[track_caller]
-    pub fn handle_created(&mut self, entity_id: EntityId) -> HandleId {
-        let id = crate::util::post_inc(&mut self.next_handle_id);
-        let handle_id = HandleId { id };
-        let handles = self.entity_handles.entry(entity_id).or_default();
-        handles.insert(
-            handle_id,
-            LEAK_BACKTRACE.then(backtrace::Backtrace::new_unresolved),
-        );
-        handle_id
-    }
-
-    pub fn handle_released(&mut self, entity_id: EntityId, handle_id: HandleId) {
-        let handles = self.entity_handles.entry(entity_id).or_default();
-        handles.remove(&handle_id);
-    }
-
-    pub fn assert_released(&mut self, entity_id: EntityId) {
-        let handles = self.entity_handles.entry(entity_id).or_default();
-        if !handles.is_empty() {
-            for backtrace in handles.values_mut() {
-                if let Some(mut backtrace) = backtrace.take() {
-                    backtrace.resolve();
-                    eprintln!("Leaked handle: {:#?}", backtrace);
-                } else {
-                    eprintln!("Leaked handle: export LEAK_BACKTRACE to find allocation site");
-                }
-            }
-            panic!();
-        }
     }
 }
 

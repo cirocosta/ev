@@ -788,6 +788,8 @@ mod files;
 pub(crate) use files::FileTab;
 #[cfg(any(test, feature = "perf"))]
 mod fixture;
+#[cfg(test)]
+pub(crate) use fixture::{batch, closed_view, test_view};
 mod folding;
 mod following;
 mod fork_composer;
@@ -812,16 +814,12 @@ mod search_ui;
 pub(crate) use local::LocalState;
 #[cfg(feature = "perf")]
 pub mod perf;
-#[cfg(feature = "perf")]
-pub mod preview;
 mod quoting;
 mod reading;
 mod reviewing;
 mod rows;
 mod steering;
 mod strip;
-#[cfg(feature = "perf")]
-pub mod style_preview;
 #[cfg(test)]
 mod submission_tests;
 mod terminal;

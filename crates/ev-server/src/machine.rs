@@ -131,11 +131,7 @@ fn parse_status(bytes: &[u8]) -> Value {
 }
 
 fn command_line(command: &str) -> &str {
-    let mut end = command.len().min(200);
-    while !command.is_char_boundary(end) {
-        end -= 1;
-    }
-    &command[..end]
+    &command[..command.floor_char_boundary(200)]
 }
 fn projects(infos: &[Value]) -> Vec<(String, usize, usize)> {
     let mut projects = Vec::<(String, usize, usize)>::new();

@@ -3,7 +3,7 @@
 You will learn how ev-gui runs UI code headlessly and deterministically: the
 `test-support` feature, the test platform and its seeded dispatcher, the
 `#[ev_gui::test]` macro, `TestAppContext` and `VisualTestContext`, simulated
-input and frames, and leak detection. The last sections show a real ev-view
+input and frames. The last sections show a real ev-view
 test and spell out what a headless pass does and does not prove. The
 executor model this builds on is in [async.md](async.md); the platform
 traits are in [platform.md](platform.md).
@@ -26,12 +26,11 @@ Viewer crates enable the feature only for their tests:
 ```toml
 # from crates/ev-view/Cargo.toml
 [dev-dependencies]
-# a headless window for the idle and breathing checks
+# a headless window for the idle checks
 ev-gui = { workspace = true, features = ["test-support"] }
 ```
 
-`test-support` turns on `leak-detection`, `rand` and the test features of
-the vendored helper crates. Code gated on `#[cfg(any(test, feature =
+`test-support` turns on `backtrace` and `rand`. Code gated on `#[cfg(any(test, feature =
 "test-support"))]` includes `TestAppContext`, `BackgroundExecutor::block_test`
 and the clock controls, `debug_selector` bounds, and one behavior change: at
 the end of every effect flush, the app draws each window whose invalidator
@@ -52,15 +51,11 @@ Parameters it understands:
 | --- | --- | --- |
 | `&mut TestAppContext` (one per parameter, sharing one dispatcher) | yes | yes |
 | `&mut App` | yes | no |
-| `StdRng` seeded with the run's seed | yes | yes |
-| `BackgroundExecutor` | no | yes |
 
-An `async fn` test runs through `executor.block_test(...)`. Arguments:
-`seed = N`, `seeds(a, b)`, `iterations = N` (seeds `0..N`),
-`retries = N`, and `on_failure = "path::to::fn"`. The `SEED` and
-`ITERATIONS` environment variables override them, and a run of several
-seeds prints `failing seed: N` so you can replay one exactly. Several
-`TestAppContext` parameters model several clients; ev-view uses one.
+An `async fn` test runs through `executor.block_test(...)`. The macro takes no
+arguments. The `SEED` and `ITERATIONS` environment variables pick the seeds, and
+a run of several seeds prints `failing seed: N` so you can replay one exactly.
+Several `TestAppContext` parameters model several clients; ev-view uses one.
 
 ## The deterministic dispatcher
 
@@ -86,8 +81,7 @@ The controls you use, on `cx.executor()` or the contexts:
 - `advance_clock(duration)` runs until parked, fires every timer due within
   `duration` in order (running until parked after each), and leaves the
   clock at the target time.
-- `tick()` runs one task; `simulate_random_delay()` yields a seeded number
-  of times; `rng()` returns the seeded RNG.
+- `tick()` runs one task; `rng()` returns the seeded RNG.
 - While an async test or `block` waits on a future and nothing can run,
   the executor jumps the clock to the next timer, but only while parking is
   forbidden (the default). With no timer left it panics with "parked with
@@ -100,8 +94,8 @@ recurs on every run of that seed.
 
 ## TestAppContext
 
-`TestAppContext::build(dispatcher, name)` wires a `TestPlatform`, a
-`FakeHttpClient` that answers 404, and a `TextSystem` over `NoopTextSystem`.
+`TestAppContext::build(dispatcher, name)` wires a `TestPlatform` and a
+`TextSystem` over `NoopTextSystem`.
 You mostly get it from the macro. It implements `AppContext`, so
 `cx.new(...)`, `entity.update(cx, ...)` and `read_with` work as in app code.
 
@@ -114,11 +108,9 @@ You mostly get it from the macro. It implements `AppContext`, so
 - `spawn`, `to_async()`, `run_until_parked()`, `executor()`.
 - Platform fakes: `write_to_clipboard`, `read_from_clipboard`,
   `simulate_prompt_answer`, `has_pending_prompt`, `opened_url`,
-  `simulate_new_path_selection`, `simulate_window_resize`.
+  `simulate_window_resize`.
 - Observation helpers: `cx.notifications(&entity)` and
-  `cx.events(&entity)` return streams;
-  `entity.next_event(cx)` and `entity.condition(cx, predicate)` are futures
-  for async tests.
+  `cx.events(&entity)` return streams.
 
 ## VisualTestContext
 
@@ -156,16 +148,6 @@ Keystrokes skip it: `simulate_keystrokes` and `simulate_input` call
 `Window::dispatch_event`; an unhandled keystroke with a character goes to
 the focused input handler, standing in for the IME. Focus, key contexts
 and dispatch phases from [input.md](input.md) all apply.
-
-## Leak detection
-
-With `leak-detection` on, every strong entity handle records a `HandleId`
-in a `LeakDetector` ([entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs)).
-`weak.assert_released()` on a `WeakEntity` or `AnyWeakEntity` panics if any
-strong handle to that entity is alive, printing one line per leaked
-handle. Set `LEAK_BACKTRACE=1` to record a backtrace when each handle is
-created and print where the leaked ones came from. It is opt-in per test;
-nothing checks for leaks automatically at teardown.
 
 ## A real example: the idle check
 

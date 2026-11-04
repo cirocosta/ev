@@ -852,15 +852,6 @@
       "allocs": 2369,
       "instructions": 9100041
     },
-    "sidebar.halo": {
-      "p50_us": 149,
-      "p95_us": 160,
-      "p99_us": 0,
-      "max_us": 164,
-      "samples": 60,
-      "allocs": 131,
-      "instructions": 1707499
-    },
     "sidebar.open": {
       "p50_us": 679,
       "p95_us": 699,
@@ -1146,16 +1137,6 @@
       "samples": 200,
       "allocs": 3360,
       "instructions": 13609983,
-      "provisional": true
-    },
-    "window.halo": {
-      "p50_us": 649,
-      "p95_us": 690,
-      "p99_us": 701,
-      "max_us": 701,
-      "samples": 60,
-      "allocs": 223,
-      "instructions": 4429632,
       "provisional": true
     },
     "window.open": {

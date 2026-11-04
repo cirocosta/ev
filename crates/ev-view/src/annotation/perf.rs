@@ -6,9 +6,7 @@ use ev_gui::{App, AppContext as _};
 pub const CASES: &[Case] = &[Case::new("annotation.drag_256", 8_333, drag)];
 
 fn drag(cx: &mut App) -> Vec<Sample> {
-    let image = Arc::new(RenderImage::new([image::Frame::new(
-        image::RgbaImage::new(2048, 1280),
-    )]));
+    let image = Arc::new(RenderImage::new(image::RgbaImage::new(2048, 1280)));
     let window = bench::window(cx, |_, cx| {
         cx.new(|cx| {
             let mut editor = Editor::new(image, 2048, 1280, cx);

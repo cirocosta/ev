@@ -67,7 +67,7 @@ Normal launches (`ev-view`, `open`, and `settings`) reuse the running viewer
 for the same local state and configuration paths. They activate its window and
 open the requested session without replacing its tabs. A settings-only instance
 can open the main window on a later launch. Dock reopens also activate or restore
-the main window. Demo and performance windows remain independent processes.
+the main window. Performance windows remain independent processes.
 
 The viewer coordinates launches through a private lease and authenticated
 loopback endpoint under `EV_STATE/viewer-instances`. Configuration identity
@@ -99,16 +99,13 @@ there is no flag parser. These are all the forms it accepts:
 | `ev-view dump [--full] FILE` | Print a session log file (JSON lines) as text. |
 | `ev-view dump [--full] --live SESSION` | Print a session as its server has it now, up to the live frame. |
 | `ev-view sound-test` | Play the notification cues. |
-| `ev-view memory-demo`, `terminal-demo`, `timeline-demo`, `activity-demo`, `program-demo` | Open demo windows with synthetic data; no commands execute. `terminal-demo --feed` is accepted and does the same as `terminal-demo`. |
 
 `dump --full` keeps visible multiline text but never private replay,
 reasoning, or recalled facts; attachments are counted, not exported
 (`DUMP_USAGE` in [cli.rs](../../crates/ev-view/src/cli.rs)).
 
 Builds with the `perf` Cargo feature add `ev-view perf` (the benchmark runner,
-with switches such as `--write-baseline`) and offline preview windows:
-`composer-preview`, `question-preview`, `visibility-preview`,
-`machine-preview`, `scroll-preview short|long`, and `feed-preview`. The
+with switches such as `--write-baseline`). The
 [Makefile](../../Makefile) targets `view-perf` and `view-perf-baseline` build
 and run it. [Development](development.md) covers them.
 
@@ -183,8 +180,7 @@ first.
 (argument matching, `setup`, the window and menus),
 [cli.rs](../../crates/ev-view/src/cli.rs) (`sessions`, `dump`),
 [dump.rs](../../crates/ev-view/src/dump.rs) (plain-text transcripts),
-[bench.rs](../../crates/ev-view/src/bench.rs) (`ev-view perf`),
-[terminal_demo.rs](../../crates/ev-view/src/terminal_demo.rs) (demo windows).
+[bench.rs](../../crates/ev-view/src/bench.rs) (`ev-view perf`).
 
 **Talking to servers and disk.** [feed.rs](../../crates/ev-view/src/feed.rs)
 (threads that list machines, follow sessions, notifications, voice, memory,

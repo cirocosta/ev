@@ -3,7 +3,7 @@
 use ev_gui::RenderImage;
 pub(super) use ev_visuals::MAX_SOURCE;
 use ev_visuals::{Prepared, prepare};
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use resvg::tiny_skia;
 use std::sync::Arc;
 type Result<T> = std::result::Result<T, String>;
@@ -27,7 +27,7 @@ pub(super) fn rasterize(source: &str) -> Result<Raster> {
     let rgba = RgbaImage::from_raw(pixmap.width(), pixmap.height(), pixmap.take())
         .ok_or("SVG pixel buffer is invalid")?;
     Ok(Raster {
-        image: Arc::new(RenderImage::new([Frame::new(rgba)])),
+        image: Arc::new(RenderImage::new(rgba)),
         width,
         height,
         byte_cost,

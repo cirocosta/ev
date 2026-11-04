@@ -176,15 +176,8 @@ accumulated pending deletions and syncing took 26.162 seconds. Data Used fell to
 zero, but allocated chunks did not shrink. This is internal cleanup, not host
 reclamation timing or an isolated per-snapshot deletion cost.
 
-Run the reproducible primitive lab **only inside a disposable Linux guest** with
-sudo and filesystem tools installed. It refuses an existing lab directory,
-formats only newly allocated loop devices, and unmounts/detaches its own fixtures.
-It retains three sparse images; allow at least 3 GiB free plus guest/tool space.
-Never substitute a real device or use production state paths.
-
-```sh
-bash scripts/volume-linux-lab.sh /tmp/ev-volume-lab-new
-```
+The lab that produced these samples is no longer in the tree; find it with
+`git log --diff-filter=D -- scripts/volume-linux-lab.sh`.
 
 The lab emits JSON samples and checks nested-subvolume and deletion behavior.
 Worker order and filesystem order are not randomized. Per-file fsync, Python,

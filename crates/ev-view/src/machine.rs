@@ -204,49 +204,6 @@ impl MachineView {
         }
     }
 
-    /// Synthetic configuration and host capacity for screenshot fixtures only.
-    #[cfg(feature = "perf")]
-    pub(crate) fn health_fixture(cx: &mut Context<Self>) -> Self {
-        let mut view = Self::commands_fixture(cx);
-        view.provider_metrics
-            .update(cx, |metrics, _| metrics.synthetic());
-        view.machine = "development".into();
-        view.build = "synthetic fixture".into();
-        view.host = Some(Host {
-            os: "macos".into(),
-            arch: "aarch64".into(),
-            cpus: 8,
-            load1: 1.7,
-            mem_total: 24 << 30,
-            mem_available: 14 << 30,
-            disk: Some(ev_client::Disk {
-                path: "/fixture/ev/data".into(),
-                total: 512 << 30,
-                available: 180 << 30,
-            }),
-            ..Host::default()
-        });
-        view.providers = Some(vec![
-            ev_client::provider_settings::ProviderInfo {
-                id: "primary".into(),
-                name: "OpenAI".into(),
-                adapter: "openai".into(),
-                models: vec!["gpt-5.4".into()],
-                auth_configured: true,
-                auth_source: "key".into(),
-                ..Default::default()
-            },
-            ev_client::provider_settings::ProviderInfo {
-                id: "claude".into(),
-                name: "Claude Code".into(),
-                adapter: "claude".into(),
-                auth_source: "cli".into(),
-                ..Default::default()
-            },
-        ]);
-        view
-    }
-
     fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
         if let Ok(report) = &update.report {
             self.commands
@@ -701,7 +658,7 @@ impl MachineView {
         };
         let title = s.display_title().to_string();
         // the page stays still: a static dot, by the sidebar's colors.
-        let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None), None);
+        let mark = crate::attention::dot(crate::attention::mark(&self.machine, s, None));
         clickable(ev_gui::ElementId::Name(
             format!("machine-session/{}", s.id).into(),
         ))

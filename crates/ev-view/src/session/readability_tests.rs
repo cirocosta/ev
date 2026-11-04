@@ -34,15 +34,7 @@ impl Render for ReadabilityRows {
 
 fn session(events: &[Event], cx: &mut TestAppContext) -> Entity<SessionView> {
     cx.new(|cx| {
-        let (_, rx) = async_channel::unbounded();
-        let mut session = SessionView::with_feed(
-            "test".into(),
-            "test".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut session = crate::session::closed_view("test", "test", cx);
         session.transcript = Transcript::from_events(events);
         session.folds.open.extend(session.turn_entries());
         session.relayout(true);
@@ -105,7 +97,7 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
 }
 
 #[ev_gui::test]
-fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestAppContext) {
+fn activity_click_preserves_the_reading_edge_without_nested_rows(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(4, 1), cx);
     session.update(cx, |v, _| {
         v.folds.activities.insert(Key::top(0, 1));
@@ -125,7 +117,7 @@ fn activity_click_preserves_the_reading_edge_without_nested_run(cx: &mut TestApp
     cx.update(|window, cx| window.draw(cx).clear());
     let gutter = cx
         .debug_bounds("activity-gutter")
-        .expect("collapsed run rail");
+        .expect("collapsed activity rail");
     let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
     assert_eq!(gutter.left(), column.left());
     assert_eq!(gutter.right(), column.right());
@@ -165,7 +157,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
         super::super::fixture::diff_session(1, 1),
         super::super::fixture::diff_session(4, 1),
         fixture("tests"),
-        crate::terminal_demo::activity::headers(true, true),
+        crate::session::fixture::headers(true, true),
     ] {
         let session = session(&events, cx);
         session.update(cx, |session, _| {
@@ -310,7 +302,7 @@ fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAp
 #[ev_gui::test]
 fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut TestAppContext) {
     let session = session(&super::super::fixture::diff_session(1, 1), cx);
-    let run = Row::Activity(0, 1);
+    let activity = Row::Activity(0, 1);
     let prose = session.read_with(cx, |session, _| {
         session
             .rows
@@ -321,12 +313,12 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
     });
     let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
         session: session.clone(),
-        only: Some(run),
+        only: Some(activity),
     });
     cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
     for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Activity(0, 0), 0.)] {
         session.update(cx, |session, _| {
-            session.rows = vec![(previous, 0), (run, 0)];
+            session.rows = vec![(previous, 0), (activity, 0)];
         });
         host.update(cx, |_, cx| cx.notify());
         cx.update(|window, cx| window.draw(cx).clear());
@@ -338,7 +330,7 @@ fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut Te
 
     // the same prose body gets eight more pixels after activity (24 vs 16).
     let mut heights = Vec::new();
-    for previous in [Row::Item(0, 0), run] {
+    for previous in [Row::Item(0, 0), activity] {
         session.update(cx, |session, _| {
             session.rows = vec![(previous, 0), (prose, 0)];
         });
@@ -820,7 +812,7 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
         for (width, long) in [(460., true), (460., false), (1120., true), (1120., false)] {
             for grouped in [false, true] {
                 for expanded in [false, true] {
-                    let events = crate::terminal_demo::activity::headers(long, grouped);
+                    let events = crate::session::fixture::headers(long, grouped);
                     let session = session(&events, cx);
                     session.update(cx, |v, _| {
                         for (e, entry) in v.transcript.entries.iter().enumerate() {
@@ -972,7 +964,7 @@ fn assert_thought_output_rail(cx: &mut ev_gui::VisualTestContext, expanded: bool
 fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner(
     cx: &mut TestAppContext,
 ) {
-    let events = crate::terminal_demo::activity::headers(false, true);
+    let events = crate::session::fixture::headers(false, true);
     let session = session(&events, cx);
     let call = (0, 4);
     session.update(cx, |v, _| {
@@ -1053,7 +1045,7 @@ fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestA
     ] {
         theme::set_appearance(appearance);
         for width in [460., 1120.] {
-            let session = session(&crate::terminal_demo::activity::headers(true, true), cx);
+            let session = session(&crate::session::fixture::headers(true, true), cx);
             session.update(cx, |v, cx| v.fold_groups(None, true, cx));
             session.read_with(cx, |v, _| {
                 assert_eq!(

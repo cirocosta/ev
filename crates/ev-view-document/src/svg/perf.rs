@@ -61,8 +61,7 @@ fn prepare(source: &str) -> Vec<Sample> {
     let warm = raster::rasterize(source).expect("supported production SVG fixture");
     assert!(
         warm.image
-            .as_bytes(0)
-            .unwrap()
+            .as_bytes()
             .as_chunks::<4>()
             .0
             .iter()

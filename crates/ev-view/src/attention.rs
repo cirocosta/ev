@@ -6,15 +6,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use ev_client::{
     LABEL_BLOCKED, SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo,
 };
-use ev_gui::{
-    Bounds, Context, IntoElement, Pixels, Render, Rgba, Styled, Window, div, prelude::*, px,
-};
+use ev_gui::{Bounds, IntoElement, Pixels, Rgba, Window, px};
 use ev_protocol::{TURN_INTERRUPTED, Time};
 use serde::{Deserialize, Serialize};
 
@@ -23,9 +19,9 @@ use crate::theme;
 /// How a session is, as its dot shows it, most pressing first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mark {
-    /// An approval waits: blue, breathing.
+    /// An approval waits: blue.
     Approval,
-    /// A question waits: blue, breathing.
+    /// A question waits: blue.
     Question,
     /// A turn finished since the reader last looked: blue.
     Unread,
@@ -41,11 +37,6 @@ impl Mark {
     /// Whether the session needs the reader: the blue marks.
     pub fn needs_you(self) -> bool {
         matches!(self, Mark::Approval | Mark::Question | Mark::Unread)
-    }
-
-    /// Whether the dot moves.
-    pub fn moves(self) -> bool {
-        matches!(self, Mark::Approval | Mark::Question)
     }
 }
 
@@ -65,46 +56,20 @@ pub fn mark(machine: &str, s: &SessionInfo, seen: Option<&Seen>) -> Mark {
     }
 }
 
-/// One breath of the halo, in and out.
-const BREATH: Duration = Duration::from_millis(2400);
-
-/// Where the breath is at `now`, from 0 to 1 and back, eased.
-pub fn breath(start: Instant, now: Instant) -> f32 {
-    let t = now.duration_since(start).as_secs_f32() / BREATH.as_secs_f32();
-    (1. - (t * std::f32::consts::TAU).cos()) / 2.
-}
-
 /// The size of the slot a dot sits in, so rows line up with or without
 /// one.
 const SLOT: f32 = 14.;
 const DOT: f32 = 7.;
-const HALO: f32 = 14.;
 
-/// Where a moving dot was last drawn, and the area that clipped it.
-#[derive(Debug, Clone, Copy)]
-pub struct Spot {
-    pub bounds: Bounds<Pixels>,
-    pub clip: Bounds<Pixels>,
-}
-
-/// The moving dots of the last frame that drew the sidebar.
-pub type Spots = Rc<RefCell<Vec<Spot>>>;
-
-/// A still dot for `mark`, centered in its slot. A moving dot records
-/// where it is in `spots`, so that `Halos` can animate it without
-/// drawing the sidebar again.
-pub fn dot(mark: Mark, spots: Option<&Spots>) -> Dot {
-    Dot {
-        mark,
-        spots: spots.filter(|_| mark.moves()).cloned(),
-    }
+/// A still dot for `mark`, centered in its slot.
+pub fn dot(mark: Mark) -> Dot {
+    Dot { mark }
 }
 
 /// A status dot in its slot, as one element: a slot div holding a dot div
 /// cost every marked row two layout nodes.
 pub struct Dot {
     mark: Mark,
-    spots: Option<Spots>,
 }
 
 impl IntoElement for Dot {
@@ -139,15 +104,11 @@ impl ev_gui::Element for Dot {
     fn prepaint(
         &mut self,
         _: Option<&ev_gui::GlobalElementId>,
-        bounds: Bounds<Pixels>,
+        _: Bounds<Pixels>,
         (): &mut (),
-        window: &mut Window,
+        _: &mut Window,
         _: &mut ev_gui::App,
     ) {
-        if let Some(spots) = &self.spots {
-            let clip = window.content_mask().bounds;
-            spots.borrow_mut().push(Spot { bounds, clip });
-        }
     }
 
     fn paint(
@@ -178,76 +139,6 @@ impl ev_gui::Element for Dot {
         let mut quad = ev_gui::fill(dot, color);
         quad.corner_radii = px(DOT / 2.).into();
         window.paint_quad(quad);
-    }
-}
-
-/// Draws the moving part of each dot over the window: a breathing halo
-/// for what waits. Only this view redraws on each frame of the breath.
-pub struct Halos {
-    pub spots: Spots,
-    start: Instant,
-    /// How many times it drew, for tests and traces.
-    pub frames: usize,
-    /// When it last drew, by the executor's clock: any frame of the
-    /// window draws it, so the breath needs no frame of its own while
-    /// others come often enough, such as those of a streamed answer.
-    pub drawn: Option<Instant>,
-}
-
-impl Halos {
-    pub fn new(spots: Spots) -> Self {
-        Self {
-            spots,
-            start: Instant::now(),
-            frames: 0,
-            drawn: None,
-        }
-    }
-
-    /// How long to wait before the next breath, at `now`, for a breath
-    /// every `every`; zero when it is due.
-    pub fn due(&self, now: Instant, every: Duration) -> Duration {
-        // a frame asked for a moment ago may not have drawn yet.
-        let since = self
-            .drawn
-            .map_or(every, |at| now.saturating_duration_since(at));
-        if since + every / 4 >= every {
-            Duration::ZERO
-        } else {
-            every.saturating_sub(since)
-        }
-    }
-}
-
-impl Render for Halos {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _trace = crate::perf::span(c"halos");
-        self.frames += 1;
-        self.drawn = Some(cx.background_executor().now());
-        let phase = breath(self.start, Instant::now());
-        let spots = self.spots.borrow();
-        div().absolute().inset_0().children(
-            spots
-                .iter()
-                .filter(|s| s.clip.contains(&s.bounds.center()))
-                .map(|spot| {
-                    let center = spot.bounds.center();
-                    let color = theme::attention();
-                    let size = DOT + (HALO - DOT) * phase;
-                    let halo = theme::fade(color, 0.32 * (1. - phase) + 0.1);
-                    let around = |size: f32| {
-                        div()
-                            .absolute()
-                            .left(center.x - px(size / 2.))
-                            .top(center.y - px(size / 2.))
-                            .size(px(size))
-                            .rounded_full()
-                    };
-                    div()
-                        .child(around(size).bg(halo))
-                        .child(around(DOT).bg(color))
-                }),
-        )
     }
 }
 
@@ -593,16 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn marks_rank_what_needs_the_reader() {
-        let seen = Seen::new(at(0));
-        let mut failed = session("f", "idle");
-        ended(&mut failed, 9, "error");
-        assert_eq!(mark("m", &failed, Some(&seen)), Mark::Failed);
-        assert_eq!(mark("m", &session("a", "approval"), None), Mark::Approval);
-        assert_eq!(mark("m", &session("c", "closed"), None), Mark::Quiet);
-    }
-
-    #[test]
     fn subagent_completions_are_quiet_but_requests_still_need_you() {
         let seen = Seen::new(at(0));
         let mut child = session("child", "idle");
@@ -693,19 +574,6 @@ mod tests {
                 "make test".into()
             )
         );
-    }
-
-    #[test]
-    fn a_breath_rides_frames_drawn_for_other_reasons() {
-        let every = Duration::from_millis(50);
-        let mut halos = Halos::new(Spots::default());
-        let now = Instant::now();
-        assert_eq!(halos.due(now, every), Duration::ZERO, "never drawn");
-        halos.drawn = Some(now);
-        assert_eq!(halos.due(now, every), every, "just drawn");
-        assert_eq!(halos.due(now + every / 2, every), every / 2);
-        assert_eq!(halos.due(now + every * 4 / 5, every), Duration::ZERO);
-        assert_eq!(halos.due(now + every * 3, every), Duration::ZERO);
     }
 
     #[test]

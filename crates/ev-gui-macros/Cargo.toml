@@ -2,7 +2,7 @@
 name = "ev-gui-macros"
 version = "0.1.0"
 edition = "2024"
-description = "gpui-macros 0.2.2 from Zed's gpui, vendored into ev"
+description = "ev-gui's proc macros, started from Zed's gpui-macros 0.2.2"
 license = "Apache-2.0"
 publish = false
 
@@ -15,9 +15,6 @@ proc-macro2 = { version = "1.0.93" }
 quote = { version = "1.0.9" }
 syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
 
-[lints.rust]
-unexpected_cfgs = "allow"
-
-# vendored from gpui: lints come on module by module as the code is rewritten.
+# started from gpui's code, which clippy has never been applied to.
 [lints.clippy]
 all = { level = "allow", priority = -1 }

@@ -1209,13 +1209,7 @@ impl Session {
                 owner.thinking.as_mut().unwrap().truncated = true;
                 break;
             }
-            let mut end = rest
-                .len()
-                .min(ev_protocol::THINKING_DELTA_BYTES)
-                .min(remaining);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
-            }
+            let end = rest.floor_char_boundary(ev_protocol::THINKING_DELTA_BYTES.min(remaining));
             if end == 0 {
                 owner.thinking.as_mut().unwrap().truncated = true;
                 break;

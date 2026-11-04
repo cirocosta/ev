@@ -735,11 +735,7 @@ impl Generator {
                 }
             }
         }
-        let mut end = bytes.min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
+        text.truncate(text.floor_char_boundary(bytes));
         text
     }
     /// Text of `base` bytes plus up to `spread` more.

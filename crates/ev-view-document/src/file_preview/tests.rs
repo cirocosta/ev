@@ -230,9 +230,9 @@ fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
             assert_eq!(preview.find.active, Some(2));
             preview.install_image(
                 "image.png".into(),
-                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                    image::Frame::new(image::RgbaImage::new(1, 1)),
-                ]))),
+                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                    image::RgbaImage::new(1, 1),
+                ))),
                 cx,
             );
             assert_eq!(preview.find.active, Some(1), "{source}");
@@ -251,9 +251,9 @@ fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(1, 1)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(1, 1),
+            ))),
             cx,
         );
         assert_eq!(preview.find.texts.len(), 3);
@@ -301,9 +301,9 @@ fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContex
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(1, 1)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(1, 1),
+            ))),
             cx,
         );
     });
@@ -337,9 +337,9 @@ fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
         let token = preview.find.reveal.clone().unwrap();
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(1, 1)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(1, 1),
+            ))),
             cx,
         );
         assert_eq!(preview.find.active, Some(1));
@@ -376,9 +376,9 @@ fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
         assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(1, 1)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(1, 1),
+            ))),
             cx,
         );
         assert_eq!(preview.find.active, Some(2));
@@ -421,9 +421,9 @@ fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
         assert_eq!(preview.find.ranges[0].0, 1);
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(1, 1)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(1, 1),
+            ))),
             cx,
         );
         assert_eq!(preview.find.texts.len(), 2);
@@ -456,9 +456,9 @@ fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppConte
     for success in [false, true] {
         preview.update(cx, |preview, cx| {
             let result = if success {
-                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                    image::Frame::new(image::RgbaImage::new(1, 1)),
-                ])))
+                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                    image::RgbaImage::new(1, 1),
+                )))
             } else {
                 Err("failed".into())
             };
@@ -471,43 +471,6 @@ fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppConte
                 .and_then(|item| item.text())
                 .as_deref(),
             Some("after")
-        );
-    }
-}
-
-#[ev_gui::test]
-fn image_transition_preserves_preceding_selection(cx: &mut TestAppContext) {
-    let (preview, cx) =
-        cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
-    cx.update(|window, cx| window.draw(cx).clear());
-    let (start, end) = preview.read_with(cx, |preview, _| {
-        let selection = preview.selection.as_ref().unwrap();
-        (
-            selection.position_for_test(0, 0).unwrap(),
-            selection.position_for_test(0, 6).unwrap(),
-        )
-    });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    for success in [false, true] {
-        preview.update(cx, |preview, cx| {
-            let result = if success {
-                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                    image::Frame::new(image::RgbaImage::new(1, 1)),
-                ])))
-            } else {
-                Err("failed".into())
-            };
-            preview.install_image("image.png".into(), result, cx);
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .as_deref(),
-            Some("before")
         );
     }
 }
@@ -1237,9 +1200,7 @@ fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
 #[ev_gui::test]
 fn image_result_installation_preserves_reader_position(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| ready(&"paragraph\n\n".repeat(100), cx));
-    let image = std::sync::Arc::new(ev_gui::RenderImage::new(vec![image::Frame::new(
-        image::RgbaImage::new(1, 1),
-    )]));
+    let image = std::sync::Arc::new(ev_gui::RenderImage::new(image::RgbaImage::new(1, 1)));
     for result in [Ok(image), Err("Image unavailable".into())] {
         preview.update(cx, |preview, cx| {
             preview.list.scroll_to(ev_gui::ListOffset {
@@ -1489,9 +1450,9 @@ fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "test.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
-                image::Frame::new(image::RgbaImage::new(400, 200)),
-            ]))),
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
+                image::RgbaImage::new(400, 200),
+            ))),
             cx,
         );
     });

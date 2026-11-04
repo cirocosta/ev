@@ -79,10 +79,7 @@ fn questions() -> Value {
     })
 }
 fn clip(text: &str, limit: usize) -> (&str, bool) {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(limit);
     (&text[..end], end < text.len())
 }
 #[expect(

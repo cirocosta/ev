@@ -640,25 +640,9 @@ mod tests {
         cx: &'a mut TestAppContext,
         answer: &str,
     ) -> (ev_gui::Entity<SessionView>, &'a mut VisualTestContext) {
-        let batch: Vec<_> = super::super::fixture::answer_session(1, answer)
-            .into_iter()
-            .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-            .collect();
+        let batch: Vec<_> = crate::session::batch(super::super::fixture::answer_session(1, answer));
         let (view, cx) = cx.add_window_view(move |_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::test_view("test", "test", cx);
             view.apply(batch, cx);
             let turns = view.turn_entries();
             view.folds.open.extend(turns);

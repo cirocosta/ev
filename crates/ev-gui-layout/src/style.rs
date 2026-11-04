@@ -133,7 +133,6 @@ pub enum Position {
 pub enum Overflow {
     #[default]
     Visible,
-    Clip,
     Hidden,
     Scroll,
 }
@@ -151,19 +150,12 @@ pub enum FlexDirection {
     #[default]
     Row,
     Column,
-    RowReverse,
-    ColumnReverse,
 }
 
 impl FlexDirection {
     #[inline]
     pub(crate) fn is_row(self) -> bool {
-        matches!(self, Self::Row | Self::RowReverse)
-    }
-
-    #[inline]
-    pub(crate) fn is_reverse(self) -> bool {
-        matches!(self, Self::RowReverse | Self::ColumnReverse)
+        self == Self::Row
     }
 }
 
@@ -172,13 +164,10 @@ pub enum FlexWrap {
     #[default]
     NoWrap,
     Wrap,
-    WrapReverse,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AlignItems {
-    Start,
-    End,
     FlexStart,
     FlexEnd,
     Center,
@@ -186,22 +175,13 @@ pub enum AlignItems {
     Stretch,
 }
 
-pub type AlignSelf = AlignItems;
-
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum AlignContent {
+pub enum JustifyContent {
     Start,
     End,
-    FlexStart,
-    FlexEnd,
     Center,
-    Stretch,
     SpaceBetween,
-    SpaceEvenly,
-    SpaceAround,
 }
-
-pub type JustifyContent = AlignContent;
 
 /// A node's layout style. Lengths are in the units the tree lays out in.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -212,8 +192,6 @@ pub struct Style {
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub align_items: Option<AlignItems>,
-    pub align_self: Option<AlignSelf>,
-    pub align_content: Option<AlignContent>,
     pub justify_content: Option<JustifyContent>,
     pub inset: Rect<Dimension>,
     pub size: Size<Dimension>,
@@ -247,8 +225,6 @@ impl Style {
         flex_direction: FlexDirection::Row,
         flex_wrap: FlexWrap::NoWrap,
         align_items: None,
-        align_self: None,
-        align_content: None,
         justify_content: None,
         inset: Rect {
             left: Dimension::Auto,

@@ -481,15 +481,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 
     fn make_view(cx: &mut Context<SessionView>) -> SessionView {
-        let (_, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed(
-            "m".into(),
-            "source".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("m", "source", cx);
         view.transcript =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
         view

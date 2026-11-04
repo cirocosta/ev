@@ -2,8 +2,8 @@
 //! [`ev_gui_layout`] nodes, measured leaves, and bounds in window pixels.
 
 use crate::{
-    AbsoluteLength, AlignContent, AlignItems, App, Bounds, DefiniteLength, Display, Edges,
-    FlexDirection, FlexWrap, Length, Overflow, Pixels, Position, Size, Style, Window, point, size,
+    AbsoluteLength, AlignItems, App, Bounds, DefiniteLength, Display, Edges, FlexDirection,
+    FlexWrap, JustifyContent, Length, Overflow, Pixels, Position, Size, Style, Window, point, size,
 };
 use ev_gui_layout::{self as layout, LayoutTree};
 use rustc_hash::FxHashSet;
@@ -209,7 +209,6 @@ fn fill_style(style: &Style, rem_size: Pixels, scale_factor: f32, out: &mut layo
     };
     let overflow = |overflow: Overflow| match overflow {
         Overflow::Visible => l::Overflow::Visible,
-        Overflow::Clip => l::Overflow::Clip,
         Overflow::Hidden => l::Overflow::Hidden,
         Overflow::Scroll => l::Overflow::Scroll,
     };
@@ -230,18 +229,13 @@ fn fill_style(style: &Style, rem_size: Pixels, scale_factor: f32, out: &mut layo
     out.flex_direction = match style.flex_direction {
         FlexDirection::Row => l::FlexDirection::Row,
         FlexDirection::Column => l::FlexDirection::Column,
-        FlexDirection::RowReverse => l::FlexDirection::RowReverse,
-        FlexDirection::ColumnReverse => l::FlexDirection::ColumnReverse,
     };
     out.flex_wrap = match style.flex_wrap {
         FlexWrap::NoWrap => l::FlexWrap::NoWrap,
         FlexWrap::Wrap => l::FlexWrap::Wrap,
-        FlexWrap::WrapReverse => l::FlexWrap::WrapReverse,
     };
     out.align_items = style.align_items.map(align_items);
-    out.align_self = style.align_self.map(align_items);
-    out.align_content = style.align_content.map(align_content);
-    out.justify_content = style.justify_content.map(align_content);
+    out.justify_content = style.justify_content.map(justify_content);
     out.inset = edges(&style.inset);
     out.size = dimensions(&style.size);
     out.min_size = dimensions(&style.min_size);
@@ -272,28 +266,19 @@ fn fill_style(style: &Style, rem_size: Pixels, scale_factor: f32, out: &mut layo
 fn align_items(value: AlignItems) -> layout::style::AlignItems {
     use layout::style::AlignItems as A;
     match value {
-        AlignItems::Start => A::Start,
-        AlignItems::End => A::End,
         AlignItems::FlexStart => A::FlexStart,
         AlignItems::FlexEnd => A::FlexEnd,
         AlignItems::Center => A::Center,
         AlignItems::Baseline => A::Baseline,
-        AlignItems::Stretch => A::Stretch,
     }
 }
 
-fn align_content(value: AlignContent) -> layout::style::AlignContent {
-    use layout::style::AlignContent as A;
+fn justify_content(value: JustifyContent) -> layout::style::JustifyContent {
+    use layout::style::JustifyContent as J;
     match value {
-        AlignContent::Start => A::Start,
-        AlignContent::End => A::End,
-        AlignContent::FlexStart => A::FlexStart,
-        AlignContent::FlexEnd => A::FlexEnd,
-        AlignContent::Center => A::Center,
-        AlignContent::Stretch => A::Stretch,
-        AlignContent::SpaceBetween => A::SpaceBetween,
-        AlignContent::SpaceEvenly => A::SpaceEvenly,
-        AlignContent::SpaceAround => A::SpaceAround,
+        JustifyContent::End => J::End,
+        JustifyContent::Center => J::Center,
+        JustifyContent::SpaceBetween => J::SpaceBetween,
     }
 }
 
@@ -314,15 +299,6 @@ impl AvailableSpace {
     ///
     /// This function is useful when you want to create a `Size` with the minimum content constraints
     /// for both dimensions.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ev_gui::AvailableSpace;
-    /// let min_content_size = AvailableSpace::min_size();
-    /// assert_eq!(min_content_size.width, AvailableSpace::MinContent);
-    /// assert_eq!(min_content_size.height, AvailableSpace::MinContent);
-    /// ```
     pub const fn min_size() -> Size<Self> {
         Size {
             width: Self::MinContent,

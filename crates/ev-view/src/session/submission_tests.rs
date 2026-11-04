@@ -104,15 +104,7 @@ fn session(cx: &mut TestAppContext, client: Client) -> Entity<SessionView> {
 }
 
 fn make_session(client: Client, cx: &mut ev_gui::Context<SessionView>) -> SessionView {
-    let (_tx, rx) = async_channel::unbounded();
-    let mut view = SessionView::with_feed(
-        "machine".into(),
-        "session".into(),
-        crate::bench_client(),
-        crate::subagent::Clients::default(),
-        rx,
-        cx,
-    );
+    let mut view = crate::session::closed_view("machine", "session", cx);
     view.steering = Steering::new(cx);
     view.client = client;
     view.goals = GoalSupport::Available;

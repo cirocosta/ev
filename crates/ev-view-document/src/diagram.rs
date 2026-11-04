@@ -639,7 +639,7 @@ fn paint_tile(layer: &raster::Tile, per_unit: f32, at: Place, window: &mut Windo
         origin,
         size: size(px(w * ratio / factor), px(h * ratio / factor)),
     };
-    let _ = window.paint_image(bounds, Corners::default(), layer.image.clone(), 0, false);
+    let _ = window.paint_image(bounds, Corners::default(), layer.image.clone());
 }
 
 /// How many diagrams have been laid out, so that a test can tell that

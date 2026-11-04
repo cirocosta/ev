@@ -1,16 +1,37 @@
 use crate::{
-    AbsoluteLength, AlignContent, AlignItems, BorderStyle, CursorStyle, DefiniteLength, Display,
-    Fill, FlexDirection, FlexWrap, Font, FontStyle, FontWeight, Hsla, JustifyContent, Length,
-    SharedString, StrikethroughStyle, StyleRefinement, TextAlign, TextOverflow,
-    TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
-};
-pub use ev_gui_macros::{
-    border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
-    overflow_style_methods, padding_style_methods, position_style_methods,
-    visibility_style_methods,
+    AbsoluteLength, AlignItems, BoxShadow, CursorStyle, DefiniteLength, Display, Fill,
+    FlexDirection, FlexWrap, FontWeight, Hsla, JustifyContent, Length, Overflow, Position,
+    SharedString, StyleRefinement, TextAlign, TextOverflow, TextStyleRefinement, UnderlineStyle,
+    Visibility, WhiteSpace, auto, hsla, point, px, relative, rems,
 };
 
 const ELLIPSIS: SharedString = SharedString::new_static("…");
+
+// each row sets its fields to one value. add a row when a new value is first wanted.
+macro_rules! style_methods {
+    ($($fields:tt $(($setter:ident: $ty:ident))? { $($name:ident = $value:expr),* $(,)? })*) => {
+        $(
+            $(
+                #[doc = concat!("Sets `", stringify!($fields), "`.")]
+                fn $setter(mut self, value: impl Clone + Into<$ty>) -> Self {
+                    style_methods!(@set self.style(), $fields, value.clone());
+                    self
+                }
+            )?
+            $(
+                #[doc = concat!("Sets `", stringify!($fields), "` to `", stringify!($value), "`.")]
+                fn $name(mut self) -> Self {
+                    style_methods!(@set self.style(), $fields, $value);
+                    self
+                }
+            )*
+        )*
+    };
+    (@set $style:expr, [$($($field:ident).+),+], $value:expr) => {
+        let style = $style;
+        $(style.$($field).+ = Some($value.into());)+
+    };
+}
 
 /// A trait for elements that can be styled.
 /// Use this to opt-in to a utility CSS-like styling API.
@@ -18,34 +39,164 @@ pub trait Styled: Sized {
     /// Returns a reference to the style memory of this element.
     fn style(&mut self) -> &mut StyleRefinement;
 
-    ev_gui_macros::style_helpers!();
-    ev_gui_macros::visibility_style_methods!();
-    ev_gui_macros::margin_style_methods!();
-    ev_gui_macros::padding_style_methods!();
-    ev_gui_macros::position_style_methods!();
-    ev_gui_macros::overflow_style_methods!();
-    ev_gui_macros::cursor_style_methods!();
-    ev_gui_macros::border_style_methods!();
-    ev_gui_macros::box_shadow_style_methods!();
+    style_methods! {
+        [margin.top] (mt: Length) {
+            mt_1 = rems(0.25), mt_1p5 = rems(0.375), mt_2 = rems(0.5), mt_3 = rems(0.75),
+            mt_4 = rems(1.), mt_5 = rems(1.25),
+        }
+        [margin.bottom] {
+            mb_1 = rems(0.25), mb_1p5 = rems(0.375), mb_2 = rems(0.5), mb_3 = rems(0.75),
+        }
+        [margin.top, margin.bottom] { my_1 = rems(0.25), my_1p5 = rems(0.375) }
+        [margin.left, margin.right] (mx: Length) {
+            mx_0 = px(0.), mx_1 = rems(0.25), mx_1p5 = rems(0.375), mx_2 = rems(0.5),
+            mx_3 = rems(0.75), mx_auto = auto(),
+        }
+        [margin.left] (ml: Length) {
+            ml_0p5 = rems(0.125), ml_1 = rems(0.25), ml_1p5 = rems(0.375), ml_2 = rems(0.5),
+            ml_3 = rems(0.75), ml_4 = rems(1.), ml_auto = auto(),
+        }
+        [margin.right] (mr: Length) {
+            mr_1 = rems(0.25), mr_1p5 = rems(0.375), mr_2 = rems(0.5), mr_auto = auto(),
+        }
+        [padding.top, padding.bottom, padding.left, padding.right] (p: DefiniteLength) {
+            p_0 = px(0.), p_1 = rems(0.25), p_2 = rems(0.5), p_3 = rems(0.75), p_4 = rems(1.),
+            p_6 = rems(1.5), p_8 = rems(2.0),
+        }
+        [padding.top] (pt: DefiniteLength) {
+            pt_0p5 = rems(0.125), pt_1 = rems(0.25), pt_1p5 = rems(0.375), pt_2 = rems(0.5),
+            pt_3 = rems(0.75), pt_4 = rems(1.), pt_5 = rems(1.25), pt_8 = rems(2.0),
+        }
+        [padding.bottom] (pb: DefiniteLength) {
+            pb_0p5 = rems(0.125), pb_1 = rems(0.25), pb_1p5 = rems(0.375), pb_2 = rems(0.5),
+            pb_3 = rems(0.75), pb_4 = rems(1.), pb_8 = rems(2.0), pb_12 = rems(3.),
+        }
+        [padding.left, padding.right] (px: DefiniteLength) {
+            px_0 = px(0.), px_1 = rems(0.25), px_1p5 = rems(0.375), px_2 = rems(0.5),
+            px_2p5 = rems(0.625), px_3 = rems(0.75), px_3p5 = rems(0.875), px_4 = rems(1.),
+            px_5 = rems(1.25), px_6 = rems(1.5), px_8 = rems(2.0),
+        }
+        [padding.top, padding.bottom] (py: DefiniteLength) {
+            py_0 = px(0.), py_0p5 = rems(0.125), py_1 = rems(0.25), py_1p5 = rems(0.375),
+            py_2 = rems(0.5), py_2p5 = rems(0.625), py_3 = rems(0.75), py_4 = rems(1.),
+            py_6 = rems(1.5), py_8 = rems(2.0), py_10 = rems(2.5),
+        }
+        [padding.left] (pl: DefiniteLength) {
+            pl_1 = rems(0.25), pl_2 = rems(0.5), pl_3 = rems(0.75), pl_4 = rems(1.),
+        }
+        [padding.right] (pr: DefiniteLength) {
+            pr_2 = rems(0.5), pr_3 = rems(0.75), pr_4 = rems(1.), pr_6 = rems(1.5),
+        }
+        [inset.top, inset.right, inset.bottom, inset.left] { inset_0 = px(0.) }
+        [inset.top] (top: Length) { top_0 = px(0.) }
+        [inset.bottom] (bottom: Length) {
+            bottom_0 = px(0.), bottom_3 = rems(0.75), bottom_auto = auto(),
+        }
+        [inset.left] (left: Length) { left_0 = px(0.) }
+        [inset.right] (right: Length) { right_0 = px(0.) }
+        [size.width] (w: Length) { w_full = relative(1.) }
+        [size.height] (h: Length) { h_4 = rems(1.), h_full = relative(1.) }
+        [size.width, size.height] (size: Length) {
+            size_0 = px(0.), size_2 = rems(0.5), size_full = relative(1.),
+        }
+        [min_size.width] (min_w: Length) { min_w_0 = px(0.) }
+        [min_size.height] (min_h: Length) { min_h_0 = px(0.) }
+        [max_size.width] (max_w: Length) { max_w_full = relative(1.) }
+        [max_size.height] (max_h: Length) { max_h_full = relative(1.) }
+        [gap.width, gap.height] (gap: DefiniteLength) {
+            gap_0p5 = rems(0.125), gap_1 = rems(0.25), gap_1p5 = rems(0.375), gap_2 = rems(0.5),
+            gap_2p5 = rems(0.625), gap_3 = rems(0.75), gap_4 = rems(1.), gap_5 = rems(1.25),
+            gap_6 = rems(1.5), gap_8 = rems(2.0),
+        }
+        [gap.width] { gap_x_1p5 = rems(0.375), gap_x_3 = rems(0.75) }
+        [gap.height] { gap_y_2 = rems(0.5) }
+        [corner_radii.top_left, corner_radii.top_right, corner_radii.bottom_right, corner_radii.bottom_left] (rounded: AbsoluteLength) {
+            rounded_sm = rems(0.25), rounded_md = rems(0.375), rounded_lg = rems(0.5),
+            rounded_xl = rems(0.75), rounded_full = px(9999.),
+        }
+        [corner_radii.bottom_left, corner_radii.bottom_right] (rounded_b: AbsoluteLength) {}
+        [border_widths.top, border_widths.right, border_widths.bottom, border_widths.left] {
+            border_0 = px(0.), border_1 = px(1.),
+        }
+        [border_widths.top] { border_t_1 = px(1.) }
+        [border_widths.bottom] { border_b_1 = px(1.) }
+        [border_widths.right] { border_r_1 = px(1.) }
+        [border_widths.left] { border_l_1 = px(1.), border_l_2 = px(2.) }
+        [border_widths.top, border_widths.bottom] { border_y_1 = px(1.) }
+        [display] { flex = Display::Flex }
+        [flex_direction] { flex_col = FlexDirection::Column }
+        [flex_wrap] { flex_wrap = FlexWrap::Wrap }
+        [flex_grow] { flex_grow = 1_f32 }
+        [flex_shrink] { flex_shrink = 1_f32, flex_shrink_0 = 0_f32 }
+        [align_items] {
+            items_start = AlignItems::FlexStart, items_end = AlignItems::FlexEnd,
+            items_center = AlignItems::Center, items_baseline = AlignItems::Baseline,
+        }
+        [justify_content] {
+            justify_end = JustifyContent::End, justify_center = JustifyContent::Center,
+            justify_between = JustifyContent::SpaceBetween,
+        }
+        [visibility] { visible = Visibility::Visible, invisible = Visibility::Hidden }
+        [position] { relative = Position::Relative, absolute = Position::Absolute }
+        [overflow.x, overflow.y] { overflow_hidden = Overflow::Hidden }
+        [mouse_cursor] (cursor: CursorStyle) {
+            cursor_default = CursorStyle::Arrow, cursor_pointer = CursorStyle::PointingHand,
+            cursor_text = CursorStyle::IBeam, cursor_crosshair = CursorStyle::Crosshair,
+            cursor_col_resize = CursorStyle::ResizeColumn,
+            cursor_row_resize = CursorStyle::ResizeRow,
+        }
+    }
 
-    /// Sets the display type of the element to `block`.
-    /// [Docs](https://tailwindcss.com/docs/display)
-    fn block(mut self) -> Self {
-        self.style().display = Some(Display::Block);
+    /// Sets the box shadow of the element.
+    fn shadow(mut self, shadows: Vec<BoxShadow>) -> Self {
+        self.style().box_shadow = Some(shadows);
         self
     }
 
-    /// Sets the display type of the element to `flex`.
-    /// [Docs](https://tailwindcss.com/docs/display)
-    fn flex(mut self) -> Self {
-        self.style().display = Some(Display::Flex);
+    /// Sets the box shadow of the element to a medium preset.
+    fn shadow_md(mut self) -> Self {
+        self.style().box_shadow = Some(vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.1),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(6.),
+                spread_radius: px(-1.),
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.1),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(4.),
+                spread_radius: px(-2.),
+            },
+        ]);
         self
     }
 
-    /// Sets the display type of the element to `none`.
-    /// [Docs](https://tailwindcss.com/docs/display)
-    fn hidden(mut self) -> Self {
-        self.style().display = Some(Display::None);
+    /// Sets the box shadow of the element to a large preset.
+    fn shadow_lg(mut self) -> Self {
+        self.style().box_shadow = Some(vec![
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.1),
+                offset: point(px(0.), px(10.)),
+                blur_radius: px(15.),
+                spread_radius: px(-3.),
+            },
+            BoxShadow {
+                color: hsla(0., 0., 0., 0.1),
+                offset: point(px(0.), px(4.)),
+                blur_radius: px(6.),
+                spread_radius: px(-4.),
+            },
+        ]);
+        self
+    }
+
+    /// Sets the border color of the element.
+    fn border_color<C>(mut self, border_color: C) -> Self
+    where
+        C: Into<Hsla>,
+    {
+        self.style().border_color = Some(border_color.into());
         self
     }
 
@@ -76,25 +227,12 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the text overflow behavior of the element.
-    fn text_overflow(mut self, overflow: TextOverflow) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .text_overflow = Some(overflow);
-        self
-    }
-
     /// Set the text alignment of the element.
     fn text_align(mut self, align: TextAlign) -> Self {
         self.text_style()
             .get_or_insert_with(Default::default)
             .text_align = Some(align);
         self
-    }
-
-    /// Sets the text alignment to left
-    fn text_left(mut self) -> Self {
-        self.text_align(TextAlign::Left)
     }
 
     /// Sets the text alignment to center
@@ -121,34 +259,6 @@ pub trait Styled: Sized {
         self.overflow_hidden()
     }
 
-    /// Sets the flex direction of the element to `column`.
-    /// [Docs](https://tailwindcss.com/docs/flex-direction#column)
-    fn flex_col(mut self) -> Self {
-        self.style().flex_direction = Some(FlexDirection::Column);
-        self
-    }
-
-    /// Sets the flex direction of the element to `column-reverse`.
-    /// [Docs](https://tailwindcss.com/docs/flex-direction#column-reverse)
-    fn flex_col_reverse(mut self) -> Self {
-        self.style().flex_direction = Some(FlexDirection::ColumnReverse);
-        self
-    }
-
-    /// Sets the flex direction of the element to `row`.
-    /// [Docs](https://tailwindcss.com/docs/flex-direction#row)
-    fn flex_row(mut self) -> Self {
-        self.style().flex_direction = Some(FlexDirection::Row);
-        self
-    }
-
-    /// Sets the flex direction of the element to `row-reverse`.
-    /// [Docs](https://tailwindcss.com/docs/flex-direction#row-reverse)
-    fn flex_row_reverse(mut self) -> Self {
-        self.style().flex_direction = Some(FlexDirection::RowReverse);
-        self
-    }
-
     /// Sets the element to allow a flex item to grow and shrink as needed, ignoring its initial size.
     /// [Docs](https://tailwindcss.com/docs/flex#flex-1)
     fn flex_1(mut self) -> Self {
@@ -167,193 +277,11 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the element to allow a flex item to shrink but not grow, taking into account its initial size.
-    /// [Docs](https://tailwindcss.com/docs/flex#initial)
-    fn flex_initial(mut self) -> Self {
-        self.style().flex_grow = Some(0.);
-        self.style().flex_shrink = Some(1.);
-        self.style().flex_basis = Some(Length::Auto);
-        self
-    }
-
     /// Sets the element to prevent a flex item from growing or shrinking.
     /// [Docs](https://tailwindcss.com/docs/flex#none)
     fn flex_none(mut self) -> Self {
         self.style().flex_grow = Some(0.);
         self.style().flex_shrink = Some(0.);
-        self
-    }
-
-    /// Sets the initial size of flex items for this element.
-    /// [Docs](https://tailwindcss.com/docs/flex-basis)
-    fn flex_basis(mut self, basis: impl Into<Length>) -> Self {
-        self.style().flex_basis = Some(basis.into());
-        self
-    }
-
-    /// Sets the element to allow a flex item to grow to fill any available space.
-    /// [Docs](https://tailwindcss.com/docs/flex-grow)
-    fn flex_grow(mut self) -> Self {
-        self.style().flex_grow = Some(1.);
-        self
-    }
-
-    /// Sets the element to allow a flex item to shrink if needed.
-    /// [Docs](https://tailwindcss.com/docs/flex-shrink)
-    fn flex_shrink(mut self) -> Self {
-        self.style().flex_shrink = Some(1.);
-        self
-    }
-
-    /// Sets the element to prevent a flex item from shrinking.
-    /// [Docs](https://tailwindcss.com/docs/flex-shrink#dont-shrink)
-    fn flex_shrink_0(mut self) -> Self {
-        self.style().flex_shrink = Some(0.);
-        self
-    }
-
-    /// Sets the element to allow flex items to wrap.
-    /// [Docs](https://tailwindcss.com/docs/flex-wrap#wrap-normally)
-    fn flex_wrap(mut self) -> Self {
-        self.style().flex_wrap = Some(FlexWrap::Wrap);
-        self
-    }
-
-    /// Sets the element wrap flex items in the reverse direction.
-    /// [Docs](https://tailwindcss.com/docs/flex-wrap#wrap-reversed)
-    fn flex_wrap_reverse(mut self) -> Self {
-        self.style().flex_wrap = Some(FlexWrap::WrapReverse);
-        self
-    }
-
-    /// Sets the element to prevent flex items from wrapping, causing inflexible items to overflow the container if necessary.
-    /// [Docs](https://tailwindcss.com/docs/flex-wrap#dont-wrap)
-    fn flex_nowrap(mut self) -> Self {
-        self.style().flex_wrap = Some(FlexWrap::NoWrap);
-        self
-    }
-
-    /// Sets the element to align flex items to the start of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-items#start)
-    fn items_start(mut self) -> Self {
-        self.style().align_items = Some(AlignItems::FlexStart);
-        self
-    }
-
-    /// Sets the element to align flex items to the end of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-items#end)
-    fn items_end(mut self) -> Self {
-        self.style().align_items = Some(AlignItems::FlexEnd);
-        self
-    }
-
-    /// Sets the element to align flex items along the center of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-items#center)
-    fn items_center(mut self) -> Self {
-        self.style().align_items = Some(AlignItems::Center);
-        self
-    }
-
-    /// Sets the element to align flex items along the baseline of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-items#baseline)
-    fn items_baseline(mut self) -> Self {
-        self.style().align_items = Some(AlignItems::Baseline);
-        self
-    }
-
-    /// Sets the element to justify flex items against the start of the container's main axis.
-    /// [Docs](https://tailwindcss.com/docs/justify-content#start)
-    fn justify_start(mut self) -> Self {
-        self.style().justify_content = Some(JustifyContent::Start);
-        self
-    }
-
-    /// Sets the element to justify flex items against the end of the container's main axis.
-    /// [Docs](https://tailwindcss.com/docs/justify-content#end)
-    fn justify_end(mut self) -> Self {
-        self.style().justify_content = Some(JustifyContent::End);
-        self
-    }
-
-    /// Sets the element to justify flex items along the center of the container's main axis.
-    /// [Docs](https://tailwindcss.com/docs/justify-content#center)
-    fn justify_center(mut self) -> Self {
-        self.style().justify_content = Some(JustifyContent::Center);
-        self
-    }
-
-    /// Sets the element to justify flex items along the container's main axis
-    /// such that there is an equal amount of space between each item.
-    /// [Docs](https://tailwindcss.com/docs/justify-content#space-between)
-    fn justify_between(mut self) -> Self {
-        self.style().justify_content = Some(JustifyContent::SpaceBetween);
-        self
-    }
-
-    /// Sets the element to justify items along the container's main axis such
-    /// that there is an equal amount of space on each side of each item.
-    /// [Docs](https://tailwindcss.com/docs/justify-content#space-around)
-    fn justify_around(mut self) -> Self {
-        self.style().justify_content = Some(JustifyContent::SpaceAround);
-        self
-    }
-
-    /// Sets the element to pack content items in their default position as if no align-content value was set.
-    /// [Docs](https://tailwindcss.com/docs/align-content#normal)
-    fn content_normal(mut self) -> Self {
-        self.style().align_content = None;
-        self
-    }
-
-    /// Sets the element to pack content items in the center of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-content#center)
-    fn content_center(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::Center);
-        self
-    }
-
-    /// Sets the element to pack content items against the start of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-content#start)
-    fn content_start(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::FlexStart);
-        self
-    }
-
-    /// Sets the element to pack content items against the end of the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-content#end)
-    fn content_end(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::FlexEnd);
-        self
-    }
-
-    /// Sets the element to pack content items along the container's cross axis
-    /// such that there is an equal amount of space between each item.
-    /// [Docs](https://tailwindcss.com/docs/align-content#space-between)
-    fn content_between(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::SpaceBetween);
-        self
-    }
-
-    /// Sets the element to pack content items along the container's cross axis
-    /// such that there is an equal amount of space on each side of each item.
-    /// [Docs](https://tailwindcss.com/docs/align-content#space-around)
-    fn content_around(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::SpaceAround);
-        self
-    }
-
-    /// Sets the element to pack content items along the container's cross axis
-    /// such that there is an equal amount of space between each item.
-    /// [Docs](https://tailwindcss.com/docs/align-content#space-evenly)
-    fn content_evenly(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::SpaceEvenly);
-        self
-    }
-
-    /// Sets the element to allow content items to fill the available space along the container's cross axis.
-    /// [Docs](https://tailwindcss.com/docs/align-content#stretch)
-    fn content_stretch(mut self) -> Self {
-        self.style().align_content = Some(AlignContent::Stretch);
         self
     }
 
@@ -364,12 +292,6 @@ pub trait Styled: Sized {
         Self: Sized,
     {
         self.style().background = Some(fill.into());
-        self
-    }
-
-    /// Sets the border style of the element.
-    fn border_dashed(mut self) -> Self {
-        self.style().border_style = Some(BorderStyle::Dashed);
         self
     }
 
@@ -394,16 +316,6 @@ pub trait Styled: Sized {
         self.text_style()
             .get_or_insert_with(Default::default)
             .font_weight = Some(weight);
-        self
-    }
-
-    /// Sets the background color of this element.
-    ///
-    /// This value cascades to its child elements.
-    fn text_bg(mut self, bg: impl Into<Hsla>) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .background_color = Some(bg.into());
         self
     }
 
@@ -471,33 +383,6 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the text size to 'extra extra extra large'.
-    /// [Docs](https://tailwindcss.com/docs/font-size#setting-the-font-size)
-    fn text_3xl(mut self) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .font_size = Some(rems(1.875).into());
-        self
-    }
-
-    /// Sets the font style of the element to italic.
-    /// [Docs](https://tailwindcss.com/docs/font-style#italicizing-text)
-    fn italic(mut self) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .font_style = Some(FontStyle::Italic);
-        self
-    }
-
-    /// Sets the font style of the element to normal (not italic).
-    /// [Docs](https://tailwindcss.com/docs/font-style#displaying-text-normally)
-    fn not_italic(mut self) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .font_style = Some(FontStyle::Normal);
-        self
-    }
-
     /// Sets the text decoration to underline.
     /// [Docs](https://tailwindcss.com/docs/text-decoration-line#underling-text)
     fn underline(mut self) -> Self {
@@ -509,123 +394,11 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Sets the decoration of the text to have a line through it.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-line#adding-a-line-through-text)
-    fn line_through(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        style.strikethrough = Some(StrikethroughStyle {
-            thickness: px(1.),
-            ..Default::default()
-        });
-        self
-    }
-
-    /// Removes the text decoration on this element.
-    ///
-    /// This value cascades to its child elements.
-    fn text_decoration_none(mut self) -> Self {
-        self.text_style()
-            .get_or_insert_with(Default::default)
-            .underline = None;
-        self
-    }
-
-    /// Sets the color for the underline on this element
-    fn text_decoration_color(mut self, color: impl Into<Hsla>) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.color = Some(color.into());
-        self
-    }
-
-    /// Sets the text decoration style to a solid line.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-style)
-    fn text_decoration_solid(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.wavy = false;
-        self
-    }
-
-    /// Sets the text decoration style to a wavy line.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-style)
-    fn text_decoration_wavy(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.wavy = true;
-        self
-    }
-
-    /// Sets the text decoration to be 0px thick.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-thickness)
-    fn text_decoration_0(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.thickness = px(0.);
-        self
-    }
-
-    /// Sets the text decoration to be 1px thick.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-thickness)
-    fn text_decoration_1(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.thickness = px(1.);
-        self
-    }
-
-    /// Sets the text decoration to be 2px thick.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-thickness)
-    fn text_decoration_2(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.thickness = px(2.);
-        self
-    }
-
-    /// Sets the text decoration to be 4px thick.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-thickness)
-    fn text_decoration_4(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.thickness = px(4.);
-        self
-    }
-
-    /// Sets the text decoration to be 8px thick.
-    /// [Docs](https://tailwindcss.com/docs/text-decoration-thickness)
-    fn text_decoration_8(mut self) -> Self {
-        let style = self.text_style().get_or_insert_with(Default::default);
-        let underline = style.underline.get_or_insert_with(Default::default);
-        underline.thickness = px(8.);
-        self
-    }
-
     /// Sets the font family of this element and its children.
     fn font_family(mut self, family_name: impl Into<SharedString>) -> Self {
         self.text_style()
             .get_or_insert_with(Default::default)
             .font_family = Some(family_name.into());
-        self
-    }
-
-    /// Sets the font of this element and its children.
-    fn font(mut self, font: Font) -> Self {
-        let Font {
-            family,
-            features,
-            fallbacks,
-            weight,
-            style,
-        } = font;
-
-        let text_style = self.text_style().get_or_insert_with(Default::default);
-        text_style.font_family = Some(family);
-        text_style.font_features = Some(features);
-        text_style.font_weight = Some(weight);
-        text_style.font_style = Some(style);
-        text_style.font_fallbacks = fallbacks;
-
         self
     }
 
@@ -640,20 +413,6 @@ pub trait Styled: Sized {
     /// Sets the opacity of this element and its children.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);
-        self
-    }
-
-    /// Draws a debug border around this element.
-    #[cfg(debug_assertions)]
-    fn debug(mut self) -> Self {
-        self.style().debug = Some(true);
-        self
-    }
-
-    /// Draws a debug border on all conforming elements below this element.
-    #[cfg(debug_assertions)]
-    fn debug_below(mut self) -> Self {
-        self.style().debug_below = Some(true);
         self
     }
 }

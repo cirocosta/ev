@@ -3,22 +3,10 @@
 
 use super::following::{Fold, Prefolder, prefold};
 use super::*;
-use ev_client::{Endpoint, Signal};
+use ev_client::Signal;
 
 fn view(cx: &mut Context<SessionView>) -> SessionView {
-    let (tx, rx) = async_channel::unbounded();
-    std::mem::forget(tx);
-    SessionView::with_feed(
-        "test".into(),
-        "s".into(),
-        Client::new(
-            Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-            "test",
-        ),
-        crate::subagent::Clients::default(),
-        rx,
-        cx,
-    )
+    crate::session::test_view("test", "s", cx)
 }
 
 fn fixture(name: &str) -> Vec<ev_protocol::Event> {

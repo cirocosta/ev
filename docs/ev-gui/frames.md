@@ -164,7 +164,7 @@ thread-local arena that the caller clears only after `present`.
 | `dispatch_tree`, `focus` | prepaint and paint | key and action dispatch, focus paths |
 | `mouse_listeners`, `cursor_styles`, `input_handlers` | paint | mouse dispatch, cursor, IME |
 | `scene` | paint | the renderer, see [rendering.md](rendering.md) |
-| `tab_stops`, `window_control_hitboxes` | paint | `focus_next`, platform hit tests |
+| `tab_stops` | paint | `focus_next` |
 | `element_states`, `accessed_element_states` | both | `with_element_state` |
 
 `PrepaintStateIndex` and `PaintIndex` snapshot each vector's length; a
@@ -284,7 +284,7 @@ a receiver for the index of the chosen answer.
     `request_autoscroll`, and `set_tooltip` (its doc says paint).
   - paint: `paint_quad`, `paint_path`, `paint_svg`, `paint_layer`,
     `on_mouse_event`, `on_key_event`, `on_modifiers_changed`,
-    `handle_input`, `set_key_context`, `insert_window_control_hitbox`.
+    `handle_input`, `set_key_context`.
   - either: `with_content_mask`, `with_element_state`, `current_view`.
 - Listeners registered during paint go to `next_frame`; dispatch reads
   `rendered_frame`. A listener sees input only after its frame is drawn.

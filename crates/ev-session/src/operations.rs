@@ -45,7 +45,7 @@ pub(crate) type Operation<'a> = MutexGuard<'a, Admissions>;
 
 impl Operations {
     fn lock(&self) -> Operation<'_> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock(&self.state)
     }
 
     /// The lock with no create or load running.

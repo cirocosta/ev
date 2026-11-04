@@ -236,17 +236,7 @@ mod tests {
     fn planning_replay_retry_errors_and_external_changes() {
         let mut cx = TestAppContext::single();
         let (client, worker) = fixture(vec![404, 403, 0, 200, 404]);
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
         view.update(&mut cx, |v, _| v.client = client);
         events(
             &view,
@@ -277,17 +267,7 @@ mod tests {
     fn planning_coalesces_and_invalidates_reset_in_same_batch() {
         let mut cx = TestAppContext::single();
         let (client, worker) = fixture(vec![404, 200]);
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
         view.update(&mut cx, |v, _| v.client = client);
         events(&view, &mut cx, &["session", "planning", "live"]);
         events(&view, &mut cx, &["planning", "turn.end", "workspace_ready"]);
@@ -305,17 +285,7 @@ mod tests {
     fn planning_live_lifecycle_and_replaced_client_reject_old_response() {
         let mut cx = TestAppContext::single();
         let (client, worker) = fixture(vec![404, 200, 404, 200, 200]);
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
         view.update(&mut cx, |v, _| v.client = client);
         events(&view, &mut cx, &["session", "planning", "live"]);
         settle(&view, &mut cx, Availability::Missing);
@@ -344,17 +314,8 @@ mod tests {
     #[ev_gui::test]
     fn planning_recheck_invalidates_cached_composer_before_response(cx: &mut TestAppContext) {
         let (client, worker) = fixture(vec![200]);
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
         view.update(cx, |v, cx| {
             v.client = client;
             v.transcript.state.planning = Some(ev_protocol::PlanningState {
@@ -384,17 +345,8 @@ mod tests {
     fn planning_destination_is_not_an_openable_document_before_verification(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
         view.update(cx, |view, cx| {
             let events = [
                 json!({"type":"session","session":{"id":"session","cwd":"/synthetic"}}),

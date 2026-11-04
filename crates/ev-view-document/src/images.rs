@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use ev_gui::RenderImage;
 use image::imageops::FilterType;
-use image::{DynamicImage, Frame, ImageFormat, RgbaImage};
+use image::{DynamicImage, ImageFormat, RgbaImage};
 
 /// The longest side an upload keeps: larger screenshots cost the model
 /// more and show it nothing more.
@@ -170,7 +170,7 @@ pub fn texture(mut rgba: RgbaImage) -> Arc<RenderImage> {
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    Arc::new(RenderImage::new([Frame::new(rgba)]))
+    Arc::new(RenderImage::new(rgba))
 }
 
 /// Whether a dropped file looks like an image this viewer can attach.
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(prepared.bytes, raw);
         assert_eq!(prepared.mime, "image/png");
         assert_eq!((prepared.thumb.width, prepared.thumb.height), (300, 200));
-        let size = prepared.thumb.image.size(0);
+        let size = prepared.thumb.image.size();
         assert_eq!((size.width.0, size.height.0), (240, 160));
     }
 
@@ -278,7 +278,7 @@ mod preview_tests {
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .unwrap();
         let decoded = decode_preview(&png).unwrap();
-        assert_eq!(decoded.size(0).width.0, 2);
-        assert_eq!(decoded.size(0).height.0, 3);
+        assert_eq!(decoded.size().width.0, 2);
+        assert_eq!(decoded.size().height.0, 3);
     }
 }

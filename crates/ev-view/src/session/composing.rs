@@ -1068,15 +1068,7 @@ mod tests {
             cx.set_global(panes);
         });
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.replayed = true;
             view.transcript.state.session.settings.model = "a-long-model-name".into();
             view.transcript.state.session.settings.effort = "high".into();
@@ -1125,17 +1117,7 @@ mod tests {
     fn next_message_suggestions_are_gone_but_commands_and_reviews_remain(
         cx: &mut ev_gui::TestAppContext,
     ) {
-        let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
         view.update(cx, |view, cx| {
             view.label = Some(ev_client::Label {
                 next: "Do the next thing".into(),
@@ -1156,15 +1138,7 @@ mod tests {
     fn new_general_clears_cwd_and_preserves_picked_settings() {
         let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "mac".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("mac", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
             let session = &mut view.transcript.state.session;
@@ -1212,15 +1186,7 @@ mod tests {
     #[ev_gui::test]
     fn grouped_composer_menu_selects_the_current_session(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript =
                 ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(1, 1));
             view.transcript.state.session.settings.provider.clear();
@@ -1287,15 +1253,7 @@ mod tests {
     fn model_picker_refreshes_open_slash_suggestions_for_provider() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript.state.session.settings.provider = "codex".into();
             view.transcript.state.session.settings.model = "codex-only".into();
             view.models.providers = [("codex", "codex-only"), ("ai-model-router", "router-only")]
@@ -1324,19 +1282,7 @@ mod tests {
     fn composer_selection_changes_provider_and_model_together() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.models.providers = vec![ev_client::Provider {
                 name: "custom".into(),
                 models: vec!["custom-model".into()],
@@ -1432,15 +1378,7 @@ mod tests {
             });
             let mut cx = ev_gui::TestAppContext::single();
             let view = cx.new(|cx| {
-                let (_tx, rx) = async_channel::unbounded();
-                let mut view = SessionView::with_feed(
-                    "machine".into(),
-                    "session".into(),
-                    crate::bench_client(),
-                    crate::subagent::Clients::default(),
-                    rx,
-                    cx,
-                );
+                let mut view = crate::session::closed_view("machine", "session", cx);
                 view.client = client;
                 view.command(Command::Plan, value.map(str::to_string), cx);
                 assert_eq!(view.sending, []);
@@ -1478,15 +1416,7 @@ mod tests {
     fn archive_review_needs_no_control_and_consumes_only_its_draft() {
         let mut cx = ev_gui::TestAppContext::single();
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("machine", "session", cx);
             view.steering.controller = "terminal".into();
             view.set_box("/archive", cx);
             view
@@ -1520,15 +1450,7 @@ mod tests {
     fn rejected_plan_keeps_the_exact_draft() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "machine".into(),
-                "session".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("machine", "session", cx);
             view.transcript.state.turn = Some("busy".into());
             view.set_box("/plan on ", cx);
             view.pick_slash(0, cx);
@@ -1593,19 +1515,7 @@ mod tests {
             ..Default::default()
         };
         let view = cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.set_box("typed here", cx);
             view.accept_initial(Some(input.clone()), "next draft", cx);
             assert_eq!(view.editor.read(cx).text(), "typed here\nnext draft");
@@ -1631,19 +1541,7 @@ mod tests {
     fn discard_dispatch_requires_accepted_input_and_never_takes_control() {
         let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             for (seq, kind, payload) in [
                 (1, "session", json!({"id":"test","cwd":"/tmp"})),
                 (

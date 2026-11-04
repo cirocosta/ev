@@ -2,8 +2,6 @@ use anyhow::Error;
 use etagere::euclid::{Point2D, Vector2D};
 use lyon::geom::Angle;
 use lyon::math::{Vector, vector};
-use lyon::path::traits::SvgPathBuilder;
-use lyon::path::{ArcFlags, Polygon};
 use lyon::tessellation::{
     BuffersBuilder, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
@@ -130,62 +128,6 @@ impl PathBuilder {
     #[inline]
     pub fn line_to(&mut self, to: Point<Pixels>) {
         self.raw.line_to(to.into());
-    }
-
-    /// Adds a cubic Bézier to the [`Path`] given its two control points
-    /// and its end point.
-    #[inline]
-    pub fn cubic_bezier_to(
-        &mut self,
-        to: Point<Pixels>,
-        control_a: Point<Pixels>,
-        control_b: Point<Pixels>,
-    ) {
-        self.raw
-            .cubic_bezier_to(control_a.into(), control_b.into(), to.into());
-    }
-
-    /// Adds an elliptical arc.
-    pub fn arc_to(
-        &mut self,
-        radii: Point<Pixels>,
-        x_rotation: Pixels,
-        large_arc: bool,
-        sweep: bool,
-        to: Point<Pixels>,
-    ) {
-        self.raw.arc_to(
-            radii.into(),
-            Angle::degrees(x_rotation.into()),
-            ArcFlags { large_arc, sweep },
-            to.into(),
-        );
-    }
-
-    /// Equivalent to `arc_to` in relative coordinates.
-    pub fn relative_arc_to(
-        &mut self,
-        radii: Point<Pixels>,
-        x_rotation: Pixels,
-        large_arc: bool,
-        sweep: bool,
-        to: Point<Pixels>,
-    ) {
-        self.raw.relative_arc_to(
-            radii.into(),
-            Angle::degrees(x_rotation.into()),
-            ArcFlags { large_arc, sweep },
-            to.into(),
-        );
-    }
-
-    /// Adds a polygon.
-    pub fn add_polygon(&mut self, points: &[Point<Pixels>], closed: bool) {
-        let points = points.iter().copied().map(|p| p.into()).collect::<Vec<_>>();
-        self.raw.add_polygon(Polygon {
-            points: points.as_ref(),
-            closed,
-        });
     }
 
     /// Close the current sub-path.

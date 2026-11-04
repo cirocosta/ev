@@ -283,7 +283,3 @@ with `attention::next`, most pressing first.
 - Pass the smallest correct `from` to `relayout_from`; changes that reach
   earlier rows (delegation, workspace setup, replay end) pass 0.
 - `Key` (entry, item, optional subagent call) is stable: the log only appends.
-
-`ev-view activity-demo`, `terminal-demo`, `timeline-demo`, and `program-demo`
-replay synthetic events through the real renderers and run no commands
-([development.md](development.md)).

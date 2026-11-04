@@ -119,39 +119,6 @@ impl ProviderMetrics {
             Err(error) => self.error = Some(error.to_string()),
         }
     }
-    #[cfg(feature = "perf")]
-    pub(super) fn synthetic(&mut self) {
-        self.received = true;
-        self.detail = "Synthetic fixture · not live measurements".into();
-        self.rows = [
-            ("OpenAI", "gpt-5.4", "high", 240_u64),
-            ("OpenAI", "gpt-5.4-mini", "medium", 120_u64),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (provider, model, effort, calls))| Row {
-            provider: provider.into(),
-            model: model.into(),
-            effort: effort.into(),
-            calls,
-            cancelled: 2,
-            in_flight: 1,
-            retries: 3,
-            rate: Some(calls as f64 / 15.),
-            errors: Some(0.025),
-            p50: Some(4200 + index as u64 * 1000),
-            p95: Some(12500),
-            p99: Some(21000),
-            latency_complete: true,
-            points: (0..16)
-                .map(|i| Point {
-                    label: format!("Synthetic rolling 15m p99 point {i} · not measured"),
-                    p99_ms: Some(21000),
-                })
-                .collect(),
-        })
-        .collect();
-    }
     fn top(&self) -> u64 {
         self.rows
             .iter()

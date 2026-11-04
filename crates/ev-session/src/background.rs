@@ -6,8 +6,8 @@ mod consolidate;
 mod memory_sync;
 use crate::{
     Arc, AtomicBool, AuthoritativeState, Condvar, Duration, HashMap, Inner, Journal, Manager,
-    Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, fs, journal, json,
-    lock, new_id, text, validate_id,
+    Mutex, MutexGuard, Ordering, Result, Session, SessionError, Settings, Value, clip, fs, journal,
+    json, lock, new_id, text, validate_id,
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use ev_protocol::{Label, Time, model};
@@ -977,13 +977,6 @@ fn publish_observation(root: &Session, observation: Value) -> Result<Value> {
         .label
         .as_ref()
         .map_or(Value::Null, |label| json!(label)))
-}
-fn clip(text: &str, limit: usize) -> &str {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 #[allow(
     clippy::needless_pass_by_value,

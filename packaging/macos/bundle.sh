@@ -19,10 +19,9 @@ check_binary() {
     local binary="$1" minimum
     [ -f "$binary" ] || fail "missing $binary; run make macos-app"
     [ "$(lipo -archs "$binary")" = "$arch" ] || fail "$binary must contain only the native $arch slice"
-    # all bundled binaries must support the declared deployment target.
     minimum=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/ { build=1 } build && /minos/ { print $2; exit } /LC_VERSION_MIN_MACOSX/ { legacy=1 } legacy && /version/ { print $2; exit }')
     [ -n "$minimum" ] || fail "cannot read $binary deployment target"
-    awk -v version="$minimum" 'BEGIN { split(version, v, "."); exit !(v[1] < 13 || (v[1] == 13 && v[2] == 0 && v[3] == 0)) }' || fail "$binary requires macOS $minimum; update the plist, cask, and release checks"
+    awk -v version="$minimum" 'BEGIN { split(version, v, "."); exit !(v[1] < 13 || (v[1] == 13 && v[2] == 0 && v[3] == 0)) }' || fail "$binary requires macOS $minimum; update the plist and release checks"
     if otool -L "$binary" | sed '1d' | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
         fail "$binary links a non-system library; bundle dependencies explicitly before shipping"
     fi

@@ -63,13 +63,24 @@ impl Element for Disclosure {
                 (state.clone(), state)
             },
         );
-        let probe = Probe {
-            child: self.child.take().expect("layout requested once"),
-            overflow: overflow.clone(),
-            clip_bounds: self.clip_bounds.clone(),
-            full: self.full,
-            key: self.key,
-            view: self.view.clone(),
+        let child = self.child.take().expect("layout requested once");
+        let probe = {
+            let (overflow, clip_bounds) = (overflow.clone(), self.clip_bounds.clone());
+            let (full, key, view) = (self.full, self.key, self.view.clone());
+            ev_view_ui::controls::on_prepaint(child, move |bounds, _, cx| {
+                if let Some(shared) = &clip_bounds {
+                    let mut clip = bounds;
+                    clip.size.height = clip.size.height.min(px(CAP));
+                    shared.set((!full).then_some(clip));
+                }
+                let overflow_now = bounds.size.height > px(CAP);
+                if overflow.replace(overflow_now) != overflow_now {
+                    let view = view.clone();
+                    cx.defer(move |cx| {
+                        view.update(cx, |v, cx| v.text_disclosure_changed(key, cx));
+                    });
+                }
+            })
         };
         let mut clip = div()
             .w_full()
@@ -139,70 +150,6 @@ impl Element for Disclosure {
         self.body.as_mut().unwrap().paint(window, cx);
     }
 }
-struct Probe {
-    child: AnyElement,
-    overflow: Rc<Cell<bool>>,
-    clip_bounds: Option<crate::selection::ClipBounds>,
-    full: bool,
-    key: Key,
-    view: Entity<SessionView>,
-}
-impl IntoElement for Probe {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-impl Element for Probe {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        bounds: Bounds<Pixels>,
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if let Some(shared) = &self.clip_bounds {
-            let mut clip = bounds;
-            clip.size.height = clip.size.height.min(px(CAP));
-            shared.set((!self.full).then_some(clip));
-        }
-        let overflow = bounds.size.height > px(CAP);
-        if self.overflow.replace(overflow) != overflow {
-            let view = self.view.clone();
-            let key = self.key;
-            cx.defer(move |cx| {
-                view.update(cx, |v, cx| v.text_disclosure_changed(key, cx));
-            });
-        }
-        self.child.prepaint(window, cx);
-    }
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Bounds<Pixels>,
-        (): &mut (),
-        (): &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        self.child.paint(window, cx);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,17 +177,7 @@ mod tests {
     }
     #[ev_gui::test]
     fn rendered_markdown_caps_real_geometry_and_keeps_the_footer(cx: &mut TestAppContext) {
-        let view = cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        });
+        let view = cx.new(|cx| crate::session::closed_view("test", "test", cx));
         for width in [240., 640.] {
             for text in [
                 "word ".repeat(800),

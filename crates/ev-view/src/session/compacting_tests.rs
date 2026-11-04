@@ -1,7 +1,7 @@
 //! Active compaction belongs to the feed, not just the status bar.
 
 use super::*;
-use ev_client::{Endpoint, Signal};
+use ev_client::Signal;
 use serde_json::{Value, json};
 
 fn event(view: &mut SessionView, cx: &mut Context<SessionView>, mut value: Value) {
@@ -22,19 +22,7 @@ fn event(view: &mut SessionView, cx: &mut Context<SessionView>, mut value: Value
 fn with_session(check: impl FnOnce(&mut SessionView, &mut Context<SessionView>)) {
     let mut cx = ev_gui::TestAppContext::single();
     cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-            "test",
-        );
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "s".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "s", cx);
         event(
             &mut view,
             cx,
@@ -312,21 +300,10 @@ impl Render for Feed {
 #[ev_gui::test]
 fn compaction_draws_in_the_reading_column_without_animation(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "s".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "s", cx);
         let mut events = super::fixture::diff_session(0, 0);
         events.truncate(4);
-        let mut batch: Vec<_> = events
-            .into_iter()
-            .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
-            .collect();
+        let mut batch: Vec<_> = crate::session::batch(events);
         batch.push(Followed::Signal(Signal::Connected));
         view.apply(batch, cx);
         event(
@@ -496,8 +473,7 @@ fn folded_compaction_failure_keeps_wrapped_recovery_row() {
 #[ev_gui::test]
 fn recovery_error_wraps_in_a_narrow_column(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let mut view = SessionView::with_feed("test".into(), "s".into(), crate::bench_client(), crate::subagent::Clients::default(), rx, cx);
+        let mut view = crate::session::closed_view("test", "s", cx);
         event(&mut view, cx, json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}));
         event(&mut view, cx, json!({"type":"turn.start","turn_start":{"id":"t"}}));
         view.apply(vec![Followed::Signal(Signal::Connected)], cx);
@@ -528,19 +504,7 @@ fn failed_recovery_leaves_draft_and_attachments_untouched() {
         ..Default::default()
     };
     let view = cx.new(|cx| {
-        let (_tx, rx) = async_channel::unbounded();
-        let client = Client::new(
-            Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-            "test",
-        );
-        let mut view = SessionView::with_feed(
-            "test".into(),
-            "s".into(),
-            client,
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        );
+        let mut view = crate::session::closed_view("test", "s", cx);
         event(
             &mut view,
             cx,

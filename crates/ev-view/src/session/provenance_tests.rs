@@ -24,17 +24,7 @@ impl Render for Provenance {
 fn provenance_link_is_bounded_and_opens_the_exact_origin_on_click_and_key_release(
     cx: &mut TestAppContext,
 ) {
-    let session = cx.new(|cx| {
-        let (_, rx) = async_channel::unbounded();
-        SessionView::with_feed(
-            "mac".into(),
-            "fork".into(),
-            crate::bench_client(),
-            crate::subagent::Clients::default(),
-            rx,
-            cx,
-        )
-    });
+    let session = cx.new(|cx| crate::session::closed_view("mac", "fork", cx));
     let opened = Rc::new(RefCell::new(Vec::new()));
     let received = opened.clone();
     session.update(cx, |_, cx| {

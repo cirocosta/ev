@@ -6,7 +6,6 @@ use syn::{
     WherePredicate, parse_macro_input, parse_quote,
 };
 
-#[proc_macro_derive(Refineable, attributes(refineable))]
 pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let DeriveInput {
         ident,
@@ -19,7 +18,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let refineable_attr = attrs.iter().find(|attr| attr.path().is_ident("refineable"));
 
     let mut impl_debug_on_refinement = false;
-    let mut derives_serialize = false;
     let mut refinement_traits_to_derive = vec![];
 
     if let Some(refineable_attr) = refineable_attr {
@@ -27,9 +25,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
             if meta.path.is_ident("Debug") {
                 impl_debug_on_refinement = true;
             } else {
-                if meta.path.is_ident("Serialize") {
-                    derives_serialize = true;
-                }
                 refinement_traits_to_derive.push(meta.path);
             }
             Ok(())
@@ -50,21 +45,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let field_names: Vec<_> = fields.iter().map(|f| f.ident.as_ref().unwrap()).collect();
     let field_visibilities: Vec<_> = fields.iter().map(|f| &f.vis).collect();
     let wrapped_types: Vec<_> = fields.iter().map(|f| get_wrapper_type(f, &f.ty)).collect();
-
-    let field_attributes: Vec<TokenStream2> = fields
-        .iter()
-        .map(|f| {
-            if derives_serialize {
-                if is_refineable_field(f) {
-                    quote! { #[serde(default, skip_serializing_if = "::ev_gui_refineable::IsEmpty::is_empty")] }
-                } else {
-                    quote! { #[serde(skip_serializing_if = "::std::option::Option::is_none")] }
-                }
-            } else {
-                quote! {}
-            }
-        })
-        .collect();
 
     // Create trait bound that each wrapped type must implement Clone
     let type_param_bounds: Vec<_> = wrapped_types
@@ -128,33 +108,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         })
         .collect();
 
-    let refineable_refined_assignments: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-            let is_optional = is_optional_field(field);
-
-            if is_refineable {
-                quote! {
-                    self.#name = self.#name.refined(refinement.#name);
-                }
-            } else if is_optional {
-                quote! {
-                    if let Some(value) = refinement.#name {
-                        self.#name = Some(value);
-                    }
-                }
-            } else {
-                quote! {
-                    if let Some(value) = refinement.#name {
-                        self.#name = value;
-                    }
-                }
-            }
-        })
-        .collect();
-
     let refinement_refine_assignments: Vec<TokenStream2> = fields
         .iter()
         .map(|field| {
@@ -169,26 +122,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
                 quote! {
                     if let Some(value) = &refinement.#name {
                         self.#name = Some(value.clone());
-                    }
-                }
-            }
-        })
-        .collect();
-
-    let refinement_refined_assignments: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-
-            if is_refineable {
-                quote! {
-                    self.#name = self.#name.refined(refinement.#name);
-                }
-            } else {
-                quote! {
-                    if let Some(value) = refinement.#name {
-                        self.#name = Some(value);
                     }
                 }
             }
@@ -273,116 +206,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         })
         .collect();
 
-    let refineable_is_superset_conditions: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-            let is_optional = is_optional_field(field);
-
-            if is_refineable {
-                quote! {
-                    if !self.#name.is_superset_of(&refinement.#name) {
-                        return false;
-                    }
-                }
-            } else if is_optional {
-                quote! {
-                    if refinement.#name.is_some() && &self.#name != &refinement.#name {
-                        return false;
-                    }
-                }
-            } else {
-                quote! {
-                    if let Some(refinement_value) = &refinement.#name {
-                        if &self.#name != refinement_value {
-                            return false;
-                        }
-                    }
-                }
-            }
-        })
-        .collect();
-
-    let refinement_is_superset_conditions: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-
-            if is_refineable {
-                quote! {
-                    if !self.#name.is_superset_of(&refinement.#name) {
-                        return false;
-                    }
-                }
-            } else {
-                quote! {
-                    if refinement.#name.is_some() && &self.#name != &refinement.#name {
-                        return false;
-                    }
-                }
-            }
-        })
-        .collect();
-
-    let refineable_subtract_assignments: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-            let is_optional = is_optional_field(field);
-
-            if is_refineable {
-                quote! {
-                    #name: self.#name.subtract(&refinement.#name),
-                }
-            } else if is_optional {
-                quote! {
-                    #name: if &self.#name == &refinement.#name {
-                        None
-                    } else {
-                        self.#name.clone()
-                    },
-                }
-            } else {
-                quote! {
-                    #name: if let Some(refinement_value) = &refinement.#name {
-                        if &self.#name == refinement_value {
-                            None
-                        } else {
-                            Some(self.#name.clone())
-                        }
-                    } else {
-                        Some(self.#name.clone())
-                    },
-                }
-            }
-        })
-        .collect();
-
-    let refinement_subtract_assignments: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-
-            if is_refineable {
-                quote! {
-                    #name: self.#name.subtract(&refinement.#name),
-                }
-            } else {
-                quote! {
-                    #name: if &self.#name == &refinement.#name {
-                        None
-                    } else {
-                        self.#name.clone()
-                    },
-                }
-            }
-        })
-        .collect();
-
     let mut derive_stream = quote! {};
     for trait_to_derive in refinement_traits_to_derive {
         derive_stream.extend(quote! { #[derive(#trait_to_derive)] })
@@ -395,7 +218,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         pub struct #refinement_ident #impl_generics {
             #(
                 #[allow(missing_docs)]
-                #field_attributes
                 #field_visibilities #field_names: #wrapped_types
             ),*
         }
@@ -408,24 +230,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
             fn refine(&mut self, refinement: &Self::Refinement) {
                 #( #refineable_refine_assignments )*
             }
-
-            fn refined(mut self, refinement: Self::Refinement) -> Self {
-                #( #refineable_refined_assignments )*
-                self
-            }
-
-            fn is_superset_of(&self, refinement: &Self::Refinement) -> bool
-            {
-                #( #refineable_is_superset_conditions )*
-                true
-            }
-
-            fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement
-            {
-                #refinement_ident {
-                    #( #refineable_subtract_assignments )*
-                }
-            }
         }
 
         impl #impl_generics Refineable for #refinement_ident #ty_generics
@@ -436,27 +240,9 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
             fn refine(&mut self, refinement: &Self::Refinement) {
                 #( #refinement_refine_assignments )*
             }
-
-            fn refined(mut self, refinement: Self::Refinement) -> Self {
-                #( #refinement_refined_assignments )*
-                self
-            }
-
-            fn is_superset_of(&self, refinement: &Self::Refinement) -> bool
-            {
-                #( #refinement_is_superset_conditions )*
-                true
-            }
-
-            fn subtract(&self, refinement: &Self::Refinement) -> Self::Refinement
-            {
-                #refinement_ident {
-                    #( #refinement_subtract_assignments )*
-                }
-            }
         }
 
-        impl #impl_generics ::ev_gui_refineable::IsEmpty for #refinement_ident #ty_generics
+        impl #impl_generics ::ev_gui::IsEmpty for #refinement_ident #ty_generics
             #where_clause
         {
             fn is_empty(&self) -> bool {

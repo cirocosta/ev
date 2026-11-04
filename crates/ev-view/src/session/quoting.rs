@@ -345,23 +345,8 @@ mod tests {
 
     fn quoting_view(cx: &mut ev_gui::TestAppContext) -> ev_gui::Entity<SessionView> {
         cx.new(|cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/quoting-test.sock".into()),
-                "test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            let batch = super::super::fixture::mcp_session(0, false)
-                .into_iter()
-                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-                .collect();
+            let mut view = crate::session::closed_view("test", "test", cx);
+            let batch = crate::session::batch(super::super::fixture::mcp_session(0, false));
             view.apply(batch, cx);
             view
         })

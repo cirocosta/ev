@@ -484,6 +484,3 @@ impl Drop for FilePreview {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
-
-#[cfg(all(test, feature = "perf"))]
-mod workload_perf;

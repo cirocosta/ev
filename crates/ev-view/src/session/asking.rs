@@ -301,15 +301,7 @@ mod tests {
 
     fn session(cx: &mut TestAppContext, text: &str) -> Entity<SessionView> {
         cx.new(|cx| {
-            let (_, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.editor
                 .update(cx, |editor, cx| editor.set_text(text, cx));
             view.transcript.state.question = Some(question());
@@ -321,15 +313,7 @@ mod tests {
     #[ev_gui::test]
     fn custom_answer_changes_redraw_the_box_not_the_transcript(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.transcript.state.question = Some(question());
             view.sync_question(cx);
             view

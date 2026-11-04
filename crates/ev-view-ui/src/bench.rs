@@ -10,7 +10,6 @@ use ev_gui::{
 use crate::perf::cpu;
 
 pub mod alloc;
-pub mod headless;
 #[cfg(feature = "alloc-sites")]
 pub mod sites;
 /// Without the `alloc-sites` feature, sampling is off and costs the
@@ -236,26 +235,4 @@ pub fn close(cx: &mut App, window: impl Into<AnyWindowHandle>) {
     let _ = window
         .into()
         .update(cx, |_, window, _| window.remove_window());
-}
-
-/// The first frame of `n` windows whose root views `build` makes, then
-/// closes them. macOS draws a window's first frame as it opens, so each
-/// sample times opening the hidden window, about 6 ms (`window.open`),
-/// and drawing it until it is ready.
-pub fn first_frames<V: Render + 'static>(
-    cx: &mut App,
-    n: usize,
-    mut build: impl FnMut(&mut App) -> Entity<V>,
-) -> Vec<Sample> {
-    (0..n)
-        .map(|_| {
-            let view = build(cx);
-            let start = Timer::start();
-            let window = window(cx, |_, _| view);
-            draw(cx, window);
-            let took = start.stop();
-            close(cx, window);
-            took
-        })
-        .collect()
 }

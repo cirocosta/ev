@@ -5,8 +5,6 @@ mod search;
 #[cfg(test)]
 mod tests;
 mod view;
-#[cfg(all(test, feature = "perf"))]
-mod workload_perf;
 
 use ev_gui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable as _, FontWeight, IntoElement,

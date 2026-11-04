@@ -486,17 +486,6 @@ mod question_tests {
     use super::*;
 
     #[test]
-    fn legacy_primary_is_not_a_recommendation() {
-        let n = crate::notify::fixture(1).remove(0);
-        let action = ev_client::Action {
-            primary: true,
-            effect: "answer".into(),
-            ..Default::default()
-        };
-        assert!(!recommended(&n, &action));
-    }
-
-    #[test]
     fn only_explicit_projected_options_are_recommended() {
         let mut n = crate::notify::fixture(1).remove(0);
         n.question = Some(

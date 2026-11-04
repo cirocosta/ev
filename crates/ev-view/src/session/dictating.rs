@@ -432,20 +432,7 @@ mod tests {
     pub(super) fn session(
         cx: &mut TestAppContext,
     ) -> (Entity<SessionView>, &mut VisualTestContext) {
-        cx.add_window_view(|_, cx| {
-            let (_tx, rx) = async_channel::unbounded();
-            SessionView::with_feed(
-                "local".into(),
-                "test".into(),
-                ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                    "test",
-                ),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            )
-        })
+        cx.add_window_view(|_, cx| crate::session::closed_view("local", "test", cx))
     }
 
     pub(super) fn begin(

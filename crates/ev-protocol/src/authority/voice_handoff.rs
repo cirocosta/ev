@@ -107,21 +107,10 @@ impl AuthoritativeState {
     }
 }
 fn head(value: &str, limit: usize) -> &str {
-    let mut end = value.len().min(limit);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    &value[..end]
+    &value[..value.floor_char_boundary(limit)]
 }
 fn tail(value: &str, limit: usize) -> &str {
-    if value.len() <= limit {
-        return value;
-    }
-    let mut begin = value.len() - limit;
-    while !value.is_char_boundary(begin) {
-        begin += 1;
-    }
-    &value[begin..]
+    &value[value.ceil_char_boundary(value.len().saturating_sub(limit))..]
 }
 #[cfg(test)]
 mod tests {

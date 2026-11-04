@@ -771,13 +771,13 @@ fn activity_label(
         .focus(|label| label.bg(theme::hover()))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            click.update(cx, |view, cx| view.open_read_file(key, &path, line, cx));
+            click.update(cx, |view, cx| view.open_card_file(key, &path, line, cx));
         })
         .on_key_down(move |event, _, cx| {
             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
                 keyboard.update(cx, |view, cx| {
-                    view.open_read_file(key, &keyboard_path, line, cx);
+                    view.open_card_file(key, &keyboard_path, line, cx);
                 });
             }
         })

@@ -27,7 +27,7 @@ fn conversation(cx: &mut TestAppContext) -> (Entity<SessionView>, String, String
             cx,
         )
     });
-    let events: Vec<ev_protocol::Event> = include_str!("../terminal_demo/programs.jsonl")
+    let events: Vec<ev_protocol::Event> = include_str!("../session/programs.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

@@ -2,13 +2,9 @@
 //! can be used to describe common units, concepts, and the relationships
 //! between them.
 
-use anyhow::{Context as _, anyhow};
+use crate::Refineable;
 use core::fmt::Debug;
 use derive_more::{Add, AddAssign, Div, DivAssign, Mul, Neg, Sub, SubAssign};
-use ev_gui_refineable::Refineable;
-use schemars::{JsonSchema, json_schema};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use std::borrow::Cow;
 use std::{
     cmp::{self, PartialOrd},
     fmt::{self, Display},
@@ -19,7 +15,7 @@ use std::{
 use crate::{App, DisplayId};
 
 /// Axis in a 2D cartesian space.
-#[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Axis {
     /// The y axis, or up and down
     Vertical,
@@ -27,44 +23,12 @@ pub enum Axis {
     Horizontal,
 }
 
-/// A trait for accessing the given unit along a certain axis.
-pub trait Along {
-    /// The unit associated with this type
-    type Unit;
-
-    /// Returns the unit along the given axis.
-    fn along(&self, axis: Axis) -> Self::Unit;
-}
-
 /// Describes a location in a 2D cartesian space.
 ///
 /// It holds two public fields, `x` and `y`, which represent the coordinates in the space.
 /// The type `T` for the coordinates can be any type that implements `Default`, `Clone`, and `Debug`.
-///
-/// # Examples
-///
-/// ```
-/// # use ev_gui::Point;
-/// let point = Point { x: 10, y: 20 };
-/// println!("{:?}", point); // Outputs: Point { x: 10, y: 20 }
-/// ```
-#[derive(
-    Refineable,
-    Default,
-    Add,
-    AddAssign,
-    Sub,
-    SubAssign,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    Hash,
-)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Refineable, Default, Add, AddAssign, Sub, SubAssign, Copy, Debug, PartialEq, Eq, Hash)]
+#[refineable(Debug, PartialEq)]
 #[repr(C)]
 pub struct Point<T: Clone + Debug + Default + PartialEq> {
     /// The x coordinate of the point.
@@ -83,15 +47,6 @@ pub struct Point<T: Clone + Debug + Default + PartialEq> {
 /// # Returns
 ///
 /// Returns a `Point<T>` with the specified coordinates.
-///
-/// # Examples
-///
-/// ```
-/// use ev_gui::point;
-/// let p = point(10, 20);
-/// assert_eq!(p.x, 10);
-/// assert_eq!(p.y, 20);
-/// ```
 pub const fn point<T: Clone + Debug + Default + PartialEq>(x: T, y: T) -> Point<T> {
     Point { x, y }
 }
@@ -103,15 +58,6 @@ impl<T: Clone + Debug + Default + PartialEq> Point<T> {
     ///
     /// * `x` - The horizontal coordinate of the point.
     /// * `y` - The vertical coordinate of the point.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ev_gui::Point;
-    /// let p = Point::new(10, 20);
-    /// assert_eq!(p.x, 10);
-    /// assert_eq!(p.y, 20);
-    /// ```
     pub const fn new(x: T, y: T) -> Self {
         Self { x, y }
     }
@@ -125,31 +71,11 @@ impl<T: Clone + Debug + Default + PartialEq> Point<T> {
     /// # Arguments
     ///
     /// * `f` - A closure that takes a value of type `T` and returns a value of type `U`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Point;
-    /// let p = Point { x: 3, y: 4 };
-    /// let p_float = p.map(|coord| coord as f32);
-    /// assert_eq!(p_float, Point { x: 3.0, y: 4.0 });
-    /// ```
     #[must_use]
     pub fn map<U: Clone + Debug + Default + PartialEq>(&self, f: impl Fn(T) -> U) -> Point<U> {
         Point {
             x: f(self.x.clone()),
             y: f(self.y.clone()),
-        }
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> Along for Point<T> {
-    type Unit = T;
-
-    fn along(&self, axis: Axis) -> T {
-        match axis {
-            Axis::Horizontal => self.x.clone(),
-            Axis::Vertical => self.y.clone(),
         }
     }
 }
@@ -167,15 +93,6 @@ impl Point<Pixels> {
     /// # Arguments
     ///
     /// * `factor` - The scaling factor to apply to both the x and y coordinates.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Point, Pixels, ScaledPixels};
-    /// let p = Point { x: Pixels::from(10.0), y: Pixels::from(20.0) };
-    /// let scaled_p = p.scale(1.5);
-    /// assert_eq!(scaled_p, Point { x: ScaledPixels::from(15.0), y: ScaledPixels::from(30.0) });
-    /// ```
     pub fn scale(&self, factor: f32) -> Point<ScaledPixels> {
         Point {
             x: self.x.scale(factor),
@@ -184,14 +101,6 @@ impl Point<Pixels> {
     }
 
     /// Calculates the Euclidean distance from the origin (0, 0) to this point.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Pixels, Point};
-    /// let p = Point { x: Pixels::from(3.0), y: Pixels::from(4.0) };
-    /// assert_eq!(p.magnitude(), 5.0);
-    /// ```
     pub fn magnitude(&self) -> f64 {
         ((self.x.0.powi(2) + self.y.0.powi(2)) as f64).sqrt()
     }
@@ -247,16 +156,6 @@ where
     /// # Arguments
     ///
     /// * `other` - A reference to another `Point` to compare with `self`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Point;
-    /// let p1 = Point { x: 3, y: 7 };
-    /// let p2 = Point { x: 5, y: 2 };
-    /// let max_point = p1.max(&p2);
-    /// assert_eq!(max_point, Point { x: 5, y: 7 });
-    /// ```
     pub fn max(&self, other: &Self) -> Self {
         Point {
             x: if self.x > other.x {
@@ -277,16 +176,6 @@ where
     /// # Arguments
     ///
     /// * `other` - A reference to another `Point` to compare with `self`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Point;
-    /// let p1 = Point { x: 3, y: 7 };
-    /// let p2 = Point { x: 5, y: 2 };
-    /// let min_point = p1.min(&p2);
-    /// assert_eq!(min_point, Point { x: 3, y: 2 });
-    /// ```
     pub fn min(&self, other: &Self) -> Self {
         Point {
             x: if self.x <= other.x {
@@ -313,21 +202,6 @@ where
     ///
     /// * `min` - A reference to a `Point` representing the minimum allowable coordinates.
     /// * `max` - A reference to a `Point` representing the maximum allowable coordinates.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Point;
-    /// let p = Point { x: 10, y: 20 };
-    /// let min = Point { x: 0, y: 5 };
-    /// let max = Point { x: 15, y: 25 };
-    /// let clamped_p = p.clamp(&min, &max);
-    /// assert_eq!(clamped_p, Point { x: 10, y: 20 });
-    ///
-    /// let p_out_of_bounds = Point { x: -5, y: 30 };
-    /// let clamped_p_out_of_bounds = p_out_of_bounds.clamp(&min, &max);
-    /// assert_eq!(clamped_p_out_of_bounds, Point { x: 0, y: 25 });
-    /// ```
     pub fn clamp(&self, min: &Self, max: &Self) -> Self {
         self.max(min).min(max)
     }
@@ -352,8 +226,8 @@ impl<T: Clone + Debug + Default + PartialEq + Display> Display for Point<T> {
 ///
 /// This struct is generic over the type `T`, which can be any type that implements `Clone`, `Default`, and `Debug`.
 /// It is commonly used to specify dimensions for elements in a UI, such as a window or element.
-#[derive(Refineable, Default, Clone, Copy, PartialEq, Div, Hash, Serialize, Deserialize)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Refineable, Default, Clone, Copy, PartialEq, Div, Hash)]
+#[refineable(Debug, PartialEq)]
 #[repr(C)]
 pub struct Size<T: Clone + Debug + Default + PartialEq> {
     /// The width component of the size.
@@ -375,15 +249,6 @@ impl<T: Clone + Debug + Default + PartialEq> Size<T> {
 ///
 /// * `width` - The width component of the `Size`.
 /// * `height` - The height component of the `Size`.
-///
-/// # Examples
-///
-/// ```
-/// use ev_gui::size;
-/// let my_size = size(10, 20);
-/// assert_eq!(my_size.width, 10);
-/// assert_eq!(my_size.height, 20);
-/// ```
 pub const fn size<T>(width: T, height: T) -> Size<T>
 where
     T: Clone + Debug + Default + PartialEq,
@@ -404,15 +269,6 @@ where
     /// # Arguments
     ///
     /// * `f` - A closure that takes a value of type `T` and returns a value of type `U`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Size;
-    /// let my_size = Size { width: 10, height: 20 };
-    /// let my_new_size = my_size.map(|dimension| dimension as f32 * 1.5);
-    /// assert_eq!(my_new_size, Size { width: 15.0, height: 30.0 });
-    /// ```
     pub fn map<U>(&self, f: impl Fn(T) -> U) -> Size<U>
     where
         U: Clone + Debug + Default + PartialEq,
@@ -447,33 +303,10 @@ impl Size<Pixels> {
     /// # Arguments
     ///
     /// * `factor` - The scaling factor to apply to the width and height.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Size, Pixels, ScaledPixels};
-    /// let size = Size { width: Pixels::from(100.0), height: Pixels::from(50.0) };
-    /// let scaled_size = size.scale(2.0);
-    /// assert_eq!(scaled_size, Size { width: ScaledPixels::from(200.0), height: ScaledPixels::from(100.0) });
-    /// ```
     pub fn scale(&self, factor: f32) -> Size<ScaledPixels> {
         Size {
             width: self.width.scale(factor),
             height: self.height.scale(factor),
-        }
-    }
-}
-
-impl<T> Along for Size<T>
-where
-    T: Clone + Debug + Default + PartialEq,
-{
-    type Unit = T;
-
-    fn along(&self, axis: Axis) -> T {
-        match axis {
-            Axis::Horizontal => self.width.clone(),
-            Axis::Vertical => self.height.clone(),
         }
     }
 }
@@ -487,16 +320,6 @@ where
     /// # Arguments
     ///
     /// * `other` - A reference to another `Size` to compare with `self`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Size;
-    /// let size1 = Size { width: 30, height: 40 };
-    /// let size2 = Size { width: 50, height: 20 };
-    /// let max_size = size1.max(&size2);
-    /// assert_eq!(max_size, Size { width: 50, height: 40 });
-    /// ```
     pub fn max(&self, other: &Self) -> Self {
         Size {
             width: if self.width >= other.width {
@@ -517,16 +340,6 @@ where
     /// # Arguments
     ///
     /// * `other` - A reference to another `Size` to compare with `self`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Size;
-    /// let size1 = Size { width: 30, height: 40 };
-    /// let size2 = Size { width: 50, height: 20 };
-    /// let min_size = size1.min(&size2);
-    /// assert_eq!(min_size, Size { width: 30, height: 20 });
-    /// ```
     pub fn min(&self, other: &Self) -> Self {
         Size {
             width: if self.width >= other.width {
@@ -681,19 +494,7 @@ impl Size<Length> {
 /// The `Bounds` struct is generic over a type `T` which represents the type of the coordinate system.
 /// The origin is represented as a `Point<T>` which defines the top left corner of the rectangle,
 /// and the size is represented as a `Size<T>` which defines the width and height of the rectangle.
-///
-/// # Examples
-///
-/// ```
-/// # use ev_gui::{Bounds, Point, Size};
-/// let origin = Point { x: 0, y: 0 };
-/// let size = Size { width: 10, height: 20 };
-/// let bounds = Bounds::new(origin, size);
-///
-/// assert_eq!(bounds.origin, origin);
-/// assert_eq!(bounds.size, size);
-/// ```
-#[derive(Refineable, Clone, Default, Debug, Eq, PartialEq, Serialize, Deserialize, Hash)]
+#[derive(Refineable, Clone, Default, Debug, Eq, PartialEq, Hash)]
 #[refineable(Debug)]
 #[repr(C)]
 pub struct Bounds<T: Clone + Debug + Default + PartialEq> {
@@ -778,19 +579,6 @@ where
     /// # Returns
     ///
     /// Returns a `Bounds<T>` that encompasses the area defined by the two corner points.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point};
-    /// let top_left = Point { x: 0, y: 0 };
-    /// let bottom_right = Point { x: 10, y: 10 };
-    /// let bounds = Bounds::from_corners(top_left, bottom_right);
-    ///
-    /// assert_eq!(bounds.origin, top_left);
-    /// assert_eq!(bounds.size.width, 10);
-    /// assert_eq!(bounds.size.height, 10);
-    /// ```
     pub fn from_corners(top_left: Point<T>, bottom_right: Point<T>) -> Self {
         let origin = Point {
             x: top_left.x.clone(),
@@ -856,27 +644,6 @@ where
     /// # Returns
     ///
     /// Returns `true` if there is any intersection between the two bounds, `false` otherwise.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds1 = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let bounds2 = Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let bounds3 = Bounds {
-    ///     origin: Point { x: 20, y: 20 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    ///
-    /// assert_eq!(bounds1.intersects(&bounds2), true); // Overlapping bounds
-    /// assert_eq!(bounds1.intersects(&bounds3), false); // Non-overlapping bounds
-    /// ```
     pub fn intersects(&self, other: &Bounds<T>) -> bool {
         let my_lower_right = self.bottom_right();
         let their_lower_right = other.bottom_right();
@@ -901,50 +668,11 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the center of the bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let center = bounds.center();
-    /// assert_eq!(center, Point { x: 5, y: 10 });
-    /// ```
     pub fn center(&self) -> Point<T> {
         Point {
             x: self.origin.x.clone() + self.size.width.clone().half(),
             y: self.origin.y.clone() + self.size.height.clone().half(),
         }
-    }
-}
-
-impl<T> Bounds<T>
-where
-    T: Add<T, Output = T> + Clone + Debug + Default + PartialEq,
-{
-    /// Calculates the half perimeter of a rectangle defined by the bounds.
-    ///
-    /// The half perimeter is calculated as the sum of the width and the height of the rectangle.
-    /// This method is generic over the type `T` which must implement the `Sub` trait to allow
-    /// calculation of the width and height from the bounds' origin and size, as well as the `Add` trait
-    /// to sum the width and height for the half perimeter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let half_perimeter = bounds.half_perimeter();
-    /// assert_eq!(half_perimeter, 30);
-    /// ```
-    pub fn half_perimeter(&self) -> T {
-        self.size.width.clone() + self.size.height.clone()
     }
 }
 
@@ -963,21 +691,6 @@ where
     /// # Arguments
     ///
     /// * `amount` - The amount by which to dilate the bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let mut bounds = Bounds {
-    ///     origin: Point { x: 10, y: 10 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let expanded_bounds = bounds.dilate(5);
-    /// assert_eq!(expanded_bounds, Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 20, height: 20 },
-    /// });
-    /// ```
     #[must_use]
     pub fn dilate(&self, amount: T) -> Bounds<T> {
         let double_amount = amount.clone() + amount.clone();
@@ -1035,26 +748,6 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     ///
     /// Returns a `Bounds` representing the intersection area. If there is no intersection,
     /// the returned `Bounds` will have a size with width and height of zero.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds1 = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let bounds2 = Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let intersection = bounds1.intersect(&bounds2);
-    ///
-    /// assert_eq!(intersection, Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 5, height: 5 },
-    /// });
-    /// ```
     pub fn intersect(&self, other: &Self) -> Self {
         let upper_left = self.origin.max(&other.origin);
         let bottom_right = self.bottom_right().min(&other.bottom_right());
@@ -1074,26 +767,6 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     /// # Returns
     ///
     /// Returns a `Bounds` representing the union of the two `Bounds`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds1 = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let bounds2 = Bounds {
-    ///     origin: Point { x: 5, y: 5 },
-    ///     size: Size { width: 15, height: 15 },
-    /// };
-    /// let union_bounds = bounds1.union(&bounds2);
-    ///
-    /// assert_eq!(union_bounds, Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 20, height: 20 },
-    /// });
-    /// ```
     pub fn union(&self, other: &Self) -> Self {
         let top_left = self.origin.min(&other.origin);
         let bottom_right = self.bottom_right().max(&other.bottom_right());
@@ -1217,18 +890,6 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the top right corner of the bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let top_right = bounds.top_right();
-    /// assert_eq!(top_right, Point { x: 10, y: 0 });
-    /// ```
     pub fn top_right(&self) -> Point<T> {
         Point {
             x: self.origin.x.clone() + self.size.width.clone(),
@@ -1241,18 +902,6 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the bottom right corner of the bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let bottom_right = bounds.bottom_right();
-    /// assert_eq!(bottom_right, Point { x: 10, y: 20 });
-    /// ```
     pub fn bottom_right(&self) -> Point<T> {
         Point {
             x: self.origin.x.clone() + self.size.width.clone(),
@@ -1265,18 +914,6 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the bottom left corner of the bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let bottom_left = bounds.bottom_left();
-    /// assert_eq!(bottom_left, Point { x: 0, y: 20 });
-    /// ```
     pub fn bottom_left(&self) -> Point<T> {
         Point {
             x: self.origin.x.clone(),
@@ -1289,18 +926,6 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the corner of the bounds requested by the parameter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use ev_gui::{Bounds, Corner, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 20 },
-    /// };
-    /// let bottom_left = bounds.corner(Corner::BottomLeft);
-    /// assert_eq!(bottom_left, Point { x: 0, y: 20 });
-    /// ```
     pub fn corner(&self, corner: Corner) -> Point<T> {
         match corner {
             Corner::TopLeft => self.origin.clone(),
@@ -1329,21 +954,6 @@ where
     /// # Returns
     ///
     /// Returns `true` if the point is within the bounds, `false` otherwise.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Point, Bounds, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 0, y: 0 },
-    ///     size: Size { width: 10, height: 10 },
-    /// };
-    /// let inside_point = Point { x: 5, y: 5 };
-    /// let outside_point = Point { x: 15, y: 15 };
-    ///
-    /// assert!(bounds.contains(&inside_point));
-    /// assert!(!bounds.contains(&outside_point));
-    /// ```
     pub fn contains(&self, point: &Point<T>) -> bool {
         point.x >= self.origin.x
             && point.x <= self.origin.x.clone() + self.size.width.clone()
@@ -1364,22 +974,6 @@ where
     /// # Returns
     ///
     /// Returns a new `Bounds<U>` with the origin and size mapped by the provided function.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 10.0, y: 10.0 },
-    ///     size: Size { width: 10.0, height: 20.0 },
-    /// };
-    /// let new_bounds = bounds.map(|value| value as f64 * 1.5);
-    ///
-    /// assert_eq!(new_bounds, Bounds {
-    ///     origin: Point { x: 15.0, y: 15.0 },
-    ///     size: Size { width: 15.0, height: 30.0 },
-    /// });
-    /// ```
     pub fn map<U>(&self, f: impl Fn(T) -> U) -> Bounds<U>
     where
         U: Clone + Debug + Default + PartialEq,
@@ -1391,22 +985,6 @@ where
     }
 
     /// Applies a function to the origin  of the bounds, producing a new `Bounds` with the new origin
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 10.0, y: 10.0 },
-    ///     size: Size { width: 10.0, height: 20.0 },
-    /// };
-    /// let new_bounds = bounds.map_origin(|value| value * 1.5);
-    ///
-    /// assert_eq!(new_bounds, Bounds {
-    ///     origin: Point { x: 15.0, y: 15.0 },
-    ///     size: Size { width: 10.0, height: 20.0 },
-    /// });
-    /// ```
     pub fn map_origin(self, f: impl Fn(T) -> T) -> Bounds<T> {
         Bounds {
             origin: self.origin.map(f),
@@ -1415,22 +993,6 @@ where
     }
 
     /// Applies a function to the origin  of the bounds, producing a new `Bounds` with the new origin
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: 10.0, y: 10.0 },
-    ///     size: Size { width: 10.0, height: 20.0 },
-    /// };
-    /// let new_bounds = bounds.map_size(|value| value * 1.5);
-    ///
-    /// assert_eq!(new_bounds, Bounds {
-    ///     origin: Point { x: 10.0, y: 10.0 },
-    ///     size: Size { width: 15.0, height: 30.0 },
-    /// });
-    /// ```
     pub fn map_size(self, f: impl Fn(T) -> T) -> Bounds<T> {
         Bounds {
             origin: self.origin,
@@ -1503,28 +1065,6 @@ impl Bounds<Pixels> {
     /// # Returns
     ///
     /// Returns a new `Bounds<ScaledPixels>` that represents the scaled bounds.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Bounds, Point, Size, Pixels, ScaledPixels, DevicePixels};
-    /// let bounds = Bounds {
-    ///     origin: Point { x: Pixels::from(10.0), y: Pixels::from(20.0) },
-    ///     size: Size { width: Pixels::from(30.0), height: Pixels::from(40.0) },
-    /// };
-    /// let display_scale_factor = 2.0;
-    /// let scaled_bounds = bounds.scale(display_scale_factor);
-    /// assert_eq!(scaled_bounds, Bounds {
-    ///     origin: Point {
-    ///         x: ScaledPixels::from(20.0),
-    ///         y: ScaledPixels::from(40.0),
-    ///     },
-    ///     size: Size {
-    ///         width: ScaledPixels::from(60.0),
-    ///         height: ScaledPixels::from(80.0)
-    ///     },
-    /// });
-    /// ```
     pub fn scale(&self, factor: f32) -> Bounds<ScaledPixels> {
         Bounds {
             origin: self.origin.scale(factor),
@@ -1562,25 +1102,8 @@ impl<T: Copy + Clone + Debug + Default + PartialEq> Copy for Bounds<T> {}
 /// Represents the edges of a box in a 2D space, such as padding or margin.
 ///
 /// Each field represents the size of the edge on one side of the box: `top`, `right`, `bottom`, and `left`.
-///
-/// # Examples
-///
-/// ```
-/// # use ev_gui::Edges;
-/// let edges = Edges {
-///     top: 10.0,
-///     right: 20.0,
-///     bottom: 30.0,
-///     left: 40.0,
-/// };
-///
-/// assert_eq!(edges.top, 10.0);
-/// assert_eq!(edges.right, 20.0);
-/// assert_eq!(edges.bottom, 30.0);
-/// assert_eq!(edges.left, 40.0);
-/// ```
 #[derive(Refineable, Clone, Default, Debug, Eq, PartialEq)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[refineable(Debug, PartialEq)]
 #[repr(C)]
 pub struct Edges<T: Clone + Debug + Default + PartialEq> {
     /// The size of the top edge.
@@ -1638,17 +1161,6 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Returns
     ///
     /// An `Edges` instance with all sides set to the given value.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Edges;
-    /// let uniform_edges = Edges::all(10.0);
-    /// assert_eq!(uniform_edges.top, 10.0);
-    /// assert_eq!(uniform_edges.right, 10.0);
-    /// assert_eq!(uniform_edges.bottom, 10.0);
-    /// assert_eq!(uniform_edges.left, 10.0);
-    /// ```
     pub fn all(value: T) -> Self {
         Self {
             top: value.clone(),
@@ -1671,15 +1183,6 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Returns
     ///
     /// Returns a new `Edges<U>` with each field mapped by the provided function.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Edges;
-    /// let edges = Edges { top: 10, right: 20, bottom: 30, left: 40 };
-    /// let edges_float = edges.map(|&value| value as f32 * 1.1);
-    /// assert_eq!(edges_float, Edges { top: 11.0, right: 22.0, bottom: 33.0, left: 44.0 });
-    /// ```
     pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Edges<U>
     where
         U: Clone + Debug + Default + PartialEq,
@@ -1703,22 +1206,6 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
     /// # Returns
     ///
     /// Returns `true` if the predicate returns `true` for any of the edge values, `false` otherwise.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Edges;
-    /// let edges = Edges {
-    ///     top: 10,
-    ///     right: 0,
-    ///     bottom: 5,
-    ///     left: 0,
-    /// };
-    ///
-    /// assert!(edges.any(|value| *value == 0));
-    /// assert!(edges.any(|value| *value > 0));
-    /// assert!(!edges.any(|value| *value > 10));
-    /// ```
     pub fn any<F: Fn(&T) -> bool>(&self, predicate: F) -> bool {
         predicate(&self.top)
             || predicate(&self.right)
@@ -1735,17 +1222,6 @@ impl Edges<Length> {
     /// # Returns
     ///
     /// Returns an `Edges<Length>` with all edges set to `Length::Auto`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Edges, Length};
-    /// let auto_edges = Edges::auto();
-    /// assert_eq!(auto_edges.top, Length::Auto);
-    /// assert_eq!(auto_edges.right, Length::Auto);
-    /// assert_eq!(auto_edges.bottom, Length::Auto);
-    /// assert_eq!(auto_edges.left, Length::Auto);
-    /// ```
     pub fn auto() -> Self {
         Self {
             top: Length::Auto,
@@ -1763,17 +1239,6 @@ impl Edges<Length> {
     /// # Returns
     ///
     /// Returns an `Edges<Length>` with all edges set to zero length.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{DefiniteLength, Edges, Length, Pixels};
-    /// let no_edges = Edges::<Length>::zero();
-    /// assert_eq!(no_edges.top, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
-    /// assert_eq!(no_edges.right, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
-    /// assert_eq!(no_edges.bottom, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
-    /// assert_eq!(no_edges.left, Length::Definite(DefiniteLength::from(Pixels::ZERO)));
-    /// ```
     pub fn zero() -> Self {
         Self {
             top: px(0.).into(),
@@ -1793,17 +1258,6 @@ impl Edges<DefiniteLength> {
     /// # Returns
     ///
     /// Returns an `Edges<DefiniteLength>` with all edges set to zero length.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{px, DefiniteLength, Edges};
-    /// let no_edges = Edges::<DefiniteLength>::zero();
-    /// assert_eq!(no_edges.top, DefiniteLength::from(px(0.)));
-    /// assert_eq!(no_edges.right, DefiniteLength::from(px(0.)));
-    /// assert_eq!(no_edges.bottom, DefiniteLength::from(px(0.)));
-    /// assert_eq!(no_edges.left, DefiniteLength::from(px(0.)));
-    /// ```
     pub fn zero() -> Self {
         Self {
             top: px(0.).into(),
@@ -1826,29 +1280,6 @@ impl Edges<DefiniteLength> {
     /// # Returns
     ///
     /// Returns an `Edges<Pixels>` representing the edges with lengths converted to pixels.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Edges, DefiniteLength, px, AbsoluteLength, rems, Size};
-    /// let edges = Edges {
-    ///     top: DefiniteLength::Absolute(AbsoluteLength::Pixels(px(10.0))),
-    ///     right: DefiniteLength::Fraction(0.5),
-    ///     bottom: DefiniteLength::Absolute(AbsoluteLength::Rems(rems(2.0))),
-    ///     left: DefiniteLength::Fraction(0.25),
-    /// };
-    /// let parent_size = Size {
-    ///     width: AbsoluteLength::Pixels(px(200.0)),
-    ///     height: AbsoluteLength::Pixels(px(100.0)),
-    /// };
-    /// let rem_size = px(16.0);
-    /// let edges_in_pixels = edges.to_pixels(parent_size, rem_size);
-    ///
-    /// assert_eq!(edges_in_pixels.top, px(10.0)); // Absolute length in pixels
-    /// assert_eq!(edges_in_pixels.right, px(100.0)); // 50% of parent width
-    /// assert_eq!(edges_in_pixels.bottom, px(32.0)); // 2 rems
-    /// assert_eq!(edges_in_pixels.left, px(50.0)); // 25% of parent width
-    /// ```
     pub fn to_pixels(self, parent_size: Size<AbsoluteLength>, rem_size: Pixels) -> Edges<Pixels> {
         Edges {
             top: self.top.to_pixels(parent_size.height, rem_size),
@@ -1868,17 +1299,6 @@ impl Edges<AbsoluteLength> {
     /// # Returns
     ///
     /// Returns an `Edges<AbsoluteLength>` with all edges set to zero length.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{AbsoluteLength, Edges, Pixels};
-    /// let no_edges = Edges::<AbsoluteLength>::zero();
-    /// assert_eq!(no_edges.top, AbsoluteLength::Pixels(Pixels::ZERO));
-    /// assert_eq!(no_edges.right, AbsoluteLength::Pixels(Pixels::ZERO));
-    /// assert_eq!(no_edges.bottom, AbsoluteLength::Pixels(Pixels::ZERO));
-    /// assert_eq!(no_edges.left, AbsoluteLength::Pixels(Pixels::ZERO));
-    /// ```
     pub fn zero() -> Self {
         Self {
             top: px(0.).into(),
@@ -1900,25 +1320,6 @@ impl Edges<AbsoluteLength> {
     /// # Returns
     ///
     /// Returns an `Edges<Pixels>` representing the edges with lengths converted to pixels.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Edges, AbsoluteLength, Pixels, px, rems};
-    /// let edges = Edges {
-    ///     top: AbsoluteLength::Pixels(px(10.0)),
-    ///     right: AbsoluteLength::Rems(rems(1.0)),
-    ///     bottom: AbsoluteLength::Pixels(px(20.0)),
-    ///     left: AbsoluteLength::Rems(rems(2.0)),
-    /// };
-    /// let rem_size = px(16.0);
-    /// let edges_in_pixels = edges.to_pixels(rem_size);
-    ///
-    /// assert_eq!(edges_in_pixels.top, px(10.0)); // Already in pixels
-    /// assert_eq!(edges_in_pixels.right, px(16.0)); // 1 rem converted to pixels
-    /// assert_eq!(edges_in_pixels.bottom, px(20.0)); // Already in pixels
-    /// assert_eq!(edges_in_pixels.left, px(32.0)); // 2 rems converted to pixels
-    /// ```
     pub fn to_pixels(self, rem_size: Pixels) -> Edges<Pixels> {
         Edges {
             top: self.top.to_pixels(rem_size),
@@ -1941,23 +1342,6 @@ impl Edges<Pixels> {
     /// # Returns
     ///
     /// Returns a new `Edges<ScaledPixels>` where each edge is the result of scaling the original edge by the given factor.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Edges, Pixels, ScaledPixels};
-    /// let edges = Edges {
-    ///     top: Pixels::from(10.0),
-    ///     right: Pixels::from(20.0),
-    ///     bottom: Pixels::from(30.0),
-    ///     left: Pixels::from(40.0),
-    /// };
-    /// let scaled_edges = edges.scale(2.0);
-    /// assert_eq!(scaled_edges.top, ScaledPixels::from(20.0));
-    /// assert_eq!(scaled_edges.right, ScaledPixels::from(40.0));
-    /// assert_eq!(scaled_edges.bottom, ScaledPixels::from(60.0));
-    /// assert_eq!(scaled_edges.left, ScaledPixels::from(80.0));
-    /// ```
     pub fn scale(&self, factor: f32) -> Edges<ScaledPixels> {
         Edges {
             top: self.top.scale(factor),
@@ -2010,14 +1394,6 @@ pub enum Corner {
 
 impl Corner {
     /// Returns the corner across from this corner, moving along the specified axis.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Axis, Corner};
-    /// let result = Corner::TopLeft.other_side_corner_along(Axis::Horizontal);
-    /// assert_eq!(result, Corner::TopRight);
-    /// ```
     #[must_use]
     pub fn other_side_corner_along(self, axis: Axis) -> Self {
         match axis {
@@ -2041,7 +1417,7 @@ impl Corner {
 ///
 /// Each field represents the size of the corner on one side of the box: `top_left`, `top_right`, `bottom_right`, and `bottom_left`.
 #[derive(Refineable, Clone, Default, Debug, Eq, PartialEq)]
-#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[refineable(Debug, PartialEq)]
 #[repr(C)]
 pub struct Corners<T: Clone + Debug + Default + PartialEq> {
     /// The value associated with the top left corner.
@@ -2071,17 +1447,6 @@ where
     /// # Returns
     ///
     /// An `Corners` instance with all corners set to the given value.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::Corners;
-    /// let uniform_corners = Corners::all(5.0);
-    /// assert_eq!(uniform_corners.top_left, 5.0);
-    /// assert_eq!(uniform_corners.top_right, 5.0);
-    /// assert_eq!(uniform_corners.bottom_right, 5.0);
-    /// assert_eq!(uniform_corners.bottom_left, 5.0);
-    /// ```
     pub fn all(value: T) -> Self {
         Self {
             top_left: value.clone(),
@@ -2096,19 +1461,6 @@ where
     /// # Returns
     ///
     /// A `Point<T>` representing the corner requested by the parameter.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Corner, Corners};
-    /// let corners = Corners {
-    ///     top_left: 1,
-    ///     top_right: 2,
-    ///     bottom_left: 3,
-    ///     bottom_right: 4
-    /// };
-    /// assert_eq!(corners.corner(Corner::BottomLeft), 3);
-    /// ```
     #[must_use]
     pub fn corner(&self, corner: Corner) -> T {
         match corner {
@@ -2130,25 +1482,6 @@ impl Corners<AbsoluteLength> {
     /// # Returns
     ///
     /// Returns a `Corners<Pixels>` instance with each corner's length converted to pixels.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Corners, AbsoluteLength, Pixels, Rems, Size};
-    /// let corners = Corners {
-    ///     top_left: AbsoluteLength::Pixels(Pixels::from(15.0)),
-    ///     top_right: AbsoluteLength::Rems(Rems(1.0)),
-    ///     bottom_right: AbsoluteLength::Pixels(Pixels::from(30.0)),
-    ///     bottom_left: AbsoluteLength::Rems(Rems(2.0)),
-    /// };
-    /// let rem_size = Pixels::from(16.0);
-    /// let corners_in_pixels = corners.to_pixels(rem_size);
-    ///
-    /// assert_eq!(corners_in_pixels.top_left, Pixels::from(15.0));
-    /// assert_eq!(corners_in_pixels.top_right, Pixels::from(16.0)); // 1 rem converted to pixels
-    /// assert_eq!(corners_in_pixels.bottom_right, Pixels::from(30.0));
-    /// assert_eq!(corners_in_pixels.bottom_left, Pixels::from(32.0)); // 2 rems converted to pixels
-    /// ```
     pub fn to_pixels(self, rem_size: Pixels) -> Corners<Pixels> {
         Corners {
             top_left: self.top_left.to_pixels(rem_size),
@@ -2171,23 +1504,6 @@ impl Corners<Pixels> {
     /// # Returns
     ///
     /// Returns a new `Corners<ScaledPixels>` where each corner is the result of scaling the original corner by the given factor.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Corners, Pixels, ScaledPixels};
-    /// let corners = Corners {
-    ///     top_left: Pixels::from(10.0),
-    ///     top_right: Pixels::from(20.0),
-    ///     bottom_right: Pixels::from(30.0),
-    ///     bottom_left: Pixels::from(40.0),
-    /// };
-    /// let scaled_corners = corners.scale(2.0);
-    /// assert_eq!(scaled_corners.top_left, ScaledPixels::from(20.0));
-    /// assert_eq!(scaled_corners.top_right, ScaledPixels::from(40.0));
-    /// assert_eq!(scaled_corners.bottom_right, ScaledPixels::from(60.0));
-    /// assert_eq!(scaled_corners.bottom_left, ScaledPixels::from(80.0));
-    /// ```
     #[must_use]
     pub fn scale(&self, factor: f32) -> Corners<ScaledPixels> {
         Corners {
@@ -2248,25 +1564,6 @@ impl<T: Clone + Debug + Default + PartialEq> Corners<T> {
     /// # Returns
     ///
     /// Returns a new `Corners<U>` with each field mapped by the provided function.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{Corners, Pixels, Rems};
-    /// let corners = Corners {
-    ///     top_left: Pixels::from(10.0),
-    ///     top_right: Pixels::from(20.0),
-    ///     bottom_right: Pixels::from(30.0),
-    ///     bottom_left: Pixels::from(40.0),
-    /// };
-    /// let corners_in_rems = corners.map(|&px| Rems(f32::from(px) / 16.0));
-    /// assert_eq!(corners_in_rems, Corners {
-    ///     top_left: Rems(0.625),
-    ///     top_right: Rems(1.25),
-    ///     bottom_right: Rems(1.875),
-    ///     bottom_left: Rems(2.5),
-    /// });
-    /// ```
     #[must_use]
     pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Corners<U>
     where
@@ -2336,20 +1633,7 @@ impl From<Pixels> for Corners<Pixels> {
 
 /// Represents an angle in Radians
 #[derive(
-    Clone,
-    Copy,
-    Default,
-    Add,
-    AddAssign,
-    Sub,
-    SubAssign,
-    Neg,
-    Div,
-    DivAssign,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    Debug,
+    Clone, Copy, Default, Add, AddAssign, Sub, SubAssign, Neg, Div, DivAssign, PartialEq, Debug,
 )]
 #[repr(transparent)]
 pub struct Radians(pub f32);
@@ -2361,20 +1645,7 @@ pub fn radians(value: f32) -> Radians {
 
 /// A type representing a percentage value.
 #[derive(
-    Clone,
-    Copy,
-    Default,
-    Add,
-    AddAssign,
-    Sub,
-    SubAssign,
-    Neg,
-    Div,
-    DivAssign,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    Debug,
+    Clone, Copy, Default, Add, AddAssign, Sub, SubAssign, Neg, Div, DivAssign, PartialEq, Debug,
 )]
 #[repr(transparent)]
 pub struct Percentage(pub f32);
@@ -2403,35 +1674,7 @@ impl From<Percentage> for Radians {
 /// The inner value is an `f32`, allowing for sub-pixel precision which can be useful for
 /// anti-aliasing and animations. However, when applied to actual pixel grids, the value
 /// is typically rounded to the nearest integer.
-///
-/// # Examples
-///
-/// ```
-/// use ev_gui::{Pixels, ScaledPixels};
-///
-/// // Define a length of 10 pixels
-/// let length = Pixels::from(10.0);
-///
-/// // Define a length and scale it by a factor of 2
-/// let scaled_length = length.scale(2.0);
-/// assert_eq!(scaled_length, ScaledPixels::from(20.0));
-/// ```
-#[derive(
-    Clone,
-    Copy,
-    Default,
-    Add,
-    AddAssign,
-    Sub,
-    SubAssign,
-    Neg,
-    Div,
-    DivAssign,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-)]
+#[derive(Clone, Copy, Default, Add, AddAssign, Sub, SubAssign, Neg, Div, DivAssign, PartialEq)]
 #[repr(transparent)]
 pub struct Pixels(pub(crate) f32);
 
@@ -2510,18 +1753,6 @@ impl Display for Pixels {
 impl Debug for Pixels {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Display::fmt(self, f)
-    }
-}
-
-impl TryFrom<&'_ str> for Pixels {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
-        value
-            .strip_suffix("px")
-            .context("expected 'px' suffix")
-            .and_then(|number| Ok(number.parse()?))
-            .map(Self)
     }
 }
 
@@ -2691,21 +1922,7 @@ impl From<usize> for Pixels {
 /// affected by the device's scale factor, `DevicePixels` always correspond to real pixels on the
 /// display.
 #[derive(
-    Add,
-    AddAssign,
-    Clone,
-    Copy,
-    Default,
-    Div,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    Sub,
-    SubAssign,
-    Serialize,
-    Deserialize,
+    Add, AddAssign, Clone, Copy, Default, Div, Eq, Hash, Ord, PartialEq, PartialOrd, Sub, SubAssign,
 )]
 #[repr(transparent)]
 pub struct DevicePixels(pub i32);
@@ -2723,16 +1940,6 @@ impl DevicePixels {
     /// # Returns
     ///
     /// The number of bytes required to represent the `DevicePixels` value in memory.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::DevicePixels;
-    /// let pixels = DevicePixels(10); // 10 device pixels
-    /// let bytes_per_pixel = 4; // Assume each pixel is represented by 4 bytes (e.g., RGBA)
-    /// let total_bytes = pixels.to_bytes(bytes_per_pixel);
-    /// assert_eq!(total_bytes, 40); // 10 pixels * 4 bytes/pixel = 40 bytes
-    /// ```
     pub fn to_bytes(self, bytes_per_pixel: u8) -> u32 {
         self.0 as u32 * bytes_per_pixel as u32
     }
@@ -2980,18 +2187,6 @@ impl Debug for Rems {
     }
 }
 
-impl TryFrom<&'_ str> for Rems {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
-        value
-            .strip_suffix("rem")
-            .context("expected 'rem' suffix")
-            .and_then(|number| Ok(number.parse()?))
-            .map(Self)
-    }
-}
-
 /// Represents an absolute length in pixels or rems.
 ///
 /// `AbsoluteLength` can be either a fixed number of pixels, which is an absolute measurement not
@@ -3038,18 +2233,6 @@ impl AbsoluteLength {
     /// # Returns
     ///
     /// Returns the `AbsoluteLength` as `Pixels`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{AbsoluteLength, Pixels, Rems};
-    /// let length_in_pixels = AbsoluteLength::Pixels(Pixels::from(42.0));
-    /// let length_in_rems = AbsoluteLength::Rems(Rems(2.0));
-    /// let rem_size = Pixels::from(16.0);
-    ///
-    /// assert_eq!(length_in_pixels.to_pixels(rem_size), Pixels::from(42.0));
-    /// assert_eq!(length_in_rems.to_pixels(rem_size), Pixels::from(32.0));
-    /// ```
     pub fn to_pixels(self, rem_size: Pixels) -> Pixels {
         match self {
             AbsoluteLength::Pixels(pixels) => pixels,
@@ -3076,66 +2259,6 @@ impl Display for AbsoluteLength {
 impl Debug for AbsoluteLength {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         Display::fmt(self, f)
-    }
-}
-
-const EXPECTED_ABSOLUTE_LENGTH: &str = "number with 'px' or 'rem' suffix";
-
-impl TryFrom<&'_ str> for AbsoluteLength {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
-        if let Ok(pixels) = value.try_into() {
-            Ok(Self::Pixels(pixels))
-        } else if let Ok(rems) = value.try_into() {
-            Ok(Self::Rems(rems))
-        } else {
-            Err(anyhow!(
-                "invalid AbsoluteLength '{value}', expected {EXPECTED_ABSOLUTE_LENGTH}"
-            ))
-        }
-    }
-}
-
-impl JsonSchema for AbsoluteLength {
-    fn schema_name() -> Cow<'static, str> {
-        "AbsoluteLength".into()
-    }
-
-    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        json_schema!({
-            "type": "string",
-            "pattern": r"^-?\d+(\.\d+)?(px|rem)$"
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for AbsoluteLength {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = AbsoluteLength;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_ABSOLUTE_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                AbsoluteLength::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for AbsoluteLength {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 
@@ -3166,21 +2289,6 @@ impl DefiniteLength {
     /// # Returns
     ///
     /// Returns the `DefiniteLength` as `Pixels`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use ev_gui::{DefiniteLength, AbsoluteLength, Pixels, px, rems};
-    /// let length_in_pixels = DefiniteLength::Absolute(AbsoluteLength::Pixels(px(42.0)));
-    /// let length_in_rems = DefiniteLength::Absolute(AbsoluteLength::Rems(rems(2.0)));
-    /// let length_as_fraction = DefiniteLength::Fraction(0.5);
-    /// let base_size = AbsoluteLength::Pixels(px(100.0));
-    /// let rem_size = px(16.0);
-    ///
-    /// assert_eq!(length_in_pixels.to_pixels(base_size, rem_size), Pixels::from(42.0));
-    /// assert_eq!(length_in_rems.to_pixels(base_size, rem_size), Pixels::from(32.0));
-    /// assert_eq!(length_as_fraction.to_pixels(base_size, rem_size), Pixels::from(50.0));
-    /// ```
     pub fn to_pixels(self, base_size: AbsoluteLength, rem_size: Pixels) -> Pixels {
         match self {
             DefiniteLength::Absolute(size) => size.to_pixels(rem_size),
@@ -3204,69 +2312,6 @@ impl Display for DefiniteLength {
             DefiniteLength::Absolute(length) => write!(f, "{length}"),
             DefiniteLength::Fraction(fraction) => write!(f, "{}%", (fraction * 100.0) as i32),
         }
-    }
-}
-
-const EXPECTED_DEFINITE_LENGTH: &str = "expected number with 'px', 'rem', or '%' suffix";
-
-impl TryFrom<&'_ str> for DefiniteLength {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
-        if let Some(percentage) = value.strip_suffix('%') {
-            let fraction: f32 = percentage.parse::<f32>().with_context(|| {
-                format!("invalid DefiniteLength '{value}', expected {EXPECTED_DEFINITE_LENGTH}")
-            })?;
-            Ok(DefiniteLength::Fraction(fraction / 100.0))
-        } else if let Ok(absolute_length) = value.try_into() {
-            Ok(DefiniteLength::Absolute(absolute_length))
-        } else {
-            Err(anyhow!(
-                "invalid DefiniteLength '{value}', expected {EXPECTED_DEFINITE_LENGTH}"
-            ))
-        }
-    }
-}
-
-impl JsonSchema for DefiniteLength {
-    fn schema_name() -> Cow<'static, str> {
-        "DefiniteLength".into()
-    }
-
-    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        json_schema!({
-            "type": "string",
-            "pattern": r"^-?\d+(\.\d+)?(px|rem|%)$"
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for DefiniteLength {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = DefiniteLength;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_DEFINITE_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                DefiniteLength::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for DefiniteLength {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 
@@ -3315,66 +2360,6 @@ impl Display for Length {
             Length::Definite(definite_length) => write!(f, "{}", definite_length),
             Length::Auto => write!(f, "auto"),
         }
-    }
-}
-
-const EXPECTED_LENGTH: &str = "expected 'auto' or number with 'px', 'rem', or '%' suffix";
-
-impl TryFrom<&'_ str> for Length {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'_ str) -> Result<Self, Self::Error> {
-        if value == "auto" {
-            Ok(Length::Auto)
-        } else if let Ok(definite_length) = value.try_into() {
-            Ok(Length::Definite(definite_length))
-        } else {
-            Err(anyhow!(
-                "invalid Length '{value}', expected {EXPECTED_LENGTH}"
-            ))
-        }
-    }
-}
-
-impl JsonSchema for Length {
-    fn schema_name() -> Cow<'static, str> {
-        "Length".into()
-    }
-
-    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        json_schema!({
-            "type": "string",
-            "pattern": r"^(auto|-?\d+(\.\d+)?(px|rem|%))$"
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for Length {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StringVisitor;
-
-        impl de::Visitor<'_> for StringVisitor {
-            type Value = Length;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                write!(f, "{EXPECTED_LENGTH}")
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                Length::try_from(value).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(StringVisitor)
-    }
-}
-
-impl Serialize for Length {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&format!("{self}"))
     }
 }
 

@@ -365,16 +365,7 @@ mod tests {
     ) -> (Entity<SessionView>, &mut ev_gui::VisualTestContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         cx.add_window_view(|_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::test_view("test", "test", cx);
             view.replayed = true;
             view.label = Some(ev_client::Label {
                 title: "Old selected title".into(),
@@ -503,24 +494,8 @@ mod tests {
     fn sidebar_title_opens_its_own_editor(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            let batch = crate::session::diff_events(1, 1)
-                .into_iter()
-                .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
-                .collect();
+            let mut view = crate::session::test_view("test", "test", cx);
+            let batch = crate::session::batch(crate::session::diff_events(1, 1));
             view.apply(batch, cx);
             view.replayed = true;
             view.label = Some(ev_client::Label {
@@ -689,24 +664,8 @@ mod tests {
         let events = crate::session::diff_events(3, 2);
         let last = events.last().map_or(0, |e| e.seq);
         let view = cx.new(|cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
-            let batch = events
-                .into_iter()
-                .map(|e| Followed::Signal(Signal::Event(Box::new(e))))
-                .collect();
+            let mut view = crate::session::test_view("test", "test", cx);
+            let batch = crate::session::batch(events);
             view.apply(batch, cx);
             view.replayed = true;
             view.label = Some(ev_client::Label {

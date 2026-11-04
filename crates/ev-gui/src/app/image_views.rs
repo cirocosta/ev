@@ -51,10 +51,10 @@ impl ImageViews {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Frame, RgbaImage};
+    use image::RgbaImage;
 
     fn image() -> Arc<RenderImage> {
-        Arc::new(RenderImage::new([Frame::new(RgbaImage::new(1, 1))]))
+        Arc::new(RenderImage::new(RgbaImage::new(1, 1)))
     }
 
     /// Images released without being dropped are forgotten once the map

@@ -24,8 +24,7 @@ and remove abstractions that do not justify their cost. Use short lowercase
 comments that explain why, preserving proper names.
 
 Keep commits focused. Use lowercase `area: summary` subjects of at most 50
-characters, and wrap bodies at 72 characters. Follow the repository's agent
-instructions for commits and pushes.
+characters, and wrap bodies at 72 characters.
 
 ## Ownership and execution
 

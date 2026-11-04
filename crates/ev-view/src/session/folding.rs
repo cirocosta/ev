@@ -183,9 +183,7 @@ impl SessionView {
             .into_iter()
             .find(|(start, end)| *start <= key.item && key.item < *end)
             .map(|(item, _)| Key { item, ..key })
-            .filter(|key| {
-                activity_group(turn, self.activity_context(source, *key), &self.tool_views)
-            })
+            .filter(|key| activity_group(turn, self.activity_context(source, *key)))
     }
 
     pub(super) fn activity_keys(&self, target: Option<usize>) -> Vec<Key> {
@@ -205,13 +203,7 @@ impl SessionView {
                     activity_ranges(turn)
                         .into_iter()
                         .map(|(item, _)| Key { item, ..key })
-                        .filter(|key| {
-                            activity_group(
-                                turn,
-                                self.activity_context(source, *key),
-                                &self.tool_views,
-                            )
-                        }),
+                        .filter(|key| activity_group(turn, self.activity_context(source, *key))),
                 );
             }
         };

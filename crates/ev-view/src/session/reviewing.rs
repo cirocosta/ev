@@ -464,25 +464,9 @@ mod tests {
         let mut cx = ev_gui::TestAppContext::single();
         let events = crate::session::diff_events(3, 2);
         let view = cx.new(|cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::test_view("test", "test", cx);
             view.reviewing.drafts = review::Drafts::load_from(None);
-            let batch = events
-                .into_iter()
-                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-                .collect();
+            let batch = crate::session::batch(events);
             view.apply(batch, cx);
             let turns = view.turn_entries();
             view.folds.open.extend(turns);
@@ -528,25 +512,9 @@ mod tests {
         })
         .collect();
         cx.add_window_view(move |_, cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::test_view("test", "test", cx);
             view.reviewing.drafts = review::Drafts::load_from(None);
-            let batch = events
-                .into_iter()
-                .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
-                .collect();
+            let batch = crate::session::batch(events);
             view.apply(batch, cx);
             let turns = view.turn_entries();
             view.folds.open.extend(turns);
@@ -869,15 +837,7 @@ mod tests {
         cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let (_, rx) = async_channel::unbounded();
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                crate::bench_client(),
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::closed_view("test", "test", cx);
             view.reviewing.drafts = review::Drafts::load_from(None);
             let batch = crate::session::diff_events(1, 1)
                 .into_iter()
@@ -1020,20 +980,7 @@ mod tests {
             crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
         };
         let view = cx.new(|cx| {
-            let (tx, rx) = async_channel::unbounded();
-            std::mem::forget(tx);
-            let client = ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent/ev-view-test.sock".into()),
-                "ev-view-test",
-            );
-            let mut view = SessionView::with_feed(
-                "test".into(),
-                "test".into(),
-                client,
-                crate::subagent::Clients::default(),
-                rx,
-                cx,
-            );
+            let mut view = crate::session::test_view("test", "test", cx);
             view.reviewing.drafts = review::Drafts::load_from(None);
             view.toggle_draft("diff:c1:2-2");
             view.apply(events.into_iter().map(follow).collect(), cx);

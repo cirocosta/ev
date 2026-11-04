@@ -26,16 +26,12 @@ use crate::perf::cpu;
 pub use ev_view_document::bench::{
     Case, Sample, Timer, WINDOW, close, draw, first_frames, render, represent, window,
 };
-#[cfg(test)]
-pub(crate) use ev_view_ui::bench::headless;
 pub(crate) use ev_view_ui::bench::sites;
 
 #[global_allocator]
 static COUNTING: ev_view_ui::bench::alloc::Counting = ev_view_ui::bench::alloc::Counting;
 
 mod history;
-#[cfg(test)]
-mod model_perf;
 
 /// How much slower than the baseline a case's p95 may get.
 const TOLERANCE: f64 = 0.30;

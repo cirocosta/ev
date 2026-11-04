@@ -475,8 +475,6 @@ mod tests {
 
     #[test]
     fn fork_opens_a_composer_with_an_optional_multiline_prompt() {
-        assert!(!catalog().any(|(name, _)| name == "/btw"));
-        assert!(suggest("/btw why?", &choices(&[], &[])).is_none());
         for prompt in ["why the cache?", "why?\nExplain the tradeoff."] {
             let suggestions = suggest(&format!("/fork {prompt}"), &choices(&[], &[])).unwrap();
             assert_eq!(

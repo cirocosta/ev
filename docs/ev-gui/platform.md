@@ -67,13 +67,13 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | Area | Methods |
 | --- | --- |
 | Core services | `background_executor`, `foreground_executor`, `text_system` |
-| Lifecycle | `run`, `quit`, `restart`, `activate`, `hide`, `hide_other_apps`, `unhide_other_apps`, `on_quit`, `on_reopen` |
+| Lifecycle | `run`, `quit`, `activate`, `hide`, `on_quit`, `on_reopen` |
 | Windows and screens | `open_window`, `active_window`, `displays`, `primary_display`, `window_appearance` |
-| URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths`, `prompt_for_new_path`, `can_select_mixed_files_and_dirs` |
-| Menus | `set_menus`, `get_menus`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
-| System services | `set_cursor_style`, `should_auto_hide_scrollbars`, clipboard read/write, `app_path`, `path_for_auxiliary_executable` |
+| URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths` |
+| Menus | `set_menus`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
+| System services | `set_cursor_style`, clipboard read/write |
 
-A few methods have defaults (`get_menus`, `compositor_name`). Callbacks are registered once, by the `App`, and
+Callbacks are registered once, by the `App`, and
 the platform calls them later from the main thread.
 
 ## The `PlatformWindow` trait
@@ -84,17 +84,16 @@ registers its callbacks on it. A backend window provides:
 
 - **State queries:** `bounds`, `window_bounds`, `content_size`,
   `scale_factor`, `appearance`, `display`, `mouse_position`,
-  `modifiers`, `capslock`, `is_active`, `is_hovered`, `is_fullscreen`.
+  `modifiers`, `capslock`, `is_active`, `is_fullscreen`.
 - **Commands:** `resize`, `activate`, `minimize`, `zoom`,
   `toggle_fullscreen`, `set_background_appearance`, `prompt`.
 - **Text input:** `set_input_handler` / `take_input_handler` (the IME
   bridge, see [input.md](input.md)).
 - **Event callbacks:** `on_input`, `on_active_status_change`,
-  `on_hover_status_change`, `on_resize`, `on_moved`,
-  `on_should_close`, `on_close`, `on_appearance_changed`,
-  `on_hit_test_window_control`.
+  `on_resize`, `on_moved`,
+  `on_should_close`, `on_close`, `on_appearance_changed`.
 - **Frames:** `on_request_frame`, `frame_requester`, `draw(scene)`,
-  `draw_offscreen`, `completed_frame`, `sprite_atlas`, `gpu_specs`.
+  `draw_offscreen`, `completed_frame`, `sprite_atlas`.
 
 The frame contract is the important one. The callback given to
 `on_request_frame` runs when the display is ready for a frame. It
@@ -105,10 +104,6 @@ may stop its clock when the answer is no; the closure returned by
 `WindowInvalidator` that tracks dirty state; see
 [frames.md](frames.md#from-notify-to-a-dirty-window)) calls it when
 something becomes dirty. [frames.md](frames.md) covers the `Window` side.
-
-The trait also has methods with empty defaults, including a block commented
-"Linux specific methods" (`request_decorations`, `start_window_move`,
-...), left from upstream gpui's Linux backends.
 
 ## Other platform traits
 
@@ -254,8 +249,7 @@ through `TestAppContext` and `VisualTestContext`.
 
 - `TestPlatform` holds the executors, a `NoopTextSystem`, one
   `TestDisplay`, an in-memory clipboard and cursor, and queues of
-  prompts that a test answers with `simulate_prompt_answer` or
-  `simulate_new_path_selection`. `open_url` records the URL.
+  prompts that a test answers with `simulate_prompt_answer`. `open_url` records the URL.
   Several methods (`run`, `hide`, `prompt_for_paths`, ...) are
   `unimplemented!()` and panic if app code reaches them in a test.
 - `TestWindow` reports scale factor 2.0 and a light appearance, `draw`

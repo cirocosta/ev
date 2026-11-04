@@ -105,15 +105,7 @@ Run `ev --help` for a summary of commands and flags.
 
 ## Documentation
 
-Start at the [documentation index](docs/README.md). It currently covers the
-desktop side in depth:
-
-- [Computer control](docs/computer.md): accessibility-first desktop tools and
-  explicit physical fallback on macOS and Linux.
-- [ev-view](docs/ev-view/README.md): the viewer, its architecture, and its
-  features.
-- [ev-gui](docs/ev-gui/README.md): how the UI framework works, from entities
-  and elements down to the Metal renderer.
+Start at the [documentation index](docs/README.md).
 
 ## Contributing
 
@@ -127,7 +119,7 @@ make docs-check
 
 ## Acknowledgements
 
-`ev-gui` and the `ev-gui-*` crates started from Zed's
+`ev-gui` and `ev-gui-macros` started from Zed's
 [gpui](https://github.com/zed-industries/zed) 0.2.2 and remain under the
 Apache-2.0 license; see [LICENSE-APACHE](crates/ev-gui/LICENSE-APACHE).
 `ev-mermaid` ports layout and rendering from Pele under the MIT license; see

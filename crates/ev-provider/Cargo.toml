@@ -3,6 +3,7 @@ name = "ev-provider"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+description = "Native model transports, machine credentials, and the Claude Code adapter"
 
 [dependencies]
 ev-protocol = { path = "../ev-protocol" }
