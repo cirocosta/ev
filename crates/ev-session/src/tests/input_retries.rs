@@ -103,3 +103,37 @@ fn a_resume_naming_another_turn_is_refused_while_paused() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_resume_is_refused_once_other_input_cleared_the_pause() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    paused(&session, "stuck");
+    session
+        .submit("client", input("try something else"))
+        .unwrap();
+    let mut sent = input("Continue from where you stopped.");
+    sent.resume = Some("stuck".into());
+    assert_eq!(
+        session.submit("client", sent).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_retried_resume_is_accepted_after_it_cleared_the_pause() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    paused(&session, "stuck");
+    let mut sent = input("Continue from where you stopped.");
+    sent.resume = Some("stuck".into());
+    session.submit("client", sent.clone()).unwrap();
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    session.submit("client", sent).unwrap();
+    let inputs = session.events();
+    assert_eq!(inputs.iter().filter(|e| e["type"] == "input").count(), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
