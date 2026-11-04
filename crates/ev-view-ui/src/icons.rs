@@ -83,8 +83,6 @@ icons! {
     Pin => "pin",
     Undo => "undo-2",
     Redo => "redo-2",
-    Play => "play",
-    Repeat => "repeat",
     Target => "target",
     PanelLeft => "panel-left",
     PanelRight => "panel-right",
@@ -96,7 +94,6 @@ icons! {
     AudioLines => "audio-lines",
     Trash => "trash-2",
     Plug => "plug",
-    Ticket => "ticket",
 }
 
 impl Icon {
