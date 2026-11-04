@@ -91,7 +91,7 @@ panics too, unless the thread is already unwinding.
 `read` borrows in place: `entity.read(cx)` returns `&T` tied to `&App`.
 `read_with(cx, |state, cx| ..)` does the same through `AppContext`.
 `entity.write(cx, value)` replaces the value and notifies.
-`entity.as_mut(cx)` returns a `GpuiBorrow` guard; dropping it notifies,
+`entity.as_mut(cx)` returns a `EntityBorrow` guard; dropping it notifies,
 ends the lease and finishes the update.
 
 ## Contexts and the AppContext trait

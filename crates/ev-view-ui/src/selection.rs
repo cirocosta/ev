@@ -1789,7 +1789,7 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn glyph_walk_matches_gpui_positions_for_unicode_and_wraps(cx: &mut TestAppContext) {
+    fn glyph_walk_matches_gui_positions_for_unicode_and_wraps(cx: &mut TestAppContext) {
         let (view, cx) = fixture(cx);
         view.update(cx, |view, cx| {
             view.text = "office 世界 😀 e\u{301} a long line that wraps\n\nnext\n".into();

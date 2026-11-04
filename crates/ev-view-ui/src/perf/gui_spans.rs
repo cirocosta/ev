@@ -87,11 +87,11 @@ impl Subscriber for Spans {
     fn event(&self, _: &Event<'_>) {}
 
     fn enter(&self, span: &Id) {
-        super::enter_gpui(name_of(span));
+        super::enter_gui(name_of(span));
     }
 
     fn exit(&self, span: &Id) {
-        super::exit_gpui(name_of(span));
+        super::exit_gui(name_of(span));
     }
 }
 

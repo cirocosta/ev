@@ -39,7 +39,7 @@ pub mod cpu;
 #[cfg(target_os = "macos")]
 mod gpu;
 #[cfg(feature = "trace")]
-mod gpui_spans;
+mod gui_spans;
 mod presentations;
 #[cfg(target_os = "macos")]
 mod signpost;
@@ -129,7 +129,7 @@ struct Trace {
     gpu_ns: Option<u64>,
     /// GPUI spans entered and not yet left.
     #[cfg(feature = "trace")]
-    gpui: Vec<Open>,
+    gui: Vec<Open>,
     /// Startup steps printed so far, and the one the next frame ends.
     steps: Vec<&'static str>,
     next_frame_step: Option<&'static str>,
@@ -211,7 +211,7 @@ thread_local! {
         gpu: None,
         gpu_ns: None,
         #[cfg(feature = "trace")]
-        gpui: Vec::new(),
+        gui: Vec::new(),
         steps: Vec::new(),
         next_frame_step: None,
     });
@@ -268,7 +268,7 @@ pub fn started() {
         t.gpu = Some(gpu);
     });
     #[cfg(feature = "trace")]
-    gpui_spans::install();
+    gui_spans::install();
 }
 
 /// Prints, once, that startup reached `step`.
@@ -340,21 +340,21 @@ pub fn frame_end() {
 
 /// GPUI entered one of its spans that a trace shows.
 #[cfg(feature = "trace")]
-fn enter_gpui(name: &'static CStr) {
+fn enter_gui(name: &'static CStr) {
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
         let open = t.open(name, Counted::Yes);
-        t.gpui.push(open);
+        t.gui.push(open);
     });
 }
 
 /// GPUI left one of its spans.
 #[cfg(feature = "trace")]
-fn exit_gpui(name: &'static CStr) {
+fn exit_gui(name: &'static CStr) {
     TRACE.with(|t| {
         let mut t = t.borrow_mut();
-        if let Some(i) = t.gpui.iter().rposition(|open| open.name == name) {
-            let open = t.gpui.remove(i);
+        if let Some(i) = t.gui.iter().rposition(|open| open.name == name) {
+            let open = t.gui.remove(i);
             t.close(open, "gpui", true);
         }
     });
