@@ -16,7 +16,7 @@ which judges whether a `/goal` is done ([panels.md](panels.md#jev-verdicts)).
 
 ## Mental model
 
-The text box is a `gpui` entity, `Editor`, from `ev-view-ui`
+The text box is an `ev-gui` entity, `Editor`, from `ev-view-ui`
 ([editor.rs](../../crates/ev-view-ui/src/editor.rs)). It knows nothing about
 sessions. It turns keys into `EditorEvent`s (`Send`, `Queue`, `Interrupt`,
 `Complete`, `Move`, `Pasted`, `EditDraft`) and leaves meaning to its owner,

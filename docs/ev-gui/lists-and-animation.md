@@ -268,7 +268,7 @@ spread over frames.
 // from crates/ev-view/src/notify/toasts.rs
 crate::perf::animate(
     card,
-    gpui::ElementId::Name(format!("toast-in/{}", t.id).into()),
+    ev_gui::ElementId::Name(format!("toast-in/{}", t.id).into()),
     Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
     |card, delta| card.opacity(delta).relative().top(px(10. * (1. - delta))),
 )

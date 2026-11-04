@@ -2,7 +2,7 @@
 
 You will learn how ev-gui runs UI code headlessly and deterministically: the
 `test-support` feature, the test platform and its seeded dispatcher, the
-`#[gpui::test]` macro, `TestAppContext` and `VisualTestContext`, simulated
+`#[ev_gui::test]` macro, `TestAppContext` and `VisualTestContext`, simulated
 input and frames, and leak detection. The last sections show a real ev-view
 test and spell out what a headless pass does and does not prove. The
 executor model this builds on is in [async.md](async.md); the platform
@@ -15,7 +15,7 @@ traits are in [platform.md](platform.md).
 | `test-support` feature | [Cargo.toml](../../crates/ev-gui/Cargo.toml) | compiles the test-only API |
 | `TestPlatform`, `TestWindow` | [platform/test](../../crates/ev-gui/src/platform/test/platform.rs) | a platform with no OS behind it |
 | `TestDispatcher` | [dispatcher.rs](../../crates/ev-gui/src/platform/test/dispatcher.rs) | one thread, seeded task order, fake clock |
-| `#[gpui::test]` | [test.rs](../../crates/ev-gui-macros/src/test.rs) | builds contexts, runs seeds, tears down |
+| `#[ev_gui::test]` | [test.rs](../../crates/ev-gui-macros/src/test.rs) | builds contexts, runs seeds, tears down |
 | `TestAppContext` | [test_context.rs](../../crates/ev-gui/src/app/test_context.rs) | an `App` you drive from the test |
 | `VisualTestContext` | same file | one window: draw, input, vsync |
 
@@ -27,7 +27,7 @@ Viewer crates enable the feature only for their tests:
 # from crates/ev-view/Cargo.toml
 [dev-dependencies]
 # a headless window for the idle and breathing checks
-gpui = { workspace = true, features = ["test-support"] }
+ev-gui = { workspace = true, features = ["test-support"] }
 ```
 
 `test-support` turns on `leak-detection`, `rand` and the test features of
@@ -38,10 +38,10 @@ the end of every effect flush, the app draws each window whose invalidator
 is dirty ([app.rs](../../crates/ev-gui/src/app.rs)). That is why a test sees
 the result of `cx.notify()` as soon as its update returns.
 
-## The #[gpui::test] macro
+## The #[ev_gui::test] macro
 
 The macro wraps your function in a plain `#[test]` that calls
-`gpui::run_test` ([test.rs](../../crates/ev-gui/src/test.rs)). For each
+`ev_gui::run_test` ([test.rs](../../crates/ev-gui/src/test.rs)). For each
 seed it builds a `TestDispatcher` from `StdRng::seed_from_u64(seed)`, makes
 the contexts your parameters ask for, runs the body, then tears down: run
 until parked, forbid parking, `quit()`, run until parked again.
@@ -202,7 +202,7 @@ proves it can fail, once for an animation and once for a timer:
 
 ```rust
 // from crates/ev-view/src/root/idle.rs
-#[gpui::test]
+#[ev_gui::test]
 fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Busy {
         animate: true,
@@ -239,7 +239,7 @@ tests use the lower-level `draw` plus `simulate_event`, as in
 `ListState`, resets it, and checks that a `ScrollWheelEvent` arriving before
 the next paint leaves the scroll top at row 0.
 
-The viewer crates hold hundreds of `#[gpui::test]` functions; most follow
+The viewer crates hold hundreds of `#[ev_gui::test]` functions; most follow
 the pattern above: `add_window_view`, update entities, draw, simulate input,
 assert on entity state, the clipboard, or `debug_bounds`.
 

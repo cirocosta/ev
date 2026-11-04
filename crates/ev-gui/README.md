@@ -10,6 +10,5 @@ it as `ev-gui-*`. From here it is ev's: its interfaces and internals
 change for ev's needs, with the goal of the fastest renderer we can
 make for very large sessions, many sessions at once, and many windows.
 
-The library is still named `gpui`, so `use gpui::...` keeps working while
-the interfaces change. `docs/` records performance reviews and
-measurements, made with `ev-view perf` on macOS.
+`docs/` records performance reviews and measurements, made with
+`ev-view perf` on macOS.

@@ -50,7 +50,7 @@ how its crates fit together.
 ## ev-gui: the UI framework
 
 `ev-gui` started as Zed's gpui and is now ev's own. These guides teach it from
-the ground up; read them in order if you are new to gpui. The
+the ground up; read them in order if you are new to ev-gui. The
 [overview](ev-gui/README.md) explains the mental model.
 
 | Guide | What it covers |

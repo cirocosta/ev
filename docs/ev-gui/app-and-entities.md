@@ -15,7 +15,7 @@ holds upstream's tutorial of the same ideas.
 A UI is a graph: a sidebar knows its rows, a row calls back into the
 sidebar, both watch a shared model. In Rust that usually ends in
 `Rc<RefCell<..>>` everywhere and runtime borrow panics far from their
-cause. gpui answers with a single owner. `App` holds every piece of
+cause. ev-gui answers with a single owner. `App` holds every piece of
 state in typed slots, and your code holds only ids with a type tag.
 To touch state you must present the owner, so the borrow checker sees
 one `&mut App` at a time, and the framework controls when callbacks run.

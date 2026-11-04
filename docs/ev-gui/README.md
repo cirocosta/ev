@@ -19,11 +19,9 @@ viewer's needs, with the goal stated in
 [crates/ev-gui/README.md](../../crates/ev-gui/README.md): the fastest
 renderer for very large sessions, many sessions and many windows.
 
-The library is still named `gpui` (see `[lib] name = "gpui"` in
-[Cargo.toml](../../crates/ev-gui/Cargo.toml)), so code writes
-`use gpui::...`. The workspace
-[Cargo.toml](../../Cargo.toml) maps `gpui` to `ev-gui` and turns on
-the `runtime_shaders` feature, which makes
+Code writes `use ev_gui::...`. The workspace
+[Cargo.toml](../../Cargo.toml) turns on the `runtime_shaders` feature,
+which makes
 [build.rs](../../crates/ev-gui/build.rs) stitch the Metal shader source
 for compilation at run time instead of building a `.metallib`.
 
@@ -54,7 +52,7 @@ vendored code unchanged: it still writes `util::` or `sum_tree::`.
 | --- | --- | --- |
 | `ev-gui-refineable` | `refineable` | the `Refineable` trait behind `Style`/`StyleRefinement` |
 | `ev-gui-derive-refineable` | | `#[derive(Refineable)]` |
-| `ev-gui-macros` | `gpui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[gpui::test]`, and the style method generators |
+| `ev-gui-macros` | `ev_gui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[ev_gui::test]`, and the style method generators |
 | `ev-gui-sum-tree` | `sum_tree` | the B-tree used by `list` and `tab_stop` |
 | `ev-gui-util` | `util` | shared helpers such as `ResultExt`, `defer`, `post_inc` |
 | `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
@@ -170,7 +168,7 @@ follows the shape of `open_window` in
 view is illustrative.
 
 ```rust
-use gpui::{
+use ev_gui::{
     App, Application, Bounds, Context, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, rgb, size,
 };
@@ -231,8 +229,8 @@ The same view runs headless in a test. `add_window_view` opens a
 [native_regressions.rs](../../crates/ev-view-editor/src/file_editor/native_regressions.rs)):
 
 ```rust
-#[gpui::test]
-fn counts(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn counts(cx: &mut ev_gui::TestAppContext) {
     let (counter, cx) = cx.add_window_view(|_window, _cx| Counter { clicks: 0 });
     counter.update(cx, |counter, cx| {
         counter.clicks += 1;

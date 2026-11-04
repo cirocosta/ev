@@ -154,7 +154,7 @@ editor, UI) described in [components](components.md).
 
 ### Headless tests and what they prove
 
-Viewer tests use `ev-gui`'s test platform through `#[gpui::test]`,
+Viewer tests use `ev-gui`'s test platform through `#[ev_gui::test]`,
 `TestAppContext`, and `VisualTestContext` (see
 [ev-gui testing](../ev-gui/testing.md)). They drive real views: they
 dispatch keystrokes, simulate clicks at `debug_bounds` of a
