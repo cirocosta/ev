@@ -1259,11 +1259,7 @@ fn group_stop_error(
 }
 fn bounded_log(log: &mut VecDeque<String>, mut line: String) {
     if line.len() > 4096 {
-        let mut end = 4096;
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        line.truncate(end);
+        line.truncate(line.floor_char_boundary(4096));
     }
     if log.len() >= 200 {
         log.pop_front();

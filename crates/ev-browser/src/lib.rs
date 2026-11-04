@@ -282,13 +282,9 @@ fn bounded(text: &str) -> String {
     if text.len() <= 32 << 10 {
         return text.into();
     }
-    let mut end = (32 << 10) - 100;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
     format!(
         "{}\n[observation truncated; scope the next snapshot/read with selector]",
-        &text[..end]
+        &text[..text.floor_char_boundary((32 << 10) - 100)]
     )
 }
 

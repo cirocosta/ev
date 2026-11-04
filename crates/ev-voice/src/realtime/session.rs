@@ -427,10 +427,7 @@ impl Drop for Session {
 fn chunks(mut text: &str, size: usize) -> Vec<&str> {
     let mut values = Vec::new();
     while !text.is_empty() {
-        let mut end = size.min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(size);
         values.push(&text[..end]);
         text = &text[end..];
     }
