@@ -141,18 +141,13 @@ pub(crate) fn prepared_grep(
 
 /// The files a content search could not search, across its workers.
 #[derive(Default)]
-struct Skipped {
-    large: AtomicU64,
-    other: AtomicU64,
-}
+struct Skipped(AtomicU64);
 impl Skipped {
     /// The text to search in a file; one without any is counted.
     fn read(&self, path: &Path) -> Option<String> {
         let text = crate::files::read_text_limit(path, MAX_SEARCHED).ok();
         if text.is_none() {
-            let large = fs::metadata(path).is_ok_and(|m| m.len() > MAX_SEARCHED);
-            let count = if large { &self.large } else { &self.other };
-            count.fetch_add(1, Ordering::Relaxed);
+            self.0.fetch_add(1, Ordering::Relaxed);
         }
         text
     }
@@ -161,15 +156,14 @@ impl Skipped {
         &self,
         (mut result, mut data): (ToolResult, Option<serde_json::Value>),
     ) -> (ToolResult, Option<serde_json::Value>) {
-        let large = self.large.load(Ordering::Relaxed);
-        let other = self.other.load(Ordering::Relaxed);
-        if large + other > 0 {
+        let skipped = self.0.load(Ordering::Relaxed);
+        if skipped > 0 {
             let _ = write!(
                 result.text,
-                "\n[skipped files: {large} over 4 MiB, {other} binary, not UTF-8 or unreadable]"
+                "\n[skipped {skipped} files: over 4 MiB, binary, not UTF-8 or unreadable]"
             );
             if let Some(data) = &mut data {
-                data["skipped"] = (large + other).into();
+                data["skipped"] = skipped.into();
             }
         }
         (result, data)

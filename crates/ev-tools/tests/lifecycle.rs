@@ -298,13 +298,13 @@ fn a_search_reports_the_files_it_could_not_search() {
     let off = AtomicBool::new(false);
     // a file named outright is no exception.
     let huge = call("grep_files", json!({"query":"needle","path":"huge"}));
-    let note = "[skipped files: 1 over 4 MiB, 0 binary, not UTF-8 or unreadable]";
+    let note = "[skipped 1 files: over 4 MiB, binary, not UTF-8 or unreadable]";
     assert_eq!(
         tools.execute(&huge, &off).text,
         format!("no matches\n{note}")
     );
     let tree = call("grep_files", json!({"query":"needle"}));
-    let note = "[skipped files: 1 over 4 MiB, 2 binary, not UTF-8 or unreadable]";
+    let note = "[skipped 3 files: over 4 MiB, binary, not UTF-8 or unreadable]";
     let (result, data) = tools.execute_structured(&tree, &off);
     assert_eq!(result.text, format!("no matches\n{note}"));
     let ev_tools::codemode::Data::Value(data) = data else {
