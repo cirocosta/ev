@@ -1,7 +1,7 @@
 use crate::{
     AnyView, AnyWindowHandle, AppContext, AsyncApp, DispatchPhase, Effect, EntityId, EventEmitter,
-    FocusHandle, FocusOutEvent, Global, KeystrokeObserver, Reservation, SubscriberSet,
-    Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowHandle,
+    FocusHandle, FocusOutEvent, Global, Reservation, Subscription, Task, WeakEntity,
+    WeakFocusHandle, Window, WindowHandle,
 };
 use anyhow::Result;
 use futures::FutureExt;
@@ -14,7 +14,7 @@ use std::{
 };
 use util::Deferred;
 
-use super::{App, Entity, KeystrokeEvent};
+use super::{App, Entity};
 
 /// The app context, with specialized behavior for the given entity.
 pub struct Context<'a, T> {
@@ -377,36 +377,6 @@ impl<'a, T: 'static> Context<'a, T> {
         );
         activate();
         subscription
-    }
-
-    /// Register a callback to be invoked when a keystroke is received by the application
-    /// in any window. Note that this fires after all other action and event mechanisms have resolved
-    /// and that this API will not be invoked if the event's propagation is stopped.
-    pub fn observe_keystrokes(
-        &mut self,
-        mut f: impl FnMut(&mut T, &KeystrokeEvent, &mut Window, &mut Context<T>) + 'static,
-    ) -> Subscription {
-        fn inner(
-            keystroke_observers: &SubscriberSet<(), KeystrokeObserver>,
-            handler: KeystrokeObserver,
-        ) -> Subscription {
-            let (subscription, activate) = keystroke_observers.insert((), handler);
-            activate();
-            subscription
-        }
-
-        let view = self.weak_entity();
-        inner(
-            &self.keystroke_observers,
-            Box::new(move |event, window, cx| {
-                if let Some(view) = view.upgrade() {
-                    view.update(cx, |view, cx| f(view, event, window, cx));
-                    true
-                } else {
-                    false
-                }
-            }),
-        )
     }
 
     /// Register a listener to be called when the given focus handle loses focus.
