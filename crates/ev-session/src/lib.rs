@@ -1986,9 +1986,10 @@ impl Session {
             )?;
         }
         if owner.state.turn.is_some() {
+            let usage = recorded_usage(owner);
             self.end_turn(
                 owner,
-                ev_protocol::model::Usage::default(),
+                usage,
                 Some("the server restarted during this turn"),
                 true,
             )?;
@@ -2011,6 +2012,32 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// What the open turn's records say it spent: a lower bound, since a call
+/// in flight when the server stopped recorded nothing. `None` when no record
+/// reports usage, which is not a report of zero.
+fn recorded_usage(owner: &Inner) -> Option<ev_protocol::model::Usage> {
+    let mut spent = None::<ev_protocol::model::Usage>;
+    for event in owner
+        .journal
+        .records(0)
+        .rev()
+        .take_while(|event| text(event, "type") != "turn.start")
+    {
+        let call = match text(&event, "type") {
+            "message" => &event["message"]["call"],
+            "compact.attempt" => &event["compact_attempt"]["call"],
+            _ => continue,
+        };
+        if let Some(usage) = call
+            .get("usage")
+            .and_then(|u| serde_json::from_value(u.clone()).ok())
+        {
+            spent.get_or_insert_default().add(usage);
+        }
+    }
+    spent
 }
 
 /// How often a wait the session signals checks again for a cancel flag
