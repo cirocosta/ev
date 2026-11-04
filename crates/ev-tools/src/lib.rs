@@ -11,7 +11,7 @@ mod prepared_read;
 mod schemas;
 mod search;
 pub use cap::cap_at;
-use cap::{cap, cap_observation, cut};
+use cap::{cap, cap_text, cut};
 use plan::plan;
 pub use prepared_read::PreparedRead;
 use schemas::spec;
@@ -447,13 +447,7 @@ impl ToolSet {
             && matches!(call.name.as_str(), "shell" | "experiment")
         {
             let full = std::mem::take(&mut result.text);
-            let shell = result.facts.as_mut().and_then(|f| f.shell.as_mut());
-            let written = shell.as_ref().map(|s| s.output_bytes);
-            result.text =
-                cap_observation(&full, written).unwrap_or_else(|| cap_at(&full, MAX_OUTPUT));
-            if let Some(s) = shell {
-                s.truncated = true;
-            }
+            cap_text(&mut result, &full);
             return (result, codemode::Data::Json(full).bounded());
         }
         (cap(result), data.bounded())
