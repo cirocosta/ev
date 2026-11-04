@@ -810,11 +810,7 @@ impl NewSession {
         let commit = self.git.commit.read(cx).text().trim().to_owned();
         if repository.is_empty()
             || branch.is_empty()
-            || (!commit.is_empty()
-                && (commit.len() != 40
-                    || !commit
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))))
+            || (!commit.is_empty() && !ev_protocol::is_lower_hex(&commit, 40))
         {
             self.error = Some("Enter a Git endpoint and branch, and optionally a full 40-character lowercase hexadecimal commit.".into());
             cx.notify();

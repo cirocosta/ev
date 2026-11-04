@@ -8,6 +8,15 @@
 /// `GET /v1/info`. Peers with another version refuse to talk.
 pub const API: u32 = 8;
 
+/// Whether `value` is exactly `length` lowercase hexadecimal characters.
+#[inline]
+pub fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 pub mod authority;
 pub mod coordination;
 pub mod machine;

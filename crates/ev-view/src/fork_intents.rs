@@ -95,11 +95,7 @@ impl Intent {
     }
 
     fn validate(&self) -> io::Result<()> {
-        let id = |s: &str| {
-            s.len() == 32
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
+        let id = |s: &str| ev_protocol::is_lower_hex(s, 32);
         if self.version != 1
             || self.source.is_empty()
             || self.seq == 0

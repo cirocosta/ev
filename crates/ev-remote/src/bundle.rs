@@ -30,11 +30,7 @@ pub fn target(os: &str, arch: &str) -> bool {
 }
 
 pub fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .as_bytes()
-            .iter()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+    ev_protocol::is_lower_hex(value, 64)
 }
 
 /// Opens a regular file without following its final path component.

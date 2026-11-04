@@ -27,9 +27,7 @@ pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     if args.has("resume")
         && (resume.is_empty()
             || resume.len() > 32
-            || !resume
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+            || !ev_protocol::is_lower_hex(resume, resume.len()))
     {
         return Err(Error::Usage(
             "--resume requires a lowercase hexadecimal session ID or unique prefix".into(),
@@ -109,12 +107,7 @@ pub fn session(
 }
 
 fn check(session: &SessionInfo, directory: &Path) -> Result<()> {
-    if session.id.len() != 32
-        || !session
-            .id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !ev_protocol::is_lower_hex(&session.id, 32) {
         return Err(Error::Message(
             "the server returned an invalid session ID".into(),
         ));

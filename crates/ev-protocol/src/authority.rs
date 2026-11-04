@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::{Event, Input, State, Time, model, peer};
+use crate::{Event, Input, State, Time, is_lower_hex as hex, model, peer};
 use message::MessageFields;
 pub use shape::Any;
 use shape::MessageShape;
@@ -1518,11 +1518,6 @@ fn parse_time(v: &Value, key: &str) -> Result<Time> {
     text(v, key)
         .parse()
         .map_err(|_| format!("missing or invalid {key} time"))
-}
-fn hex(v: &str, length: usize) -> bool {
-    v.len() == length
-        && v.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn zero(v: &Value) -> bool {
     v.is_null()

@@ -131,10 +131,7 @@ impl Session {
     }
 }
 fn valid_reference(reference: &str) -> bool {
-    reference.len() == 64
-        && reference
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    ev_protocol::is_lower_hex(reference, 64)
 }
 fn describe(data: &[u8]) -> Result<Value> {
     let format = image::guess_format(data)
