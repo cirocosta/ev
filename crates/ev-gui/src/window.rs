@@ -4513,8 +4513,6 @@ pub enum ElementId {
     NamedChild(Box<ElementId>, SharedString),
 }
 
-impl ElementId {}
-
 impl Display for ElementId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
