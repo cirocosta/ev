@@ -50,7 +50,6 @@ pub fn run(input: &[String]) -> Result<()> {
         }
         "remote" => app.remote(rest),
         "view" => app.view(rest),
-        "validate" => app.helper("ev-validate", rest, true),
         "dictate" => crate::dictate::run(rest, &app.paths),
         "ask" => app.ask(rest),
         // its exit status 1 means no, so failures take another, and only
