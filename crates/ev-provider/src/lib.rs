@@ -885,11 +885,6 @@ pub(crate) fn fault(
     retry_after: Option<Duration>,
 ) -> Error {
     let e = value.get("error").unwrap_or(value);
-    let spend_capped = |detail: &serde_json::Value| {
-        detail
-            .pointer("/details/error_code")
-            .is_some_and(|code| code == SPEND_CAP)
-    };
     let mut code = e
         .get("code")
         .filter(|v| !v.is_null())
@@ -897,7 +892,8 @@ pub(crate) fn fault(
         .map_or(String::new(), |v| {
             v.as_str().map_or_else(|| v.to_string(), str::to_owned)
         });
-    if spend_capped(e) {
+    // the code may be its own field or inside a relayed JSON string.
+    if value.to_string().contains(SPEND_CAP) {
         code = SPEND_CAP.into();
     }
     let mut message = e
@@ -919,9 +915,6 @@ pub(crate) fn fault(
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
         let raw = decoded.as_ref().unwrap_or(raw);
         let detail = raw.get("error").unwrap_or(raw);
-        if spend_capped(detail) {
-            code = SPEND_CAP.into();
-        }
         for (field, label) in [
             ("message", "upstream message"),
             ("code", "upstream code"),
