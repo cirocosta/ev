@@ -68,20 +68,19 @@ pub fn discover_managed(workspace: &Path, config: &Path) -> Result<Discovery> {
         Ok(file) => file.into_std(),
         Err(_) => return Ok(result),
     };
-    add_source(&mut result, &path, read_instruction(file), &mut false);
+    add_source(&mut result, &path, read_instruction(file));
     result.instructions = result.instructions.trim().into();
     Ok(result)
 }
 fn read_sources(paths: Vec<PathBuf>) -> Discovery {
     let mut result = Discovery::default();
-    let mut full = false;
     for path in paths {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(&path);
         if let Ok(file) = file {
-            add_source(&mut result, &path, read_instruction(file), &mut full);
+            add_source(&mut result, &path, read_instruction(file));
         }
     }
     result.instructions = result.instructions.trim().into();
@@ -102,15 +101,11 @@ fn read_instruction(file: std::fs::File) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid("instruction file is not UTF-8"))
 }
 /// Adds a file's instructions, or says why they are missing: the user reads
-/// the sources and the model the instructions. Past the total bound no later
-/// file is added, even one that would fit.
-fn add_source(result: &mut Discovery, path: &Path, read: Result<String>, full: &mut bool) {
+/// the sources and the model the instructions.
+fn add_source(result: &mut Discovery, path: &Path, read: Result<String>) {
     let why = match read {
-        Ok(text) if !*full && append_source(result, path, &text) => return,
-        Ok(_) => {
-            *full = true;
-            format!("instructions exceed {MAX_TOTAL} bytes in total")
-        }
+        Ok(text) if append_source(result, path, &text) => return,
+        Ok(_) => format!("instructions exceed {MAX_TOTAL} bytes in total"),
         Err(error) => error.to_string(),
     };
     let path = path.to_string_lossy().into_owned();
