@@ -12,7 +12,7 @@ mod voice;
 use composer::{Pacer, Paint};
 use editor::Draft;
 pub(crate) use replay::{child_activity, unmark};
-use requests::{Completion, Failure, Lane, Requests};
+use requests::{Completion, Failure, Lane, Requests, RetryDraft};
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{
@@ -189,13 +189,6 @@ struct Ui<'a> {
     compact: bool,
 }
 
-/// A failed decision or reply, kept until its acknowledgement arrives.
-struct RetryDraft {
-    /// The approval or question it answers.
-    target: String,
-    draft: String,
-}
-
 #[derive(Clone)]
 struct ForkAttempt {
     source: String,
@@ -206,6 +199,10 @@ struct ForkAttempt {
 
 /// Where a session works: its directory, or for a pod session the pod,
 /// since the directory there is a copy only the pod changes.
+fn approval_line(approval: &Approval) -> String {
+    format!("{} requests approval: {}", approval.tool, approval.effect)
+}
+
 fn place(session: &SessionInfo) -> String {
     session
         .pod
@@ -423,34 +420,28 @@ impl<'a> Ui<'a> {
                 }
                 self.retry_input = Some(*input);
             }
-            Failure::Decision { approval, draft }
+            Failure::Decision(retry)
                 if self
                     .approval
                     .as_ref()
-                    .is_some_and(|pending| pending.id == approval) =>
+                    .is_some_and(|pending| pending.id == retry.target) =>
             {
                 if self.draft.is_empty() {
-                    self.draft.set(&draft);
+                    self.draft.set(&retry.draft);
                 }
-                self.retry_decision = Some(RetryDraft {
-                    target: approval,
-                    draft,
-                });
+                self.retry_decision = Some(retry);
             }
-            Failure::Reply { question, draft }
+            Failure::Reply(retry)
                 if self
                     .question
                     .as_ref()
-                    .is_some_and(|pending| pending.id == question) =>
+                    .is_some_and(|pending| pending.id == retry.target) =>
             {
                 self.replies.pop();
                 if self.draft.is_empty() {
-                    self.draft.set(&draft);
+                    self.draft.set(&retry.draft);
                 }
-                self.retry_reply = Some(RetryDraft {
-                    target: question,
-                    draft,
-                });
+                self.retry_reply = Some(retry);
                 self.print_question()?;
             }
             _ => {}
@@ -640,10 +631,7 @@ impl<'a> Ui<'a> {
         }
         if first {
             if let Some(approval) = &self.approval {
-                self.print(&format!(
-                    "{} requests approval: {}",
-                    approval.tool, approval.effect
-                ))?;
+                self.print(&approval_line(approval))?;
             }
             self.print_question()?;
         }
@@ -691,10 +679,7 @@ impl<'a> Ui<'a> {
             TYPE_APPROVAL => {
                 if let Some(approval) = event.approval {
                     if self.live {
-                        self.print(&format!(
-                            "{} requests approval: {}",
-                            approval.tool, approval.effect
-                        ))?;
+                        self.print(&approval_line(&approval))?;
                     }
                     self.approval = Some(*approval);
                 }

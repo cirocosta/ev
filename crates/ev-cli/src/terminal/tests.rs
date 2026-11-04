@@ -386,10 +386,10 @@ fn matching_decision_after_failure_clears_only_unchanged_recovered_decision_text
         });
         ui.failed(
             &Error::Message("response lost".into()),
-            Failure::Decision {
-                approval: "approval".into(),
+            Failure::Decision(RetryDraft {
+                target: "approval".into(),
                 draft: "y".into(),
-            },
+            }),
         )
         .unwrap();
         if edited {
@@ -416,10 +416,10 @@ fn matching_answer_after_failure_clears_only_unchanged_recovered_reply_text() {
         }];
         ui.failed(
             &Error::Message("response lost".into()),
-            Failure::Reply {
-                question: "question".into(),
+            Failure::Reply(RetryDraft {
+                target: "question".into(),
                 draft: "last reply".into(),
-            },
+            }),
         )
         .unwrap();
         if edited {
@@ -441,20 +441,20 @@ fn old_decision_failure_cannot_restore_a_draft_into_a_new_approval() {
     });
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision {
-            approval: "old".into(),
+        Failure::Decision(RetryDraft {
+            target: "old".into(),
             draft: "y".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(&*ui.draft, "");
     assert_eq!(ui.approval.as_ref().unwrap().id, "new");
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Decision {
-            approval: "new".into(),
+        Failure::Decision(RetryDraft {
+            target: "new".into(),
             draft: "n".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(&*ui.draft, "n");
@@ -503,10 +503,10 @@ fn failed_last_answer_preserves_earlier_answers_and_restores_only_last_draft() {
     ];
     ui.failed(
         &Error::Message("response lost".into()),
-        Failure::Reply {
-            question: "q".into(),
+        Failure::Reply(RetryDraft {
+            target: "q".into(),
             draft: "second".into(),
-        },
+        }),
     )
     .unwrap();
     assert_eq!(ui.replies.len(), 1);

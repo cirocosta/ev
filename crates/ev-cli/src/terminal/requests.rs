@@ -11,21 +11,28 @@ use ev_protocol::Input;
 use super::{Envelope, Update};
 use crate::Result;
 
+/// A failed decision or reply, kept until its acknowledgement arrives.
+pub(super) struct RetryDraft {
+    /// The approval or question it answers.
+    pub target: String,
+    pub draft: String,
+}
 pub(super) enum Failure {
     Report,
     Transition,
-    Decision {
-        approval: String,
-        draft: String,
-    },
+    Decision(RetryDraft),
     Input(Box<Input>),
-    Reply {
-        question: String,
-        draft: String,
-    },
+    Reply(RetryDraft),
     /// A fork attempt; set when the server refused the fork itself, so
     /// no fork has the attempt's identity.
     Fork(Arc<AtomicBool>),
+}
+/// The end of a request that switches to no session.
+pub(super) fn no_session<T>(
+    result: std::result::Result<T, ev_client::Error>,
+) -> Result<Option<SessionInfo>> {
+    result?;
+    Ok(None)
 }
 pub(super) struct Completion {
     pub result: Result<Option<Box<SessionInfo>>>,

@@ -10,8 +10,7 @@ use crossterm::{
 };
 use ev_protocol::Decision;
 
-use super::commands::no_session;
-use super::requests::Lane;
+use super::requests::{Lane, no_session};
 use super::{Ui, display_text, editor, feed};
 use crate::Result;
 
