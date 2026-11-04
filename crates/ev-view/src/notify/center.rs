@@ -10,7 +10,7 @@ use gpui::{
 };
 
 use super::toasts::{actions, done_line};
-use super::{Inbox, Key, look};
+use super::{Inbox, NotificationKey, look};
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::root::project_name;
@@ -126,7 +126,7 @@ pub struct Center {
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Label(&'static str),
-    Card(Key),
+    Card(NotificationKey),
 }
 
 /// How many cards the panel lays out whole; a longer list draws only
@@ -361,7 +361,7 @@ fn day(label: &'static str) -> Div {
 /// One notification as a compact row: its icon, title, time, the faint
 /// detail, where it happened, and its actions.
 fn card(
-    key: &Key,
+    key: &NotificationKey,
     n: &Notification,
     inbox: &Inbox,
     handle: &Entity<Inbox>,

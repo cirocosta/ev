@@ -11,13 +11,13 @@ use ev_client::Notification;
 use ev_protocol::{Query, Question};
 use gpui::{Div, Entity, FontWeight, Stateful, Styled, div, prelude::*, px};
 
-use super::{Inbox, Key};
+use super::{Inbox, NotificationKey};
 use crate::icons::{self, Icon};
 use crate::question::Draft;
 use crate::theme;
 
 pub fn question_card(
-    key: &Key,
+    key: &NotificationKey,
     n: &Notification,
     inbox: &Inbox,
     place: &str,
@@ -95,7 +95,7 @@ pub fn question_card(
     )
 }
 
-fn question_text(key: &Key, text: &str, place: &str, handle: &Entity<Inbox>) -> Div {
+fn question_text(key: &NotificationKey, text: &str, place: &str, handle: &Entity<Inbox>) -> Div {
     let id = format!("{place}-question/{}/{}", key.0, key.1);
     let (key, handle) = (key.clone(), handle.clone());
     div().flex().min_w_0().child(
@@ -118,7 +118,7 @@ fn question_text(key: &Key, text: &str, place: &str, handle: &Entity<Inbox>) -> 
 }
 
 fn footer(
-    key: &Key,
+    key: &NotificationKey,
     question: &Rc<Question>,
     draft: &Draft,
     response: Option<&Response>,
@@ -166,7 +166,7 @@ fn footer(
 }
 
 fn option_row(
-    key: &Key,
+    key: &NotificationKey,
     question: &Rc<Question>,
     draft: &Draft,
     index: usize,
@@ -248,7 +248,7 @@ fn option_row(
 }
 
 fn step_button(
-    key: &Key,
+    key: &NotificationKey,
     question: &Rc<Question>,
     draft: &Draft,
     label: &str,

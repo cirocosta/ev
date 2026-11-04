@@ -25,14 +25,14 @@ pub use toasts::{Toasts, actions, button, done_line};
 
 /// A notification by its owning machine and id; an empty machine is
 /// window-local feedback, which never uses a server client.
-pub type Key = (String, String);
+pub type NotificationKey = (String, String);
 
 /// What the inbox tells the views around it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InboxEvent {
     /// A notification asks to show as a toast: it is new, or its state
     /// moved, and the reader is not already looking at it.
-    Raised(Key),
+    Raised(NotificationKey),
     /// The reader opened a notification's session.
     Open { machine: String, session: String },
     /// The reader opened memory's proposals: the project's page, by its
@@ -53,10 +53,10 @@ pub struct Inbox {
     /// Actions on their way, by `machine/id/action`.
     sending: HashSet<String>,
     /// Drafts shared by a question's toast and notification-center card.
-    answers: HashMap<Key, question::Response>,
+    answers: HashMap<NotificationKey, question::Response>,
     /// An action that takes control from another client, armed by a
-    /// first click, and who has control.
-    armed: Option<Key>,
+    /// first click: its name, and who has control.
+    armed: Option<(String, String)>,
     /// Why the last action failed.
     pub notice: Option<String>,
 }
@@ -74,7 +74,7 @@ struct Feed {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Focus {
     active: bool,
-    selected: Option<Key>,
+    selected: Option<NotificationKey>,
 }
 
 impl EventEmitter<InboxEvent> for Inbox {}
@@ -271,7 +271,7 @@ impl Inbox {
     }
 
     /// Whether the reader looks at the session of a notification now.
-    fn watched(&self, key: &Key) -> bool {
+    fn watched(&self, key: &NotificationKey) -> bool {
         let Some(n) = self.get(key) else {
             return false;
         };
@@ -284,13 +284,18 @@ impl Inbox {
     }
 
     /// Notes where the reader looks; what they now see is read.
-    pub fn set_focus(&mut self, active: bool, selected: Option<Key>, cx: &mut Context<Self>) {
+    pub fn set_focus(
+        &mut self,
+        active: bool,
+        selected: Option<NotificationKey>,
+        cx: &mut Context<Self>,
+    ) {
         let focus = Focus { active, selected };
         if self.focus == focus {
             return;
         }
         self.focus = focus;
-        let seen: Vec<Key> = self
+        let seen: Vec<NotificationKey> = self
             .all()
             .filter(|(m, n)| !n.read && self.watched(&((*m).to_string(), n.id.clone())))
             .map(|(m, n)| (m.to_string(), n.id.clone()))
@@ -318,7 +323,7 @@ impl Inbox {
         all.into_iter()
     }
 
-    pub fn get(&self, (machine, id): &Key) -> Option<&Notification> {
+    pub fn get(&self, (machine, id): &NotificationKey) -> Option<&Notification> {
         if machine.is_empty() {
             return self.local.iter().find(|n| n.id == *id);
         }
@@ -355,7 +360,7 @@ impl Inbox {
     }
 
     /// Marks notifications read, here at once and on their servers.
-    pub fn read(&mut self, keys: &[Key], cx: &mut Context<Self>) {
+    pub fn read(&mut self, keys: &[NotificationKey], cx: &mut Context<Self>) {
         let mut by_machine: HashMap<String, Vec<String>> = HashMap::new();
         for (machine, id) in keys {
             if machine.is_empty() {
@@ -387,7 +392,7 @@ impl Inbox {
 
     /// Marks every notification of every machine read.
     pub fn read_all(&mut self, cx: &mut Context<Self>) {
-        let keys: Vec<Key> = self
+        let keys: Vec<NotificationKey> = self
             .all()
             .filter(|(_, n)| !n.read)
             .map(|(m, n)| (m.to_string(), n.id.clone()))
@@ -396,7 +401,7 @@ impl Inbox {
     }
 
     /// Opens a target and marks it read, or reveals local feedback in the center.
-    pub fn open(&mut self, key: &Key, cx: &mut Context<Self>) {
+    pub fn open(&mut self, key: &NotificationKey, cx: &mut Context<Self>) {
         let Some(n) = self.get(key) else {
             return;
         };
@@ -426,7 +431,7 @@ impl Inbox {
 
     /// The state of an action's button: whether it is on its way, and
     /// whether a first click armed it, with who has control.
-    pub fn state(&self, key: &Key, action: &str) -> (bool, Option<&str>) {
+    pub fn state(&self, key: &NotificationKey, action: &str) -> (bool, Option<&str>) {
         let name = action_name(key, action);
         let armed = self
             .armed
@@ -438,7 +443,7 @@ impl Inbox {
 
     /// Runs an action of a notification. One that would take control
     /// from another client asks for a second click.
-    pub fn act(&mut self, key: &Key, action: &str, cx: &mut Context<Self>) {
+    pub fn act(&mut self, key: &NotificationKey, action: &str, cx: &mut Context<Self>) {
         if key.0.is_empty() {
             return;
         }
@@ -528,7 +533,7 @@ impl Default for Inbox {
     }
 }
 
-fn action_name((machine, id): &Key, action: &str) -> String {
+fn action_name((machine, id): &NotificationKey, action: &str) -> String {
     format!("{machine}/{id}/{action}")
 }
 
