@@ -43,8 +43,8 @@ pub fn derive_render(input: TokenStream) -> TokenStream {
 /// Failure to add the attribute causes a compile error:
 ///
 /// ```compile_fail
-/// # #[macro_use] extern crate gpui_macros;
-/// # #[macro_use] extern crate gpui;
+/// # #[macro_use] extern crate ev_gui_macros;
+/// # #[macro_use] extern crate ev_gui;
 /// #[derive(AppContext)]
 /// struct MyContext<'a> {
 ///     app: &'a mut ev_gui::App
@@ -63,8 +63,8 @@ pub fn derive_app_context(input: TokenStream) -> TokenStream {
 /// Failure to add both attributes causes a compile error:
 ///
 /// ```compile_fail
-/// # #[macro_use] extern crate gpui_macros;
-/// # #[macro_use] extern crate gpui;
+/// # #[macro_use] extern crate ev_gui_macros;
+/// # #[macro_use] extern crate ev_gui;
 /// #[derive(VisualContext)]
 /// struct MyContext<'a, 'b> {
 ///     #[app]
@@ -74,8 +74,8 @@ pub fn derive_app_context(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// ```compile_fail
-/// # #[macro_use] extern crate gpui_macros;
-/// # #[macro_use] extern crate gpui;
+/// # #[macro_use] extern crate ev_gui_macros;
+/// # #[macro_use] extern crate ev_gui;
 /// #[derive(VisualContext)]
 /// struct MyContext<'a, 'b> {
 ///     app: &'a mut ev_gui::App,

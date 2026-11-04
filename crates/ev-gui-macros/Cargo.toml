@@ -8,7 +8,6 @@ publish = false
 
 [lib]
 proc-macro = true
-path = "src/gpui_macros.rs"
 doctest = false
 
 [dependencies]
