@@ -127,7 +127,7 @@ impl Store {
             .role(role)
             .ok_or_else(|| Error::Protocol("unknown provider role".into()))?;
         if !assignment.enabled {
-            return Err(Error::Disabled(format!("{role} provider role is disabled")));
+            return Err(Error::Protocol(format!("{role} provider role is disabled")));
         }
         let connection = config
             .connections
