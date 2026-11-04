@@ -161,7 +161,10 @@ fn vim_prompt_buttons_navigate_multiple_hits(cx: &mut TestAppContext) {
 
 #[ev_gui::test]
 fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContext) {
-    let text = format!("hit\n{}hit", "line\n".repeat(200));
+    let text = format!(
+        "hit\n{}hit",
+        format!("{}\n", "line ".repeat(100)).repeat(200)
+    );
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
     editor.update(cx, |e, cx| {
         e.first_line = 50;
@@ -270,7 +273,10 @@ fn native_search_cancel_restores_exact_offscreen_view_and_query(cx: &mut TestApp
         cx.bind_keys(bindings());
         cx.bind_keys(crate::editor::bindings());
     });
-    let text = format!("hit\n{}hit", "line\n".repeat(200));
+    let text = format!(
+        "hit\n{}hit",
+        format!("{}\n", "line ".repeat(100)).repeat(200)
+    );
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
     cx.simulate_input("/hit");

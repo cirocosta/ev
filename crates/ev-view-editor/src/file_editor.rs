@@ -165,6 +165,7 @@ pub struct FileEditor {
     /// wheel scrolling moves by pixels, not whole rows.
     offset: Pixels,
     horizontal: usize,
+    horizontal_limit: usize,
     /// wheel movement not yet worth a whole column.
     horizontal_rest: Pixels,
     /// the size of a row and of a column as last drawn.
@@ -179,6 +180,7 @@ pub struct FileEditor {
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
     rows: rows::Rows,
+    origin_rows: rows::Rows,
     highlighting: highlighting::Highlighting,
     /// where the status bar was painted last; presses there select nothing.
     footer: Bounds<Pixels>,
@@ -219,6 +221,7 @@ impl FileEditor {
             first_line: 0,
             offset: px(0.),
             horizontal: 0,
+            horizontal_limit: 0,
             horizontal_rest: px(0.),
             line_height: px(20.),
             column_width: px(8.),
@@ -230,6 +233,7 @@ impl FileEditor {
             marked: None,
             shaped: None,
             rows: rows::Rows::default(),
+            origin_rows: rows::Rows::default(),
             highlighting: highlighting::Highlighting::default(),
             footer: Bounds::default(),
             selecting: false,
@@ -460,7 +464,7 @@ impl FileEditor {
             (self.horizontal, self.horizontal_rest),
             movement.x,
             self.column_width,
-            usize::MAX,
+            self.horizontal_limit,
         );
         cx.notify();
     }

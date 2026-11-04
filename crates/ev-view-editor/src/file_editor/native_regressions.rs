@@ -425,6 +425,80 @@ fn empty_delete_motion_preserves_native_clipboard(cx: &mut ev_gui::TestAppContex
 }
 
 #[ev_gui::test]
+fn horizontal_wheel_stays_within_visible_text(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("short\n".repeat(100), 1, cx));
+    cx.simulate_resize(size(px(400.), px(300.)));
+    cx.run_until_parked();
+    editor.update(cx, |editor, cx| {
+        editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-1000.), px(-20.))), cx);
+        assert_eq!(editor.horizontal, 0);
+        assert_eq!(editor.horizontal_rest, px(0.));
+        assert!(editor.first_line > 0);
+    });
+    editor.update(cx, |editor, cx| editor.replace("wide ".repeat(30), 1, cx));
+    cx.run_until_parked();
+    editor.update(cx, |editor, cx| {
+        editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-1000.), px(0.))), cx);
+        assert!(editor.horizontal > 0);
+    });
+    cx.simulate_resize(size(px(2000.), px(300.)));
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.horizontal, 0);
+        assert_eq!(editor.horizontal_rest, px(0.));
+    });
+}
+
+#[ev_gui::test]
+fn horizontal_overflow_handles_tabs_unicode_and_truncated_lines(cx: &mut ev_gui::TestAppContext) {
+    for (text, overflow) in [
+        (String::new(), false),
+        ("a\t😀e\u{301}z".into(), false),
+        ("a\t😀e\u{301}z".repeat(40), true),
+        ("x".repeat(1000), true),
+    ] {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-40.), px(0.))), cx);
+            assert_eq!(editor.horizontal > 0, overflow);
+        });
+        editor.update(cx, |editor, cx| editor.replace("short".into(), 1, cx));
+        cx.run_until_parked();
+        editor.update(cx, |editor, cx| {
+            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-100.), px(0.))), cx);
+            assert_eq!(editor.horizontal, 0);
+            assert_eq!(editor.horizontal_rest, px(0.));
+        });
+    }
+}
+
+#[ev_gui::test]
+fn horizontal_clamp_keeps_the_end_of_line_insert_caret_visible(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("x".repeat(80), 1, cx));
+    cx.run_until_parked();
+    let width = editor.read_with(cx, |editor, _| {
+        editor.shaped.as_ref().unwrap().lines[0]
+            .layout
+            .unwrapped_layout
+            .width
+    });
+    cx.simulate_resize(size(width + GUTTER, px(300.)));
+    editor.update(cx, |editor, cx| editor.sync_command("A", cx));
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        let shaped = editor.shaped.as_ref().unwrap();
+        let x = shaped.bounds.left() + shaped.position(editor.cursor()).x;
+        assert!(
+            x + editor.caret() <= shaped.bounds.right(),
+            "caret {x:?}, viewport {:?}",
+            shaped.bounds
+        );
+    });
+}
+
+#[ev_gui::test]
 fn visual_yank_can_be_put_and_undone(cx: &mut ev_gui::TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc".into(), 1, cx));

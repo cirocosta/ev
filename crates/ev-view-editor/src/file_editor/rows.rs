@@ -94,18 +94,62 @@ impl FileEditor {
         let buffer = &self.buffer;
         let partial = usize::from(self.offset > px(0.));
         let last = (self.first_line + self.visible_rows + partial).min(buffer.rows());
-        self.rows.prepare(
-            style,
-            self.horizontal,
-            self.first_line.min(last)..last,
-            window,
-        );
+        let visible = self.first_line.min(last)..last;
+        self.origin_rows.prepare(style, 0, visible.clone(), window);
+        let mut limit = 0;
+        for row in visible.clone() {
+            let start = buffer.row_start(row);
+            let source = &buffer.text()[start..buffer.row_end(row)];
+            if let Some((layout, map)) = self.origin_rows.shape(
+                row,
+                source,
+                start,
+                self.highlighting.spans(buffer.revision()),
+                window,
+            ) {
+                // a bounded segment cannot prove that a minified line fits.
+                if map.last().is_some_and(|&(end, _)| end < source.len()) {
+                    limit = usize::MAX;
+                    break;
+                }
+                let mut excess = layout.unwrapped_layout.width - self.text_width;
+                if row == buffer.row(self.cursor()) {
+                    let local = self.cursor() - start;
+                    if let Some(&(_, index)) = map.iter().find(|&&(offset, _)| offset == local) {
+                        excess = excess.max(
+                            layout.unwrapped_layout.x_for_index(index) + self.caret()
+                                - self.text_width,
+                        );
+                    }
+                }
+                if excess > px(0.) {
+                    limit = limit.max(
+                        map.iter()
+                            .position(|&(_, index)| {
+                                layout.unwrapped_layout.x_for_index(index) >= excess
+                            })
+                            .unwrap_or(map.len().saturating_sub(1)),
+                    );
+                }
+            }
+        }
+        self.horizontal_limit = limit;
+        self.horizontal = self.horizontal.min(limit);
+        if self.horizontal == limit {
+            self.horizontal_rest = px(0.);
+        }
+        self.rows.prepare(style, self.horizontal, visible, window);
         let mut lines = Vec::with_capacity(last - self.first_line.min(last));
         let mut top = -self.offset;
         for row in self.first_line.min(last)..last {
             let start = buffer.row_start(row);
             let original = &buffer.text()[start..buffer.row_end(row)];
-            if let Some((layout, map)) = self.rows.shape(
+            let cache = if self.horizontal == 0 {
+                &mut self.origin_rows
+            } else {
+                &mut self.rows
+            };
+            if let Some((layout, map)) = cache.shape(
                 row,
                 original,
                 start,
