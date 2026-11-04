@@ -594,8 +594,6 @@ mod tests {
                 json!({"type":"turn.end", "turn_end":{"id":"old", "status":"completed"}}),
                 json!({"type":"turn.start", "turn_start":{"id":"new"}}),
                 json!({"type":"prompt", "prompt":{"turn":"new", "scope":"system", "instructions":"different current capture"}}),
-                json!({"type":"turn.end", "turn_end":{"id":"new", "status":"completed"}}),
-                json!({"type":"turn.start", "turn_start":{"id":"unchanged"}}),
             ],
         )
     }
@@ -677,6 +675,11 @@ mod tests {
                 vec![end("later", "failed")],
                 &[],
             ),
+            (
+                "an open turn with no capture shows the earlier prompt",
+                vec![],
+                &["earlier"],
+            ),
         ] {
             let mut events = vec![
                 start("first"),
@@ -688,20 +691,6 @@ mod tests {
             events.extend(later);
             assert_eq!(shown(cx, "later", events), expected, "{name}");
         }
-    }
-
-    #[ev_gui::test]
-    fn a_turn_without_a_capture_shows_the_latest_before_it(cx: &mut ev_gui::TestAppContext) {
-        let view = fixture(cx, "old");
-        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                inspect_turn(view, "unchanged", window, cx);
-                let inspector = view.prompt_inspector.as_ref().unwrap();
-                assert_eq!(inspector.text, "different current capture");
-                assert_eq!(inspector.turn_number, 3);
-            });
-        });
     }
 
     #[ev_gui::test]

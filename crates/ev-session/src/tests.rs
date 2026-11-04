@@ -33,7 +33,6 @@ pub(crate) struct Script {
     pub(crate) usage: Usage,
     /// Cleared as a reply is about to return.
     pub(crate) disable: Option<Arc<AtomicBool>>,
-    pub(crate) stats: ev_provider::Stats,
 }
 impl Default for Script {
     fn default() -> Self {
@@ -43,7 +42,6 @@ impl Default for Script {
             release: Arc::new(AtomicBool::new(true)),
             usage: Usage::default(),
             disable: None,
-            stats: ev_provider::Stats::default(),
         }
     }
 }
@@ -93,7 +91,7 @@ impl Provider for Script {
                 ..Message::default()
             }),
             usage: self.usage,
-            stats: self.stats.clone(),
+            stats: ev_provider::Stats::default(),
         })
     }
 }
