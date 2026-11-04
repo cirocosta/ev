@@ -29,7 +29,7 @@ and its `Task`; scheduling the runnable hands it to the
 // platform.rs, without the test-only `as_test`
 pub trait PlatformDispatcher: Send + Sync {
     fn is_main_thread(&self) -> bool;
-    fn dispatch(&self, runnable: Runnable, label: Option<TaskLabel>);
+    fn dispatch(&self, runnable: Runnable);
     fn dispatch_on_main_thread(&self, runnable: Runnable);
     fn dispatch_after(&self, duration: Duration, runnable: Runnable);
     fn now(&self) -> Instant { Instant::now() }
@@ -198,8 +198,7 @@ it.
 
 There are none beyond one fixed choice. The macOS dispatcher sends all
 background work and all timers to the global queue at
-`DISPATCH_QUEUE_PRIORITY_HIGH`, and ignores the `TaskLabel` argument.
-No caller passes a `TaskLabel` today.
+`DISPATCH_QUEUE_PRIORITY_HIGH`.
 
 ## The macOS dispatcher
 
