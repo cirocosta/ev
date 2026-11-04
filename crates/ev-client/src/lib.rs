@@ -29,15 +29,15 @@ pub use volumes::{PodRequest, VolumeSessionCreate};
 pub mod provider_metrics;
 pub mod provider_settings;
 pub use provider_metrics::{ProviderMetricPoint, ProviderMetricRow, ProviderMetrics};
+mod bodies;
 mod raw_follow;
-mod wire;
-pub use raw_follow::ConnectionStatus;
-pub use wire::{
+pub use bodies::{
     Activity, Archive, ArchiveReview, Checkout, Close, Counts, Create, Ended, Git, Host, Info,
     LABEL_BLOCKED, Label, Machine, MachineReport, Models, PendingApproval, PlanProgress, Project,
     Provider, SESSION_APPROVAL, SESSION_CLOSED, SESSION_IDLE, SESSION_QUESTION, SESSION_RUNNING,
     SessionActivity, SessionInfo, SessionShells, Shell, Span,
 };
+pub use raw_follow::ConnectionStatus;
 pub mod remotes;
 mod ssh;
 mod voice;
