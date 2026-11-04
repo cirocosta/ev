@@ -114,7 +114,7 @@ impl<'a> Budget<'a> {
             } else if self.skip > 0 {
                 self.skip -= 1;
                 Some(format!(
-                    "[image {:?} was shown earlier and is left out now]",
+                    "[image {:?} is left out of this request to fit its image limits]",
                     attachment.name
                 ))
             } else {
@@ -287,7 +287,7 @@ mod tests {
             let parts = Budget::new(&request).parts(&request.messages[0], chat, None, "model");
             assert_eq!(parts.len(), 10);
             for part in &parts[..4] {
-                assert!(part["text"].as_str().unwrap().contains("shown earlier"));
+                assert!(part["text"].as_str().unwrap().contains("is left out"));
             }
             assert!(
                 parts[9]["text"]
