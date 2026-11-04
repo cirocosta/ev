@@ -1676,15 +1676,7 @@ impl Session {
         if owner.state.closed || owner.stopping {
             return Err(SessionError::closed());
         }
-        if owner.state.archive.is_some() {
-            return Err(SessionError::closed());
-        }
-        if !owner.controller.is_empty() && owner.controller != client {
-            return Err(SessionError::new(
-                ErrorCode::NotController,
-                "another client controls this session",
-            ));
-        }
+        check_controller(owner, client)?;
         if client.is_empty() {
             return Err(SessionError::invalid("a client identity is required"));
         }
@@ -2141,6 +2133,17 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
     if recorded != *input {
         return Err(SessionError::conflict(
             "this input id was already submitted with other content; use a new id",
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a client other than the one controlling the session, if one does.
+fn check_controller(owner: &Inner, client: &str) -> Result<()> {
+    if !owner.controller.is_empty() && owner.controller != client {
+        return Err(SessionError::new(
+            ErrorCode::NotController,
+            "another client controls this session",
         ));
     }
     Ok(())

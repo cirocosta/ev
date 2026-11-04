@@ -66,7 +66,7 @@ impl Session {
         if let Some(previous) = prior_reservation(&owner, request)? {
             return Ok(AdmissionProbe::Reservation(previous));
         }
-        if owner.state.closed || owner.state.archive.is_some() {
+        if owner.state.closed {
             return Ok(AdmissionProbe::Closed);
         }
         Ok(AdmissionProbe::Open)
@@ -88,7 +88,7 @@ impl Session {
         if let Some(previous) = prior_reservation(&owner, request)? {
             return Ok(Some(previous));
         }
-        if owner.state.closed || owner.state.archive.is_some() {
+        if owner.state.closed {
             return Ok(None);
         }
         if owner.closing || owner.stopping {
