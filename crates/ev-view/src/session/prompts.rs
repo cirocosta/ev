@@ -540,6 +540,21 @@ mod tests {
         }
     }
 
+    fn inspect_turn(
+        view: &mut SessionView,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<SessionView>,
+    ) {
+        let entry = view
+            .transcript
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == id))
+            .unwrap();
+        view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+    }
+
     fn view_of(
         cx: &mut ev_gui::TestAppContext,
         events: Vec<serde_json::Value>,
@@ -606,13 +621,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let entry = view
-                    .transcript
-                    .entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == id))
-                    .unwrap();
-                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                inspect_turn(view, id, window, cx);
                 let inspector = view.prompt_inspector.as_ref().unwrap();
                 inspector
                     .records
@@ -687,13 +696,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let entry = view
-                    .transcript
-                    .entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == "unchanged"))
-                    .unwrap();
-                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                inspect_turn(view, "unchanged", window, cx);
                 let inspector = view.prompt_inspector.as_ref().unwrap();
                 assert_eq!(inspector.text, "different current capture");
                 assert_eq!(inspector.turn_number, 3);
@@ -711,13 +714,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.editor.read(cx).focus_handle(cx).focus(window);
-                let entry = view
-                    .transcript
-                    .entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == "old"))
-                    .unwrap();
-                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                inspect_turn(view, "old", window, cx);
                 let inspector = view.prompt_inspector.as_ref().unwrap();
                 assert_eq!(inspector.text, exact);
                 assert_eq!(inspector.turn_number, 1);
@@ -767,13 +764,7 @@ mod tests {
     fn open_old_prompt(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
-                let entry = view
-                    .transcript
-                    .entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == "old"))
-                    .unwrap();
-                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                inspect_turn(view, "old", window, cx);
             });
         });
         cx.run_until_parked();
