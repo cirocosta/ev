@@ -985,8 +985,11 @@ fn codex_compaction_retries_transient_failure() {
         (503, "{\"error\":{\"message\":\"busy\"}}".into()),
         (200, checkpoint()),
     ]);
-    let result =
-        codex_fixture(&temp, &address).compact(&Request::default(), &AtomicBool::new(false));
+    let result = codex_fixture(&temp, &address).compact(
+        &Request::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+    );
     let requests = handle.join().unwrap();
     let response = result.unwrap();
     assert_eq!(count.load(Ordering::Acquire), 2);
@@ -1005,7 +1008,7 @@ fn codex_compaction_exhausts_three_attempts_with_causal_error() {
         3
     ]);
     let error = codex_fixture(&temp, &address)
-        .compact(&Request::default(), &AtomicBool::new(false))
+        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
         .unwrap_err();
     assert_eq!(handle.join().unwrap().len(), 3);
     assert!(error.to_string().contains("still busy"), "{error}");
@@ -1021,7 +1024,7 @@ fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
     );
     let (address, handle, _) = server(vec![(200, failed), (200, checkpoint())]);
     let response = codex_fixture(&temp, &address)
-        .compact(&Request::default(), &AtomicBool::new(false))
+        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
         .unwrap();
     assert_eq!(handle.join().unwrap().len(), 2);
     assert_eq!(response.usage.input_tokens, 30);
@@ -1052,6 +1055,7 @@ fn codex_compaction_single_attempt_and_malformed_checkpoint_are_terminal() {
                     ..Request::default()
                 },
                 &AtomicBool::new(false),
+                &mut |_| {},
             )
             .unwrap_err();
         assert_eq!(handle.join().unwrap().len(), 1);
@@ -1169,7 +1173,7 @@ fn a_dropped_connection_counts_against_the_attempt_limit() {
         reply(&mut stream, 200, &checkpoint());
     });
     let error = codex_fixture(&temp, &address)
-        .compact(&Request::default(), &AtomicBool::new(false))
+        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
         .unwrap_err();
     assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
@@ -1253,7 +1257,7 @@ fn codex_idle_timeout_bounds_headers_stream_and_error_body() {
             provider.set_read_timeout(Duration::from_millis(100));
             let cancel = AtomicBool::new(false);
             let error = if compact {
-                provider.compact(&single, &cancel)
+                provider.compact(&single, &cancel, &mut |_| {})
             } else {
                 provider.complete(&single, &cancel, &mut |_| {})
             }
@@ -1286,23 +1290,27 @@ fn a_stall_counts_against_the_attempt_limit() {
     let mut provider = codex_fixture(&temp, &address);
     provider.set_read_timeout(Duration::from_millis(100));
     let error = provider
-        .compact(&Request::default(), &AtomicBool::new(false))
+        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
         .unwrap_err();
     assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
-/// Compaction shows no retries, so an outage must not hold it for the budget.
+/// A connection that never formed spends no attempt, and shows its retries.
 #[test]
-fn codex_compaction_gives_up_on_an_outage_after_its_attempts() {
+fn codex_compaction_shows_an_outage_past_its_attempts() {
     let temp = tempfile::tempdir().unwrap();
     let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&cancel);
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(5));
-        flag.store(true, Ordering::Release);
-    });
-    let error = provider.compact(&Request::default(), &cancel).unwrap_err();
-    assert!(error.to_string().contains("after 3 attempts"), "{error}");
+    let cancel = AtomicBool::new(false);
+    let mut retries = 0;
+    let error = provider
+        .compact(&Request::default(), &cancel, &mut |progress| {
+            if matches!(progress, Progress::Retry { .. }) {
+                retries += 1;
+                cancel.store(retries == 4, Ordering::Release);
+            }
+        })
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Cancelled), "{error:?}");
+    assert_eq!(retries, 4);
 }
 #[test]
 fn codex_read_timeout_resets_on_heartbeats() {
@@ -1331,6 +1339,7 @@ fn codex_read_timeout_resets_on_heartbeats() {
                 ..Request::default()
             },
             &AtomicBool::new(false),
+            &mut |_| {},
         )
         .unwrap();
     handle.join().unwrap();
@@ -1376,7 +1385,9 @@ fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
         });
         let provider = codex_fixture(&temp, &address);
         let started = Instant::now();
-        let error = provider.compact(&Request::default(), &flag).unwrap_err();
+        let error = provider
+            .compact(&Request::default(), &flag, &mut |_| {})
+            .unwrap_err();
         assert!(matches!(error.cause(), Error::Cancelled), "{error:?}");
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(provider);

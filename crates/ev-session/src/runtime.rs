@@ -842,7 +842,18 @@ impl Session {
         let keep = request.messages.len() - suffix_start;
         let mut prefix = request.clone();
         prefix.messages.truncate(prefix.messages.len() - keep);
-        let response = match provider.compact(&prefix, cancel) {
+        // its own text and reasoning are not the turn's. a retry's status
+        // lasts until the attempt after it answers.
+        let mut retrying = false;
+        let mut shown = |progress| {
+            if matches!(progress, Progress::Retry { .. }) {
+                retrying = true;
+                self.progress(progress);
+            } else if std::mem::take(&mut retrying) {
+                self.activity("compacting");
+            }
+        };
+        let response = match provider.compact(&prefix, cancel, &mut shown) {
             Ok(response) => response,
             Err(error) if matches!(error.cause(), ev_provider::Error::Cancelled) => {
                 usage.add(error.usage());
@@ -856,16 +867,12 @@ impl Session {
                 let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
                 let transcript = serde_json::to_string(&quoted)?;
                 let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
-                // the summary's own text and reasoning are not the turn's.
-                let shown = &mut |progress| {
-                    if matches!(progress, Progress::Retry { .. }) {
-                        self.progress(progress);
-                    }
-                };
-                provider.complete(&summary, cancel, shown).map_err(|e| {
-                    usage.add(e.usage());
-                    SessionError::unavailable(e.to_string())
-                })?
+                provider
+                    .complete(&summary, cancel, &mut shown)
+                    .map_err(|e| {
+                        usage.add(e.usage());
+                        SessionError::unavailable(e.to_string())
+                    })?
             }
             Err(error) => {
                 usage.add(error.usage());
@@ -2116,10 +2123,24 @@ mod compaction_tests {
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
-    struct RetriesThenFails;
+    struct RetriesThenFails {
+        native: bool,
+        output: bool,
+    }
     impl Provider for RetriesThenFails {
         fn model(&self) -> &'static str {
             "fixture"
+        }
+        fn compact(
+            &self,
+            request: &Request,
+            cancel: &AtomicBool,
+            progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            if !self.native {
+                return Err(ev_provider::Error::CompactionUnsupported);
+            }
+            self.complete(request, cancel, progress)
         }
         fn complete(
             &self,
@@ -2132,25 +2153,31 @@ mod compaction_tests {
                 delay: Duration::from_secs(1),
                 error: "503".into(),
             });
-            progress(Progress::Text("part of the summary".into()));
+            if self.output {
+                progress(Progress::Text("part of the summary".into()));
+            }
             Err(ev_provider::Error::Protocol("fixture unavailable".into()))
         }
     }
     #[test]
-    fn a_summary_compaction_shows_a_retry_and_not_its_text() {
+    fn a_compaction_shows_a_retry_until_the_next_attempt_answers_and_not_its_text() {
         with_compaction_session(|session, request| {
-            session
-                .compact(
-                    &RetriesThenFails,
-                    request,
-                    request.messages.len(),
-                    &mut Usage::default(),
-                    &AtomicBool::new(false),
-                )
-                .unwrap_err();
-            let owner = lock(&session.inner);
-            assert!(owner.activity.starts_with("Retrying"), "{}", owner.activity);
-            assert_eq!(owner.partial, "");
+            for native in [false, true] {
+                for (output, activity) in [(false, "Retrying"), (true, "compacting")] {
+                    session
+                        .compact(
+                            &RetriesThenFails { native, output },
+                            request,
+                            request.messages.len(),
+                            &mut Usage::default(),
+                            &AtomicBool::new(false),
+                        )
+                        .unwrap_err();
+                    let owner = lock(&session.inner);
+                    assert!(owner.activity.starts_with(activity), "{}", owner.activity);
+                    assert_eq!(owner.partial, "");
+                }
+            }
         });
     }
     struct NativeFailure(bool);
@@ -2162,6 +2189,7 @@ mod compaction_tests {
             &self,
             _: &Request,
             _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             Err(if self.0 {
                 ev_provider::Error::Transport("compaction stream timed out".into())
@@ -2221,6 +2249,7 @@ mod compaction_tests {
             &self,
             _: &Request,
             _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             let cwd = text(&lock(&self.0.inner).state.session, "cwd").to_owned();
             let mut save = crate::files::read_file(&cwd, "editable").unwrap();
@@ -2329,6 +2358,7 @@ mod compaction_tests {
             &self,
             _: &Request,
             _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             Ok(ev_provider::Response {
                 message: Message {
@@ -2388,6 +2418,7 @@ mod compaction_tests {
             &self,
             _: &Request,
             proxy: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             assert!(!proxy.load(Ordering::Acquire));
             self.0.store(true, Ordering::Release);
@@ -2442,6 +2473,7 @@ mod compaction_tests {
             &self,
             _: &Request,
             cancel: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
             while !cancel.load(Ordering::Acquire) {
                 thread::sleep(Duration::from_millis(1));
