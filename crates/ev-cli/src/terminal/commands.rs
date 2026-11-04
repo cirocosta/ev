@@ -2,7 +2,7 @@
 use ev_client::{Client, Create, SessionInfo};
 use ev_protocol::{Answer, Change, Decision, GoalChange, Input, Question};
 
-use super::requests::{Failure, Lane};
+use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
@@ -81,10 +81,10 @@ impl Ui<'_> {
             approved,
             ..Decision::default()
         };
-        let failure = Failure::Decision {
-            approval: decision.approval.clone(),
+        let failure = Failure::Decision(RetryDraft {
+            target: decision.approval.clone(),
             draft: text,
-        };
+        });
         match self.schedule(Lane::Urgent, failure, move |client, id| {
             no_session(client.decide(&id, &decision))
         }) {
@@ -118,10 +118,10 @@ impl Ui<'_> {
         };
         if let Err(failure) = self.schedule(
             Lane::Urgent,
-            Failure::Reply {
-                question: id,
+            Failure::Reply(RetryDraft {
+                target: id,
                 draft: text,
-            },
+            }),
             move |client, id| no_session(client.answer(&id, &answer)),
         ) {
             self.queue_full("control queue is full; reply kept", failure)?;
@@ -380,12 +380,4 @@ impl Ui<'_> {
             let _ = sender.send(Envelope { generation, update });
         }
     }
-}
-
-/// The end of a request that switches to no session.
-pub(super) fn no_session<T>(
-    result: std::result::Result<T, ev_client::Error>,
-) -> Result<Option<SessionInfo>> {
-    result?;
-    Ok(None)
 }
