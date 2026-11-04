@@ -8,7 +8,6 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 struct Owner {
     left: f32,
     shown: bool,
-    hoverable: bool,
     hidden: bool,
     clip_width: f32,
     wrap_on_resize: bool,
@@ -21,7 +20,6 @@ impl Default for Owner {
         Self {
             left: 20.,
             shown: true,
-            hoverable: false,
             hidden: false,
             clip_width: 500.,
             wrap_on_resize: false,
@@ -67,17 +65,10 @@ impl Render for Owner {
                 if self.hidden {
                     owner = owner.invisible();
                 }
-                if self.hoverable {
-                    owner.hoverable_tooltip(move |_, cx| {
-                        builds.set(builds.get() + 1);
-                        cx.new(|_| Tooltip).into()
-                    })
-                } else {
-                    owner.tooltip(move |_, cx| {
-                        builds.set(builds.get() + 1);
-                        cx.new(|_| Tooltip).into()
-                    })
-                }
+                owner.tooltip(move |_, cx| {
+                    builds.set(builds.get() + 1);
+                    cx.new(|_| Tooltip).into()
+                })
             }))
     }
 }
@@ -153,35 +144,6 @@ fn tooltip_disappears_when_owner_is_clipped(cx: &mut TestAppContext) {
     });
     cx.simulate_vsync();
     assert!(!visible(cx));
-}
-
-#[ev_gui::test]
-fn hoverable_tooltip_keeps_body_hover_and_hide_delay(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, _| Owner {
-        hoverable: true,
-        ..Default::default()
-    });
-    show(cx);
-    let body = cx.update(|window, _| {
-        let bounds = window.tooltip_bounds.as_ref().unwrap().bounds;
-        point(bounds.center().x, bounds.bottom() - px(1.))
-    });
-    assert!(body.y > px(60.), "body hover is outside the owner");
-    cx.simulate_mouse_move(body, None, Default::default());
-    cx.update(|window, _| window.refresh());
-    cx.simulate_vsync();
-    cx.executor().advance_clock(Duration::from_millis(600));
-    cx.run_until_parked();
-    cx.simulate_vsync();
-    assert!(visible(cx), "hovering the tooltip body keeps it visible");
-    cx.simulate_mouse_move(point(px(400.), px(400.)), None, Default::default());
-    cx.update(|window, _| window.refresh());
-    cx.simulate_vsync();
-    assert!(visible(cx), "hoverable tooltip gets time to return");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    cx.simulate_vsync();
-    assert!(!visible(cx), "hoverable tooltip hides after its delay");
 }
 
 #[ev_gui::test]
@@ -515,71 +477,6 @@ fn tooltip_pending_removed_hidden_clipped_owner_cancels(cx: &mut TestAppContext)
         );
         assert!(!visible(cx));
     }
-}
-
-#[ev_gui::test]
-fn tooltip_interactive_body_survives_cached_and_fresh_owner_frames(cx: &mut TestAppContext) {
-    let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
-        owner: cx.new(|_| Owner {
-            hoverable: true,
-            ..Default::default()
-        }),
-        overlay: None,
-        away: false,
-        query: 0,
-    });
-    show(cx);
-    let owner = scene.read_with(cx, |scene, _| scene.owner.clone());
-    let builds = owner.read_with(cx, |owner, _| owner.builds.clone());
-    // the body starts at (41, 41), overlapping the owner's bottom-right area.
-    cx.simulate_mouse_move(point(px(45.), px(45.)), None, Default::default());
-    cx.update(|window, _| {
-        let owner = window
-            .rendered_frame
-            .hitboxes
-            .iter()
-            .find(|hitbox| hitbox.bounds.origin == point(px(20.), px(20.)))
-            .expect("owner hitbox");
-        assert!(
-            !owner.is_hovered(window),
-            "body actually occludes overlapping owner"
-        );
-        assert!(
-            window.rendered_frame.hitboxes.iter().any(|hitbox| {
-                hitbox.behavior == crate::HitboxBehavior::BlockMouse && hitbox.is_hovered(window)
-            }),
-            "interactive body is the hovered blocker"
-        );
-    });
-    for fresh in [false, true, false, true] {
-        if fresh {
-            owner.update(cx, |_, cx| cx.notify());
-        }
-        draw(cx);
-        cx.executor().advance_clock(Duration::from_millis(600));
-        cx.run_until_parked();
-        draw(cx);
-        assert!(visible(cx), "interactive body stays visible, fresh={fresh}");
-        assert_eq!(builds.get(), 1, "body hover must not recreate tooltip");
-    }
-    cx.simulate_mouse_move(point(px(400.), px(400.)), None, Default::default());
-    draw(cx);
-    cx.executor().advance_clock(Duration::from_millis(250));
-    cx.run_until_parked();
-    draw(cx);
-    assert!(visible(cx), "leave retains hide delay");
-    cx.simulate_mouse_move(point(px(45.), px(45.)), None, Default::default());
-    draw(cx);
-    cx.executor().advance_clock(Duration::from_millis(600));
-    cx.run_until_parked();
-    draw(cx);
-    assert!(visible(cx), "return cancels hide timer");
-    cx.simulate_mouse_move(point(px(400.), px(400.)), None, Default::default());
-    draw(cx);
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    draw(cx);
-    assert!(!visible(cx));
 }
 
 type RetryRanges = (

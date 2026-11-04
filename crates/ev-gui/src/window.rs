@@ -1950,7 +1950,7 @@ impl Window {
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
             // case, instead update the tooltip's visibility here.
-            let is_visible = (tooltip.check_visible_and_update)(tooltip_bounds, self, cx);
+            let is_visible = (tooltip.check_visible_and_update)(self);
             if !is_visible {
                 continue;
             }
