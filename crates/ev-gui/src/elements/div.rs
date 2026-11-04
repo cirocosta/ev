@@ -1704,7 +1704,7 @@ impl Interactivity {
             let rem_size = window.rem_size();
             let padding = style.padding.to_pixels(bounds.size.into(), rem_size);
             let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
-            // The floating point values produced by Taffy and ours often vary
+            // The floating point values produced by layout and ours often vary
             // slightly after ~5 decimal places. This can lead to cases where after
             // subtracting these, the container becomes scrollable for less than
             // 0.00000x pixels. As we generally don't benefit from a precision that

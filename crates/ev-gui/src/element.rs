@@ -1,6 +1,6 @@
 //! Elements are the workhorses of ev-gui. They are responsible for laying out and painting all of
 //! the contents of a window. Elements form a tree and are laid out according to the web layout
-//! standards as implemented by [taffy](https://github.com/DioxusLabs/taffy). Most of the time,
+//! standards as implemented by `ev-gui-layout`. Most of the time,
 //! you won't need to interact with this module or these APIs directly. Elements provide their
 //! own APIs and ev-gui, or other element implementation, uses the APIs in this module to convert
 //! that element tree into the pixels you see on the screen.
@@ -9,7 +9,7 @@
 //!
 //! Elements are constructed by calling [`Render::render()`] on the root view of the window,
 //! which recursively constructs the element tree from the current state of the application,.
-//! These elements are then laid out by Taffy, and painted to the screen according to their own
+//! These elements are then laid out by `ev-gui-layout`, and painted to the screen according to their own
 //! implementation of [`Element::paint()`]. Before the start of the next frame, the entire element
 //! tree and any callbacks they have registered with ev-gui are dropped and the process repeats.
 //!
@@ -44,7 +44,7 @@ use std::{
 };
 
 /// Implemented by types that participate in laying out and painting the contents of a window.
-/// Elements form a tree and are laid out according to web-based layout rules, as implemented by Taffy.
+/// Elements form a tree and are laid out according to web-based layout rules, as implemented by `ev-gui-layout`.
 /// You can create custom elements by implementing this trait, see the module-level documentation
 /// for more details.
 pub trait Element: 'static + IntoElement {
@@ -64,7 +64,7 @@ pub trait Element: 'static + IntoElement {
     fn id(&self) -> Option<ElementId>;
 
     /// Before an element can be painted, we need to know where it's going to be and how big it is.
-    /// Use this method to request a layout from Taffy and initialize the element's state.
+    /// Use this method to request a layout and initialize the element's state.
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,

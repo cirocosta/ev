@@ -104,7 +104,7 @@ impl Element for CodeLine {
             Kind::Context => {}
         }
 
-        // the places the flex layout gives each part, rounded as taffy
+        // the places the flex layout gives each part, rounded as ev-gui-layout
         // rounds a node's place: on its own, in device pixels.
         let scale = window.scale_factor();
         let round = |v: f32| px((v * scale).round() / scale);

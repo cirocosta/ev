@@ -8,7 +8,7 @@ phases this page builds on.
 ## When to write one
 
 Most UI is a tree of `div()`s with children. That is the right default, but
-every `div` costs a taffy layout node, a style computation, and often a quad
+every `div` costs a layout node, a style computation, and often a quad
 or a hitbox. An element is worth writing when:
 
 - you need drawing that builders cannot express, such as a shape positioned
@@ -47,7 +47,7 @@ sequenceDiagram
     participant E as Your element
     W->>E: request_layout
     E->>W: request_layout(style), returns LayoutId
-    Note over W: taffy computes every node's bounds
+    Note over W: layout computes every node's bounds
     W->>E: prepaint(bounds)
     E->>W: with_element_state, insert_hitbox
     Note over W: hit test the mouse against all hitboxes

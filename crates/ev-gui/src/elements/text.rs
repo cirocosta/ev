@@ -415,7 +415,7 @@ impl TextLayout {
                     });
                 }
 
-                // taffy asks for several widths a frame; each one only
+                // layout asks for several widths a frame; each one only
                 // looks up the wraps of the lines shaped above.
                 let state = state.as_mut().unwrap();
                 let size = window.text_system().measured_size(

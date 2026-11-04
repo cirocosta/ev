@@ -29,7 +29,7 @@ the container's top left to its first child, so it grows more negative as
 you scroll down.
 
 - In prepaint, `clamp_scroll_position` clamps the offset to content size
-  minus bounds, rounded to two decimals because taffy's floats drift. A
+  minus bounds, rounded to two decimals because layout's floats drift. A
   tracked handle records `bounds`, `max_offset` and every child's bounds,
   then applies a pending `scroll_to_item`.
 - In paint, `paint_scroll_listener` registers a `ScrollWheelEvent` listener
@@ -48,7 +48,7 @@ frame.
 ## uniform_list
 
 [uniform_list.rs](../../crates/ev-gui/src/elements/uniform_list.rs) skips
-taffy for its rows. It renders row 0, lays it out, and treats every row as that size:
+layout for its rows. It renders row 0, lays it out, and treats every row as that size:
 content height is `item_height * item_count` plus padding, and the visible
 range is the scroll offset divided by the row height. Only that range
 reaches your closure.

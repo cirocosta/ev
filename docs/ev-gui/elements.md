@@ -90,7 +90,7 @@ matching phase; children read their bounds from the layout engine.
 ## One frame, phase by phase
 
 `Window::draw` calls `draw_roots`. It lays out the root `AnyView` (views
-render, taffy solves sizes), prepaints it (bounds, hitboxes, scroll, focus),
+render, layout solves sizes), prepaints it (bounds, hitboxes, scroll, focus),
 then prepaints deferred draws, the drag preview and the tooltip.
 It hit-tests the mouse against every hitbox, then paints, overlays last
 ([frames.md](frames.md#inside-windowdraw) lists every step).
@@ -98,8 +98,8 @@ It hit-tests the mouse against every hitbox, then paints, overlays last
 ```mermaid
 flowchart TD
     A["Window::draw"] --> B["root.prepaint_as_root"]
-    B --> C["request_layout: render views, build taffy nodes"]
-    C --> D["compute_layout: taffy solves sizes"]
+    B --> C["request_layout: render views, build layout nodes"]
+    C --> D["compute_layout: layout solves sizes"]
     D --> E["prepaint: bounds, hitboxes, scroll, focus"]
     E --> F["prepaint deferred draws, drag, tooltip"]
     F --> G["hit test the mouse against all hitboxes"]
@@ -119,7 +119,7 @@ work in both.
 
 - **Layout needs the whole tree first.** A flex child's size depends on its
   siblings and parent, so no element knows its bounds until every node exists
-  and taffy has run. `request_layout` describes; `compute_layout` solves.
+  and layout has run. `request_layout` describes; `compute_layout` solves.
 - **Hover needs every hitbox before anyone paints.** An element drawn later
   can cover one drawn earlier. `draw_roots` computes `mouse_hit_test` after
   all prepaint work, deferred draws and tooltips included, and before paint.

@@ -79,14 +79,14 @@ Hold on to five ideas; every other document elaborates one of them.
    window read changes, the window is marked dirty and redraws on the
    next display frame.
 5. **A frame is a pipeline.** `render` builds a fresh element tree;
-   elements request layout (computed by taffy, a flexbox layout
-   crate), prepaint (positions, hitboxes), and paint primitives into a
+   elements request layout (computed by `ev-gui-layout`, a flexbox
+   layout crate), prepaint (positions, hitboxes), and paint primitives into a
    `Scene`; the Metal renderer draws the `Scene`.
 
 ```mermaid
 flowchart LR
     R["Render::render"] --> T["element tree"]
-    T --> L["request_layout (taffy)"]
+    T --> L["request_layout (ev-gui-layout)"]
     L --> P["prepaint: bounds, hitboxes"]
     P --> Q["paint: primitives"]
     Q --> S["Scene"]
@@ -116,7 +116,7 @@ flowchart TB
     subgraph ui["Elements"]
         element["element.rs, view.rs: Element, views"]
         elements["elements/: div, text, list, img, svg"]
-        styling["style.rs, styled.rs, taffy.rs: style, layout"]
+        styling["style.rs, styled.rs, layout_engine.rs: style, layout"]
     end
     text["text_system/: shaping, wrapping, caches"]
     scene["scene.rs: primitives, chunks"]
@@ -147,7 +147,7 @@ Read top to bottom the first time. Each page stands alone after that.
 | [async.md](async.md) | executors, `Task`, `cx.spawn`, `AsyncApp`, the GCD and test dispatchers, timers |
 | [elements.md](elements.md) | `Render`, `RenderOnce`, `IntoElement`, the `Element` phases, element state, `div` |
 | [custom-elements.md](custom-elements.md) | writing your own `Element`: a leaf, a wrapper, and an interactive one |
-| [layout-and-style.md](layout-and-style.md) | `Style`, the `Styled` fluent API, refinement, taffy, units |
+| [layout-and-style.md](layout-and-style.md) | `Style`, the `Styled` fluent API, refinement, layout, units |
 | [frames.md](frames.md) | a window's frame: invalidation, scheduling, cached views, hitboxes |
 | [input.md](input.md) | mouse and key dispatch, focus, actions, keymap contexts, tab stops |
 | [text.md](text.md) | fonts, shaping, line layout, wrapping, text caches |

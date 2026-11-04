@@ -258,7 +258,7 @@ splits the work across the element phases:
 
 - **Layout.** `request_measured_layout` registers a measure function.
   On its first call it shapes the text unwrapped with `measure_text`
-  and keeps each line's cache entry. Taffy may then ask for several
+  and keeps each line's cache entry. Layout may then ask for several
   widths; each costs one wrapped-entry lookup per line
   (`measured_size`), with no text hashed, except that text with
   `TextOverflow::Truncate` is truncated and reshaped on every measure.
