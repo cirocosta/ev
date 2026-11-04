@@ -757,6 +757,7 @@ impl Session {
         let clock = Instant::now();
         let operation_cancel = AtomicBool::new(cancel.load(Ordering::Acquire));
         let timed_out = AtomicBool::new(false);
+        let mut spent = Usage::default();
         let result = thread::scope(|scope| {
             let (finished, receiver) = std::sync::mpsc::channel::<()>();
             let operation = &operation_cancel;
@@ -783,7 +784,7 @@ impl Session {
                 provider,
                 request,
                 record_end,
-                usage,
+                &mut spent,
                 &operation_cancel,
                 cancel,
             );
@@ -800,9 +801,15 @@ impl Session {
         } else {
             result
         };
+        usage.add(spent);
+        let mut call = json!({"start":started,"duration_ms":clock.elapsed().as_millis()});
+        // what this attempt spent; absent when the provider reported nothing.
+        if spent != Usage::default() {
+            call["usage"] = json!(spent);
+        }
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
-        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":{"start":started,"duration_ms":clock.elapsed().as_millis()},"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
+        self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
         result
     }
     fn compact_inner(
@@ -2242,6 +2249,88 @@ mod compaction_tests {
                 .unwrap();
             assert_eq!(compact["compact"]["summary"], "summary");
             assert_eq!(compact["compact"]["start"], 4);
+        });
+    }
+    struct Billed;
+    impl Provider for Billed {
+        fn model(&self) -> &'static str {
+            "billed"
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            _: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            panic!("compaction is native")
+        }
+        fn compact(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            Ok(ev_provider::Response {
+                message: Message {
+                    role: "assistant".into(),
+                    text: "checkpoint".into(),
+                    ..Default::default()
+                },
+                usage: Usage {
+                    input_tokens: 7,
+                    output_tokens: 2,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+    }
+    #[test]
+    fn each_compaction_attempt_records_what_it_spent_alone() {
+        with_compaction_session(|session, request| {
+            let mut usage = Usage {
+                input_tokens: 100,
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            for _ in 0..2 {
+                session
+                    .compact(
+                        &Billed,
+                        request,
+                        request.messages.len(),
+                        &mut usage,
+                        &cancel,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(usage.input_tokens, 114);
+            let events = session.events();
+            let finished: Vec<_> = events
+                .iter()
+                .filter(|event| event["compact_attempt"]["phase"] == "finished")
+                .collect();
+            assert_eq!(finished.len(), 2);
+            for attempt in finished {
+                assert_eq!(
+                    attempt["compact_attempt"]["call"]["usage"]["input_tokens"],
+                    7
+                );
+            }
+            // nothing was reported: absent, not zero.
+            assert!(
+                session
+                    .compact(
+                        &Unavailable,
+                        request,
+                        request.messages.len(),
+                        &mut usage,
+                        &cancel
+                    )
+                    .is_err()
+            );
+            let events = session.events();
+            let failed = &events.last().unwrap()["compact_attempt"]["call"];
+            assert!(failed.get("usage").is_none(), "{failed}");
         });
     }
     struct CancelBeforeCheckpoint<'a>(&'a AtomicBool);
