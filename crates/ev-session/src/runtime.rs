@@ -1376,11 +1376,14 @@ impl Session {
                 AppendClass::Finalization,
             )?;
         }
-        let reason = if std::mem::take(&mut owner.compaction_failed) {
-            "compaction"
-        } else {
-            ""
-        };
+        // input sent during the compaction would clear this pause had it
+        // arrived a moment later, and nothing else would start it.
+        let reason =
+            if std::mem::take(&mut owner.compaction_failed) && owner.state.queue().is_empty() {
+                "compaction"
+            } else {
+                ""
+            };
         self.append(
             owner,
             "turn.end",
@@ -2150,6 +2153,30 @@ mod compaction_tests {
             }
             Err(ev_provider::Error::Protocol("fixture unavailable".into()))
         }
+    }
+    #[test]
+    fn input_sent_during_a_failed_compaction_is_not_held_by_a_pause() {
+        with_compaction_session(|session, request| {
+            let mut sent = crate::tests::input("try something else");
+            sent.mode = "queue".into();
+            let mut usage = Usage::default();
+            let error = session
+                .compact(
+                    &Unavailable,
+                    request,
+                    request.messages.len(),
+                    &mut usage,
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
+            session.submit("client", sent).unwrap();
+            let mut owner = lock(&session.inner);
+            session
+                .end_turn(&mut owner, usage, Some(&error.to_string()), false)
+                .unwrap();
+            assert_eq!(owner.state.view.compaction_paused, None);
+            assert_eq!(owner.state.queue().len(), 1);
+        });
     }
     #[test]
     fn a_compaction_shows_a_retry_until_the_next_attempt_answers_and_not_its_text() {
