@@ -217,7 +217,13 @@ impl Root {
         if !self.leave_archive_review(cx) {
             return;
         }
-        if self.selected.as_ref() == Some(&(machine.clone(), id.clone())) {
+        if self.selected.as_ref() == Some(&(machine.clone(), id.clone()))
+            && self.workbench.focused.as_ref()
+                == Some(&super::workbench::Surface::Session((
+                    machine.clone(),
+                    id.clone(),
+                )))
+        {
             self.show_tab(&(machine, id));
             self.reveal_focused_column();
             cx.notify();
@@ -244,6 +250,7 @@ impl Root {
         self.reveal_focused_column();
         self.show_tab(&key);
         self.session = Some(session);
+        self.sync_surface_focus(cx);
         self.mark_shown(cx);
         self.sync_label(cx);
         self.sync_focus(cx);
@@ -252,7 +259,9 @@ impl Root {
     }
 
     pub(super) fn reveal_focused_column(&self) {
-        self.column_reveal.borrow_mut().clone_from(&self.selected);
+        self.column_reveal
+            .borrow_mut()
+            .clone_from(&self.workbench.focused);
     }
 
     /// Retains one view and one set of listeners per conversation, even off screen.
@@ -281,7 +290,11 @@ impl Root {
             })
             .clone();
         session.update(cx, |view, cx| {
-            view.workbench_mode(self.selected.as_ref() == Some(&key), cx);
+            view.workbench_mode(
+                self.workbench.focused.as_ref()
+                    == Some(&super::workbench::Surface::Session(key.clone())),
+                cx,
+            );
         });
         self.restore_surface(&key, &session, cx);
         if self.session_events.contains_key(&key) {
@@ -301,9 +314,23 @@ impl Root {
         let file = session.read(cx).file_tab(cx);
         Self::keep_file_tab(&mut self.file_tabs, &key, file);
         let tab = key.clone();
+        events.push(cx.subscribe(
+            &session,
+            |root, view, _: &crate::session::PresentFile, cx| {
+                let view = view.read(cx);
+                let owner = (view.machine.clone(), view.id.clone());
+                root.workbench.open_file(&owner);
+                root.activate_surface(&super::workbench::Surface::File { owner }, cx);
+                root.focus_composer(cx);
+            },
+        ));
         events.push(cx.observe(&session, move |root, view, cx| {
             let next = view.read(cx).file_tab(cx);
+            let closed = next.is_none();
             if Self::keep_file_tab(&mut root.file_tabs, &tab, next) {
+                if closed {
+                    root.remove_file_surface(&tab, cx);
+                }
                 cx.notify();
             }
         }));
@@ -657,6 +684,7 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::workbench::Surface;
     use ev_gui::TestAppContext;
 
     #[ev_gui::test]
@@ -683,7 +711,7 @@ mod tests {
         cx.run_until_parked();
         root.update(cx, |root, cx| {
             assert_eq!(root.selected, Some(key(5)));
-            assert_eq!(root.workbench.focused, Some(key(5)));
+            assert_eq!(root.workbench.focused, Some(Surface::Session(key(5))));
             assert_eq!(root.workbench.columns.len(), 1);
             assert_eq!(root.workbench.group(&key(5)).dock, Some(key(6)));
             assert!(!root.workbench.visible(&key(6)));
@@ -692,7 +720,7 @@ mod tests {
                     .workbench
                     .columns
                     .iter()
-                    .any(|c| c.tabs.contains(&key(6)))
+                    .any(|c| c.tabs.contains(&Surface::Session(key(6))))
             );
             root.tabs.retain(|tab| tab != &key(6));
             root.drop_hidden(None, cx);
@@ -718,7 +746,11 @@ mod tests {
         });
         cx.run_until_parked();
         root.update(cx, |root, _| {
-            assert!(root.workbench.columns[1].tabs.contains(&key(7)));
+            assert!(
+                root.workbench.columns[1]
+                    .tabs
+                    .contains(&Surface::Session(key(7)))
+            );
             assert_eq!(root.selected, Some(key(5)));
             root.workbench.dock(&key(5), &key(6));
         });

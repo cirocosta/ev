@@ -13,7 +13,7 @@ use ev_gui::{
     ParentElement, Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 
-use super::{Key, Root};
+use super::{Key, Root, workbench::Surface};
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
 use search::{Query, Rank};
@@ -761,8 +761,14 @@ impl Root {
                 }
             }
             PaletteEvent::Run(Target::Command(name)) => {
-                if let Some(session) = &self.session {
-                    session.update(cx, |view, cx| view.prefill(&format!("{name} "), cx));
+                if let Some(key) = self.palette_context() {
+                    // a file's owner may have no mounted conversation to receive the command.
+                    self.select_tab(&key, cx);
+                    if self.workbench.focused.as_ref().and_then(Surface::session) == Some(&key)
+                        && let Some(session) = &self.session
+                    {
+                        session.update(cx, |view, cx| view.prefill(&format!("{name} "), cx));
+                    }
                 }
                 self.focus_composer(cx);
             }

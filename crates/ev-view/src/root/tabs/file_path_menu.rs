@@ -44,11 +44,14 @@ impl Root {
 
     fn valid_file_path_menu(&self) -> bool {
         self.file_path_menu.as_ref().is_some_and(|menu| {
-            self.tabs.contains(&menu.key)
-                && self
-                    .file_tabs
-                    .get(&menu.key)
-                    .is_some_and(|file| file.same_file(&menu.file))
+            self.workbench.columns.iter().any(|c| {
+                c.tabs.contains(&super::super::workbench::Surface::File {
+                    owner: menu.key.clone(),
+                })
+            }) && self
+                .file_tabs
+                .get(&menu.key)
+                .is_some_and(|file| file.same_file(&menu.file))
         })
     }
 

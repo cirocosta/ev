@@ -112,7 +112,9 @@ impl SessionView {
         if self.close_overlay_changes(cx) {
             return;
         }
-        self.files.visible = false;
+        if !self.presentation.managed {
+            self.files.visible = false;
+        }
         self.changing.open = true;
         self.changing.forget();
         self.sync_children(cx);
@@ -141,7 +143,9 @@ impl SessionView {
         if self.attaching.markup.is_some() {
             return;
         }
-        self.files.visible = false;
+        if !self.presentation.managed {
+            self.files.visible = false;
+        }
         self.changing.open = !self.changing.open;
         self.changing.forget();
         self.sync_children(cx);

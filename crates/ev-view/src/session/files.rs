@@ -134,7 +134,7 @@ pub(super) struct Files {
     head_refresh: Option<HeadRefresh>,
     operation: Operation,
     access: Access,
-    focus: bool,
+    pub(super) focus: bool,
     focus_scope: Option<ev_gui::FocusHandle>,
     notice: String,
     recovery: Recovery,
@@ -424,7 +424,7 @@ impl SessionView {
             && self.files.operation == Operation::Idle
             && self.files.editor.is_some()
         {
-            self.enter_file();
+            self.enter_file(cx);
             let line = target.line;
             if matches!(from, OpenFrom::Reference | OpenFrom::Change) {
                 self.files.target.as_mut().unwrap().line = line;
@@ -448,7 +448,7 @@ impl SessionView {
             cx.notify();
             return;
         }
-        self.enter_file();
+        self.enter_file(cx);
         self.files.pending = Some(target);
         self.files.pending_mode = if preview { Mode::Preview } else { Mode::Edit };
         self.files.discard = None;
@@ -731,14 +731,15 @@ impl SessionView {
         cx.notify();
     }
 
-    fn enter_file(&mut self) {
+    fn enter_file(&mut self, cx: &mut Context<Self>) {
         self.files.visible = true;
         self.changing.open = false;
+        cx.emit(super::PresentFile);
     }
 
     pub(super) fn resume_file(&mut self, cx: &mut Context<Self>) {
         if self.has_file() {
-            self.enter_file();
+            self.enter_file(cx);
             self.files.focus = true;
             cx.notify();
         }
@@ -906,7 +907,7 @@ impl SessionView {
         }
         let visible = self.files.visible;
         self.finish_file(Discard::Close, false, cx);
-        if visible {
+        if visible && !self.presentation.managed {
             self.refocus = closing_focus.map_or(
                 super::naming::Refocus::Kept,
                 super::naming::Refocus::IfFocused,
@@ -939,7 +940,7 @@ impl SessionView {
             self.files.discard = None;
             match action {
                 Discard::Close => {
-                    if self.files.visible {
+                    if self.files.visible && !self.presentation.managed {
                         self.changing.open = false;
                         self.refocus = super::naming::Refocus::Box;
                     }
@@ -1128,7 +1129,7 @@ impl SessionView {
     }
 
     fn focus_file(&mut self, window: &mut Window, cx: &Context<Self>) {
-        if !self.files.focus {
+        if !self.files.focus || !self.file_focused() {
             return;
         }
         self.focus_open_file(window, cx);
@@ -1195,7 +1196,7 @@ impl SessionView {
             cwd: self.transcript.state.session.cwd.clone(),
             line: 1,
         });
-        self.files.visible = true;
+        self.enter_file(cx);
         self.loaded_file(
             FileContent {
                 git_head,
@@ -1429,7 +1430,7 @@ mod tests {
 
     #[test]
     fn blocked_open_does_not_change_presentation() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let view = view(&mut cx);
         view.update(&mut cx, |view, cx| {
             view.files.visible = false;
@@ -2535,6 +2536,53 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
         }
+    }
+
+    #[ev_gui::test]
+    fn managed_file_completion_does_not_steal_newer_surface_focus(cx: &mut ev_gui::TestAppContext) {
+        struct FileSurface(Entity<SessionView>);
+        impl ev_gui::Render for FileSurface {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.read(cx).file_surface())
+            }
+        }
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.workbench_mode(false, cx);
+            view.set_file_focused(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| FileSurface(view.clone()));
+        cx.run_until_parked();
+        let other = cx.update(|_, cx| cx.focus_handle());
+        view.update(cx, |view, cx| {
+            view.set_file_focused(false, cx);
+            // apply a successful load after the reader has selected another surface.
+            view.loaded_file(
+                FileContent {
+                    path: "a.rs".into(),
+                    content: "loaded".into(),
+                    version: "v2".into(),
+                    git_head: None,
+                },
+                4,
+                cx,
+            );
+        });
+        cx.update(|window, _| other.focus(window));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+            assert!(other.is_focused(window));
+        });
+        view.update(cx, |view, cx| view.set_file_focused(true, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!other.is_focused(window));
+            let editor = view.read(cx).file_editor().unwrap();
+            assert!(ev_gui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window));
+            assert_eq!(editor.read(cx).text(), "loaded");
+        });
     }
 
     #[ev_gui::test]

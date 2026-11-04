@@ -156,7 +156,7 @@ pub struct Root {
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
     workbench_scroll: ev_gui::ScrollHandle,
-    column_reveal: std::cell::RefCell<Option<Key>>,
+    column_reveal: std::cell::RefCell<Option<workbench::Surface>>,
     persistence: persistence::Persistence,
     fork_recovery: fork_recovery::Recovery,
     exit_prompt: Option<Task<()>>,
@@ -165,7 +165,7 @@ pub struct Root {
     peer_tab_scroll: HashMap<u64, ev_gui::ScrollHandle>,
     tab_scroll: ev_gui::ScrollHandle,
     /// reveal after the mounted strip has established its viewport.
-    tab_reveal: Option<Key>,
+    tab_reveal: Option<workbench::Surface>,
     /// Open conversations, the one used last at the end.
     tab_used: Vec<Key>,
     /// The Cmd-K palette; nothing of it exists while closed.
@@ -748,10 +748,17 @@ impl Root {
     /// Tells the inbox where the reader looks, and whether the window is
     /// active when that changed.
     fn tell_focus(&self, active: Option<bool>, cx: &mut Context<Self>) {
-        let selected = self.selected.clone().filter(|_| !self.settings.visible);
+        // a file uses its owner's services without showing that conversation.
+        let conversation = self
+            .workbench
+            .focused
+            .as_ref()
+            .and_then(workbench::Surface::session)
+            .filter(|_| !self.settings.visible && self.page.is_none())
+            .cloned();
         self.inbox.update(cx, |inbox, cx| {
             let active = active.unwrap_or(inbox.active());
-            inbox.set_focus(active, selected, cx);
+            inbox.set_focus(active, conversation, cx);
         });
     }
 
@@ -990,6 +997,101 @@ impl Root {
 #[cfg(test)]
 mod attention_tests {
     use super::*;
+
+    fn notifications_from_independent_file(cx: &mut ev_gui::TestAppContext, closed: bool) {
+        use workbench::Surface;
+        let (_, rx) = async_channel::bounded(1);
+        let owner: Key = ("mac".into(), format!("{:032x}", 5));
+        let other: Key = ("mac".into(), format!("{:032x}", 6));
+        let root = cx.new(|cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&owner, cx);
+            root.session.as_ref().unwrap().update(cx, |view, cx| {
+                view.show_file("a.rs", "file".into(), cx);
+            });
+            root
+        });
+        cx.run_until_parked();
+        let inbox = root.read_with(cx, |root, _| root.inbox.clone());
+        let raised = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = raised.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&inbox, move |_, event: &InboxEvent, _| {
+                if let InboxEvent::Raised(key) = event {
+                    recorded.borrow_mut().push(key.clone());
+                }
+            })
+        });
+        let note_id = format!("session/{}", owner.1);
+        root.update(cx, |root, cx| {
+            root.workbench
+                .move_to_column(workbench::Direction::Previous);
+            root.select_tab(&other, cx);
+            if closed {
+                root.close_tab(&owner, cx);
+            }
+            assert!(!root.workbench.visible(&owner));
+            root.inbox.update(cx, |inbox, _| {
+                inbox.insert(
+                    "mac",
+                    crate::bench_client(),
+                    vec![crate::notify::tests::note(&note_id, "old", 1)],
+                );
+            });
+            root.activate_surface(
+                &Surface::File {
+                    owner: owner.clone(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        inbox.read_with(cx, |inbox, _| {
+            assert!(
+                !inbox.of_session("mac", &owner.1).unwrap().read,
+                "viewing a file does not read its absent conversation"
+            );
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.push("mac", crate::notify::tests::note(&note_id, "news", 2), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*raised.borrow(), [("mac".into(), note_id.clone())]);
+        inbox.read_with(cx, |inbox, _| {
+            assert!(!inbox.of_session("mac", &owner.1).unwrap().read);
+        });
+        root.update(cx, |root, cx| root.select_tab(&owner, cx));
+        cx.run_until_parked();
+        inbox.read_with(cx, |inbox, _| {
+            assert!(
+                inbox.of_session("mac", &owner.1).unwrap().read,
+                "opening the conversation still reads its notifications"
+            );
+        });
+        inbox.update(cx, |inbox, cx| {
+            inbox.push(
+                "mac",
+                crate::notify::tests::note(&note_id, "watched", 3),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(*raised.borrow(), [("mac".into(), note_id)]);
+        inbox.read_with(cx, |inbox, _| {
+            assert!(inbox.of_session("mac", &owner.1).unwrap().read);
+        });
+    }
+
+    #[ev_gui::test]
+    fn independent_file_focus_does_not_read_hidden_owner(cx: &mut ev_gui::TestAppContext) {
+        notifications_from_independent_file(cx, false);
+    }
+
+    #[ev_gui::test]
+    fn independent_file_focus_does_not_read_closed_owner(cx: &mut ev_gui::TestAppContext) {
+        notifications_from_independent_file(cx, true);
+    }
 
     #[test]
     fn reviewed_parent_leaves_no_subagent_completion_badge() {

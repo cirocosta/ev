@@ -42,7 +42,7 @@ impl SessionView {
         let Some(draft) = self
             .draft
             .as_ref()
-            .filter(|_| !self.files.visible && !self.changing.open)
+            .filter(|_| (!self.files.visible || self.presentation.managed) && !self.changing.open)
         else {
             return false;
         };

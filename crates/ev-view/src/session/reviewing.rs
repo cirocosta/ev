@@ -90,7 +90,7 @@ impl SessionView {
     /// A comment can also use the bottom of Changes, without exposing message input.
     pub(super) fn commenting(&self) -> bool {
         self.reviewing.composing.is_some()
-            && !self.files.visible
+            && (!self.files.visible || self.presentation.managed)
             && self.draft.is_none()
             && self.feed_search.is_none()
             && self.attaching.markup.is_none()

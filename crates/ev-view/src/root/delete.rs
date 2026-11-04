@@ -359,6 +359,7 @@ impl Root {
             if self.tabs.contains(key) {
                 self.remove_tab(key, cx);
             }
+            self.remove_file_surface(key, cx);
             if self.selected.as_ref() == Some(key) {
                 self.selected = None;
                 self.session = None;

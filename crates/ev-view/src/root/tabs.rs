@@ -4,7 +4,7 @@ mod file_path_menu;
 
 use std::hash::{Hash, Hasher};
 
-use super::workbench::Direction;
+use super::workbench::{Direction, Surface};
 use super::{Key, Root};
 use crate::{
     icons::{self, Icon},
@@ -87,16 +87,6 @@ impl Render for Strip {
 }
 
 impl Root {
-    #[cfg(test)]
-    pub(super) fn test_tab_strip_state(
-        &self,
-        window: &Window,
-        cx: &ev_gui::App,
-    ) -> (u64, u64, usize) {
-        let strip = self.tab_view.as_ref().unwrap().read(cx);
-        (self.tabs_shown(window), strip.shown, strip.renders)
-    }
-
     pub(super) fn tab_strip_view(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyView {
         let shown = self.tabs_shown(window);
         let view = self
@@ -164,11 +154,14 @@ impl Root {
 
     /// Adds what one tab draws to a strip's digest. a borrowed file tab
     /// hashes as an owned one, so nothing is cloned to hash it.
-    fn hash_tab(&self, key: &Key, hash: &mut std::collections::hash_map::DefaultHasher) {
-        key.hash(hash);
+    fn hash_tab(&self, surface: &Surface, hash: &mut std::collections::hash_map::DefaultHasher) {
+        surface.hash(hash);
+        let key = surface.owner();
         self.tab_title(key).hash(hash);
         self.tab_mark(key).hash(hash);
-        self.file_tabs.get(key).hash(hash);
+        if matches!(surface, Surface::File { .. }) {
+            self.file_tabs.get(key).hash(hash);
+        }
     }
 
     pub(super) fn tab_title<'a>(&'a self, key: &'a Key) -> &'a str {
@@ -217,7 +210,7 @@ impl Root {
                             self.conversation_tab(
                                 index,
                                 key,
-                                self.selected.as_ref() == Some(key),
+                                self.workbench.focused.as_ref() == Some(key),
                                 false,
                                 cx,
                             )
@@ -229,14 +222,17 @@ impl Root {
     pub(super) fn conversation_tab(
         &self,
         index: usize,
-        key: &Key,
+        surface: &Surface,
         selected: bool,
         peer: bool,
         cx: &mut Context<Self>,
     ) -> ev_gui::AnyElement {
-        let select = key.clone();
+        let key = surface.owner();
+        let select = surface.clone();
         let title = self.tab_title(key).to_owned();
-        let file = self.tab_file(key);
+        let file = matches!(surface, Surface::File { .. })
+            .then(|| self.tab_file(key))
+            .flatten();
         let hint = file.as_ref().map_or_else(
             || format!("{} ({})", title, key.0),
             |file| {
@@ -254,12 +250,15 @@ impl Root {
             "Close tab (keeps the conversation)"
         };
         let mark = self.tab_mark(key);
-        let menu = key.clone();
+        let menu = surface.clone();
         let debug_key = key.1.clone();
+        let is_file = matches!(surface, Surface::File { .. });
         div()
-            .id(crate::cards::hashed("conversation-tab", key))
+            .id(crate::cards::hashed("conversation-tab", surface))
             .debug_selector(move || {
-                if peer {
+                if is_file {
+                    format!("file-tab-{debug_key}")
+                } else if peer {
                     format!("peer-tab-{debug_key}")
                 } else {
                     format!("conversation-tab-{index}")
@@ -296,21 +295,25 @@ impl Root {
                 if !event.standard_click() {
                     return;
                 }
-                root.select_tab(&select, cx);
+                root.activate_surface(&select, cx);
                 root.focus_composer(cx);
             }))
             .on_drag(
-                super::workbench_ui::PaneTab(key.clone()),
+                super::workbench_ui::PaneTab(surface.clone()),
                 |tab, _, _, cx| cx.new(|_| tab.clone()),
             )
             .on_mouse_down(
                 ev_gui::MouseButton::Right,
                 cx.listener(move |root, e: &ev_gui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    if let Some(file) = root.tab_file(&menu) {
-                        root.open_file_path_menu(menu.clone(), file, e.position, window, cx);
+                    if let Some(file) = matches!(menu, Surface::File { .. })
+                        .then(|| root.tab_file(menu.owner()))
+                        .flatten()
+                    {
+                        let owner = menu.owner().clone();
+                        root.open_file_path_menu(owner, file, e.position, window, cx);
                     } else {
-                        root.open_menu(menu.clone(), e.position, cx);
+                        root.open_menu(menu.owner().clone(), e.position, cx);
                     }
                 }),
             )
@@ -319,23 +322,26 @@ impl Root {
                 tab.child(crate::attention::dot(mark, None))
             })
             .child(tab_label(title, file))
-            .child(Self::tab_close(index, key, peer, close_hint, cx))
+            .child(Self::tab_close(index, surface, peer, close_hint, cx))
             .into_any_element()
     }
 
     fn tab_close(
         index: usize,
-        key: &Key,
+        key: &Surface,
         peer: bool,
         close_hint: &'static str,
         cx: &mut Context<Self>,
     ) -> ev_gui::AnyElement {
         let close = key.clone();
-        let close_debug = key.1.clone();
+        let close_debug = key.owner().1.clone();
+        let is_file = matches!(key, Surface::File { .. });
         div()
             .id(crate::cards::hashed("close-conversation-tab", key))
             .debug_selector(move || {
-                if peer {
+                if is_file {
+                    format!("file-close-{close_debug}")
+                } else if peer {
                     format!("peer-close-{close_debug}")
                 } else {
                     format!("close-conversation-tab-{index}")
@@ -358,23 +364,14 @@ impl Root {
             })
             .on_click(cx.listener(move |root, _, _, cx| {
                 cx.stop_propagation();
-                if let Some(view) = root.retained.get(&close).cloned()
-                    && view.update(cx, crate::session::SessionView::close_file_view)
-                {
-                    if view.read(cx).file_tab(cx).is_some() {
-                        root.select_tab(&close, cx);
-                        root.focus_composer(cx);
-                    }
-                    return;
-                }
-                root.close_tab_by_reader(&close, cx);
+                root.close_surface(&close, cx);
             }))
             .child(icons::icon(Icon::X, 12., theme::muted()))
             .into_any_element()
     }
 
     pub(crate) fn move_beside(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.selected.clone() {
+        if let Some(key) = self.workbench.focused.clone() {
             self.workbench.beside(&key);
             self.reveal_focused_column();
             self.focus_composer(cx);
@@ -385,6 +382,89 @@ impl Root {
         if let Some(client) = self.client_for(&key.0) {
             self.navigate_session(key.0.clone(), key.1.clone(), &client, cx);
         }
+    }
+
+    pub(super) fn activate_surface(&mut self, surface: &Surface, cx: &mut Context<Self>) {
+        match surface {
+            Surface::Session(key) => self.select_tab(key, cx),
+            Surface::File { owner } => {
+                if !self.leave_archive_review(cx) {
+                    return;
+                }
+                if let Some(previous) = &self.session {
+                    previous.update(cx, crate::session::SessionView::cancel_dictation);
+                }
+                self.hide_settings(cx);
+                self.page = None;
+                self.page_events = std::rc::Rc::default();
+                self.open = None;
+                self.selected = Some(owner.clone());
+                self.session = self.retained.get(owner).cloned();
+                self.workbench.focus(surface);
+                self.tab_reveal = Some(surface.clone());
+                self.reveal_focused_column();
+                self.sync_focus(cx);
+                self.sync_label(cx);
+            }
+        }
+        self.sync_surface_focus(cx);
+        cx.notify();
+    }
+
+    pub(super) fn sync_surface_focus(&self, cx: &mut Context<Self>) {
+        for (key, view) in &self.retained {
+            let file =
+                self.workbench.focused.as_ref() == Some(&Surface::File { owner: key.clone() });
+            let session = self.workbench.focused.as_ref() == Some(&Surface::Session(key.clone()));
+            view.update(cx, |view, cx| {
+                view.workbench_mode(session, cx);
+                view.set_file_focused(file, cx);
+            });
+        }
+    }
+
+    pub(super) fn close_surface(&mut self, surface: &Surface, cx: &mut Context<Self>) {
+        match surface {
+            Surface::Session(key) => self.close_tab_by_reader(key, cx),
+            Surface::File { owner } => {
+                if let Some(view) = self.retained.get(owner).cloned() {
+                    view.update(cx, crate::session::SessionView::close_file_view);
+                    if view.read(cx).file_tab(cx).is_some() {
+                        self.activate_surface(surface, cx);
+                        self.focus_composer(cx);
+                    } else {
+                        self.remove_file_surface(owner, cx);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn remove_file_surface(&mut self, owner: &Key, cx: &mut Context<Self>) {
+        let surface = Surface::File {
+            owner: owner.clone(),
+        };
+        let focused = self.workbench.focused.as_ref() == Some(&surface);
+        self.workbench.remove(&surface);
+        if focused {
+            let conversation = Surface::Session(owner.clone());
+            if self
+                .workbench
+                .columns
+                .iter()
+                .any(|c| c.tabs.contains(&conversation))
+            {
+                self.workbench.focus(&conversation);
+            }
+            self.selected = None;
+            self.session = None;
+            if let Some(next) = self.workbench.focused.clone() {
+                self.activate_surface(&next, cx);
+                self.focus_composer(cx);
+            }
+        }
+        self.drop_hidden(None, cx);
+        cx.notify();
     }
 
     /// The client of `machine`, listed or only known, as a machine that
@@ -398,14 +478,14 @@ impl Root {
     pub(super) fn show_tab(&mut self, key: &Key) {
         self.tab_used.retain(|used| used != key);
         self.tab_used.push(key.clone());
-        self.tab_reveal = Some(key.clone());
+        self.tab_reveal = Some(Surface::Session(key.clone()));
     }
 
     fn reveal_tab(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.tab_reveal.take() else {
             return;
         };
-        if self.selected.as_ref() == Some(&key)
+        if self.workbench.focused.as_ref() == Some(&key)
             && let Some(index) = self
                 .workbench
                 .local_tabs()
@@ -469,7 +549,7 @@ impl Root {
                     .find(|tab| {
                         *tab != keep
                             && Some(*tab) != self.selected.as_ref()
-                            && !self.workbench.visible(tab)
+                            && !self.workbench.visible(*tab)
                             && !self.workbench.groups.iter().any(|g| {
                                 references.contains(&g.owner) && g.dock.as_ref() == Some(tab)
                             })
@@ -494,7 +574,8 @@ impl Root {
             return;
         }
         let current = self
-            .selected
+            .workbench
+            .focused
             .as_ref()
             .and_then(|key| tabs.iter().position(|tab| tab == key));
         let index = match (current, direction) {
@@ -503,7 +584,7 @@ impl Root {
             (None, Direction::Next) => 0,
         };
         let key = tabs[index].clone();
-        self.select_tab(&key, cx);
+        self.activate_surface(&key, cx);
         self.focus_selected_composer();
     }
 
@@ -527,16 +608,20 @@ impl Root {
             .workbench
             .columns
             .iter()
-            .find(|column| column.tabs.contains(key))
+            .find(|column| column.tabs.contains(&Surface::Session(key.clone())))
             .and_then(|column| {
-                let position = column.tabs.iter().position(|tab| tab == key)?;
+                let position = column
+                    .tabs
+                    .iter()
+                    .position(|tab| tab == &Surface::Session(key.clone()))?;
                 column
                     .tabs
                     .get(position + 1)
                     .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
                     .cloned()
             });
-        let closes_selection = self.selected.as_ref() == Some(key);
+        let closes_selection =
+            self.workbench.focused.as_ref() == Some(&Surface::Session(key.clone()));
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);
@@ -546,11 +631,11 @@ impl Root {
             self.composer_focus = None;
             self.without_visits(|root| {
                 if let Some(neighbour) = neighbour {
-                    root.select_tab(&neighbour, cx);
+                    root.activate_surface(&neighbour, cx);
                 } else if let Some(visible) =
                     root.workbench.columns.iter().find_map(|c| c.active.clone())
                 {
-                    root.select_tab(&visible, cx);
+                    root.activate_surface(&visible, cx);
                 } else {
                     root.select_neighbour(index, cx);
                 }
@@ -593,11 +678,13 @@ impl Root {
     }
 
     fn close_session_file(&mut self, cx: &mut Context<Self>) -> bool {
-        self.page.is_none()
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|view| view.update(cx, crate::session::SessionView::close_file_view))
+        if self.page.is_none()
+            && let Some(surface @ Surface::File { .. }) = self.workbench.focused.clone()
+        {
+            self.close_surface(&surface, cx);
+            return true;
+        }
+        false
     }
 
     fn close_composer_draft(&mut self, cx: &mut Context<Self>) -> bool {
@@ -637,7 +724,7 @@ impl Root {
         let Some(key) = index.map_or_else(|| tabs.last(), |i| tabs.get(i)).cloned() else {
             return;
         };
-        self.select_tab(&key, cx);
+        self.activate_surface(&key, cx);
         self.focus_selected_composer();
     }
 
@@ -707,45 +794,12 @@ impl Render for TabHint {
 
 fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Div {
     if let Some(file) = file {
-        let ground: ev_gui::Hsla = theme::ground().into();
-        let fade = ev_gui::linear_gradient(
-            90.,
-            ev_gui::linear_color_stop(ground.opacity(0.), 0.),
-            ev_gui::linear_color_stop(ground, 1.),
-        );
-        let hovered: ev_gui::Hsla = theme::hover().into();
-        let hover_fade = ev_gui::linear_gradient(
-            90.,
-            ev_gui::linear_color_stop(hovered.opacity(0.), 0.),
-            ev_gui::linear_color_stop(hovered, 1.),
-        );
         div()
             .flex()
             .flex_1()
             .min_w_0()
             .items_center()
             .gap_1()
-            .child(
-                div()
-                    .debug_selector(|| "file-session-prefix".into())
-                    .relative()
-                    .w(px(38.))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(theme::faint())
-                    .child(title)
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .h_full()
-                            .w(px(18.))
-                            .bg(fade)
-                            .group_hover("conversation-tab", move |fade| fade.bg(hover_fade)),
-                    ),
-            )
             .child(icons::icon(Icon::FileText, 12., theme::muted()))
             .child(
                 div()

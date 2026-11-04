@@ -313,6 +313,9 @@ pub struct JevContinue {
     pub session: String,
 }
 
+impl EventEmitter<PresentFile> for SessionView {}
+pub(crate) struct PresentFile;
+
 impl EventEmitter<OpenSession> for SessionView {}
 impl EventEmitter<OpenAt> for SessionView {}
 impl EventEmitter<NewSession> for SessionView {}
@@ -346,7 +349,7 @@ impl SessionView {
     /// or a review comment; its draft stays, but nothing may send, dictate
     /// or attach into it unseen.
     pub(crate) fn composer_hidden(&self) -> bool {
-        self.files.visible
+        (self.files.visible && !self.presentation.managed)
             || self.changing.open
             || self.draft.is_some()
             || self.feed_search.is_some()
@@ -359,6 +362,10 @@ impl SessionView {
 
     /// Puts the cursor in the surface in front, or else the message box.
     pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
+        if self.presentation.managed && self.file_focused() {
+            self.focus_open_file(window, cx);
+            return;
+        }
         if let Some(preview) = &self.diagram_preview {
             preview.focus.focus(window);
             return;
@@ -371,7 +378,7 @@ impl SessionView {
             markup.editor.read(cx).focus(window);
             return;
         }
-        if self.files.visible {
+        if self.file_focused() {
             self.focus_open_file(window, cx);
             return;
         }
@@ -447,7 +454,7 @@ impl SessionView {
             presentation: pane::Presentation {
                 managed: false,
                 external: false,
-                focused: true,
+                focus: pane::Focus::Session,
             },
             surface_width: Rc::default(),
             surface_height: Rc::default(),
@@ -651,8 +658,9 @@ impl SessionView {
     fn render_traced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view: Entity<Self> = cx.entity();
         self.prepare_search(window, cx);
-        let conversation = !self.files.visible && !self.changing.open;
-        if self.presentation.focused
+        let conversation =
+            (!self.files.visible || self.presentation.managed) && !self.changing.open;
+        if self.presentation.focus == pane::Focus::Session
             && self.prompt_inspector.is_none()
             && self.diagram_preview.is_none()
         {
@@ -672,8 +680,9 @@ impl SessionView {
             .flatten();
         let bar = self.panes.bar();
         let strip = conversation.then(|| self.timeline(&view, window)).flatten();
-        let transcript = if let Some(pane) = self.file_pane(window, cx) {
-            pane
+        let transcript = if !self.presentation.managed && self.files.visible {
+            self.file_pane(window, cx)
+                .unwrap_or_else(|| self.panes.transcript())
         } else if self.changing.open {
             self.render_changes(&view)
         } else {
