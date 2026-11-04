@@ -456,7 +456,7 @@ async fn identity_is_shared_and_not_client_attribution() {
     let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer rotated"));
     assert_eq!(
-        authenticate(&network, &headers, None).unwrap().admission,
+        authenticate(&network, &headers, None).unwrap(),
         Admission::Bearer
     );
     headers.insert("Origin", HeaderValue::from_static("https://example.test"));
@@ -528,17 +528,16 @@ async fn identity_owner_device_uses_the_same_domain() {
     let mut headers = HeaderMap::new();
     headers.insert("Authorization", HeaderValue::from_static("Bearer secret"));
     assert_eq!(
-        authenticate(&app, &headers, Some(remote))
-            .unwrap()
-            .admission,
+        authenticate(&app, &headers, Some(remote)).unwrap(),
         Admission::Bearer
     );
     headers.insert("Authorization", HeaderValue::from_static("Bearer wrong"));
     assert!(authenticate(&app, &headers, None).is_err());
     assert!(authenticate(&app, &headers, Some(remote)).is_err());
-    let context = authenticate(&app, &headers, Some(remote)).unwrap();
-    assert_eq!(context.admission, Admission::OwnerDevice);
-    assert_eq!(context.owner_domain, app.owner_domain);
+    assert_eq!(
+        authenticate(&app, &headers, Some(remote)).unwrap(),
+        Admission::OwnerDevice
+    );
     let mut req = Request::builder()
         .uri("/v1/info")
         .header("X-Ev-Client", "spoofed")

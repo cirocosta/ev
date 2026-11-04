@@ -11,17 +11,11 @@ pub(crate) enum Admission {
     OwnerDevice,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct AuthContext {
-    pub owner_domain: ev_protocol::OwnerDomain,
-    pub admission: Admission,
-}
-
 pub(crate) fn authenticate(
     app: &App,
     headers: &HeaderMap,
     remote: Option<std::net::SocketAddr>,
-) -> Result<AuthContext, ServerError> {
+) -> Result<Admission, ServerError> {
     if headers.get("Origin").is_some_and(|h| !h.is_empty()) {
         return Err(ServerError::forbidden("browser requests are refused"));
     }
@@ -38,10 +32,7 @@ pub(crate) fn authenticate(
                     "caller is not a device of this server's owner",
                 )
             })?;
-            return Ok(AuthContext {
-                owner_domain: app.owner_domain.clone(),
-                admission: Admission::OwnerDevice,
-            });
+            return Ok(Admission::OwnerDevice);
         }
         return Err(ServerError::new(
             StatusCode::UNAUTHORIZED,
@@ -49,8 +40,5 @@ pub(crate) fn authenticate(
             "missing or wrong token",
         ));
     }
-    Ok(AuthContext {
-        owner_domain: app.owner_domain.clone(),
-        admission: Admission::Bearer,
-    })
+    Ok(Admission::Bearer)
 }
