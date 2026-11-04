@@ -94,10 +94,7 @@ impl Codex {
     /// message an earlier call of this provider sent unchanged, such as
     /// the history before a turn's newest tool results.
     pub fn encode(&self, request: &Request, compact: bool) -> Result<Vec<u8>, Error> {
-        let mut sent = self
-            .sent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sent = crate::lock(&self.sent);
         encode(
             &self.config.model,
             &self.config.effort,

@@ -455,9 +455,7 @@ pub(crate) fn shared() -> Result<&'static Shared, Error> {
     if let Some(shared) = SHARED.get() {
         return Ok(shared);
     }
-    let _building = BUILDING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _building = lock(&BUILDING);
     if let Some(shared) = SHARED.get() {
         return Ok(shared);
     }
@@ -530,6 +528,12 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
         }
         _ => None,
     }
+}
+
+pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The longest wait before retrying a rate-limited request.

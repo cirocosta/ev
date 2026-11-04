@@ -183,9 +183,7 @@ pub fn describe_remote(
         return Ok(fallback());
     }
     let cache = LIVE.get_or_init(Mutex::default);
-    let cached = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let cached = crate::lock(cache)
         .get(base)
         .map(|models| models.iter().find(|m| m.id == model_id).cloned());
     if let Some(cached) = cached {
@@ -201,9 +199,7 @@ pub fn describe_remote(
         .find(|m| m.id == model_id)
         .cloned()
         .map_or_else(fallback, localize);
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = crate::lock(cache);
     if cache.len() >= 32 {
         cache.pop_first();
     }
