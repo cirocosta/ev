@@ -215,7 +215,7 @@ fn remote(id: &str) -> ToolCallItem {
 fn remote_group_runs_like_others_and_hides_arguments() {
     let (first, queued) = (remote("first"), remote("queued"));
     let calls = [&first, &queued];
-    assert_eq!(tools::activity_run_tally(&calls), "2 MCP calls");
+    assert_eq!(tools::group_tally(&calls), "2 MCP calls");
     assert_eq!(tools::display_hint(&queued), "lookup on team");
     assert_eq!(tool_icon(&queued.call.name), Icon::Plug);
     assert_eq!(tool_icon("mcp_search"), Icon::Search);
@@ -317,11 +317,11 @@ fn a_run_fails_when_its_last_shell_call_fails() {
         }
     };
     let (fail, pass) = (shell(1), shell(0));
-    assert!(matches!(run_status(&[&fail]), Status::Failed(_)));
-    assert!(matches!(run_status(&[&pass, &fail]), Status::Failed(_)));
+    assert!(matches!(group_status(&[&fail]), Status::Failed(_)));
+    assert!(matches!(group_status(&[&pass, &fail]), Status::Failed(_)));
     // a test run that fails before a fix, or a grep without a match,
     // does not fail a run that ends well.
-    assert_eq!(run_status(&[&fail, &pass]), Status::Done);
+    assert_eq!(group_status(&[&fail, &pass]), Status::Done);
 }
 
 #[test]

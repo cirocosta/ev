@@ -242,7 +242,7 @@ fn memory_fact(text: &str) -> bool {
 }
 
 /// Activity counts exclude calls closed before execution and name them separately.
-pub fn activity_run_tally(calls: &[&ToolCallItem]) -> String {
+pub fn group_tally(calls: &[&ToolCallItem]) -> String {
     let tally = activity_tally(
         calls
             .iter()
@@ -558,13 +558,13 @@ mod tests {
             run: None,
             attachments: None,
         });
-        assert_eq!(activity_run_tally(&[]), "");
-        assert_eq!(activity_run_tally(&[&running]), "1 command");
+        assert_eq!(group_tally(&[]), "");
+        assert_eq!(group_tally(&[&running]), "1 command");
         assert_eq!(
-            activity_run_tally(&[&running, &call]),
+            group_tally(&[&running, &call]),
             "1 command · 1 call skipped"
         );
-        assert_eq!(activity_run_tally(&[&call, &call]), "2 calls skipped");
+        assert_eq!(group_tally(&[&call, &call]), "2 calls skipped");
     }
 
     #[test]

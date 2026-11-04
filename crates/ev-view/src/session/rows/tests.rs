@@ -43,7 +43,7 @@ pub(in crate::session) fn shape(
 /// The summary of a turn with no shells or children around it.
 fn lone_summary(turn: &Turn, start: usize) -> ActivitySummary<'_> {
     let (t, folds) = (Transcript::default(), Folds::default());
-    let context = RunContext {
+    let context = ActivityContext {
         transcript: &t,
         folds: &folds,
         key: Key::top(0, start),
@@ -234,7 +234,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
     assert_eq!(summary.calls, [] as [&ev_protocol::ToolCallItem; 0]);
     assert_eq!(summary.thinking, 1);
     assert!(summary.live);
-    let context = RunContext {
+    let context = ActivityContext {
         transcript: &t,
         folds: &folds,
         key: Key::top(0, 0),
@@ -250,7 +250,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
     *ended = true;
     let summary = lone_summary(turn, 0);
     assert!(!summary.live);
-    let context = RunContext {
+    let context = ActivityContext {
         transcript: &t,
         folds: &folds,
         key: Key::top(0, 0),
@@ -356,7 +356,7 @@ fn activity_nesting_preserves_child_scope_details_and_search_originals() {
 }
 
 #[test]
-fn activity_plan_updates_stay_transparent_to_nested_runs() {
+fn activity_plan_updates_stay_transparent_to_nested_rows() {
     let plans = transcript("plan");
     let plan = plans.turns().next().unwrap().items[1].clone();
     let mut t = foreground_shells(1);
@@ -418,7 +418,7 @@ fn activity_summary_tracks_merged_shells_and_pending_children() {
         let folds = Folds::default();
         let label = summary_label(activity_summary(
             turn,
-            RunContext {
+            ActivityContext {
                 transcript: &t,
                 folds: &folds,
                 key: Key::top(0, 2),

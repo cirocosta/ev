@@ -17,7 +17,7 @@ pub use browser::{BrowserNode, BrowserSnapshot, browser_snapshot};
 pub use program::Program;
 pub use sessions::{SessionResult, session_result};
 pub(crate) mod timing;
-pub use activity_view::{Machine, activity_run_tally, machines, shell_action, shell_hint};
+pub use activity_view::{Machine, group_tally, machines, shell_action, shell_hint};
 
 /// How a call ended, from the result and, for shell, its exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1003,7 +1003,7 @@ pub fn count_tests(tests: u64, failed: u64) -> String {
 }
 
 /// The tests a group of calls ran and how many failed, when it ran any.
-pub fn run_tests(calls: &[&ToolCallItem]) -> Option<(u64, u64)> {
+pub fn group_tests(calls: &[&ToolCallItem]) -> Option<(u64, u64)> {
     let totals = calls
         .iter()
         .filter(|c| c.call.name == "shell")
@@ -1158,7 +1158,7 @@ fn line_changes(old: &str, new: &str) -> (u64, u64) {
 }
 
 /// The lines a group of calls added and removed, summed.
-pub fn run_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
+pub fn group_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
     calls.iter().fold((0, 0), |(added, removed), c| {
         let (a, r) = changes(&c.call, c.result.as_ref());
         (added + a, removed + r)
@@ -1494,11 +1494,8 @@ mod tests {
         };
         let mut skipped = ran.clone();
         skipped.result.as_mut().unwrap().skipped = true;
-        assert_eq!(
-            activity_run_tally(&[&ran, &skipped]),
-            "1 command · 1 call skipped"
-        );
-        assert_eq!(activity_run_tally(&[&skipped]), "1 call skipped");
+        assert_eq!(group_tally(&[&ran, &skipped]), "1 command · 1 call skipped");
+        assert_eq!(group_tally(&[&skipped]), "1 call skipped");
         assert_eq!(
             status(&skipped.call, skipped.result.as_ref()),
             Status::Skipped
@@ -2355,8 +2352,8 @@ mod tests {
             child: None,
         };
         let (a, b, c) = (item(Some(ran.clone())), item(Some(ran)), item(None));
-        assert_eq!(run_tests(&[&a, &b, &c]), Some((6, 2)));
-        assert_eq!(run_tests(&[&c]), None);
+        assert_eq!(group_tests(&[&a, &b, &c]), Some((6, 2)));
+        assert_eq!(group_tests(&[&c]), None);
         assert!(tests(&shell, Some(&result("ok", false))).is_none());
     }
 

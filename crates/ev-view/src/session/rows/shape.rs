@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ev_protocol::{Entry, Item, Transcript, Turn};
 
 use super::activity::activity_shape;
-use super::{Folds, Row, RunContext, Step, ToolCache, row_entry, test_facts};
+use super::{ActivityContext, Folds, Row, Step, ToolCache, row_entry, test_facts};
 use crate::session::Key;
 use crate::subagent::Child;
 
@@ -48,7 +48,7 @@ pub(in crate::session) fn row_shape(
         }
         Row::Activity(entry, item) => activity_shape(
             turn,
-            RunContext {
+            ActivityContext {
                 transcript: t,
                 folds,
                 key: Key::top(entry, item),
@@ -110,7 +110,7 @@ fn step_shape(
     match step {
         Step::Activity(..) => activity_shape(
             turn,
-            RunContext {
+            ActivityContext {
                 transcript: t,
                 folds,
                 key,
