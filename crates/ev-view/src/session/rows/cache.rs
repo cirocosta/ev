@@ -67,9 +67,9 @@ impl ToolCache {
 
 /// What a tool card shows, built once per result.
 pub(in crate::session) struct ToolView {
-    pub(in crate::session) status: tools::Status,
-    pub(in crate::session) body: tools::Body,
-    pub(in crate::session) tests: Option<tools::Tests>,
+    pub status: tools::Status,
+    pub body: tools::Body,
+    pub tests: Option<tools::Tests>,
     pub machines: Option<Vec<tools::Machine>>,
     pub browser: Option<tools::BrowserSnapshot>,
     pub sessions: Option<tools::SessionResult>,
