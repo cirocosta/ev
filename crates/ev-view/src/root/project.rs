@@ -105,7 +105,7 @@ impl Root {
                             session.project_id = Some(ack.current_project_id);
                             session.project_revision = ack.current_revision;
                         }
-                        root.replace_projects();
+                        root.place_projects();
                     }
                     Err(error) => {
                         // definite refusals did not accept this request; transport errors retain its identity.
@@ -188,7 +188,7 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
         root.update(cx, |root, cx| {
-            root.replace_projects();
+            root.place_projects();
             cx.notify();
         });
         draw_drag(cx);
@@ -646,7 +646,7 @@ mod tests {
             machines[0].server.client = client;
 
             root.machines = Ok(machines);
-            root.replace_projects();
+            root.place_projects();
             root
         });
         for mode in 0..3 {
