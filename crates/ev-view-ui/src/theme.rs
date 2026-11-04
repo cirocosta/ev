@@ -3,8 +3,8 @@
 
 use std::cell::Cell;
 
+use chrono::{DateTime, FixedOffset};
 use ev_gui::{Rgba, WindowAppearance, rgb};
-use ev_protocol::Time;
 
 struct Palette {
     ground: u32,
@@ -309,7 +309,7 @@ pub const FONTS: [&[u8]; 9] = [
 
 /// A server's time in this machine's zone, so that sessions on machines
 /// in other zones line up.
-pub fn local(time: Time, format: &str) -> String {
+pub fn local(time: DateTime<FixedOffset>, format: &str) -> String {
     time.with_timezone(&chrono::Local)
         .format(format)
         .to_string()
@@ -317,7 +317,7 @@ pub fn local(time: Time, format: &str) -> String {
 
 /// How long ago `time` was, in the fewest characters: `now`, `4m`, `3h`,
 /// `2d`.
-pub fn ago(time: Time, now: Time) -> String {
+pub fn ago(time: DateTime<FixedOffset>, now: DateTime<FixedOffset>) -> String {
     let seconds = (now - time).num_seconds().max(0);
     match seconds {
         0..60 => "now".into(),

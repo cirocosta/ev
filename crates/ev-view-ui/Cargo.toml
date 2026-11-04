@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 ev-mermaid.workspace = true
-ev-protocol.workspace = true
 ev-gui.workspace = true
 unicode-segmentation.workspace = true
 serde_json.workspace = true

@@ -154,8 +154,8 @@ on the ev crates listed here, in normal, build, and dev dependencies:
 
 | Crate | Allowed ev dependencies |
 | --- | --- |
-| `ev-view-ui` | `ev-protocol`, `ev-mermaid`, `ev-gui*` |
-| `ev-view-editor` | `ev-view-ui`, `ev-protocol`, `ev-mermaid`, `ev-gui*` |
+| `ev-view-ui` | `ev-mermaid`, `ev-gui*` |
+| `ev-view-editor` | `ev-view-ui`, `ev-mermaid`, `ev-gui*` |
 | `ev-view-document` | `ev-view-editor`, `ev-view-ui`, `ev-client`, `ev-protocol`, `ev-mermaid`, `ev-visuals`, `ev-validate`, `ev-gui*` |
 
 The same script keeps the foundations clean: `ev-protocol` depends on no other
