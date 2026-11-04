@@ -47,6 +47,7 @@ pub use ev_protocol::{Change, Decision, Input, MetaChange, Parent, Settings};
 pub use files::{file_version, read_file};
 use flume::{Receiver, Sender as SyncSender};
 use journal::{AppendClass, Journal};
+use manager_state::ManagerState;
 pub(crate) use pods::{Compute, Pods};
 use serde_json::{Value, json};
 use std::{
@@ -147,44 +148,49 @@ impl std::ops::Deref for Manager {
         &self.0
     }
 }
-/// What every clone of a [`Manager`] shares. `pub` only because `Deref`
-/// names it; it has no public fields or methods.
-#[doc(hidden)]
-pub struct ManagerState {
-    config: Arc<Config>,
-    sessions: Mutex<HashMap<String, Arc<Session>>>,
-    operations: operations::Operations,
-    stopped: AtomicBool,
-    /// Summaries of unloaded sessions, kept across restarts.
-    peeks: Mutex<summaries::Peeks>,
-    /// One listing at a time fills `peeks`; a concurrent one, such as the
-    /// background tick at startup, then reads them instead of decoding the
-    /// same journals again. It holds the summaries the last listing
-    /// shared, which the next shares again while their sources stand.
-    listing: Mutex<Shared>,
-    /// When a listing last read the metadata of every journal it kept a
-    /// summary for, and the sessions loaded since, whose journals this
-    /// manager may have written. Until the next pass, the other kept
-    /// summaries stand without a `stat` each: over tens of thousands of
-    /// journals those took most of a listing.
-    stamped: Mutex<Stamped>,
-    /// The last `ev compute` listing, and the checks it runs.
-    compute: Arc<pods::Listing>,
-    /// The environments of sessions unloaded while idle: a session's
-    /// journal does not keep its environment, which can hold secrets, so a
-    /// reload takes it from here. A restart loses it, as before.
-    environments: Mutex<HashMap<String, BTreeMap<String, String>>>,
-    /// Bumped after anything a listing shows may have changed: a loaded
-    /// session's summary or shells, or which sessions are loaded.
-    generation: Arc<AtomicU64>,
-    /// What unloaded sessions' viewers and next loads need.
-    dormancy: Arc<attach::Dormancy>,
-    /// The local children parents follow, on threads they share.
-    followers: Arc<delegation::Followers>,
-    /// What passive peer reads folded from unloaded journals.
-    passive: peers::Passive,
-    /// Repository origins `git` reported for session directories.
-    origins: origins::Origins,
+mod manager_state {
+    use super::{
+        Arc, AtomicBool, AtomicU64, BTreeMap, Config, HashMap, Mutex, Session, Shared, Stamped,
+        attach, delegation, operations, origins, peers, pods, summaries,
+    };
+
+    /// What every clone of a [`Manager`](super::Manager) shares.
+    pub struct ManagerState {
+        pub(crate) config: Arc<Config>,
+        pub(crate) sessions: Mutex<HashMap<String, Arc<Session>>>,
+        pub(crate) operations: operations::Operations,
+        pub(crate) stopped: AtomicBool,
+        /// Summaries of unloaded sessions, kept across restarts.
+        pub(crate) peeks: Mutex<summaries::Peeks>,
+        /// One listing at a time fills `peeks`; a concurrent one, such as the
+        /// background tick at startup, then reads them instead of decoding the
+        /// same journals again. It holds the summaries the last listing
+        /// shared, which the next shares again while their sources stand.
+        pub(crate) listing: Mutex<Shared>,
+        /// When a listing last read the metadata of every journal it kept a
+        /// summary for, and the sessions loaded since, whose journals this
+        /// manager may have written. Until the next pass, the other kept
+        /// summaries stand without a `stat` each: over tens of thousands of
+        /// journals those took most of a listing.
+        pub(crate) stamped: Mutex<Stamped>,
+        /// The last `ev compute` listing, and the checks it runs.
+        pub(crate) compute: Arc<pods::Listing>,
+        /// The environments of sessions unloaded while idle: a session's
+        /// journal does not keep its environment, which can hold secrets, so a
+        /// reload takes it from here. A restart loses it, as before.
+        pub(crate) environments: Mutex<HashMap<String, BTreeMap<String, String>>>,
+        /// Bumped after anything a listing shows may have changed: a loaded
+        /// session's summary or shells, or which sessions are loaded.
+        pub(crate) generation: Arc<AtomicU64>,
+        /// What unloaded sessions' viewers and next loads need.
+        pub(crate) dormancy: Arc<attach::Dormancy>,
+        /// The local children parents follow, on threads they share.
+        pub(crate) followers: Arc<delegation::Followers>,
+        /// What passive peer reads folded from unloaded journals.
+        pub(crate) passive: peers::Passive,
+        /// Repository origins `git` reported for session directories.
+        pub(crate) origins: origins::Origins,
+    }
 }
 impl Manager {
     pub fn open(mut config: Config) -> Result<Self> {
