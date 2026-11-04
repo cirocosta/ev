@@ -522,13 +522,7 @@ fn load_token(directory: &Path) -> Result<String, ServerError> {
             Ok(token.trim().to_owned())
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut bytes = [0_u8; 32];
-            std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-            let mut token = String::with_capacity(64);
-            for byte in bytes {
-                use std::fmt::Write as _;
-                write!(token, "{byte:02x}").expect("writing a String cannot fail");
-            }
+            let token = ev_store::random_id(32)?;
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
