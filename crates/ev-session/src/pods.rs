@@ -322,12 +322,6 @@ impl Manager {
         )
     }
 
-    /// The pool whose settings apply to a running session's pod: the one
-    /// it recorded, while the server's settings list it.
-    fn running_pool(&self, description: &Value) -> Result<Option<Pool>> {
-        pools::find(&self.server_settings()?, session_pool(description))
-    }
-
     /// The pod a new session will record: its request completed from the
     /// settings of its pool and checked against the cluster.
     pub(crate) fn plan_pod(
@@ -668,8 +662,7 @@ impl Manager {
             return Ok(());
         };
         // the pool the session recorded, as its context may hold others.
-        let Some(idle) = self
-            .running_pool(&description)?
+        let Some(idle) = pools::find(&self.server_settings()?, session_pool(&description))?
             .and_then(|pool| pool.settings.idle)
             .and_then(|idle| duration(&idle))
         else {

@@ -1002,14 +1002,10 @@ impl Session {
                 slot.parent.session == id && slot.parent.machine.is_empty() && slot.holds_slot()
             });
             if own.is_some_and(ev_protocol::SubagentReservation::is_released) && !owned_unresolved {
-                return self.assert_remote_subagent_journals_absent(
-                    &status,
-                    &crate::AtomicBool::new(false),
-                );
+                return self.assert_remote_subagent_journals_absent(&status);
             }
         } else if status.active == 0 && status.available {
-            return self
-                .assert_remote_subagent_journals_absent(&status, &crate::AtomicBool::new(false));
+            return self.assert_remote_subagent_journals_absent(&status);
         }
         Err(SessionError::conflict(
             "root has not acknowledged release of this member and its owned launches; wait, stop owned work, or reconnect before deleting",

@@ -747,7 +747,6 @@ impl Session {
     pub(crate) fn assert_remote_subagent_journals_absent(
         &self,
         status: &TreeBudgetStatus,
-        cancel: &AtomicBool,
     ) -> Result<()> {
         let bindings = {
             let owner = crate::lock(&self.inner);
@@ -758,7 +757,8 @@ impl Session {
             }
             owner.state.view.delegations.clone()
         };
-        let coordinator = Coordinator::new(self, cancel);
+        let cancel = AtomicBool::new(false);
+        let coordinator = Coordinator::new(self, &cancel);
         let parent = coordinator.own_address();
         for binding in bindings {
             let child = coordinator.normalize(PeerAddress {
