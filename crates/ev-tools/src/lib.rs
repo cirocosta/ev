@@ -956,7 +956,8 @@ mod tests {
         );
         assert_eq!(
             result.text,
-            "src/deep/a.rs:1: needle\n[limit reached; narrow the search]"
+            "src/deep/a.rs:1: needle\n[limit reached; narrow the search]\n\
+             [skipped files: 0 over 4 MiB, 1 binary, not UTF-8 or unreadable]"
         );
         let facts = result.facts.unwrap().search.unwrap();
         assert_eq!((facts.matches, facts.files, facts.limited), (1, 1, true));

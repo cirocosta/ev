@@ -287,6 +287,48 @@ fn a_line_over_the_page_budget_still_advances() {
 }
 
 #[test]
+fn a_search_reports_the_files_it_could_not_search() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::write(root.join("huge"), "needle\n".repeat(800_000)).unwrap();
+    std::fs::write(root.join("binary"), b"needle\0\n").unwrap();
+    std::fs::write(root.join("latin"), b"needle \xe9\n").unwrap();
+    std::fs::write(root.join("plain"), "nothing here\n").unwrap();
+    let tools = tools(root);
+    let off = AtomicBool::new(false);
+    // a file named outright is no exception.
+    let huge = call("grep_files", json!({"query":"needle","path":"huge"}));
+    let note = "[skipped files: 1 over 4 MiB, 0 binary, not UTF-8 or unreadable]";
+    assert_eq!(
+        tools.execute(&huge, &off).text,
+        format!("no matches\n{note}")
+    );
+    let tree = call("grep_files", json!({"query":"needle"}));
+    let note = "[skipped files: 1 over 4 MiB, 2 binary, not UTF-8 or unreadable]";
+    let (result, data) = tools.execute_structured(&tree, &off);
+    assert_eq!(result.text, format!("no matches\n{note}"));
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("search data")
+    };
+    assert_eq!(data["skipped"], 3);
+    // a deferred search reads the same way.
+    let (prepared, data) = tools.prepare_read(&tree).unwrap().execute(&off);
+    assert_eq!(prepared.text, result.text);
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("search data")
+    };
+    assert_eq!(data["skipped"], 3);
+    // what was searched and what was not filtered in is not a skip.
+    let clean = call("grep_files", json!({"query":"nothing","include":"plain"}));
+    let (result, data) = tools.execute_structured(&clean, &off);
+    assert_eq!(result.text, "plain:1: nothing here");
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("search data")
+    };
+    assert!(data.get("skipped").is_none());
+}
+
+#[test]
 fn programs_read_whole_files_while_text_keeps_its_page() {
     let directory = tempfile::tempdir().unwrap();
     let lines = (1..=3000).fold(String::new(), |mut out, i| {
