@@ -52,3 +52,54 @@ fn reusing_an_input_id_with_different_review_or_resume_conflicts() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A session whose last turn ended with a failed compaction.
+fn paused(session: &Session, turn: &str) {
+    let mut owner = lock(&session.inner);
+    for (kind, field, value) in [
+        ("turn.start", "turn_start", json!({"id":turn})),
+        (
+            "turn.end",
+            "turn_end",
+            json!({"id":turn,"status":"failed","error":"compaction failed","reason":"compaction"}),
+        ),
+    ] {
+        session
+            .append(&mut owner, kind, field, value, AppendClass::Normal)
+            .unwrap();
+    }
+    assert_eq!(owner.state.view.compaction_paused.as_deref(), Some(turn));
+}
+
+#[test]
+fn ordinary_input_clears_a_compaction_pause_and_runs() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    paused(&session, "stuck");
+    let mut sent = input("try something else");
+    sent.mode = "queue".into();
+    session.submit("client", sent).unwrap();
+    wait(|| !lock(&script.requests).is_empty());
+    assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_resume_naming_another_turn_is_refused_while_paused() {
+    let script = Script::new(vec![]);
+    let (root, manager, session) = fixture(&script);
+    paused(&session, "stuck");
+    let mut sent = input("continue");
+    sent.resume = Some("another turn".into());
+    assert_eq!(
+        session.submit("client", sent).unwrap_err().code,
+        ErrorCode::Conflict
+    );
+    let mut sent = input("continue");
+    sent.resume = Some("stuck".into());
+    session.submit("client", sent).unwrap();
+    wait(|| !lock(&script.requests).is_empty());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
