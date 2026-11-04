@@ -46,13 +46,12 @@ it does not by itself stop `open_window`.
 Each helper crate is a vendored copy of the matching gpui 0.2.2 crate.
 The packages are named `ev-gui-*` (so their libraries are `ev_gui_*`),
 and dependents rename them back to upstream's names, e.g.
-`collections = { .., package = "ev-gui-collections" }` in
+`util = { .., package = "ev-gui-util" }` in
 [ev-gui's Cargo.toml](../../crates/ev-gui/Cargo.toml). That keeps the
-vendored code unchanged: it still writes `collections::` or `util::`.
+vendored code unchanged: it still writes `util::` or `sum_tree::`.
 
 | Crate | Imported as | What it provides |
 | --- | --- | --- |
-| `ev-gui-collections` | `collections` | `HashMap`/`HashSet`/`IndexMap` aliases over the Fx hasher |
 | `ev-gui-refineable` | `refineable` | the `Refineable` trait behind `Style`/`StyleRefinement` |
 | `ev-gui-derive-refineable` | | `#[derive(Refineable)]` |
 | `ev-gui-macros` | `gpui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[gpui::test]`, and the style method generators |

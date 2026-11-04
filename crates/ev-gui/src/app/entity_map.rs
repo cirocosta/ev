@@ -1,8 +1,8 @@
 use crate::{App, AppContext, GpuiBorrow, VisualContext, Window, seal::Sealed};
 use anyhow::{Context as _, Result};
-use collections::FxHashSet;
 use derive_more::{Deref, DerefMut};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
+use rustc_hash::FxHashSet;
 use slotmap::{KeyData, SecondaryMap, SlotMap};
 use std::{
     any::{Any, TypeId, type_name},
@@ -22,7 +22,7 @@ use std::{
 use super::Context;
 use crate::util::atomic_incr_if_not_zero;
 #[cfg(any(test, feature = "leak-detection"))]
-use collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 slotmap::new_key_type! {
     /// A unique identifier for a entity across the application.

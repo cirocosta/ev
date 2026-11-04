@@ -1,5 +1,5 @@
 use crate::{FontId, FontRun, Pixels, PlatformTextSystem, SharedString, TextRun, px};
-use collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::{iter, sync::Arc};
 
 /// The GPUI line wrapper, used to wrap lines of text to a given width.

@@ -19,11 +19,11 @@ use crate::{
     StrikethroughStyle, UnderlineStyle, px,
 };
 use anyhow::{Context as _, anyhow};
-use collections::FxHashMap;
 use core::fmt;
 use derive_more::{Add, Deref, FromStr, Sub};
 use itertools::Itertools;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
+use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use std::{
     borrow::Cow,

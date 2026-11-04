@@ -272,7 +272,7 @@ pub(crate) struct ElementIdStack {
 impl ElementIdStack {
     pub(crate) fn push(&mut self, id: ElementId) {
         let parent = self.hashes.last().copied().unwrap_or(0x243F_6A88_85A3_08D3);
-        let mut hasher = collections::FxHasher::default();
+        let mut hasher = rustc_hash::FxHasher::default();
         id.hash(&mut hasher);
         self.hashes.push(mix(parent, hasher.finish()));
         self.ids.push(id);
@@ -781,7 +781,7 @@ mod id_tests {
     #[test]
     fn structured_paths_do_not_collide() {
         // lists of numbered rows under numbered sections, two levels deep.
-        let mut seen = collections::HashSet::default();
+        let mut seen = rustc_hash::FxHashSet::default();
         for section in 0..300 {
             for row in 0..300 {
                 let path = [

@@ -1,10 +1,11 @@
 use crate::PlatformDispatcher;
 use async_task::Runnable;
 use backtrace::Backtrace;
-use collections::{HashMap, VecDeque};
 use parking::Unparker;
 use parking_lot::Mutex;
 use rand::prelude::*;
+use rustc_hash::FxHashMap as HashMap;
+use std::collections::VecDeque;
 use std::{
     future::Future,
     ops::RangeInclusive,

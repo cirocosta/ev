@@ -5,8 +5,8 @@ use crate::{
     AbsoluteLength, AlignContent, AlignItems, App, Bounds, DefiniteLength, Display, Edges,
     FlexDirection, FlexWrap, Length, Overflow, Pixels, Position, Size, Style, Window, point, size,
 };
-use collections::FxHashSet;
 use ev_gui_layout::{self as layout, LayoutTree};
+use rustc_hash::FxHashSet;
 use stacksafe::{StackSafe, stacksafe};
 
 /// A node of the current frame's layout tree.

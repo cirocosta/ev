@@ -6,7 +6,6 @@ use crate::{
 };
 use anyhow::anyhow;
 use cocoa::appkit::CGFloat;
-use collections::HashMap;
 use core_foundation::{
     attributed_string::CFMutableAttributedString,
     base::{CFRange, TCFType},
@@ -42,6 +41,7 @@ use pathfinder_geometry::{
     transform2d::Transform2F,
     vector::{Vector2F, Vector2I},
 };
+use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use std::{borrow::Cow, char, convert::TryFrom, sync::Arc};
 
