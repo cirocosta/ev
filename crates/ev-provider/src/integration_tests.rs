@@ -526,6 +526,21 @@ fn claude_cannot_record_unapproved_native_tool_work() {
     assert_eq!(host.records, [] as [(ev_protocol::model::Message, bool); 0]);
 }
 #[test]
+fn claude_history_too_large_offers_what_hosted_sessions_can_do() {
+    let request = Request {
+        messages: vec![Arc::new(Message {
+            role: "user".into(),
+            text: "x".repeat((8 << 20) + 1),
+            ..Message::default()
+        })],
+        ..Request::default()
+    };
+    let error = claude::history(&request).unwrap_err().to_string();
+    assert!(!error.contains("compact"), "{error}");
+    assert!(error.contains("new session"), "{error}");
+    assert!(error.contains("fork from an earlier"), "{error}");
+}
+#[test]
 fn claude_history_excludes_native_replay_and_quotes_original_roles() {
     let request = Request {
         messages: vec![Arc::new(Message {

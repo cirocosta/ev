@@ -402,7 +402,8 @@ pub fn history(request: &Request) -> Result<Value, Error> {
     let mut used = serde_json::to_vec(&blocks)?.len();
     if used > 8 << 20 {
         return Err(Error::Protocol(
-            "Claude history exceeds 8 MiB; compact the conversation".into(),
+            "Claude history exceeds 8 MiB; start a new session or fork from an earlier message"
+                .into(),
         ));
     }
     // prefer recent visual context without encoding every historical screenshot.
