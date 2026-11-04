@@ -209,13 +209,17 @@ impl Client {
         }
     }
 }
-fn transport(endpoint: &Endpoint) -> Result<(reqwest::Client, String, String), Error> {
-    let builder = reqwest::Client::builder()
+pub(crate) fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(2);
+        .pool_max_idle_per_host(2)
+}
+// its own client: pooled connections belong to the runtime that opened them.
+fn transport(endpoint: &Endpoint) -> Result<(reqwest::Client, String, String), Error> {
+    let builder = builder();
     let (builder, origin, token) = match endpoint {
         Endpoint::Socket(path) => (
             builder.unix_socket(path.clone()),

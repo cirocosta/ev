@@ -1,18 +1,14 @@
 //! TLS and bearer HTTP transport. Socket and unauthenticated tailnet traffic
 //! retain the small synchronous transport in the parent module.
-use std::collections::VecDeque;
 use std::io::{self, BufReader, Read};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use tokio::runtime::Runtime;
 
-use super::{Body, CONNECT_TIMEOUT, Head, Response};
-
-const MAX_ORIGINS: usize = 8;
-type Clients = VecDeque<(String, reqwest::Client)>;
-static CLIENTS: OnceLock<Mutex<Clients>> = OnceLock::new();
+use super::{Body, Head, Response};
+use crate::raw_follow::builder;
 
 fn runtime() -> io::Result<&'static Runtime> {
     static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
@@ -29,36 +25,30 @@ fn runtime() -> io::Result<&'static Runtime> {
         .map_err(|error| io::Error::other(error.clone()))
 }
 
-fn clients() -> &'static Mutex<Clients> {
-    CLIENTS.get_or_init(Mutex::default)
-}
-
-fn client(origin: &str, runtime: &Runtime) -> io::Result<reqwest::Client> {
-    let mut clients = clients().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(index) = clients.iter().position(|(key, _)| key == origin) {
-        let (key, client) = clients.remove(index).expect("located client");
-        clients.push_back((key, client.clone()));
+// reqwest pools per host, so every origin shares one client.
+fn client() -> io::Result<&'static reqwest::Client> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let _entered = runtime.enter();
+    let _entered = runtime()?.enter();
     let client = builder().build().map_err(http_error)?;
-    if clients.len() == MAX_ORIGINS {
-        clients.pop_front();
-    }
-    clients.push_back((origin.to_owned(), client.clone()));
-    Ok(client)
-}
-
-fn builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .pool_max_idle_per_host(2)
+    Ok(CLIENT.get_or_init(|| client))
 }
 
 pub(super) fn send(
+    origin: &str,
+    token: &str,
+    head: &Head<'_>,
+    body: Option<Body<'_>>,
+    waits: (Duration, Duration),
+    total: Option<Duration>,
+) -> io::Result<Response> {
+    send_with(client()?, origin, token, head, body, waits, total)
+}
+
+fn send_with(
+    client: &reqwest::Client,
     origin: &str,
     token: &str,
     head: &Head<'_>,
@@ -67,7 +57,6 @@ pub(super) fn send(
     total: Option<Duration>,
 ) -> io::Result<Response> {
     let runtime = runtime()?;
-    let client = client(origin, runtime)?;
     let method = reqwest::Method::from_bytes(head.method.as_bytes()).map_err(io::Error::other)?;
     let mut request = client
         .request(
@@ -374,10 +363,6 @@ mod tests {
             let _entered = runtime.enter();
             builder().add_root_certificate(certificate).build().unwrap()
         };
-        clients()
-            .lock()
-            .unwrap()
-            .push_back((origin.clone(), client));
         let server = std::thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
             let mut stream = BufReader::new(tls_stream(tls, socket));
@@ -403,7 +388,8 @@ mod tests {
             unless: None,
         };
         let started = Instant::now();
-        let mut response = send(
+        let mut response = send_with(
+            &client,
             &origin,
             "tls-secret",
             &head,
