@@ -1098,7 +1098,7 @@ impl SessionView {
                 .id("file-pane")
                 .track_focus(&focus_scope)
                 .debug_selector(|| "file-pane".into())
-                .when(self.presentation.managed, ev_gui::Styled::h_full)
+                .when(self.presentation.managed, ev_gui::Styled::size_full)
                 .flex()
                 .flex_col()
                 .flex_1()
