@@ -195,7 +195,12 @@ impl Fixture {
                 )
                 .unwrap();
             self.session
-                .end_turn(&mut owner, None, None, false)
+                .end_turn(
+                    &mut owner,
+                    ev_protocol::model::Usage::default(),
+                    None,
+                    false,
+                )
                 .unwrap();
         }
         id

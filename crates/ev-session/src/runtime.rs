@@ -62,7 +62,7 @@ impl Session {
             if owner.state.turn.as_deref() == Some(id.as_str()) {
                 let _ = self.end_turn(
                     &mut owner,
-                    Some(Usage::default()),
+                    Usage::default(),
                     Some(&error.to_string()),
                     false,
                 );
@@ -81,12 +81,7 @@ impl Session {
             match serde_json::from_value(owner.state.session["settings"].clone()) {
                 Ok(settings) => settings,
                 Err(error) => {
-                    let _ = self.end_turn(
-                        owner,
-                        Some(Usage::default()),
-                        Some(&error.to_string()),
-                        false,
-                    );
+                    let _ = self.end_turn(owner, Usage::default(), Some(&error.to_string()), false);
                     return;
                 }
             };
@@ -102,7 +97,7 @@ impl Session {
             let (usage, error) = match outcome {
                 Ok(result) => result,
                 Err(_) => (
-                    Usage::default(),
+                    crate::recorded_usage(&lock(&session.inner)),
                     Some("internal error: session runtime panicked".into()),
                 ),
             };
@@ -138,7 +133,7 @@ impl Session {
         }
         if owner.state.turn.as_deref() == Some(id) && owner.broken.is_none() {
             let interrupted = cancel.load(Ordering::Acquire);
-            let _ = self.end_turn(&mut owner, Some(usage), error, interrupted);
+            let _ = self.end_turn(&mut owner, usage, error, interrupted);
             if owner.broken.is_some() {
                 owner.recovery_usage = usage;
             }
@@ -817,11 +812,7 @@ impl Session {
             result
         };
         usage.add(spent);
-        let mut call = json!({"start":started,"duration_ms":clock.elapsed().as_millis()});
-        // what this attempt spent; absent when the provider reported nothing.
-        if spent != Usage::default() {
-            call["usage"] = json!(spent);
-        }
+        let call = json!({"start":started,"duration_ms":clock.elapsed().as_millis(),"usage":spent});
         let mut owner = lock(&self.inner);
         owner.compaction_failed = result.is_err() && !cancel.load(Ordering::Acquire);
         self.append(&mut owner, "compact.attempt", "compact_attempt", json!({"turn":turn,"started":started,"attempt":attempt,"phase":"finished","timeout_ms":timeout_ms,"call":call,"error":result.as_ref().err().map(ToString::to_string).unwrap_or_default()}), AppendClass::Normal)?;
@@ -1310,7 +1301,7 @@ impl Session {
     pub(crate) fn end_turn(
         &self,
         owner: &mut Inner,
-        usage: Option<Usage>,
+        usage: Usage,
         error: Option<&str>,
         interrupted: bool,
     ) -> Result<()> {
@@ -1389,15 +1380,11 @@ impl Session {
         } else {
             ""
         };
-        let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason});
-        if let Some(usage) = usage {
-            end["usage"] = json!(usage);
-        }
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            end,
+            json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason,"usage":usage}),
             AppendClass::Finalization,
         )
     }
@@ -1651,7 +1638,7 @@ mod compaction_tests {
         assert_eq!(ends.last().unwrap()["thinking"]["truncated"], true);
         assert!(lock(&session.inner).broken.is_none());
         session
-            .end_turn(&mut lock(&session.inner), None, None, false)
+            .end_turn(&mut lock(&session.inner), Usage::default(), None, false)
             .unwrap();
         assert!(lock(&session.inner).state.turn.is_none());
         assert_eq!(
@@ -2056,7 +2043,7 @@ mod compaction_tests {
         {
             let mut owner = lock(&session.inner);
             session
-                .end_turn(&mut owner, Some(usage), Some(&error.to_string()), false)
+                .end_turn(&mut owner, usage, Some(&error.to_string()), false)
                 .unwrap();
             assert_eq!(
                 owner.state.view.compaction_paused.as_deref(),
@@ -2390,21 +2377,6 @@ mod compaction_tests {
                     7
                 );
             }
-            // nothing was reported: absent, not zero.
-            assert!(
-                session
-                    .compact(
-                        &Unavailable,
-                        request,
-                        request.messages.len(),
-                        &mut usage,
-                        &cancel
-                    )
-                    .is_err()
-            );
-            let events = session.events();
-            let failed = &events.last().unwrap()["compact_attempt"]["call"];
-            assert!(failed.get("usage").is_none(), "{failed}");
         });
     }
     struct CancelBeforeCheckpoint<'a>(&'a AtomicBool);
