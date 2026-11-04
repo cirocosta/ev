@@ -592,11 +592,11 @@ pub(super) fn shaped_rows(
     let shaped = project_rows(t, folds, children, views, from, originals)
         .into_iter()
         .map(|row| {
-            let shape = row_shape(t, folds, children, row, Some(views), originals);
+            let shape = row_shape(t, folds, children, row, views, originals);
             (row, shape)
         })
         .collect();
-    activity_rows(t, folds, children, shaped, originals, from, Some(views))
+    activity_rows(t, folds, children, shaped, originals, from, views)
 }
 
 /// The entry of the turn whose streaming text shows, while the running
