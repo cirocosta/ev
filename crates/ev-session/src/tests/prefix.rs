@@ -26,8 +26,8 @@ impl Provider for Recording {
     ) -> std::result::Result<Response, Error> {
         // every image here is this one, and the session may have unloaded
         // by the time a check renders the request. A compaction's summary
-        // is a side request, in no session's prompt.
-        if !request.single_attempt {
+        // has no tools: it is a side request, in no session's prompt.
+        if !request.single_attempt && !request.tools.is_empty() {
             let mut kept = request.clone();
             kept.blobs = Some(Arc::new(|_: &str| Ok(GIF.to_vec())));
             lock(&self.requests).push(kept);

@@ -841,7 +841,7 @@ impl Session {
                 }
                 let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
                 let transcript = serde_json::to_string(&quoted)?;
-                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],single_attempt:true,..Request::default()};
+                let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
                 provider
                     .complete(&summary, cancel, &mut |_| {})
                     .map_err(|e| {
@@ -2192,7 +2192,8 @@ mod compaction_tests {
             _: &AtomicBool,
             _: &mut dyn FnMut(Progress),
         ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
-            assert!(request.single_attempt);
+            // a transient error may retry; the overall deadline still bounds it.
+            assert!(!request.single_attempt);
             Ok(ev_provider::Response {
                 message: Message {
                     role: "assistant".into(),
