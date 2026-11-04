@@ -3,11 +3,11 @@ use crate::{
     Point, Size, platform::AtlasTextureList,
 };
 use anyhow::{Context as _, Result};
-use collections::FxHashMap;
 use derive_more::{Deref, DerefMut};
 use etagere::BucketedAtlasAllocator;
 use metal::Device;
 use parking_lot::Mutex;
+use rustc_hash::FxHashMap;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 
 pub(crate) struct MetalAtlas(Mutex<MetalAtlasState>);

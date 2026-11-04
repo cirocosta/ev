@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Weak};
 
-use collections::FxHashMap;
+use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::{EntityId, ImageId, RenderImage};

@@ -4,9 +4,9 @@ use crate::{
     Point, PromptButton, RequestFrameOptions, Size, TestPlatform, TileId, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
 };
-use collections::HashMap;
 use parking_lot::Mutex;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use rustc_hash::FxHashMap as HashMap;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},

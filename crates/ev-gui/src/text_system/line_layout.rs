@@ -1,7 +1,7 @@
 use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
-use collections::FxHasher;
 use hashbrown::HashTable;
 use parking_lot::Mutex;
+use rustc_hash::FxHasher;
 use smallvec::SmallVec;
 use std::{
     hash::{Hash, Hasher},

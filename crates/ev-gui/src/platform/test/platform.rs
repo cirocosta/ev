@@ -4,9 +4,9 @@ use crate::{
     TestWindow, WindowAppearance, WindowParams,
 };
 use anyhow::Result;
-use collections::VecDeque;
 use futures::channel::oneshot;
 use parking_lot::Mutex;
+use std::collections::VecDeque;
 use std::{
     cell::RefCell,
     path::PathBuf,

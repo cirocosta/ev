@@ -163,7 +163,7 @@ fn disagreements(
             .iter()
             .enumerate()
             .map(|(i, (id, _))| (*id, i))
-            .collect::<collections::HashMap<_, _>>()
+            .collect::<rustc_hash::FxHashMap<_, _>>()
     };
     let (pa, pb) = (position(a), position(b));
     assert_eq!(pa.len(), pb.len(), "both draw the same primitives");

@@ -1844,7 +1844,6 @@ dependencies = [
  "ctor",
  "derive_more 0.99.20",
  "etagere",
- "ev-gui-collections",
  "ev-gui-http-client",
  "ev-gui-layout",
  "ev-gui-macros",
@@ -1871,6 +1870,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "resvg",
+ "rustc-hash",
  "schemars",
  "serde",
  "serde_json",
@@ -1884,14 +1884,6 @@ dependencies = [
  "uuid",
  "waker-fn",
  "zed-font-kit",
-]
-
-[[package]]
-name = "ev-gui-collections"
-version = "0.1.0"
-dependencies = [
- "indexmap",
- "rustc-hash",
 ]
 
 [[package]]
@@ -3158,8 +3150,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
- "serde",
- "serde_core",
 ]
 
 [[package]]

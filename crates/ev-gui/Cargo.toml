@@ -22,7 +22,6 @@ runtime_shaders = []
 anyhow = { version = "1.0.86" }
 async-task = { version = "4.7" }
 backtrace = { version = "0.3", optional = true }
-collections = { path = "../ev-gui-collections", package = "ev-gui-collections" }
 ev-gui-layout = { path = "../ev-gui-layout" }
 ctor = { version = "0.4.0" }
 derive_more = { version = "0.99.17" }
@@ -46,6 +45,7 @@ rand = { version = "0.9", optional = true }
 raw-window-handle = { version = "0.6" }
 refineable = { path = "../ev-gui-refineable", package = "ev-gui-refineable" }
 resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+rustc-hash = { version = "2.1.0" }
 schemars = { version = "1.0", features = ["indexmap2"] }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
 # preserve_order applies to serde_json across the viewer build, not just here.

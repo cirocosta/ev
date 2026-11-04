@@ -11,8 +11,8 @@ use crate::{
     PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
     point, quad, rems, size,
 };
-use collections::HashSet;
 use refineable::Refineable;
+use rustc_hash::FxHashSet as HashSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
