@@ -547,6 +547,7 @@ impl Session {
             if threshold > 0
                 && estimate(provider.as_ref(), &request) >= threshold
                 && request.messages.len() > 4
+                && compaction_frees(provider.as_ref(), &request, threshold)
             {
                 if let Err(error) =
                     self.compact(provider.as_ref(), &request, record_end, &mut usage, cancel)
@@ -1421,20 +1422,38 @@ pub(crate) fn estimate(provider: &dyn Provider, request: &Request) -> usize {
             .map(|t| t.description.len() + t.parameters.to_string().len())
             .sum::<usize>()
             / 3
-        + request
+        + messages_estimate(provider, &request.messages)
+}
+fn messages_estimate(provider: &dyn Provider, messages: &[Arc<Message>]) -> usize {
+    messages
+        .iter()
+        .map(|m| {
+            m.text.len() / 3
+                + m.tool_calls
+                    .iter()
+                    .map(|c| c.arguments.to_string().len() / 3 + 20)
+                    .sum::<usize>()
+                + provider.replay_size(m) / 3
+                + m.attachments.len() * 1024
+                + 4
+        })
+        .sum::<usize>()
+}
+/// Whether compacting `request` would free a useful share of `threshold`.
+/// A checkpoint is replaced rather than freed, so when it and the fixed
+/// context alone reach the threshold, this spaces compactions by the
+/// messages they can summarize, rather than running one per exchange.
+fn compaction_frees(provider: &dyn Provider, request: &Request, threshold: usize) -> bool {
+    let boundary = keep_boundary(&request.messages, 2);
+    // only a checkpoint puts an assistant message first.
+    let first = usize::from(
+        request
             .messages
-            .iter()
-            .map(|m| {
-                m.text.len() / 3
-                    + m.tool_calls
-                        .iter()
-                        .map(|c| c.arguments.to_string().len() / 3 + 20)
-                        .sum::<usize>()
-                    + provider.replay_size(m) / 3
-                    + m.attachments.len() * 1024
-                    + 4
-            })
-            .sum::<usize>()
+            .first()
+            .is_some_and(|message| message.role == "assistant"),
+    );
+    let summarized = request.messages.get(first..boundary).unwrap_or_default();
+    messages_estimate(provider, summarized) >= threshold / 10
 }
 
 struct WorkerCompletion {
