@@ -205,7 +205,7 @@ impl Focusable for FileEditor {
 const LONG_LINE: usize = 16 * 1024;
 
 /// The width of the line numbers left of the text.
-const GUTTER: Pixels = px(56.);
+const GUTTER: Pixels = px(64.);
 
 impl FileEditor {
     pub fn new(content: String, line: usize, cx: &mut Context<Self>) -> Self {
@@ -1354,7 +1354,7 @@ impl FileEditorElement {
             }
             if let Some(gutter) = shape(window, &number_style, number, color.into()) {
                 let width = gutter.unwrapped_layout.width;
-                let at = bounds.origin + point(GUTTER - px(8.) - width, line.top);
+                let at = bounds.origin + point(GUTTER - px(16.) - width, line.top);
                 let _ = gutter.paint(at, height, TextAlign::Left, Some(bounds), window, cx);
             }
             let _ = line
