@@ -428,6 +428,7 @@ mod live_tests {
     fn turns_during_a_refresh_use_the_cached_listing() {
         // never answers, so the refreshing turn holds its fetch open.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let now = Instant::now();
         crate::lock(LIVE.get_or_init(Mutex::default)).insert(
@@ -440,9 +441,14 @@ mod live_tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let refreshing = scope.spawn(|| describe(&base, "m", &cancel));
-            let _fetch = listener.accept().unwrap();
+            let _fetch = loop {
+                if let Ok(fetch) = listener.accept() {
+                    break fetch;
+                }
+                assert!(now.elapsed() < Duration::from_secs(5), "nothing fetched");
+                std::thread::sleep(Duration::from_millis(5));
+            };
             assert_eq!(window(&base, "m"), 900_000);
-            listener.set_nonblocking(true).unwrap();
             assert!(listener.accept().is_err(), "a second turn fetched too");
             cancel.store(true, std::sync::atomic::Ordering::Release);
             assert!(matches!(refreshing.join().unwrap(), Err(Error::Cancelled)));
