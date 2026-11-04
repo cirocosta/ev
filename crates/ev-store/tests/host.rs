@@ -110,12 +110,11 @@ fn instructions_past_the_total_bound_warn_and_keep_their_order() {
     let sources = &discovered.instruction_sources;
     assert_eq!(sources.len(), files);
     assert!(sources[3].text.starts_with('d'));
-    // the small leaf would fit; the order stays that of the ancestors.
-    for source in &sources[4..] {
-        assert!(source.text.starts_with("[skipped: "), "{}", source.path);
-        assert!(discovered.instructions.contains(&source.path));
-    }
-    assert!(!discovered.instructions.contains("leaf"));
+    assert!(sources[4].text.starts_with("[skipped: "));
+    assert!(discovered.instructions.contains(&sources[4].path));
+    // the small leaf still fits, in the order of the ancestors.
+    assert_eq!(sources[5].text, "leaf");
+    assert!(discovered.instructions.ends_with("leaf"));
 }
 #[test]
 fn routine_results_are_durable_and_reject_path_escape() {
