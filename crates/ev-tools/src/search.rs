@@ -2,9 +2,13 @@ use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{Facts, SearchFacts};
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// A content search skips a larger file.
+const MAX_SEARCHED: u64 = 4 << 20;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +94,7 @@ pub(crate) fn prepared_grep(
         Some(glob_matcher(&a.include)?)
     };
     let mut hits = PreparedMatches::new(a.limit);
+    let skipped = Skipped::default();
     walk(
         &resolve(directory, &a.path),
         cancelled,
@@ -107,7 +112,7 @@ pub(crate) fn prepared_grep(
                 return Ok(true);
             }
             // one bounded file at a time; no batch of owned matching lines.
-            let Ok(text) = crate::files::read_text_limit(path, 4 << 20) else {
+            let Some(text) = skipped.read(path) else {
                 return Ok(true);
             };
             if prefilter
@@ -131,7 +136,44 @@ pub(crate) fn prepared_grep(
             Ok(true)
         },
     )?;
-    Ok(hits.finish())
+    Ok(skipped.report(hits.finish()))
+}
+
+/// The files a content search could not search, across its workers.
+#[derive(Default)]
+struct Skipped {
+    large: AtomicU64,
+    other: AtomicU64,
+}
+impl Skipped {
+    /// The text to search in a file; one without any is counted.
+    fn read(&self, path: &Path) -> Option<String> {
+        let text = crate::files::read_text_limit(path, MAX_SEARCHED).ok();
+        if text.is_none() {
+            let large = fs::metadata(path).is_ok_and(|m| m.len() > MAX_SEARCHED);
+            let count = if large { &self.large } else { &self.other };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        text
+    }
+
+    fn report(
+        &self,
+        (mut result, mut data): (ToolResult, Option<serde_json::Value>),
+    ) -> (ToolResult, Option<serde_json::Value>) {
+        let large = self.large.load(Ordering::Relaxed);
+        let other = self.other.load(Ordering::Relaxed);
+        if large + other > 0 {
+            let _ = write!(
+                result.text,
+                "\n[skipped files: {large} over 4 MiB, {other} binary, not UTF-8 or unreadable]"
+            );
+            if let Some(data) = &mut data {
+                data["skipped"] = (large + other).into();
+            }
+        }
+        (result, data)
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -158,7 +200,7 @@ impl PreparedMatches {
             lines: Vec::new(),
             facts: SearchFacts::default(),
             // true is shorter than false, so this also covers limited results.
-            encoded_bytes: b"{\"matches\":[],\"limited\":false}".len(),
+            encoded_bytes: b"{\"matches\":[],\"limited\":false,\"skipped\":4294967295}".len(),
             limit: if limit == 0 { 200 } else { limit },
         }
     }
@@ -286,6 +328,7 @@ pub(crate) fn grep(
     } else {
         Some(glob_matcher(&a.include)?)
     };
+    let skipped = Skipped::default();
     collect(
         &resolve(directory, &a.path),
         a.limit,
@@ -303,7 +346,7 @@ pub(crate) fn grep(
             if include.as_ref().is_some_and(|m| !m.matches(&named)) {
                 return Ok(vec![]);
             }
-            let Ok(text) = crate::files::read_text_limit(path, 4 << 20) else {
+            let Some(text) = skipped.read(path) else {
                 return Ok(vec![]);
             };
             // one pass over the file rules out most of them; files it
@@ -333,6 +376,7 @@ pub(crate) fn grep(
             Ok(found)
         },
     )
+    .map(|found| skipped.report(found))
 }
 /// A regex that matches a file whenever `query` matches one of its lines,
 /// when the file has no carriage returns: `^` and `$` match at line
