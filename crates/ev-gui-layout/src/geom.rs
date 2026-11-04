@@ -35,11 +35,6 @@ pub enum AvailableSpace {
 
 impl AvailableSpace {
     #[inline]
-    pub fn is_definite(self) -> bool {
-        matches!(self, Self::Definite(_))
-    }
-
-    #[inline]
     pub fn into_option(self) -> Option<f32> {
         match self {
             Self::Definite(value) => Some(value),

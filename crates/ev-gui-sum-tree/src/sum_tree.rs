@@ -177,15 +177,6 @@ pub enum Bias {
     Right,
 }
 
-impl Bias {
-    pub fn invert(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
-        }
-    }
-}
-
 /// A B+ tree in which each leaf node contains `Item`s of type `T` and a `Summary`s for each `Item`.
 /// Each internal node contains a `Summary` of the items in its subtree.
 ///
@@ -221,12 +212,6 @@ impl<T: Item> SumTree<T> {
             items: ArrayVec::new(),
             item_summaries: ArrayVec::new(),
         }))
-    }
-
-    pub fn from_item(item: T, cx: <T::Summary as Summary>::Context<'_>) -> Self {
-        let mut tree = Self::new(cx);
-        tree.push(item, cx);
-        tree
     }
 
     pub fn from_iter<I: IntoIterator<Item = T>>(
@@ -452,50 +437,6 @@ impl<T: Item> SumTree<T> {
 
     pub fn last(&self) -> Option<&T> {
         self.rightmost_leaf().0.items().last()
-    }
-
-    pub fn update_last(
-        &mut self,
-        f: impl FnOnce(&mut T),
-        cx: <T::Summary as Summary>::Context<'_>,
-    ) {
-        self.update_last_recursive(f, cx);
-    }
-
-    fn update_last_recursive(
-        &mut self,
-        f: impl FnOnce(&mut T),
-        cx: <T::Summary as Summary>::Context<'_>,
-    ) -> Option<T::Summary> {
-        match Arc::make_mut(&mut self.0) {
-            Node::Internal {
-                summary,
-                child_summaries,
-                child_trees,
-                ..
-            } => {
-                let last_summary = child_summaries.last_mut().unwrap();
-                let last_child = child_trees.last_mut().unwrap();
-                *last_summary = last_child.update_last_recursive(f, cx).unwrap();
-                *summary = sum(child_summaries.iter(), cx);
-                Some(summary.clone())
-            }
-            Node::Leaf {
-                summary,
-                items,
-                item_summaries,
-            } => {
-                if let Some((item, item_summary)) = items.last_mut().zip(item_summaries.last_mut())
-                {
-                    (f)(item);
-                    *item_summary = item.summary(cx);
-                    *summary = sum(item_summaries.iter(), cx);
-                    Some(summary.clone())
-                } else {
-                    None
-                }
-            }
-        }
     }
 
     pub fn extent<'a, D: Dimension<'a, T::Summary>>(

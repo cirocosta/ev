@@ -41,14 +41,6 @@ pub trait Refineable: Clone {
     /// `refine` on it.
     fn refined(self, refinement: Self::Refinement) -> Self;
 
-    /// Creates an instance from a cascade by merging all refinements atop the default value.
-    fn from_cascade(cascade: &Cascade<Self>) -> Self
-    where
-        Self: Default + Sized,
-    {
-        Self::default().refined(cascade.merged())
-    }
-
     /// Returns `true` if this instance would contain all values from the refinement.
     ///
     /// For refineable fields, this recursively checks `is_superset_of`. For other fields, this

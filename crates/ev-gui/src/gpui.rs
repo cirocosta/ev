@@ -218,20 +218,6 @@ pub trait VisualContext: AppContext {
         update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
     ) -> Self::Result<R>;
 
-    /// Create a new entity, with access to `Window`.
-    fn new_window_entity<T: 'static>(
-        &mut self,
-        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>>;
-
-    /// Replace the root view of a window with a new view.
-    fn replace_root_view<V>(
-        &mut self,
-        build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-    ) -> Self::Result<Entity<V>>
-    where
-        V: 'static + Render;
-
     /// Focus a entity in the window, if it implements the [`Focusable`] trait.
     fn focus<V>(&mut self, entity: &Entity<V>) -> Self::Result<()>
     where
@@ -251,10 +237,6 @@ pub trait BorrowAppContext {
     fn update_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
     where
         G: Global;
-    /// Updates the global state of the given type, creating a default if it didn't exist before.
-    fn update_default_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
-    where
-        G: Global + Default;
 }
 
 impl<C> BorrowAppContext for C
@@ -274,14 +256,6 @@ where
         let result = f(&mut global, self);
         self.borrow_mut().end_global_lease(global);
         result
-    }
-
-    fn update_default_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R
-    where
-        G: Global + Default,
-    {
-        self.borrow_mut().default_global::<G>();
-        self.update_global(f)
     }
 }
 

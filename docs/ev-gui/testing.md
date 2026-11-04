@@ -117,7 +117,7 @@ You mostly get it from the macro. It implements `AppContext`, so
   `simulate_prompt_answer`, `has_pending_prompt`, `opened_url`,
   `simulate_new_path_selection`, `simulate_window_resize`.
 - Observation helpers: `cx.notifications(&entity)` and
-  `cx.events(&entity)` return streams; `entity.next_notification(cx)`,
+  `cx.events(&entity)` return streams;
   `entity.next_event(cx)` and `entity.condition(cx, predicate)` are futures
   for async tests.
 
@@ -134,7 +134,7 @@ window. `cx.update(|window, cx| ...)` gives you `&mut Window` and
   `simulate_event(event)` for any `InputEvent`, such as a
   `ScrollWheelEvent`. `dispatch_action(action)` sends an action to the
   focused node. Each runs until parked afterwards.
-- Window: `simulate_resize`, `deactivate_window`, `simulate_close`.
+- Window: `simulate_resize`, `deactivate_window`.
 - Drawing: `cx.update(|window, cx| window.draw(cx).clear())` draws one
   frame now. `draw(origin, space, |window, cx| element)` lays out, prepaints
   and paints a single element outside any view, then refreshes the window.

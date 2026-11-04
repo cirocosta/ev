@@ -34,9 +34,6 @@ pub trait Along {
 
     /// Returns the unit along the given axis.
     fn along(&self, axis: Axis) -> Self::Unit;
-
-    /// Applies the given function to the unit along the given axis and returns a new value.
-    fn apply_along(&self, axis: Axis, f: impl FnOnce(Self::Unit) -> Self::Unit) -> Self;
 }
 
 /// Describes a location in a 2D cartesian space.
@@ -155,19 +152,6 @@ impl<T: Clone + Debug + Default + PartialEq> Along for Point<T> {
             Axis::Vertical => self.y.clone(),
         }
     }
-
-    fn apply_along(&self, axis: Axis, f: impl FnOnce(T) -> T) -> Point<T> {
-        match axis {
-            Axis::Horizontal => Point {
-                x: f(self.x.clone()),
-                y: self.y.clone(),
-            },
-            Axis::Vertical => Point {
-                x: self.x.clone(),
-                y: f(self.y.clone()),
-            },
-        }
-    }
 }
 
 impl<T: Clone + Debug + Default + PartialEq + Negate> Negate for Point<T> {
@@ -210,19 +194,6 @@ impl Point<Pixels> {
     /// ```
     pub fn magnitude(&self) -> f64 {
         ((self.x.0.powi(2) + self.y.0.powi(2)) as f64).sqrt()
-    }
-}
-
-impl<T> Point<T>
-where
-    T: Sub<T, Output = T> + Clone + Debug + Default + PartialEq,
-{
-    /// Get the position of this point, relative to the given origin
-    pub fn relative_to(&self, origin: &Point<T>) -> Point<T> {
-        point(
-            self.x.clone() - origin.x.clone(),
-            self.y.clone() - origin.y.clone(),
-        )
     }
 }
 
@@ -503,20 +474,6 @@ where
         match axis {
             Axis::Horizontal => self.width.clone(),
             Axis::Vertical => self.height.clone(),
-        }
-    }
-
-    /// Returns the value of this size along the given axis.
-    fn apply_along(&self, axis: Axis, f: impl FnOnce(T) -> T) -> Self {
-        match axis {
-            Axis::Horizontal => Size {
-                width: f(self.width.clone()),
-                height: self.height.clone(),
-            },
-            Axis::Vertical => Size {
-                width: self.width.clone(),
-                height: f(self.height.clone()),
-            },
         }
     }
 }

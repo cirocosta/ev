@@ -115,8 +115,8 @@ context. Its associated `Result<T>` says whether the operation can fail:
 | `AsyncApp`, `AsyncWindowContext` | `anyhow::Result<T>` | they hold a weak app pointer ([async.md](async.md)) |
 
 `VisualContext` adds window operations (`update_window_entity`,
-`new_window_entity`, `focus`). `BorrowAppContext` gives anything that
-borrows `App` `set_global`, `update_global` and `update_default_global`.
+`focus`). `BorrowAppContext` gives anything that borrows `App`
+`set_global` and `update_global`.
 
 ## Notify, observe, subscribe, emit
 
