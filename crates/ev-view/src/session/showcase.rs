@@ -78,9 +78,22 @@ impl SessionView {
             }
         }
         self.relayout(true);
-        if let Some(anchor) = anchor
-            && let Some(index) = self.rows.iter().position(|(row, _)| *row == anchor)
-        {
+        let exact = anchor.and_then(|anchor| self.rows.iter().position(|(row, _)| *row == anchor));
+        let restored = exact.or_else(|| {
+            use super::rows::Row;
+            let owner = match anchor? {
+                Row::Diff(row) => (row.entry, row.item),
+                Row::Test(row) => (row.entry, row.item),
+                _ => return None,
+            };
+            // detail rows disappear on collapse; their tool remains a stable anchor.
+            top.offset_in_item = ev_gui::px(0.);
+            self.rows.iter().position(|(row, _)| {
+                matches!(row,
+                Row::Item(entry, item) | Row::Nested(entry, item) if (*entry, *item) == owner)
+            })
+        });
+        if let Some(index) = restored {
             top.item_ix = index;
             self.list.scroll_to(top);
         }
@@ -181,6 +194,60 @@ mod tests {
             "constructor and prohibited actions never connect"
         );
     }
+    #[ev_gui::test]
+    fn collapsing_details_keeps_the_owning_tool_in_view(cx: &mut TestAppContext) {
+        use super::super::rows::Row;
+        use ev_gui::{ListOffset, px};
+
+        cx.set_global(crate::layout::Panes::default());
+        for (events, tests) in [
+            (super::super::fixture::diff_session(1, 1), false),
+            (super::super::fixture::headers(false, true), true),
+        ] {
+            let view = cx.new(|cx| SessionView::showcase(&events, cx));
+            view.update(cx, |view, cx| {
+                view.showcase_expand(true, cx);
+                let (index, owner) = view
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, (row, _))| match row {
+                        Row::Diff(row) if !tests => Some((index, (row.entry, row.item))),
+                        Row::Test(row) if tests && row.case.is_some() => {
+                            Some((index, (row.entry, row.item)))
+                        }
+                        _ => None,
+                    })
+                    .expect("expanded fixture has detail rows");
+                view.list.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(8.),
+                });
+                view.showcase_expand(false, cx);
+                let top = view.list.logical_scroll_top();
+                assert!(
+                    matches!(view.rows[top.item_ix].0,
+                    Row::Item(entry, item) | Row::Nested(entry, item) if (entry, item) == owner),
+                    "collapse restores the owning tool, not the start of the feed"
+                );
+                assert_eq!(top.offset_in_item, px(0.));
+                let tool = view.rows[top.item_ix].0;
+                view.list.scroll_to(ListOffset {
+                    offset_in_item: px(8.),
+                    ..top
+                });
+                view.showcase_expand(true, cx);
+                let top = view.list.logical_scroll_top();
+                assert_eq!(view.rows[top.item_ix].0, tool);
+                assert_eq!(
+                    top.offset_in_item,
+                    px(8.),
+                    "surviving anchors keep their offset"
+                );
+            });
+        }
+    }
+
     #[ev_gui::test]
     fn showcase_does_not_follow_children_or_fetch_image_resources(cx: &mut TestAppContext) {
         cx.set_global(crate::layout::Panes::default());
