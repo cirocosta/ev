@@ -638,11 +638,7 @@ fn line(value: &str, limit: usize) -> String {
     if value.len() <= limit {
         value
     } else {
-        let mut end = limit;
-        while !value.is_char_boundary(end) {
-            end -= 1;
-        }
-        format!("{}...", value[..end].trim())
+        format!("{}...", value[..value.floor_char_boundary(limit)].trim())
     }
 }
 fn title(session: &Value) -> String {

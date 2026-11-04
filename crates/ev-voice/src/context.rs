@@ -112,18 +112,10 @@ pub(crate) fn tail(text: &str, bound: usize) -> &str {
     if text.len() <= bound {
         return text;
     }
-    let mut begin = text.len() - bound;
-    while !text.is_char_boundary(begin) {
-        begin += 1;
-    }
-    &text[begin..]
+    &text[text.ceil_char_boundary(text.len() - bound)..]
 }
 pub(crate) fn head(text: &str, bound: usize) -> &str {
-    let mut end = text.len().min(bound);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(bound)]
 }
 fn escaped(text: &str, from_tail: bool) -> String {
     let mut values = Vec::new();
