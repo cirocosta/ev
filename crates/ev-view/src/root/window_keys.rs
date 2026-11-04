@@ -64,13 +64,13 @@ pub(super) fn window_keys(
     on::<super::MoveBeside>(root, cx, Root::move_beside);
     on::<super::FocusNextPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(Direction::Next) {
-            r.without_visits(|root| root.select_tab(&key, cx));
+            r.without_visits(|root| root.activate_surface(&key, cx));
             r.focus_composer(cx);
         }
     });
     on::<super::FocusPreviousPane>(root, cx, |r, cx| {
         if let Some(key) = r.workbench.adjacent(Direction::Previous) {
-            r.without_visits(|root| root.select_tab(&key, cx));
+            r.without_visits(|root| root.activate_surface(&key, cx));
             r.focus_composer(cx);
         }
     });

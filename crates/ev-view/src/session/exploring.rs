@@ -704,7 +704,7 @@ impl SessionView {
             return;
         }
         if self.feed_search.is_some()
-            && !self.files.visible
+            && !self.file_focused()
             && !self.changing.open
             && self.draft.is_none()
         {

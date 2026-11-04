@@ -54,7 +54,7 @@ impl Render for Root {
             }))
             .on_action(cx.listener(Self::find_feed))
             .on_key_down(cx.listener(Self::page_escape))
-            .when(!self.tabs.is_empty(), |frame| {
+            .when(!self.workbench.columns.is_empty(), |frame| {
                 frame
                     .on_action(
                         cx.listener(|root, _: &NextTab, _, cx| root.cycle_tab(Direction::Next, cx)),
@@ -155,8 +155,15 @@ impl Root {
             // the session view takes it while it holds the focus.
             .on_action(
                 cx.listener(|root, _: &crate::session::ToggleChanges, window, cx| {
-                    if let Some(session) = root.session.as_ref().filter(|_| !root.settings.visible)
+                    if root.settings.visible {
+                        return;
+                    }
+                    if let Some(super::workbench::Surface::File { owner }) =
+                        root.workbench.focused.clone()
                     {
+                        root.activate_surface(&super::workbench::Surface::Session(owner), cx);
+                    }
+                    if let Some(session) = &root.session {
                         session.update(cx, |v, cx| v.toggle_changes(window, cx));
                     }
                 }),
@@ -507,6 +514,7 @@ impl Render for Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::root::workbench::Surface;
 
     #[ev_gui::test]
     fn readonly_paragraph_reserves_wrapped_height_before_notice(cx: &mut ev_gui::TestAppContext) {
@@ -690,13 +698,8 @@ mod tests {
                 .map(|column| column.tabs.clone())
                 .collect::<Vec<_>>()
         });
-        assert_eq!(
-            membership,
-            [
-                vec![keys[0].clone(), keys[2].clone()],
-                vec![keys[1].clone(), keys[3].clone()]
-            ]
-        );
+        let tab = |index: usize| Surface::Session(keys[index].clone());
+        assert_eq!(membership, [vec![tab(0), tab(2)], vec![tab(1), tab(3)]]);
         for composer in [false, true] {
             for (key, indices) in [
                 ("cmd-shift-]", [2, 1, 3, 0]),
@@ -731,15 +734,18 @@ mod tests {
                         );
                     });
                     root.read_with(cx, |root, _| {
+                        let surface = Surface::Session(keys[index].clone());
                         assert_eq!(root.selected.as_ref(), Some(&keys[index]), "{key}");
-                        assert_eq!(root.workbench.focused.as_ref(), Some(&keys[index]));
                         let column = root
                             .workbench
                             .columns
                             .iter()
-                            .find(|column| column.tabs.contains(&keys[index]))
+                            .find(|column| column.tabs.contains(&surface))
                             .unwrap();
-                        assert_eq!(column.active.as_ref(), Some(&keys[index]));
+                        assert_eq!(
+                            [root.workbench.focused.as_ref(), column.active.as_ref()],
+                            [Some(&surface); 2]
+                        );
                         assert_eq!(
                             root.workbench
                                 .columns
@@ -750,6 +756,91 @@ mod tests {
                         );
                     });
                 }
+            }
+        }
+    }
+
+    #[ev_gui::test]
+    fn independent_file_only_tabs_cycle_from_root_and_editor(cx: &mut ev_gui::TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let keys: Vec<super::super::Key> = (5..7)
+            .map(|id| ("mac".into(), format!("{id:032x}")))
+            .collect();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(
+                None,
+                rx,
+                crate::attention::Seen::new(super::super::fixture::at(150)),
+                cx,
+            );
+            root.machines = Ok(super::super::fixture::listing(
+                (5..7).map(super::super::fixture::session),
+            ));
+            for key in &keys {
+                root.select_tab(key, cx);
+                root.session.as_ref().unwrap().update(cx, |view, cx| {
+                    view.show_file("a.rs", "retained file".into(), cx);
+                });
+            }
+            root
+        });
+        cx.update(|_, cx| crate::shortcuts::init(cx));
+        cx.run_until_parked();
+        let file = |index: usize| Surface::File {
+            owner: keys[index].clone(),
+        };
+        root.update(cx, |root, cx| {
+            for key in &keys {
+                root.close_tab(key, cx);
+            }
+            root.activate_surface(&file(0), cx);
+        });
+        cx.run_until_parked();
+        let membership = root.read_with(cx, |root, _| {
+            assert_eq!(root.tabs, [] as [super::super::Key; 0]);
+            root.workbench.columns.clone()
+        });
+        for editor in [false, true] {
+            for (key, index) in [
+                ("cmd-shift-]", 1),
+                ("cmd-shift-]", 0),
+                ("cmd-shift-[", 1),
+                ("cmd-shift-[", 0),
+                ("cmd-}", 1),
+                ("cmd-{", 0),
+                // control-tab is not a tab-cycling binding.
+                ("ctrl-tab", 0),
+                ("ctrl-shift-tab", 0),
+            ] {
+                cx.update(|window, cx| {
+                    let root = root.read(cx);
+                    if editor {
+                        root.session
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .focus_box(window, cx);
+                    } else {
+                        window.focus(&root.focus);
+                    }
+                });
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                root.read_with(cx, |root, _| {
+                    assert_eq!(root.tabs, [] as [super::super::Key; 0]);
+                    assert_eq!(root.workbench.focused, Some(file(index)), "{key}");
+                    assert_eq!(
+                        root.workbench
+                            .columns
+                            .iter()
+                            .map(|c| (&c.id, &c.tabs))
+                            .collect::<Vec<_>>(),
+                        membership
+                            .iter()
+                            .map(|c| (&c.id, &c.tabs))
+                            .collect::<Vec<_>>()
+                    );
+                });
             }
         }
     }

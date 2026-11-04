@@ -66,7 +66,7 @@ impl SessionView {
             self.sync_children(cx);
             self.relayout_pane();
             cx.notify();
-        } else if self.files.visible {
+        } else if self.files.visible && !self.presentation.managed {
             self.files.visible = false;
             cx.notify();
         } else {

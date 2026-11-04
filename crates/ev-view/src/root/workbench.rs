@@ -2,6 +2,38 @@
 use super::Key;
 use serde::{Deserialize, Serialize};
 
+/// tab identity; a file borrows its owner's services, never its placement.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Surface {
+    Session(Key),
+    File { owner: Key },
+}
+
+impl Surface {
+    pub fn owner(&self) -> &Key {
+        match self {
+            Self::Session(key) | Self::File { owner: key } => key,
+        }
+    }
+    pub fn session(&self) -> Option<&Key> {
+        match self {
+            Self::Session(key) => Some(key),
+            Self::File { .. } => None,
+        }
+    }
+}
+impl From<&Key> for Surface {
+    fn from(key: &Key) -> Self {
+        Self::Session(key.clone())
+    }
+}
+impl From<&Surface> for Surface {
+    fn from(surface: &Surface) -> Self {
+        surface.clone()
+    }
+}
+
 /// Which way a tab, column, or history step moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Direction {
@@ -22,15 +54,15 @@ impl Direction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Column {
     pub id: u64,
-    pub tabs: Vec<Key>,
-    pub active: Option<Key>,
+    pub tabs: Vec<Surface>,
+    pub active: Option<Surface>,
     pub width: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Workbench {
     pub columns: Vec<Column>,
-    pub focused: Option<Key>,
+    pub focused: Option<Surface>,
     next_id: u64,
     #[serde(default)]
     pub groups: Vec<Group>,
@@ -62,9 +94,9 @@ impl Workbench {
             } else {
                 560.
             };
-            column
-                .tabs
-                .retain(|key| !key.0.is_empty() && !key.1.is_empty() && seen.insert(key.clone()));
+            column.tabs.retain(|key| {
+                !key.owner().0.is_empty() && !key.owner().1.is_empty() && seen.insert(key.clone())
+            });
             if column
                 .active
                 .as_ref()
@@ -83,7 +115,11 @@ impl Workbench {
         {
             column.active = Some(key.clone());
         }
-        let seen: std::collections::HashSet<_> = self.references().into_iter().collect();
+        let seen: std::collections::HashSet<_> = self
+            .columns
+            .iter()
+            .flat_map(|c| c.tabs.iter().cloned())
+            .collect();
         if self.focused.as_ref().is_none_or(|key| !seen.contains(key)) {
             self.focused = self.columns.first().and_then(|c| c.active.clone());
         }
@@ -93,8 +129,10 @@ impl Workbench {
         let mut keys: Vec<Key> = self
             .columns
             .iter()
-            .flat_map(|c| c.tabs.iter().cloned())
+            .flat_map(|c| c.tabs.iter().map(|s| s.owner().clone()))
             .collect();
+        let mut seen = std::collections::HashSet::new();
+        keys.retain(|key| seen.insert(key.clone()));
         loop {
             let before = keys.len();
             for group in &self.groups {
@@ -116,24 +154,41 @@ impl Workbench {
         keys
     }
 
-    pub fn ensure(&mut self, key: &Key) {
-        if self.columns.iter().any(|c| c.tabs.contains(key)) {
+    pub fn contains(&self, surface: impl Into<Surface>) -> bool {
+        let surface = surface.into();
+        self.columns
+            .iter()
+            .any(|column| column.tabs.contains(&surface))
+    }
+
+    pub fn ensure(&mut self, key: impl Into<Surface>) {
+        let key = &key.into();
+        if self.contains(key) {
+            return;
+        }
+        if key.session().is_some()
+            && self.columns.iter().any(|c| {
+                c.tabs.contains(&Surface::File {
+                    owner: key.owner().clone(),
+                })
+            })
+        {
             return;
         }
         // only dock targets need the transitive reference walk; ordinary tabs allocate nothing.
-        if self
-            .groups
-            .iter()
-            .any(|group| group.dock.as_ref() == Some(key))
-            && self.references().contains(key)
+        if self.groups.iter().any(|group| {
+            key.session()
+                .is_some_and(|key| group.dock.as_ref() == Some(key))
+        }) && self.references().contains(key.owner())
         {
             return;
         }
         self.mount(key);
     }
 
-    fn mount(&mut self, key: &Key) {
-        if self.columns.iter().any(|c| c.tabs.contains(key)) {
+    fn mount(&mut self, key: impl Into<Surface>) {
+        let key = &key.into();
+        if self.contains(key) {
             return;
         }
         if self.columns.is_empty() {
@@ -142,7 +197,22 @@ impl Workbench {
         let index = self
             .focused
             .as_ref()
-            .and_then(|k| self.columns.iter().position(|c| c.tabs.contains(k)))
+            .and_then(|focused| {
+                let preferred = match (key, focused) {
+                    (Surface::Session(_), Surface::File { owner }) => {
+                        Surface::Session(owner.clone())
+                    }
+                    _ => focused.clone(),
+                };
+                self.columns
+                    .iter()
+                    .position(|c| c.tabs.contains(&preferred))
+                    .or_else(|| {
+                        self.columns
+                            .iter()
+                            .position(|c| c.tabs.iter().any(|s| s.session().is_some()))
+                    })
+            })
             .unwrap_or(0);
         self.columns[index].tabs.push(key.clone());
         if self.columns[index].active.is_none() {
@@ -163,17 +233,21 @@ impl Workbench {
         });
     }
 
-    pub fn focus(&mut self, key: &Key) {
-        if !self.columns.iter().any(|column| column.tabs.contains(key)) {
+    pub fn focus(&mut self, key: impl Into<Surface>) {
+        let key = &key.into();
+        if !self.contains(key) {
             if let Some(source) = self
                 .groups
                 .iter()
-                .find(|group| group.dock.as_ref() == Some(key))
+                .find(|group| {
+                    key.session()
+                        .is_some_and(|key| group.dock.as_ref() == Some(key))
+                })
                 .map(|group| group.owner.clone())
             {
-                self.open_right(&source, key);
+                self.open_right(&source, key.owner());
             } else {
-                self.ensure(key);
+                self.mount(key);
             }
         }
         if let Some(column) = self.columns.iter_mut().find(|c| c.tabs.contains(key)) {
@@ -182,7 +256,8 @@ impl Workbench {
         self.focused = Some(key.clone());
     }
 
-    pub fn beside(&mut self, key: &Key) {
+    pub fn beside(&mut self, key: impl Into<Surface>) {
+        let key = &key.into();
         self.mount(key);
         let index = self
             .columns
@@ -196,7 +271,8 @@ impl Workbench {
         self.place_in_column(key, destination);
     }
 
-    pub fn remove(&mut self, key: &Key) {
+    pub fn remove(&mut self, key: impl Into<Surface>) {
+        let key = &key.into();
         for column in &mut self.columns {
             column.tabs.retain(|k| k != key);
             if column.active.as_ref() == Some(key) {
@@ -209,14 +285,15 @@ impl Workbench {
         }
     }
 
-    pub fn local_tabs(&self) -> &[Key] {
+    pub fn local_tabs(&self) -> &[Surface] {
         self.focused
             .as_ref()
             .and_then(|key| self.columns.iter().find(|c| c.tabs.contains(key)))
             .map_or(&[], |c| c.tabs.as_slice())
     }
 
-    pub fn visible(&self, key: &Key) -> bool {
+    pub fn visible(&self, key: impl Into<Surface>) -> bool {
+        let key = &key.into();
         self.columns.iter().any(|c| c.active.as_ref() == Some(key))
     }
 
@@ -235,6 +312,8 @@ impl Workbench {
         if source == target {
             return;
         }
+        let source = &Surface::from(source);
+        let target = &Surface::from(target);
         self.mount(source);
         let Some(index) = self.columns.iter().position(|c| c.tabs.contains(source)) else {
             return;
@@ -264,6 +343,38 @@ impl Workbench {
             column.active = Some(target.clone());
         }
         self.columns.retain(|column| !column.tabs.is_empty());
+    }
+
+    pub fn open_file(&mut self, owner: &Key) {
+        let file = Surface::File {
+            owner: owner.clone(),
+        };
+        if !self.contains(&file) {
+            let source = Surface::Session(owner.clone());
+            let destination =
+                if let Some(index) = self.columns.iter().position(|c| c.tabs.contains(&source)) {
+                    if index + 1 == self.columns.len() {
+                        self.add_column();
+                    }
+                    self.columns[index + 1].id
+                } else {
+                    // a dock or a closed conversation has no source column to invent.
+                    self.add_column();
+                    self.columns.last().unwrap().id
+                };
+            self.place_in_column(&file, destination);
+        }
+        self.focus(&file);
+    }
+
+    /// preserve the legacy wire shape; file tabs and drafts are transient.
+    pub fn session_projection(&self) -> Self {
+        let mut saved = self.clone();
+        for column in &mut saved.columns {
+            column.tabs.retain(|surface| surface.session().is_some());
+        }
+        saved.validate();
+        saved
     }
 
     pub fn dock(&mut self, source: &Key, target: &Key) {
@@ -297,7 +408,8 @@ impl Workbench {
         self.columns[neighbour].active = Some(owner);
     }
 
-    pub fn place_in_column(&mut self, key: &Key, id: u64) {
+    pub fn place_in_column(&mut self, key: impl Into<Surface>, id: u64) {
+        let key = &key.into();
         if !self.columns.iter().any(|c| c.id == id) {
             return;
         }
@@ -350,7 +462,7 @@ impl Workbench {
         }
     }
 
-    pub fn adjacent(&self, direction: Direction) -> Option<Key> {
+    pub fn adjacent(&self, direction: Direction) -> Option<Surface> {
         let focused = self.focused.as_ref()?;
         let index = self
             .columns
@@ -376,12 +488,15 @@ mod tests {
         bench.beside(&key("b"));
         assert_eq!(bench.columns.len(), 2);
         assert!(bench.visible(&key("a")) && bench.visible(&key("b")));
-        assert_eq!(bench.local_tabs(), vec![key("b")]);
+        assert_eq!(bench.local_tabs(), vec![Surface::Session(key("b"))]);
         bench.focus(&key("a"));
-        assert_eq!(bench.adjacent(Direction::Next), Some(key("b")));
+        assert_eq!(
+            bench.adjacent(Direction::Next),
+            Some(Surface::Session(key("b")))
+        );
         let restored: Workbench =
             serde_json::from_str(&serde_json::to_string(&bench).unwrap()).unwrap();
-        assert_eq!(restored.local_tabs(), vec![key("a")]);
+        assert_eq!(restored.local_tabs(), vec![Surface::Session(key("a"))]);
     }
 }
 
@@ -397,11 +512,14 @@ mod transition_tests {
         bench.focus(&key("a"));
         bench.open_right(&key("a"), &key("b"));
         bench.open_right(&key("b"), &key("c"));
-        assert_eq!(bench.focused, Some(key("a")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("a"))));
         assert_eq!(bench.columns.len(), 3);
         bench.focus(&key("c"));
-        assert_eq!(bench.adjacent(Direction::Next), Some(key("a")));
-        assert_eq!(bench.local_tabs(), vec![key("c")]);
+        assert_eq!(
+            bench.adjacent(Direction::Next),
+            Some(Surface::Session(key("a")))
+        );
+        assert_eq!(bench.local_tabs(), vec![Surface::Session(key("c"))]);
         bench.close_column();
         assert_eq!(bench.columns.len(), 2);
         assert!(!bench.visible(&key("b")) && bench.visible(&key("c")));
@@ -422,7 +540,7 @@ mod transition_tests {
             vec![key("a"), key("right"), key("docked")]
         );
         assert!(!restored.visible(&key("docked")));
-        assert_eq!(restored.focused, Some(key("a")));
+        assert_eq!(restored.focused, Some(Surface::Session(key("a"))));
     }
 
     #[test]
@@ -434,7 +552,7 @@ mod transition_tests {
         let columns = bench.columns.clone();
         bench.dock(&key("b"), &key("docked"));
         assert_eq!(bench.columns, columns);
-        assert_eq!(bench.focused, Some(key("b")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("b"))));
         assert!(bench.references().contains(&key("docked")));
         bench.open_right(&key("b"), &key("fork"));
         assert_eq!(bench.columns.len(), 3);
@@ -450,7 +568,7 @@ mod transition_tests {
         assert!(bench.references().contains(&key("new")));
         bench.clear_dock(&key("new"));
         assert_eq!(bench.group(&key("a")).dock, None);
-        assert_eq!(bench.focused, Some(key("a")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("a"))));
     }
 
     #[test]
@@ -484,7 +602,7 @@ mod transition_tests {
     fn assert_unique(bench: &Workbench) {
         let mut seen = std::collections::HashSet::new();
         for column in &bench.columns {
-            assert_ne!(column.tabs, [] as [Key; 0]);
+            assert_ne!(column.tabs, [] as [Surface; 0]);
             assert!(
                 column
                     .active
@@ -505,11 +623,24 @@ mod transition_tests {
         bench.open_right(&source, &reader);
         bench.focus(&reader);
         bench.open_right(&source, &created);
-        assert_eq!(bench.columns[1].active.as_ref(), Some(&reader));
-        assert!(bench.columns[1].tabs.contains(&created));
-        assert_eq!(bench.focused.as_ref(), Some(&reader));
+        assert_eq!(
+            bench.columns[1].active.as_ref(),
+            Some(&Surface::Session(reader.clone()))
+        );
+        assert!(
+            bench.columns[1]
+                .tabs
+                .contains(&Surface::Session(created.clone()))
+        );
+        assert_eq!(
+            bench.focused.as_ref(),
+            Some(&Surface::Session(reader.clone()))
+        );
         bench.focus(&created);
-        assert_eq!(bench.columns[1].active.as_ref(), Some(&created));
+        assert_eq!(
+            bench.columns[1].active.as_ref(),
+            Some(&Surface::Session(created.clone()))
+        );
     }
 
     #[test]
@@ -521,12 +652,31 @@ mod transition_tests {
         bench.open_right(&left, &right);
         let id = bench.columns[1].id;
         bench.place_in_column(&hidden, id);
-        assert_eq!(bench.columns[0].active.as_ref(), Some(&left));
-        assert_eq!(bench.columns[1].tabs, [right.clone(), hidden.clone()]);
+        assert_eq!(
+            bench.columns[0].active.as_ref(),
+            Some(&Surface::Session(left.clone()))
+        );
+        assert_eq!(
+            bench.columns[1].tabs,
+            [
+                Surface::Session(right.clone()),
+                Surface::Session(hidden.clone())
+            ]
+        );
         bench.place_in_column(&left, id);
         assert_eq!(bench.columns.len(), 1);
-        assert_eq!(bench.columns[0].tabs, [right, hidden, left.clone()]);
-        assert_eq!(bench.focused.as_ref(), Some(&left));
+        assert_eq!(
+            bench.columns[0].tabs,
+            [
+                Surface::Session(right),
+                Surface::Session(hidden),
+                Surface::Session(left.clone())
+            ]
+        );
+        assert_eq!(
+            bench.focused.as_ref(),
+            Some(&Surface::Session(left.clone()))
+        );
         assert_unique(&bench);
     }
 
@@ -540,10 +690,10 @@ mod transition_tests {
         bench.remove(&key("a"));
         assert!(bench.visible(&key("right")));
         assert!(bench.visible(&key("other")));
-        assert_eq!(bench.focused, Some(key("other")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("other"))));
         bench.remove(&key("other"));
         assert_eq!(bench.columns.len(), 1);
-        assert_eq!(bench.focused, Some(key("right")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("right"))));
         assert_unique(&bench);
     }
 
@@ -559,17 +709,26 @@ mod transition_tests {
         bench.focus(&key("a"));
         let source_active = bench.columns[0].active.clone();
         bench.open_right(&key("a"), &key("destination-inactive"));
-        assert_eq!(bench.columns[1].active, Some(key("destination-inactive")));
-        assert!(bench.columns[1].tabs.contains(&key("b")));
+        assert_eq!(
+            bench.columns[1].active,
+            Some(Surface::Session(key("destination-inactive")))
+        );
+        assert!(bench.columns[1].tabs.contains(&Surface::Session(key("b"))));
         bench.open_right(&key("a"), &key("same-column"));
         assert_eq!(bench.columns[0].active, source_active);
         bench.open_right(&key("a"), &key("c"));
         assert_eq!(bench.columns.len(), 3);
-        assert_eq!(bench.columns[2].active, Some(key("remaining")));
+        assert_eq!(
+            bench.columns[2].active,
+            Some(Surface::Session(key("remaining")))
+        );
         bench.open_right(&key("a"), &key("remaining"));
         assert_eq!(bench.columns.len(), 2);
-        assert_eq!(bench.columns[1].active, Some(key("remaining")));
-        assert_eq!(bench.focused, Some(key("a")));
+        assert_eq!(
+            bench.columns[1].active,
+            Some(Surface::Session(key("remaining")))
+        );
+        assert_eq!(bench.focused, Some(Surface::Session(key("a"))));
         bench.open_right(&key("a"), &key("a"));
         assert_unique(&bench);
     }
@@ -582,10 +741,13 @@ mod transition_tests {
         bench.beside(&key("b"));
         bench.beside(&key("reader"));
         bench.open_right(&key("inactive-source"), &key("new"));
-        assert_eq!(bench.columns[0].active, Some(key("a")));
-        assert_eq!(bench.columns[1].active, Some(key("new")));
-        assert_eq!(bench.columns[2].active, Some(key("reader")));
-        assert_eq!(bench.focused, Some(key("reader")));
+        assert_eq!(bench.columns[0].active, Some(Surface::Session(key("a"))));
+        assert_eq!(bench.columns[1].active, Some(Surface::Session(key("new"))));
+        assert_eq!(
+            bench.columns[2].active,
+            Some(Surface::Session(key("reader")))
+        );
+        assert_eq!(bench.focused, Some(Surface::Session(key("reader"))));
         assert_unique(&bench);
     }
 
@@ -596,13 +758,13 @@ mod transition_tests {
         bench.dock(&key("a"), &key("preview"));
         bench.dock(&key("preview"), &key("nested"));
         bench.ensure(&key("nested"));
-        assert_eq!(bench.columns[0].tabs, vec![key("a")]);
+        assert_eq!(bench.columns[0].tabs, vec![Surface::Session(key("a"))]);
         assert!(bench.references().contains(&key("nested")));
         bench.focus(&key("preview"));
         assert!(bench.visible(&key("preview")));
         bench.dock(&key("a"), &key("replacement"));
         assert!(bench.visible(&key("preview")));
-        assert_eq!(bench.focused, Some(key("preview")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("preview"))));
         bench.dock(&key("a"), &key("preview"));
         assert!(bench.visible(&key("preview")));
         bench.validate();
@@ -626,8 +788,140 @@ mod transition_tests {
         for id in ["left-inactive", "right", "right-inactive", "third"] {
             assert!(bench.references().contains(&key(id)));
         }
-        assert_eq!(bench.focused, Some(key("right")));
+        assert_eq!(bench.focused, Some(Surface::Session(key("right"))));
         assert!(bench.visible(&key("right")));
         assert_unique(&bench);
+    }
+}
+
+#[cfg(test)]
+mod file_surface_tests {
+    use super::*;
+    fn key(id: &str) -> Key {
+        ("mac".into(), id.into())
+    }
+    fn file(id: &str) -> Surface {
+        Surface::File { owner: key(id) }
+    }
+    #[test]
+    fn accepted_file_selects_right_pane_without_replacing_its_tabs() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("owner"));
+        bench.ensure(&key("other"));
+        bench.open_right(&key("owner"), &key("right"));
+        bench.focus(&key("right"));
+        bench.open_file(&key("owner"));
+        assert_eq!(bench.columns.len(), 2);
+        assert!(bench.visible(&key("owner")));
+        assert_eq!(
+            bench.columns[1].tabs,
+            [Surface::Session(key("right")), file("owner")]
+        );
+        assert_eq!(bench.focused, Some(file("owner")));
+        bench.focus(&key("other"));
+        assert!(bench.visible(file("owner")));
+        bench.remove(&key("owner"));
+        assert!(bench.references().contains(&key("owner")));
+        assert!(
+            !bench
+                .columns
+                .iter()
+                .any(|c| c.tabs.contains(&Surface::Session(key("owner"))))
+        );
+        bench.ensure(&key("owner"));
+        assert!(!bench.visible(&key("owner")));
+        bench.open_file(&key("owner"));
+        assert_eq!(bench.columns.len(), 2);
+        assert_eq!(
+            bench.references(),
+            [key("other"), key("right"), key("owner")]
+        );
+    }
+    #[test]
+    fn repeated_file_open_reveals_current_position_and_file_moves_independently() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("owner"));
+        bench.open_file(&key("owner"));
+        bench.beside(file("owner"));
+        let destination = bench
+            .columns
+            .iter()
+            .find(|c| c.tabs.contains(&file("owner")))
+            .unwrap()
+            .id;
+        bench.focus(&key("owner"));
+        bench.open_file(&key("owner"));
+        assert_eq!(
+            bench
+                .columns
+                .iter()
+                .find(|c| c.tabs.contains(&file("owner")))
+                .unwrap()
+                .id,
+            destination
+        );
+        assert!(bench.visible(&key("owner")));
+        bench.move_to_column(Direction::Previous);
+        assert_eq!(bench.columns.len(), 1);
+        assert_eq!(bench.columns[0].tabs.len(), 2);
+        bench.remove(file("owner"));
+        assert!(bench.visible(&key("owner")));
+    }
+    #[test]
+    fn file_only_and_docked_origins_use_a_new_column_without_fabricating_a_session() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("left"));
+        bench.dock(&key("left"), &key("docked"));
+        bench.open_file(&key("docked"));
+        assert_eq!(bench.columns.len(), 2);
+        assert_eq!(bench.columns[1].tabs, [file("docked")]);
+        bench.remove(&key("left"));
+        bench.validate();
+        assert_eq!(bench.focused, Some(file("docked")));
+        assert_eq!(bench.references(), [key("docked")]);
+    }
+    #[test]
+    fn legacy_record_round_trip_excludes_transient_files_without_mutating_layout() {
+        // the record shape predates surface identities. an old reader must still accept new writes.
+        #[derive(Deserialize)]
+        struct LegacyColumn {
+            id: u64,
+            tabs: Vec<Key>,
+            active: Option<Key>,
+            width: f32,
+        }
+        #[derive(Deserialize)]
+        struct Legacy {
+            columns: Vec<LegacyColumn>,
+            focused: Option<Key>,
+            next_id: u64,
+            groups: Vec<Group>,
+        }
+        let record = r#"{"columns":[{"id":1,"tabs":[["mac","a"],["mac","b"]],"active":["mac","a"],"width":560.0}],"focused":["mac","a"],"next_id":1,"groups":[]}"#;
+        let mut bench: Workbench = serde_json::from_str(record).unwrap();
+        bench.validate();
+        bench.open_file(&key("a"));
+        bench.remove(&key("a"));
+        let live = bench.clone();
+        let saved = bench.session_projection();
+        assert_eq!(bench, live);
+        let old: Legacy = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(old.columns.len(), 1);
+        assert_eq!(old.columns[0].tabs, [key("b")]);
+        assert_eq!(old.columns[0].active, Some(key("b")));
+        assert_eq!(old.columns[0].id, 1);
+        assert_eq!(old.columns[0].width, 560.);
+        assert_eq!(old.focused, Some(key("b")));
+        assert_eq!(old.next_id, 1);
+        assert_eq!(old.groups, [] as [Group; 0]);
+        let restored: Workbench =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(restored.references(), [key("b")]);
+        assert!(
+            restored
+                .columns
+                .iter()
+                .all(|c| c.tabs.iter().all(|s| s.session().is_some()))
+        );
     }
 }

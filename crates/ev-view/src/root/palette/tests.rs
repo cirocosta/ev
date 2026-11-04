@@ -81,6 +81,119 @@ fn palette_root(cx: &mut ev_gui::TestAppContext) -> (Entity<Root>, &mut ev_gui::
     })
 }
 
+fn command_from_independent_file(cx: &mut ev_gui::TestAppContext, closed: bool) {
+    use super::super::{fixture, workbench::Surface};
+    let (root, cx) = palette_root(cx);
+    let owner: Key = ("mac".into(), format!("{:032x}", 5));
+    let other: Key = ("mac".into(), format!("{:032x}", 6));
+    cx.update(|window, cx| {
+        crate::shortcuts::init(cx);
+        super::super::window_keys::window_keys(&root.downgrade(), window.window_handle(), cx);
+    });
+    let view = root.update(cx, |root, cx| {
+        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+        root.select_tab(&owner, cx);
+        let view = root.session.clone().unwrap();
+        view.update(cx, |view, cx| {
+            view.prefill("owner draft", cx);
+            view.show_file("a.rs", "file draft".into(), cx);
+            view.file_editor().unwrap().update(cx, |editor, cx| {
+                editor.saved("baseline".into(), cx);
+            });
+        });
+        view
+    });
+    cx.run_until_parked();
+    let file = Surface::File {
+        owner: owner.clone(),
+    };
+    root.update(cx, |root, cx| {
+        root.workbench
+            .move_to_column(super::super::workbench::Direction::Previous);
+        root.select_tab(&other, cx);
+        root.retained[&other].update(cx, |view, cx| view.prefill("other draft", cx));
+        if closed {
+            root.close_tab(&owner, cx);
+        }
+        root.activate_surface(&file, cx);
+        root.focus_composer(cx);
+        assert!(!root.workbench.visible(&owner));
+    });
+    cx.run_until_parked();
+    let editor = view.read_with(cx, |view, _| view.file_editor().unwrap());
+    let placement = root.read_with(cx, |root, _| {
+        let column = root
+            .workbench
+            .columns
+            .iter()
+            .find(|c| c.tabs.contains(&file))
+            .unwrap();
+        (
+            column.id,
+            column.tabs.iter().position(|tab| tab == &file).unwrap(),
+        )
+    });
+    cx.simulate_keystrokes("cmd-k");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        root.update(cx, |root, cx| {
+            let State::Open(palette, _) = &root.palette else {
+                panic!("Cmd-K did not open the palette")
+            };
+            let palette = palette.clone();
+            root.palette_event(
+                &palette,
+                &PaletteEvent::Run(Target::Command("/model")),
+                window,
+                cx,
+            );
+            assert_eq!(
+                root.workbench.focused,
+                Some(Surface::Session(owner.clone()))
+            );
+            assert!(root.workbench.visible(&owner));
+            assert_eq!(root.session.as_ref(), Some(&view));
+            assert_eq!(view.read(cx).capture_local(cx).1, "/model ");
+            assert_eq!(
+                root.retained[&other].read(cx).capture_local(cx).1,
+                "other draft"
+            );
+            assert_eq!(view.read(cx).file_editor().unwrap(), editor);
+            assert_eq!(editor.read(cx).text(), "file draft");
+            assert!(view.read(cx).dirty_file(cx));
+            let column = root
+                .workbench
+                .columns
+                .iter()
+                .find(|c| c.tabs.contains(&file))
+                .unwrap();
+            assert_eq!(
+                (
+                    column.id,
+                    column.tabs.iter().position(|tab| tab == &file).unwrap()
+                ),
+                placement
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear();
+        assert!(view.read(cx).box_focused(window, cx));
+    });
+    assert!(cx.debug_bounds("session-composer").is_some());
+}
+
+#[ev_gui::test]
+fn independent_file_command_reveals_hidden_owner(cx: &mut ev_gui::TestAppContext) {
+    command_from_independent_file(cx, false);
+}
+
+#[ev_gui::test]
+fn independent_file_command_mounts_closed_owner(cx: &mut ev_gui::TestAppContext) {
+    command_from_independent_file(cx, true);
+}
+
 #[ev_gui::test]
 fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut ev_gui::TestAppContext) {
     let (root, cx) = palette_root(cx);

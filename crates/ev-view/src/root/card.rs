@@ -715,7 +715,7 @@ impl Root {
         let items = self.menu_actions(&key, s);
         let can_move = s.is_some() && self.can_move_project(&key);
         let (beside, merge, swap) = (key.clone(), key.clone(), key.clone());
-        let mounted = self.workbench.columns.iter().any(|c| c.tabs.contains(&key));
+        let mounted = self.workbench.contains(&key);
         let menu = div()
             .id("session-menu")
             .occlude()

@@ -89,7 +89,7 @@ impl SessionView {
         if self.attaching.markup.is_some() {
             return;
         }
-        if self.files.visible
+        if self.file_focused()
             || self.draft.is_some()
             || self.changing.open
             || self.dictation.is_some()
@@ -450,7 +450,7 @@ impl SessionView {
     }
 
     pub(super) fn prepare_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.presentation.focused {
+        if self.presentation.focus != super::pane::Focus::Session {
             return;
         }
         self.prepare_search_reveal(window, cx);

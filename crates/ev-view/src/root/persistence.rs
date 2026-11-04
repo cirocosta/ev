@@ -158,7 +158,12 @@ impl Root {
         self.workbench = state.workbench;
         self.tabs = self.workbench.references();
         self.rebind_workbench(cx);
-        if let Some(key) = self.workbench.focused.clone()
+        if let Some(key) = self
+            .workbench
+            .focused
+            .as_ref()
+            .and_then(|s| s.session())
+            .cloned()
             && let Some(client) = self.client_for(&key.0)
         {
             self.select(key.0, key.1, &client, cx);
@@ -219,7 +224,12 @@ impl Root {
         self.bind_context_docks(cx);
         if self.selected.is_none()
             && self.page.is_none()
-            && let Some(key) = self.workbench.focused.clone()
+            && let Some(key) = self
+                .workbench
+                .focused
+                .as_ref()
+                .and_then(|s| s.session())
+                .cloned()
             && let Some(client) = self.client_for(&key.0)
         {
             self.select(key.0, key.1, &client, cx);
@@ -273,7 +283,7 @@ impl Root {
             None => (),
         }
         let mut state = Snapshot {
-            workbench: self.workbench.clone(),
+            workbench: self.workbench.session_projection(),
             surfaces: Vec::new(),
         };
         let mut drafts = BTreeMap::new();
@@ -563,7 +573,7 @@ impl Root {
             self.retained
                 .iter()
                 .filter(|(key, view)| {
-                    !self.workbench.visible(key) && view.read(cx).has_local_work(cx)
+                    !self.workbench.visible(*key) && view.read(cx).has_local_work(cx)
                 })
                 .map(|(key, _)| key.clone()),
         );
@@ -1262,6 +1272,68 @@ mod tests {
                 view.read(cx).capture_local(cx).0.fork_recoveries,
                 vec![active]
             );
+        });
+    }
+
+    #[ev_gui::test]
+    fn file_only_owner_persists_composer_without_restoring_transient_file(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::<Snapshot>::open(directory.path().to_path_buf()).unwrap());
+        let key = ("mac".into(), format!("{:032x}", 5));
+        let root = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root.persistence.store = Some(store.clone());
+            root.select_tab(&key, cx);
+            root.session.as_ref().unwrap().update(cx, |view, cx| {
+                view.recover_text("unsent composer", cx);
+                view.show_file("a.rs", "transient file draft".into(), cx);
+            });
+            root
+        });
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            root.close_tab_by_reader(&key, cx);
+            assert_eq!(root.workbench.references(), std::slice::from_ref(&key));
+            assert!(!root.tabs.contains(&key));
+            root.save_workbench(cx);
+            assert_eq!(
+                root.workbench.columns.len(),
+                1,
+                "saving must not mutate live placement"
+            );
+        });
+        store.flush().unwrap();
+        let restored = store.load().unwrap().unwrap();
+        assert_eq!(
+            restored.state.workbench.columns,
+            [] as [super::super::workbench::Column; 0]
+        );
+        assert_eq!(restored.state.surfaces.len(), 1);
+        assert_eq!(restored.state.surfaces[0].0, key);
+        assert!(
+            matches!(restored.drafts.get(&serde_json::to_string(&key).unwrap()), Some(Draft::Inline(text)) if text == "unsent composer")
+        );
+        let restarted = cx.new(|cx| {
+            let (_, rx) = async_channel::bounded(1);
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root.restore_record(restored, cx);
+            assert_eq!(
+                root.workbench.columns,
+                [] as [super::super::workbench::Column; 0]
+            );
+            assert!(root.file_tabs.is_empty());
+            assert_eq!(root.persistence.pending[&key].1, "unsent composer");
+            root.select_tab(&key, cx);
+            root
+        });
+        restarted.read_with(cx, |root, cx| {
+            let view = root.session.as_ref().unwrap().read(cx);
+            assert_eq!(view.box_text(cx), "unsent composer");
+            assert!(view.file_editor().is_none());
+            assert!(view.file_tab(cx).is_none());
         });
     }
 

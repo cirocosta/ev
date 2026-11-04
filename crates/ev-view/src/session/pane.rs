@@ -1,5 +1,5 @@
 //! Parts of the session view drawn as views of their own: the bar, the
-//! transcript, the inspector and the box. Each draws again only when the
+//! transcript, the file, the inspector and the box. Each draws again only when the
 //! session view notifies, so a frame that changes only the rest, such as
 //! a key typed in the box or a frame of the sidebar's dots, reuses them
 //! as they were drawn.
@@ -16,10 +16,17 @@ use ev_gui::{
 
 use super::SessionView;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Focus {
+    None,
+    Session,
+    File,
+}
+
 pub(super) struct Presentation {
     pub managed: bool,
     pub external: bool,
-    pub focused: bool,
+    pub focus: Focus,
 }
 
 type Draw = fn(
@@ -60,15 +67,45 @@ impl SessionView {
     }
 
     pub(crate) fn surface_mode(&mut self, external: bool, focused: bool, cx: &mut Context<Self>) {
-        if self.presentation.external != external || self.presentation.focused != focused {
+        let focus = if focused {
+            Focus::Session
+        } else if self.presentation.focus == Focus::Session {
+            Focus::None
+        } else {
+            self.presentation.focus
+        };
+        if self.presentation.external != external || self.presentation.focus != focus {
             if self.presentation.external != external {
                 self.surface_width.set(None);
                 self.surface_height.set(None);
             }
             self.presentation.external = external;
-            self.presentation.focused = focused;
+            self.presentation.focus = focus;
             cx.notify();
         }
+    }
+
+    pub(crate) fn file_surface(&self) -> AnyElement {
+        self.panes.file()
+    }
+
+    pub(crate) fn set_file_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
+        let focus = if focused {
+            Focus::File
+        } else if self.presentation.focus == Focus::File {
+            Focus::None
+        } else {
+            self.presentation.focus
+        };
+        if self.presentation.focus != focus {
+            self.presentation.focus = focus;
+            self.files.focus = focused;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn file_focused(&self) -> bool {
+        self.files.visible && (!self.presentation.managed || self.presentation.focus == Focus::File)
     }
 
     pub(crate) fn workbench_inspector(&self, cx: &App) -> Option<AnyElement> {
@@ -112,6 +149,7 @@ pub(super) fn tab_strip(view: &AnyView) -> AnyElement {
 pub(super) struct Panes {
     bar: Entity<Pane>,
     transcript: Entity<Pane>,
+    file: Entity<Pane>,
     inspector: Entity<Pane>,
     composer: Entity<Pane>,
     size: Rc<BoxSize>,
@@ -292,6 +330,10 @@ impl Panes {
                 .into_any_element()
         });
         let transcript = pane(draw_transcript);
+        let file = pane(|view, _, window, cx| {
+            view.file_pane(window, cx)
+                .unwrap_or_else(|| div().into_any_element())
+        });
         let inspector = pane(|view, entity, _, cx| {
             view.inspector(entity, cx)
                 .unwrap_or_else(|| div().into_any_element())
@@ -323,6 +365,7 @@ impl Panes {
             for pane in [
                 &panes.bar,
                 &panes.transcript,
+                &panes.file,
                 &panes.inspector,
                 &panes.composer,
             ] {
@@ -332,11 +375,20 @@ impl Panes {
         Self {
             bar,
             transcript,
+            file,
             inspector,
             composer,
             size,
             _notify: notify,
         }
+    }
+
+    pub(super) fn file(&self) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(AnyView::from(self.file.clone()).cached(fill(None)))
+            .into_any_element()
     }
 
     #[cfg(test)]

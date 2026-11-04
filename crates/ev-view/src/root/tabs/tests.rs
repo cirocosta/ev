@@ -3,7 +3,7 @@ use crate::{attention::Seen, root::fixture};
 use ev_gui::TestAppContext;
 
 #[ev_gui::test]
-fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
+fn independent_file_tab_name_stays_on_one_line(cx: &mut TestAppContext) {
     let key: Key = ("mac".into(), format!("{:032x}", 5));
     let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|_, cx| {
@@ -33,23 +33,17 @@ fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
             window.refresh();
             window.draw(cx).clear();
         });
-        let tab = cx.debug_bounds("conversation-tab-0").unwrap();
-        let prefix = cx.debug_bounds("file-session-prefix").unwrap();
+        let tab = cx
+            .debug_bounds("file-tab-00000000000000000000000000000005")
+            .unwrap();
+        assert!(cx.debug_bounds("file-session-prefix").is_none());
         let name = cx.debug_bounds("file-name").unwrap();
-        let close = cx.debug_bounds("close-conversation-tab-0").unwrap();
+        let close = cx
+            .debug_bounds("file-close-00000000000000000000000000000005")
+            .unwrap();
         assert_eq!(tab.size, ev_gui::size(px(TAB), px(theme::TABS)));
-        assert_eq!(prefix.size.width, px(38.));
-        assert_eq!(prefix.size.height, name.size.height, "single text line");
-        assert!(
-            prefix.top() >= tab.top(),
-            "prefix must fit above: {prefix:?}"
-        );
-        assert!(
-            prefix.bottom() <= tab.bottom(),
-            "prefix must fit below: {prefix:?}"
-        );
-        assert_eq!(prefix.center().y, name.center().y);
-        assert!(name.left() > prefix.right(), "leave room for the file icon");
+        assert!(name.top() >= tab.top());
+        assert!(name.bottom() <= tab.bottom());
         assert!(name.size.width > px(0.));
         assert!(name.right() <= close.left());
         assert!(close.right() <= tab.right());
@@ -59,7 +53,7 @@ fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
         if let Some(modified) = modified {
             assert!(modified.left() >= name.right());
             assert!(modified.right() <= close.left());
-            assert_eq!(modified.center().y, prefix.center().y);
+            assert_eq!(modified.center().y, name.center().y);
         }
     }
 }
@@ -367,21 +361,26 @@ fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut T
 }
 
 #[ev_gui::test]
-fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppContext) {
+fn close_tab_intercepts_clean_file_before_closing_session(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
         let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root
     });
-    root.update(cx, |root, cx| {
-        let key = ("mac".into(), format!("{:032x}", 5));
+    let key = ("mac".into(), format!("{:032x}", 5));
+    let view = root.update(cx, |root, cx| {
         root.select_tab(&key, cx);
         let view = root.session.clone().unwrap();
-        view.update(cx, |view, cx| view.open_workspace_file("a.rs", cx));
+        view.update(cx, |view, cx| view.show_file("a.rs", "clean".into(), cx));
+        view
+    });
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
         root.close_selected_tab(cx);
         assert_eq!(root.tabs.as_slice(), std::slice::from_ref(&key));
         assert_eq!(root.closed_tabs, Vec::<Key>::new());
+        assert!(view.read(cx).file_editor().is_none());
         assert!(!view.read(cx).composer_hidden());
         root.close_selected_tab(cx);
         assert_eq!(root.tabs, Vec::<Key>::new());
@@ -390,26 +389,36 @@ fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppCont
 }
 
 #[ev_gui::test]
-fn close_tab_keeps_dirty_visible_file_and_session(cx: &mut TestAppContext) {
+fn close_tab_keeps_dirty_independent_file_and_session(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
         let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root
     });
-    root.update(cx, |root, cx| {
-        let key = ("mac".into(), format!("{:032x}", 5));
+    let key = ("mac".into(), format!("{:032x}", 5));
+    let view = root.update(cx, |root, cx| {
         root.select_tab(&key, cx);
         let view = root.session.clone().unwrap();
         view.update(cx, |view, cx| {
-            view.open_workspace_file("a.rs", cx);
-            view.stage_file_draft(cx);
+            view.show_file("a.rs", "draft".into(), cx);
+            view.file_editor()
+                .unwrap()
+                .update(cx, |editor, cx| editor.saved("baseline".into(), cx));
         });
+        view
+    });
+    cx.run_until_parked();
+    root.update(cx, |root, cx| {
         root.close_selected_tab(cx);
-        assert_eq!(root.tabs, [key]);
+        assert_eq!(root.tabs, std::slice::from_ref(&key));
         assert_eq!(root.closed_tabs, Vec::<Key>::new());
-        assert!(view.read(cx).composer_hidden());
+        assert!(
+            !view.read(cx).composer_hidden(),
+            "the independent file does not cover the composer"
+        );
         assert!(view.read(cx).dirty_file(cx));
+        assert_eq!(root.workbench.focused, Some(Surface::File { owner: key }));
     });
 }
 
