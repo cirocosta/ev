@@ -253,7 +253,6 @@ impl Editor {
                 "Finish dictation or text composition before opening the draft editor.",
                 None,
                 &["OK"],
-                cx,
             ));
             return;
         }

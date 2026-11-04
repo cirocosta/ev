@@ -345,9 +345,6 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
 
     // macOS specific methods
-    fn get_title(&self) -> String {
-        String::new()
-    }
     fn titlebar_double_click(&self) {}
 
     // Linux specific methods

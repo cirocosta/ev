@@ -676,7 +676,7 @@ impl Root {
         );
         // schedule after the close hook releases the window borrow.
         self.exit_prompt = Some(cx.spawn(async move |this, cx| {
-            let answer = window.update(cx, |_, window, cx| {
+            let answer = window.update(cx, |_, window, _| {
                 window.activate_window();
                 window.prompt(
                     gpui::PromptLevel::Warning,
@@ -687,7 +687,6 @@ impl Root {
                     },
                     Some(&detail),
                     &["Cancel", "Quit Anyway"],
-                    cx,
                 )
             });
             let confirmed = match answer {
