@@ -1,4 +1,4 @@
-.PHONY: workers build install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -20,13 +20,6 @@ VIEW_PROFILE ?= release
 CLI_PROFILE ?= release
 VIEW_BIN = $(CARGO_TARGET_DIR)/$(if $(filter dev test,$(VIEW_PROFILE)),debug,$(VIEW_PROFILE))/ev-view
 VALIDATE_BIN := $(CARGO_TARGET_DIR)/release/ev-validate
-
-# the GUI is optional; the CLI and validation service build on a headless host.
-build:
-	cargo build --release -p ev-cli -p ev-validate
-	install -d bin
-	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev" bin/ev
-	install -m 0755 "$(VALIDATE_BIN)" bin/ev-validate
 
 # optimized local installs with debug info; share the existing release cache.
 dev-install:

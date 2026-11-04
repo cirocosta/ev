@@ -1,7 +1,3 @@
 /.agi.local/
-/bin/
-/ev
-/coverage.out
-/target/
-
 /dist/
+/target/

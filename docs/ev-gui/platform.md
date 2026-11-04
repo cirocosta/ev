@@ -273,8 +273,8 @@ methods, `cfg_attr(target_os = "linux", ..)` attributes, and Windows
 and GNOME fonts in the fallback stack. In practice:
 
 - The viewer runs only on macOS. The [Makefile](../../Makefile) says
-  "the viewer runs on macOS only; Linux is the server", installs the
-  viewer only on Darwin, and `make build` skips it.
+  "the viewer runs on macOS only; Linux is the server" and installs the
+  viewer only on Darwin.
 - ev-gui and the viewer crates still compile on Linux, and
   `cargo test --workspace` (`make test`) runs their tests there on the
   test platform. `make test-short` excludes the viewer crates.
