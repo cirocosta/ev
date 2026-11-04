@@ -382,7 +382,7 @@ enum Break {
     ImageAged,
     Other,
 }
-const AGED: &str = "was shown earlier and is left out now";
+const AGED: &str = "is left out of this request";
 fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
     rendered
         .windows(2)
