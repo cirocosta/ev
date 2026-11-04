@@ -1922,6 +1922,7 @@ name = "ev-remote"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "ev-client",
  "ev-protocol",
  "glob",
  "nix 0.31.3",

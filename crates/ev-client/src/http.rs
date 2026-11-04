@@ -44,7 +44,7 @@ impl std::fmt::Debug for Endpoint {
 }
 
 /// A connection that the response body reads from.
-enum Conn {
+pub enum Conn {
     Unix(UnixStream),
     Tcp(TcpStream),
 }
@@ -107,6 +107,45 @@ pub fn get(
     idle: Duration,
 ) -> io::Result<Response> {
     request(endpoint, "GET", path, client, None, (head, idle))
+}
+
+/// Sends a GET on a connection the caller opened, for a server with its
+/// own `Host` rule, and reads the whole answer by `until`. The connection
+/// is closed afterwards: it never enters the pool.
+pub fn get_on(
+    mut conn: Conn,
+    path: &str,
+    host: &str,
+    authorization: Option<&str>,
+    limit: usize,
+    until: Instant,
+) -> io::Result<(u16, Vec<u8>)> {
+    let fields = [path, host, authorization.unwrap_or_default()];
+    if fields.iter().any(|field| field.contains(['\r', '\n'])) {
+        return Err(invalid("a line break in a request header"));
+    }
+    let extra = authorization.map_or_else(String::new, |a| format!("Authorization: {a}\r\n"));
+    let wait = until.saturating_duration_since(Instant::now());
+    if wait.is_zero() {
+        return Err(too_long());
+    }
+    conn.set_read_timeout(Some(wait))?;
+    conn.set_write_timeout(Some(wait))?;
+    write!(
+        conn,
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n{extra}\r\n"
+    )?;
+    let exchange = Exchange::new(conn, None, Some(until), (wait, wait));
+    let response = exchange.answer().map_err(Failure::into_inner)?;
+    let mut body = Vec::new();
+    response
+        .body
+        .take(limit as u64 + 1)
+        .read_to_end(&mut body)?;
+    if body.len() > limit {
+        return Err(invalid("the response is too large"));
+    }
+    Ok((response.status, body))
 }
 
 /// Sends a GET that asks the server to answer 304 with no body when its
@@ -299,10 +338,7 @@ fn send(
             }
         }
         if until.is_some_and(|until| Instant::now() >= until) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the request took too long",
-            ));
+            return Err(too_long());
         }
         if let Some((mut file, position)) = start {
             file.seek(SeekFrom::Start(position))?;
@@ -361,8 +397,12 @@ impl<'a> Exchange<'a> {
     }
 
     fn run(mut self, head: &Head, body: Option<&mut Body>) -> Result<Response, Failure> {
-        let (wait, idle) = self.waits;
         self.write(head, body).map_err(Failure::Unsent)?;
+        self.answer()
+    }
+
+    fn answer(self) -> Result<Response, Failure> {
+        let (wait, idle) = self.waits;
         let mut reader = BufReader::new(DeadlineConn {
             conn: self.conn,
             until: self.until,
@@ -620,9 +660,7 @@ impl Read for DeadlineConn {
             let remaining = until
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
-                })?;
+                .ok_or_else(too_long)?;
             if let Err(error) = self.conn.set_read_timeout(Some(self.idle.min(remaining)))
                 && error.kind() != io::ErrorKind::InvalidInput
             {
@@ -796,6 +834,10 @@ impl<R: BufRead> Read for Chunked<R> {
         }
         Ok(n)
     }
+}
+
+fn too_long() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the request took too long")
 }
 
 fn incomplete(message: &str) -> io::Error {
@@ -1469,6 +1511,84 @@ mod gzip_tests {
         assert_eq!(text, "ok");
         assert!(!task.join().unwrap());
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod get_on_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn read_head(input: &mut impl BufRead) -> String {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(input.read_line(&mut head).unwrap(), 0);
+        }
+        head
+    }
+
+    #[test]
+    fn sends_exactly_its_head_and_never_keeps_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let conn = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let task = std::thread::spawn(move || {
+            let mut input = BufReader::new(listener.accept().unwrap().0);
+            let head = read_head(&mut input);
+            let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+            input.get_mut().write_all(answer).unwrap();
+            // a keep-alive answer still ends in a close.
+            assert_eq!(input.read(&mut [0]).unwrap(), 0);
+            head
+        });
+        let until = Instant::now() + Duration::from_secs(5);
+        let answer = get_on(Conn::Tcp(conn), "/x", "h.sock", Some("Basic a"), 2, until).unwrap();
+        assert_eq!(answer, (200, b"ok".to_vec()));
+        assert_eq!(
+            task.join().unwrap(),
+            "GET /x HTTP/1.1\r\nHost: h.sock\r\nConnection: close\r\nAuthorization: Basic a\r\n\r\n"
+        );
+        let (conn, _peer) = UnixStream::pair().unwrap();
+        assert!(get_on(Conn::Unix(conn), "/x", "h", Some("a\r\nb: c"), 2, until).is_err());
+    }
+
+    #[test]
+    fn limits_the_body_however_it_is_framed() {
+        let answer = |raw: &'static [u8], limit| {
+            let (conn, peer) = UnixStream::pair().unwrap();
+            let task = std::thread::spawn(move || {
+                let mut input = BufReader::new(peer);
+                read_head(&mut input);
+                input.get_mut().write_all(raw).unwrap();
+            });
+            let until = Instant::now() + Duration::from_secs(5);
+            let answer = get_on(Conn::Unix(conn), "/", "h", None, limit, until);
+            task.join().unwrap();
+            answer
+        };
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(answer(chunked, 3).unwrap(), (200, b"abc".to_vec()));
+        assert!(answer(chunked, 2).is_err());
+        assert!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1234", 3).is_err());
+        assert!(answer(b"HTTP/1.1 200 OK\r\n\r\n1234", 3).is_err());
+        assert!(answer(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n12", 4).is_err());
+    }
+
+    #[test]
+    fn trickled_bytes_do_not_extend_the_deadline() {
+        let (conn, mut peer) = UnixStream::pair().unwrap();
+        let task = std::thread::spawn(move || {
+            for byte in b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc" {
+                if peer.write_all(&[*byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        });
+        let start = Instant::now();
+        let until = start + Duration::from_millis(100);
+        assert!(get_on(Conn::Unix(conn), "/", "h", None, 3, until).is_err());
+        assert!(start.elapsed() < Duration::from_millis(500));
+        task.join().unwrap();
     }
 }
 
