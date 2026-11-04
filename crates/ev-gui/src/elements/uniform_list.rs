@@ -5,15 +5,13 @@
 //! elements with uniform height.
 
 use crate::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, Entity,
-    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement,
-    IsZero, LayoutId, ListSizingBehavior, Overflow, Pixels, Point, ScrollHandle, Size,
-    StyleRefinement, Styled, Window, point, size,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
+    Hitbox, InspectorElementId, InteractiveElement, Interactivity, IntoElement, IsZero, LayoutId,
+    ListSizingBehavior, Overflow, Pixels, ScrollHandle, Size, StyleRefinement, Styled, Window,
+    point, size,
 };
 use smallvec::SmallVec;
 use std::{cell::RefCell, cmp, ops::Range, rc::Rc};
-
-use super::ListHorizontalSizingBehavior;
 
 /// uniform_list provides lazy rendering for a set of items that are of uniform height.
 /// When rendered into a container with overflow-y: hidden and a fixed (or max) height,
@@ -42,7 +40,6 @@ where
         item_count,
         item_to_measure_index: 0,
         render_items: Box::new(render_range),
-        decorations: Vec::new(),
         interactivity: Interactivity {
             element_id: Some(id),
             base_style: Box::new(base_style),
@@ -50,7 +47,6 @@ where
         },
         scroll_handle: None,
         sizing_behavior: ListSizingBehavior::default(),
-        horizontal_sizing_behavior: ListHorizontalSizingBehavior::default(),
     }
 }
 
@@ -61,17 +57,14 @@ pub struct UniformList {
     render_items: Box<
         dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 64]>,
     >,
-    decorations: Vec<Box<dyn UniformListDecoration>>,
     interactivity: Interactivity,
     scroll_handle: Option<UniformListScrollHandle>,
     sizing_behavior: ListSizingBehavior,
-    horizontal_sizing_behavior: ListHorizontalSizingBehavior,
 }
 
 /// Frame state used by the [UniformList].
 pub struct UniformListFrameState {
     items: SmallVec<[AnyElement; 32]>,
-    decorations: SmallVec<[AnyElement; 2]>,
 }
 
 /// A handle for controlling the scroll position of a uniform list.
@@ -227,7 +220,6 @@ impl Element for UniformList {
             layout_id,
             UniformListFrameState {
                 items: SmallVec::new(),
-                decorations: SmallVec::new(),
             },
         )
     }
@@ -255,19 +247,9 @@ impl Element for UniformList {
                 - point(border.right + padding.right, border.bottom + padding.bottom),
         );
 
-        let can_scroll_horizontally = matches!(
-            self.horizontal_sizing_behavior,
-            ListHorizontalSizingBehavior::Unconstrained
-        );
-
         let longest_item_size = self.measure_item(None, window, cx);
-        let content_width = if can_scroll_horizontally {
-            padded_bounds.size.width.max(longest_item_size.width)
-        } else {
-            padded_bounds.size.width
-        };
         let content_size = Size {
-            width: content_width,
+            width: padded_bounds.size.width,
             height: longest_item_size.height * self.item_count + padding.top + padding.bottom,
         };
 
@@ -305,14 +287,6 @@ impl Element for UniformList {
                     if is_scrolled_vertically && scroll_offset.y < min_vertical_scroll_offset {
                         shared_scroll_offset.borrow_mut().y = min_vertical_scroll_offset;
                         scroll_offset.y = min_vertical_scroll_offset;
-                    }
-
-                    let content_width = content_size.width + padding.left + padding.right;
-                    let is_scrolled_horizontally =
-                        can_scroll_horizontally && !scroll_offset.x.is_zero();
-                    if is_scrolled_horizontally && content_width <= padded_bounds.size.width {
-                        shared_scroll_offset.borrow_mut().x = Pixels::ZERO;
-                        scroll_offset.x = Pixels::ZERO;
                     }
 
                     if let Some(deferred_scroll) = shared_scroll_to_item {
@@ -396,56 +370,16 @@ impl Element for UniformList {
                         for (mut item, ix) in items.into_iter().zip(visible_range.clone()) {
                             let item_origin = padded_bounds.origin
                                 + point(
-                                    if can_scroll_horizontally {
-                                        scroll_offset.x + padding.left
-                                    } else {
-                                        scroll_offset.x
-                                    },
+                                    scroll_offset.x,
                                     item_height * ix + scroll_offset.y + padding.top,
                                 );
-                            let available_width = if can_scroll_horizontally {
-                                padded_bounds.size.width + scroll_offset.x.abs()
-                            } else {
-                                padded_bounds.size.width
-                            };
                             let available_space = size(
-                                AvailableSpace::Definite(available_width),
+                                AvailableSpace::Definite(padded_bounds.size.width),
                                 AvailableSpace::Definite(item_height),
                             );
                             item.layout_as_root(available_space, window, cx);
                             item.prepaint_at(item_origin, window, cx);
                             frame_state.items.push(item);
-                        }
-
-                        let bounds = Bounds::new(
-                            padded_bounds.origin
-                                + point(
-                                    if can_scroll_horizontally {
-                                        scroll_offset.x + padding.left
-                                    } else {
-                                        scroll_offset.x
-                                    },
-                                    scroll_offset.y + padding.top,
-                                ),
-                            padded_bounds.size,
-                        );
-                        for decoration in &self.decorations {
-                            let mut decoration = decoration.as_ref().compute(
-                                visible_range.clone(),
-                                bounds,
-                                scroll_offset,
-                                item_height,
-                                self.item_count,
-                                window,
-                                cx,
-                            );
-                            let available_space = size(
-                                AvailableSpace::Definite(bounds.size.width),
-                                AvailableSpace::Definite(bounds.size.height),
-                            );
-                            decoration.layout_as_root(available_space, window, cx);
-                            decoration.prepaint_at(bounds.origin, window, cx);
-                            frame_state.decorations.push(decoration);
                         }
                     });
                 }
@@ -476,9 +410,6 @@ impl Element for UniformList {
                 for item in &mut request_layout.items {
                     item.paint(window, cx);
                 }
-                for decoration in &mut request_layout.decorations {
-                    decoration.paint(window, cx);
-                }
             },
         )
     }
@@ -489,48 +420,6 @@ impl IntoElement for UniformList {
 
     fn into_element(self) -> Self::Element {
         self
-    }
-}
-
-/// A decoration for a [`UniformList`]. This can be used for various things,
-/// such as rendering indent guides, or other visual effects.
-pub trait UniformListDecoration {
-    /// Compute the decoration element, given the visible range of list items,
-    /// the bounds of the list, and the height of each item.
-    fn compute(
-        &self,
-        visible_range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        scroll_offset: Point<Pixels>,
-        item_height: Pixels,
-        item_count: usize,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement;
-}
-
-impl<T: UniformListDecoration + 'static> UniformListDecoration for Entity<T> {
-    fn compute(
-        &self,
-        visible_range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        scroll_offset: Point<Pixels>,
-        item_height: Pixels,
-        item_count: usize,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        self.update(cx, |inner, cx| {
-            inner.compute(
-                visible_range,
-                bounds,
-                scroll_offset,
-                item_height,
-                item_count,
-                window,
-                cx,
-            )
-        })
     }
 }
 

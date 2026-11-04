@@ -896,7 +896,6 @@ pub struct Window {
     next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
-    pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
@@ -932,7 +931,6 @@ pub struct Window {
     focus_moved_while_drawing: Option<Option<FocusId>>,
     pending_input: Option<PendingInput>,
     pending_modifier: ModifierState,
-    pub(crate) pending_input_observers: SubscriberSet<(), AnyObserver>,
     pub(crate) client_inset: Option<Pixels>,
 }
 
@@ -1260,7 +1258,6 @@ impl Window {
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SubscriberSet::new(),
-            focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
@@ -1286,7 +1283,6 @@ impl Window {
             focus_moved_while_drawing: None,
             pending_input: None,
             pending_modifier: ModifierState::default(),
-            pending_input_observers: SubscriberSet::new(),
             client_inset: None,
         })
     }
@@ -1545,36 +1541,7 @@ impl Window {
         })
     }
 
-    pub(crate) fn dispatch_keystroke_observers(
-        &mut self,
-        event: &dyn Any,
-        action: Option<Box<dyn Action>>,
-        context_stack: Vec<KeyContext>,
-        cx: &mut App,
-    ) {
-        let Some(key_down_event) = event.downcast_ref::<KeyDownEvent>() else {
-            return;
-        };
-
-        cx.keystroke_observers.clone().retain(&(), move |callback| {
-            (callback)(
-                &KeystrokeEvent {
-                    keystroke: key_down_event.keystroke.clone(),
-                    action: action.as_ref().map(|action| action.boxed_clone()),
-                    context_stack: context_stack.clone(),
-                },
-                self,
-                cx,
-            )
-        });
-    }
-
-    pub(crate) fn dispatch_keystroke_interceptors(
-        &mut self,
-        event: &dyn Any,
-        context_stack: Vec<KeyContext>,
-        cx: &mut App,
-    ) {
+    pub(crate) fn dispatch_keystroke_interceptors(&mut self, event: &dyn Any, cx: &mut App) {
         let Some(key_down_event) = event.downcast_ref::<KeyDownEvent>() else {
             return;
         };
@@ -1585,8 +1552,6 @@ impl Window {
                 (callback)(
                     &KeystrokeEvent {
                         keystroke: key_down_event.keystroke.clone(),
-                        action: None,
-                        context_stack: context_stack.clone(),
                     },
                     self,
                     cx,
@@ -1983,12 +1948,6 @@ impl Window {
         if previous_focus_path != current_focus_path
             || previous_window_active != current_window_active
         {
-            if !previous_focus_path.is_empty() && current_focus_path.is_empty() {
-                self.focus_lost_listeners
-                    .clone()
-                    .retain(&(), |listener| listener(self, cx));
-            }
-
             let event = WindowFocusEvent {
                 previous_focus_path: if previous_window_active {
                     previous_focus_path
@@ -3778,14 +3737,14 @@ impl Window {
         }
 
         let Some(keystroke) = keystroke else {
-            self.finish_dispatch_key_event(event, dispatch_path, self.context_stack(), cx);
+            self.finish_dispatch_key_event(event, dispatch_path, cx);
             return;
         };
 
         cx.propagate_event = true;
-        self.dispatch_keystroke_interceptors(event, self.context_stack(), cx);
+        self.dispatch_keystroke_interceptors(event, cx);
         if !cx.propagate_event {
-            self.finish_dispatch_key_event(event, dispatch_path, self.context_stack(), cx);
+            self.finish_dispatch_key_event(event, dispatch_path, cx);
             return;
         }
 
@@ -3827,13 +3786,11 @@ impl Window {
                         .dispatch_tree
                         .flush_dispatch(currently_pending.keystrokes, &dispatch_path);
 
-                    window.pending_input_changed(cx);
                     window.replay_pending_input(to_replay, cx)
                 })
                 .log_err();
             }));
             self.pending_input = Some(currently_pending);
-            self.pending_input_changed(cx);
             cx.propagate_event = false;
             return;
         }
@@ -3841,26 +3798,17 @@ impl Window {
         for binding in match_result.bindings {
             self.dispatch_action_on_node(node_id, binding.action.as_ref(), cx);
             if !cx.propagate_event {
-                self.dispatch_keystroke_observers(
-                    event,
-                    Some(binding.action),
-                    match_result.context_stack,
-                    cx,
-                );
-                self.pending_input_changed(cx);
                 return;
             }
         }
 
-        self.finish_dispatch_key_event(event, dispatch_path, match_result.context_stack, cx);
-        self.pending_input_changed(cx);
+        self.finish_dispatch_key_event(event, dispatch_path, cx);
     }
 
     fn finish_dispatch_key_event(
         &mut self,
         event: &dyn Any,
         dispatch_path: SmallVec<[DispatchNodeId; 32]>,
-        context_stack: Vec<KeyContext>,
         cx: &mut App,
     ) {
         self.dispatch_key_down_up_event(event, &dispatch_path, cx);
@@ -3872,14 +3820,6 @@ impl Window {
         if !cx.propagate_event {
             return;
         }
-
-        self.dispatch_keystroke_observers(event, None, context_stack, cx);
-    }
-
-    fn pending_input_changed(&mut self, cx: &mut App) {
-        self.pending_input_observers
-            .clone()
-            .retain(&(), |callback| callback(self, cx));
     }
 
     fn dispatch_key_down_up_event(
@@ -3951,12 +3891,6 @@ impl Window {
             for binding in replay.bindings {
                 self.dispatch_action_on_node(node_id, binding.action.as_ref(), cx);
                 if !cx.propagate_event {
-                    self.dispatch_keystroke_observers(
-                        &event,
-                        Some(binding.action),
-                        Vec::default(),
-                        cx,
-                    );
                     continue 'replay;
                 }
             }

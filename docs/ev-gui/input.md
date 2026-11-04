@@ -138,9 +138,9 @@ flowchart TD
     G -- "prefix of a longer binding" --> H["store pending, start 1 s timer"]
     G -- "bindings matched" --> I["dispatch action of each binding until handled"]
     G -- "no binding" --> J["key listeners: capture root to focus, bubble back"]
-    I -- "handled" --> M["keystroke observers"]
+    I -- "handled" --> M["stop"]
     I -- "not handled" --> J
-    J --> K["modifiers listeners, keystroke observers"]
+    J --> K["modifiers listeners"]
     K -- "still propagating" --> L["platform input handler inserts text"]
 ```
 
@@ -157,10 +157,9 @@ flowchart TD
    is kept pending; a one-second timer replays it if no key follows.
    Keystrokes that stop matching are replayed first.
 6. For each matched binding, in precedence order, the action is dispatched
-   on the focused node. The first one a handler accepts stops the loop
-   and runs the keystroke observers.
+   on the focused node. The first one a handler accepts stops the loop.
 7. Otherwise key listeners run, capture from the root down and bubble from
-   the focused node up, then modifier listeners and keystroke observers.
+   the focused node up, then modifier listeners.
    A key still propagating goes back to the platform as text input.
 
 ## Actions

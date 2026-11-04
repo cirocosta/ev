@@ -71,7 +71,6 @@ struct StateInner {
     reset: bool,
     #[allow(clippy::type_complexity)]
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
-    scrollbar_drag_start_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
 }
 
@@ -132,16 +131,6 @@ impl ListMeasuringBehavior {
             ListMeasuringBehavior::Visible => {}
         }
     }
-}
-
-/// The horizontal sizing behavior to apply during layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ListHorizontalSizingBehavior {
-    /// List items' width can never exceed the width of the list.
-    #[default]
-    FitList,
-    /// List items' width may go over the width of the list, if any item is wider.
-    Unconstrained,
 }
 
 struct LayoutItemsResponse {
@@ -243,7 +232,6 @@ impl ListState {
             overdraw,
             scroll_handler: None,
             reset: false,
-            scrollbar_drag_start_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
         })));
         this.splice(0..0, item_count);
@@ -268,7 +256,6 @@ impl ListState {
             state.item_anchor = None;
             state.measuring_behavior.reset();
             state.logical_scroll_top = None;
-            state.scrollbar_drag_start_height = None;
             state.items.summary().count
         };
 
@@ -532,11 +519,7 @@ impl ListState {
         let mut cursor = state.items.cursor::<ListItemSummary>(());
         let summary: ListItemSummary =
             cursor.summary(&Count(logical_scroll_top.item_ix), Bias::Right);
-        let content_height = state.items.summary().height;
-        let drag_offset =
-            // if dragging the scrollbar, we want to offset the point if the height changed
-            content_height - state.scrollbar_drag_start_height.unwrap_or(content_height);
-        let offset = summary.height + logical_scroll_top.offset_in_item - drag_offset;
+        let offset = summary.height + logical_scroll_top.offset_in_item;
 
         Point::new(px(0.), -offset)
     }
@@ -999,10 +982,7 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let content_height = self.items.summary().height;
         let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
-        let drag_offset =
-            // if dragging the scrollbar, we want to offset the point if the height changed
-            content_height - self.scrollbar_drag_start_height.unwrap_or(content_height);
-        let new_scroll_top = (point.y - drag_offset).abs().max(px(0.)).min(scroll_max);
+        let new_scroll_top = point.y.abs().max(px(0.)).min(scroll_max);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.logical_scroll_top = None;

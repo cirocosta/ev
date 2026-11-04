@@ -156,7 +156,7 @@ creation do not run callbacks. They push an `Effect` onto
 | `NotifyGlobalObservers` | `set_global`, `update_global`, ... | run `global_observers` |
 | `Defer` | `defer`, observer activation | call the closure |
 | `RefreshWindows` | `refresh_windows` | mark every window dirty |
-| `EntityCreated` | `new` | run new-entity observers for the type |
+| `EntityCreated` | `new` | drop the handle it held, so a new entity lives until its turn |
 
 Entity `new` and `update`, window updates, `open_window`,
 `AsyncApp::update` and the test contexts' `update` all go through

@@ -33,11 +33,11 @@ use util::{ResultExt, debug_panic};
 use crate::{
     Action, ActionBuildError, ActionRegistry, Any, AnyView, AnyWindowHandle, AppContext, Asset,
     AssetSource, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DispatchPhase, DisplayId,
-    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, KeyContext,
-    Keymap, Keystroke, LayoutId, Menu, OwnedMenu, PathPromptOptions, Pixels, Platform,
-    PlatformAtlas, PlatformDisplay, Point, Render, RenderImage, RenderImageParams, Reservation,
-    SubscriberSet, Subscription, SvgRenderer, Task, TextSystem, Window, WindowAppearance,
-    WindowHandle, WindowId, WindowInvalidator, current_platform, hash, init_app_menus,
+    EventEmitter, FocusHandle, FocusMap, ForegroundExecutor, Global, KeyBinding, Keymap, Keystroke,
+    LayoutId, Menu, OwnedMenu, PathPromptOptions, Pixels, Platform, PlatformAtlas, PlatformDisplay,
+    Point, Render, RenderImage, RenderImageParams, Reservation, SubscriberSet, Subscription,
+    SvgRenderer, Task, TextSystem, Window, WindowAppearance, WindowHandle, WindowId,
+    WindowInvalidator, current_platform, hash, init_app_menus,
 };
 
 mod async_context;
@@ -229,9 +229,7 @@ type Listener = Box<dyn FnMut(&dyn Any, &mut App) -> bool + 'static>;
 pub(crate) type KeystrokeObserver =
     Box<dyn FnMut(&KeystrokeEvent, &mut Window, &mut App) -> bool + 'static>;
 type QuitHandler = Box<dyn FnOnce(&mut App) -> LocalBoxFuture<'static, ()> + 'static>;
-type WindowClosedHandler = Box<dyn FnMut(&mut App)>;
 type ReleaseListener = Box<dyn FnOnce(&mut dyn Any, &mut App) + 'static>;
-type NewEntityListener = Box<dyn FnMut(AnyEntity, &mut Option<&mut Window>, &mut App) + 'static>;
 
 /// Contains the state of the full application, and passed as a reference to a variety of callbacks.
 /// Other [Context] derefs to this type.
@@ -253,7 +251,6 @@ pub struct App {
     pub(crate) globals_by_type: FxHashMap<TypeId, Box<dyn Any>>,
     pub(crate) entities: EntityMap,
     pub(crate) window_update_stack: Vec<WindowId>,
-    pub(crate) new_entity_observers: SubscriberSet<TypeId, NewEntityListener>,
     pub(crate) windows: SlotMap<WindowId, Option<Box<Window>>>,
     /// The sprite atlases of the windows, once each: windows may share one.
     pub(crate) sprite_atlases: SmallVec<[Arc<dyn PlatformAtlas>; 1]>,
@@ -270,14 +267,12 @@ pub struct App {
     pub(crate) observers: SubscriberSet<EntityId, Handler>,
     // TypeId is the type of the event that the listener callback expects
     pub(crate) event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
-    pub(crate) keystroke_observers: SubscriberSet<(), KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SubscriberSet<(), KeystrokeObserver>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
     pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
     pub(crate) quit_observers: SubscriberSet<(), QuitHandler>,
     pub(crate) restart_observers: SubscriberSet<(), Handler>,
     pub(crate) restart_path: Option<PathBuf>,
-    pub(crate) window_closed_observers: SubscriberSet<(), WindowClosedHandler>,
     pub(crate) layout_id_buffer: Vec<LayoutId>, // We recycle this memory across layout requests.
     pub(crate) propagate_event: bool,
     pub(crate) window_invalidators_by_entity:
@@ -320,7 +315,6 @@ impl App {
                 http_client,
                 globals_by_type: FxHashMap::default(),
                 entities,
-                new_entity_observers: SubscriberSet::new(),
                 windows: SlotMap::with_key(),
                 sprite_atlases: SmallVec::new(),
                 image_views: image_views::ImageViews::default(),
@@ -337,13 +331,11 @@ impl App {
                 window_invalidators_by_entity: FxHashMap::default(),
                 event_listeners: SubscriberSet::new(),
                 release_listeners: SubscriberSet::new(),
-                keystroke_observers: SubscriberSet::new(),
                 keystroke_interceptors: SubscriberSet::new(),
                 global_observers: SubscriberSet::new(),
                 quit_observers: SubscriberSet::new(),
                 restart_observers: SubscriberSet::new(),
                 restart_path: None,
-                window_closed_observers: SubscriberSet::new(),
                 layout_id_buffer: Default::default(),
                 propagate_event: true,
                 quitting: false,
@@ -801,13 +793,7 @@ impl App {
                     Effect::Defer { callback } => {
                         self.apply_defer_effect(callback);
                     }
-                    Effect::EntityCreated {
-                        entity,
-                        tid,
-                        window,
-                    } => {
-                        self.apply_entity_created_effect(entity, tid, window);
-                    }
+                    Effect::EntityCreated { .. } => {}
                 }
             } else {
                 #[cfg(any(test, feature = "test-support"))]
@@ -914,26 +900,6 @@ impl App {
         callback(self);
     }
 
-    fn apply_entity_created_effect(
-        &mut self,
-        entity: AnyEntity,
-        tid: TypeId,
-        window: Option<WindowId>,
-    ) {
-        self.new_entity_observers.clone().retain(&tid, |observer| {
-            if let Some(id) = window {
-                self.update_window_id(id, {
-                    let entity = entity.clone();
-                    |_, window, cx| (observer)(entity, &mut Some(window), cx)
-                })
-                .expect("All windows should be off the stack when flushing effects");
-            } else {
-                (observer)(entity.clone(), &mut None, self)
-            }
-            true
-        });
-    }
-
     fn update_window_id<T, F>(&mut self, id: WindowId, update: F) -> Result<T>
     where
         F: FnOnce(AnyView, &mut Window, &mut App) -> T,
@@ -950,11 +916,6 @@ impl App {
             if window.removed {
                 cx.window_handles.remove(&id);
                 cx.windows.remove(id);
-
-                cx.window_closed_observers.clone().retain(&(), |callback| {
-                    callback(cx);
-                    true
-                });
             } else {
                 cx.windows.get_mut(id)?.replace(window);
             }
@@ -1150,9 +1111,8 @@ impl App {
     }
 
     /// Register a callback to be invoked when a keystroke is received by the application
-    /// in any window. Note that this fires _before_ all other action and event mechanisms have resolved
-    /// unlike [`App::observe_keystrokes`] which fires after. This means that `cx.stop_propagation` calls
-    /// within interceptors will prevent action dispatch
+    /// in any window. Note that this fires _before_ all other action and event mechanisms have resolved.
+    /// This means that `cx.stop_propagation` calls within interceptors will prevent action dispatch
     pub fn intercept_keystrokes(
         &mut self,
         mut f: impl FnMut(&KeystrokeEvent, &mut Window, &mut App) + 'static,
@@ -1495,8 +1455,6 @@ impl AppContext for App {
 
             cx.push_effect(Effect::EntityCreated {
                 entity: handle.clone().into_any(),
-                tid: TypeId::of::<T>(),
-                window: cx.window_update_stack.last().cloned(),
             });
 
             cx.entities.insert(slot, entity);
@@ -1620,10 +1578,10 @@ pub(crate) enum Effect {
     Defer {
         callback: Box<dyn FnOnce(&mut App) + 'static>,
     },
+    /// Keeps a new entity alive until its turn in the queue, even if its
+    /// handle is dropped in the update that created it.
     EntityCreated {
         entity: AnyEntity,
-        tid: TypeId,
-        window: Option<WindowId>,
     },
 }
 
@@ -1704,17 +1662,11 @@ pub struct AnyTooltip {
     pub check_visible_and_update: Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App) -> bool>,
 }
 
-/// A keystroke event, and potentially the associated action
+/// A keystroke event
 #[derive(Debug)]
 pub struct KeystrokeEvent {
     /// The keystroke that occurred
     pub keystroke: Keystroke,
-
-    /// The action that was resolved for the keystroke, if any
-    pub action: Option<Box<dyn Action>>,
-
-    /// The context stack at the time
-    pub context_stack: Vec<KeyContext>,
 }
 
 struct NullHttpClient;
