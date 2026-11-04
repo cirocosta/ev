@@ -361,7 +361,7 @@ impl Root {
         self.forget_renamed_titles();
         self.tell_voice(cx);
         self.follow_notifications(cx);
-        self.replace_projects();
+        self.place_projects();
         self.mark_shown(cx);
         self.sync_label(cx);
         self.refresh_machine_page(cx);

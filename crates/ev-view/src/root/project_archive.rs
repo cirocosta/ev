@@ -241,7 +241,7 @@ impl Root {
                     }
                 }
                 if root.archive_review.as_ref() == Some(&view) { root.archive_review = None; }
-                root.replace_projects();
+                root.place_projects();
                 if !errors.is_empty() { root.report("failed", "Project archive partially completed", errors.join("\n"), cx); }
                 cx.notify();
             });

@@ -87,7 +87,7 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
         archived: false,
     }]);
     let (root, cx) = window(cx, machines, false);
-    root.update(cx, |root, _| root.replace_projects());
+    root.update(cx, |root, _| root.place_projects());
     frame(&root, cx);
     root.read_with(cx, |root, _| {
         assert_eq!(
@@ -140,7 +140,7 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
 
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
-        root.replace_projects();
+        root.place_projects();
         cx.notify();
     });
     let sidebar = root.read_with(cx, |root, _| root.sidebar_view.clone());
@@ -743,7 +743,7 @@ fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     }]);
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
-        root.replace_projects();
+        root.place_projects();
         cx.notify();
     });
     for width in [1000., 600.] {
@@ -1199,7 +1199,7 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
         let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
         cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
         root.update(cx, |root, cx| {
-            root.replace_projects();
+            root.place_projects();
             root.hovered(super::card::Hover::Session(key.clone()), true, cx);
         });
         advance_context(cx, 401);
@@ -1264,7 +1264,7 @@ fn sidebar_context_drops_stale_questions() {
         let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
         cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
         root.update(cx, |root, cx| {
-            root.replace_projects();
+            root.place_projects();
             root.hovered(super::card::Hover::Session(key.clone()), true, cx);
         });
         advance_context(cx, 401);
@@ -1290,7 +1290,7 @@ fn sidebar_context_drops_stale_questions() {
                     question.id = "replacement-question".into();
                     question.questions[0].hint = "Replacement context".into();
                 }
-                root.replace_projects();
+                root.place_projects();
             }
             cx.notify();
         });
@@ -1836,7 +1836,7 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
     machines[0].work_projects = Ok(super::fixture::work_projects());
     let (root, cx) = window(cx, machines, false);
     root.update(cx, |root, cx| {
-        root.replace_projects();
+        root.place_projects();
         root.show_directory(cx);
         root.session_list_rows(None);
         assert!(root.facts.borrow().as_ref().unwrap().1.start.is_some());
