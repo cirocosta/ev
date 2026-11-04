@@ -26,7 +26,7 @@ use crate::{
     StyleRefinement, Styled, Task, TooltipId, Visibility, Window, WindowControlArea, point, px,
     size,
 };
-use refineable::Refineable;
+use ev_gui_refineable::Refineable;
 use rustc_hash::FxHashMap as HashMap;
 use smallvec::SmallVec;
 use stacksafe::{StackSafe, stacksafe};

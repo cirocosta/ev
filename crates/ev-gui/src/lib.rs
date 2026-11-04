@@ -76,10 +76,10 @@ pub use ctor::ctor;
 pub use element::*;
 pub use elements::*;
 pub use ev_gui_macros::{AppContext, IntoElement, Render, VisualContext, register_action, test};
+pub use ev_gui_refineable::*;
 pub use executor::*;
 pub use geometry::*;
 pub use global::*;
-pub use http_client;
 pub use input::*;
 pub use interactive::*;
 use key_dispatch::*;
@@ -91,7 +91,6 @@ pub use presented::{
     Presentation, PresentationClock, PresentationEvent, Presented, observe_presentations,
     observe_presents,
 };
-pub use refineable::*;
 pub use reveal::{FADE_MS, Reveal, animation_clock};
 pub use scene::*;
 pub use shared_string::*;

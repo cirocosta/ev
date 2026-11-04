@@ -7,11 +7,10 @@ license = "Apache-2.0"
 publish = false
 
 [lib]
-path = "src/refineable.rs"
 doctest = false
 
 [dependencies]
-derive_refineable = { path = "../ev-gui-derive-refineable", package = "ev-gui-derive-refineable" }
+ev-gui-derive-refineable = { path = "../ev-gui-derive-refineable" }
 
 [lints.rust]
 unexpected_cfgs = "allow"

@@ -42,19 +42,15 @@ it does not by itself stop `open_window`.
 ### Helper crates
 
 Each helper crate is a vendored copy of the matching gpui 0.2.2 crate.
-The packages are named `ev-gui-*` (so their libraries are `ev_gui_*`),
-and dependents rename them back to upstream's names, e.g.
-`sum_tree = { .., package = "ev-gui-sum-tree" }` in
-[ev-gui's Cargo.toml](../../crates/ev-gui/Cargo.toml). That keeps the
-vendored code unchanged: it still writes `sum_tree::`.
+The packages are named `ev-gui-*` and their libraries `ev_gui_*`.
 
-| Crate | Imported as | What it provides |
-| --- | --- | --- |
-| `ev-gui-refineable` | `refineable` | the `Refineable` trait behind `Style`/`StyleRefinement` |
-| `ev-gui-derive-refineable` | | `#[derive(Refineable)]` |
-| `ev-gui-macros` | `ev_gui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[ev_gui::test]`, and the style method generators |
-| `ev-gui-sum-tree` | `sum_tree` | the B-tree used by `list` and `tab_stop` |
-| `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
+| Crate | What it provides |
+| --- | --- |
+| `ev-gui-refineable` | the `Refineable` trait behind `Style`/`StyleRefinement` |
+| `ev-gui-derive-refineable` | `#[derive(Refineable)]` |
+| `ev-gui-macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[ev_gui::test]`, and the style method generators |
+| `ev-gui-sum-tree` | the B-tree used by `list` and `tab_stop` |
+| `ev-gui-http-client` | the `HttpClient` trait, used by `img` for URLs |
 
 ## The mental model
 
