@@ -148,8 +148,8 @@ on across frames, shows a pointer cursor, and toggles on click.
 ```rust
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, Pixels, Style, StyleRefinement,
-    Window, fill, hsla, prelude::*,
+    LayoutId, MouseButton, MouseDownEvent, Pixels, Style, StyleRefinement, Window, fill, hsla,
+    prelude::*,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -181,13 +181,9 @@ impl Element for Swatch {
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -198,7 +194,6 @@ impl Element for Swatch {
     fn prepaint(
         &mut self,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
@@ -214,7 +209,6 @@ impl Element for Swatch {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         (hitbox, on): &mut Self::PrepaintState,

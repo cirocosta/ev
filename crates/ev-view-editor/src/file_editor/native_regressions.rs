@@ -62,7 +62,6 @@ fn viewport_resize_keeps_cursor_visible(cx: &mut gpui::TestAppContext) {
         };
         let painted = element.prepaint(
             None,
-            None,
             Bounds::new(
                 point(px(0.), px(0.)),
                 size(px(200.), window.line_height() * 3.),
@@ -215,7 +214,6 @@ fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut gpui::TestApp
         };
         element.prepaint(
             None,
-            None,
             Bounds::new(
                 point(px(0.), px(0.)),
                 size(px(200.), window.line_height() * 3.),
@@ -240,7 +238,6 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
                 editor: editor.clone(),
             }
             .prepaint(
-                None,
                 None,
                 Bounds::new(point(px(12.), px(24.)), size(px(400.), height)),
                 &mut (),

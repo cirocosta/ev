@@ -7,9 +7,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Rgba, SharedString, Style, TextStyle, Window, fill, point, px,
-    quad, relative, size,
+    App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, IntoElement,
+    LayoutId, Pixels, Rgba, SharedString, Style, TextStyle, Window, fill, point, px, quad,
+    relative, size,
 };
 
 use super::{Code, Diff, Kind, LINE, MARKER, gutter};
@@ -39,14 +39,9 @@ impl Element for CodeLine {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -59,7 +54,6 @@ impl Element for CodeLine {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         _: &mut Window,
@@ -70,7 +64,6 @@ impl Element for CodeLine {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

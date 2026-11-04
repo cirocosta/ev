@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
-    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement,
-    Pixels, Render, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity,
-    Window, div, prelude::FluentBuilder, px, relative,
+    GlobalElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Render,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder, px, relative,
 };
 
 use super::SessionView;
@@ -486,14 +486,9 @@ impl Element for Measure {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -503,7 +498,6 @@ impl Element for Measure {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -529,7 +523,6 @@ impl Element for Measure {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),
@@ -560,13 +553,9 @@ impl Element for Surface {
     fn id(&self) -> Option<ElementId> {
         None
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -575,7 +564,6 @@ impl Element for Surface {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -595,7 +583,6 @@ impl Element for Surface {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

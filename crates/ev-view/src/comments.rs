@@ -7,9 +7,9 @@ use std::rc::Rc;
 use ev_protocol::Comment;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, DispatchPhase, Div, Element, ElementId, Entity,
-    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, MouseMoveEvent, ParentElement, Pixels, Position, Stateful,
-    StatefulInteractiveElement, Style, Styled, Window, div, prelude::FluentBuilder, px,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement, IntoElement, LayoutId,
+    MouseMoveEvent, ParentElement, Pixels, Position, Stateful, StatefulInteractiveElement, Style,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::cards::{clickable, link_button};
@@ -110,14 +110,9 @@ impl Element for Anchor {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -139,7 +134,6 @@ impl Element for Anchor {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -163,7 +157,6 @@ impl Element for Anchor {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         hitbox: &mut Hitbox,
