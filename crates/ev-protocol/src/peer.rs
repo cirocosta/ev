@@ -204,10 +204,7 @@ pub fn mail_id(from: &str, key: &str, to: &str) -> String {
 
 /// Whether `id` is a full session ID: 32 lowercase hexadecimal characters.
 pub fn valid_session(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::is_lower_hex(id, 32)
 }
 
 /// Whether `machine` is a route name that cannot break attributed framing:
@@ -222,10 +219,7 @@ pub fn valid_machine(machine: &str) -> bool {
 
 /// Whether `digest` is a SHA-256 digest in lowercase hexadecimal.
 pub fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::is_lower_hex(digest, 64)
 }
 
 /// The roles a public record, and so an excerpt, can have.

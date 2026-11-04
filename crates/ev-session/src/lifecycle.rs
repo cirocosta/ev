@@ -444,11 +444,7 @@ impl Manager {
         }
         let mut total = 0;
         for reference in references {
-            if reference.len() != 64
-                || !reference
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
+            if !ev_protocol::is_lower_hex(&reference, 64) {
                 return Err(SessionError::invalid("invalid attachment reference"));
             }
             let file = fs::OpenOptions::new()

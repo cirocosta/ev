@@ -1912,11 +1912,7 @@ impl VolumeInput {
             input.repository = parts.next().unwrap_or_default().into();
             input.branch = parts.next().unwrap_or_default().into();
             if let Some(commit) = parts.next() {
-                if commit.len() != 40
-                    || !commit
-                        .bytes()
-                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                {
+                if !crate::is_lower_hex(commit, 40) {
                     return Err(format!(
                         "input {spec:?} needs a full 40-character lowercase hexadecimal Git commit"
                     ));

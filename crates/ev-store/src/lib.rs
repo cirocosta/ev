@@ -47,12 +47,7 @@ pub(crate) fn hex(data: &[u8]) -> String {
     out
 }
 
-pub(crate) fn valid_hex(value: &str, size: usize) -> bool {
-    value.len() == size
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
+pub(crate) use ev_protocol::is_lower_hex as valid_hex;
 
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())

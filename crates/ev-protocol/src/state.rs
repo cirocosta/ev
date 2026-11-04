@@ -739,7 +739,7 @@ fn check_file_edit(edit: &crate::EditFacts) -> Result<(), String> {
     if !clean_path || edit.created {
         return Err("invalid file edit facts".into());
     }
-    if !valid_content_hash(&edit.before_hash) || !valid_content_hash(&edit.after_hash) {
+    if !crate::is_lower_hex(&edit.before_hash, 16) || !crate::is_lower_hex(&edit.after_hash, 16) {
         return Err("file edit needs content hashes".into());
     }
     if edit.before.len() > 256 << 10 {
@@ -755,18 +755,8 @@ fn check_file_edit(edit: &crate::EditFacts) -> Result<(), String> {
     Ok(())
 }
 
-fn valid_content_hash(hash: &str) -> bool {
-    hash.len() == 16
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    crate::is_lower_hex(id, 32)
 }
 
 fn check_observation_label(label: &crate::Label) -> Result<(), String> {

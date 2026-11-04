@@ -229,13 +229,7 @@ impl Manager {
                 }
                 .validate_source()
                 .map_err(dirty_as_conflict)?;
-                if !request.commit.is_empty()
-                    && (request.commit.len() != 40
-                        || !request
-                            .commit
-                            .bytes()
-                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)))
-                {
+                if !request.commit.is_empty() && !ev_protocol::is_lower_hex(&request.commit, 40) {
                     return Err(SessionError::invalid(
                         "a Git commit is a full 40-character lowercase hexadecimal ID",
                     ));

@@ -50,11 +50,7 @@ impl Request {
                 }
             }
             "status" => {
-                if self.report_id.len() != 32
-                    || !self
-                        .report_id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                if !ev_protocol::is_lower_hex(&self.report_id, 32)
                     || [&self.summary, &self.expected, &self.actual, &self.details]
                         .iter()
                         .any(|field| !field.is_empty())

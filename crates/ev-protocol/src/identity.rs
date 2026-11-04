@@ -8,11 +8,7 @@ pub struct OwnerId(String);
 
 impl OwnerId {
     pub fn new(value: String) -> Result<Self, &'static str> {
-        if value.len() != 32
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !crate::is_lower_hex(&value, 32) {
             return Err("owner ID must be exactly 32 lowercase hexadecimal characters");
         }
         Ok(Self(value))
