@@ -1,4 +1,5 @@
 use super::*;
+use crate::tests::Script;
 use crate::{Arc, BTreeMap, Config, fs, json, new_id};
 use ev_tools::worker::serve_socket;
 use std::collections::HashMap;
@@ -1136,65 +1137,16 @@ fn a_workspace_over_its_limit_says_how_to_close() {
     );
 }
 
-/// A model that answers with `replies` in turn and keeps each request's
-/// instructions.
-#[derive(Clone, Default)]
-struct Script {
-    replies: Arc<Mutex<std::collections::VecDeque<ev_protocol::model::Message>>>,
-    instructions: Arc<Mutex<Vec<String>>>,
-}
-
-impl ev_provider::Provider for Script {
-    fn model(&self) -> &'static str {
-        "test-model"
-    }
-    fn complete(
-        &self,
-        request: &ev_provider::Request,
-        _: &AtomicBool,
-        _: &mut dyn FnMut(ev_provider::Progress),
-    ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
-        self.instructions
-            .lock()
-            .unwrap()
-            .push(request.instructions.clone());
-        let message = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| {
-            ev_protocol::model::Message {
-                role: "assistant".into(),
-                text: "done".into(),
-                ..Default::default()
-            }
-        });
-        Ok(ev_provider::Response {
-            message,
-            ..Default::default()
-        })
-    }
-}
-
-impl crate::RuntimeFactory for Script {
-    fn provider(
-        &self,
-        _: &crate::Settings,
-    ) -> std::result::Result<Box<dyn ev_provider::Provider>, ev_provider::Error> {
-        Ok(Box::new(self.clone()))
-    }
-}
-
 impl Fixture {
     /// A fixture whose sessions' model makes `call` once, then is done.
     fn scripted(call: ev_protocol::model::ToolCall) -> (Self, Script) {
         let mut fixture = Self::new();
         let script = Script::default();
-        script
-            .replies
-            .lock()
-            .unwrap()
-            .push_back(ev_protocol::model::Message {
-                role: "assistant".into(),
-                tool_calls: vec![call],
-                ..Default::default()
-            });
+        script.reply(ev_protocol::model::Message {
+            role: "assistant".into(),
+            tool_calls: vec![call],
+            ..Default::default()
+        });
         let mut config = (*fixture.manager.config).clone();
         config.runtime = Some(Arc::new(script.clone()));
         fixture.manager.shutdown().unwrap();
@@ -1259,7 +1211,7 @@ fn a_pod_with_a_directory_of_its_own_journals_the_volumes_paths() {
         )
         .unwrap();
     crate::tests::done(&session);
-    let instructions = script.instructions.lock().unwrap()[0].clone();
+    let instructions = script.requests()[0].instructions.clone();
     assert!(
         instructions.contains(&format!("\n\nWorking directory: {}\n", instance.display())),
         "{instructions}"

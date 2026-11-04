@@ -1,69 +1,15 @@
 use super::*;
+use crate::Config;
 use crate::journal::AppendClass;
-use crate::{Config, RuntimeFactory};
+use crate::tests::Script;
 use ev_provider::{Error, Progress};
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone)]
-struct Script {
-    requests: Arc<Mutex<Vec<Request>>>,
-    replies: Arc<Mutex<VecDeque<model::Message>>>,
-    release: Arc<AtomicBool>,
-    disable: Option<Arc<AtomicBool>>,
-}
-impl Script {
-    fn new() -> Self {
-        Self {
-            requests: Arc::default(),
-            replies: Arc::default(),
-            release: Arc::new(AtomicBool::new(true)),
-            disable: None,
-        }
-    }
-    fn reply(&self, text: &str) {
-        lock(&self.replies).push_back(model::Message {
-            role: "assistant".into(),
-            text: text.into(),
-            ..Default::default()
-        });
-    }
-}
-impl Provider for Script {
-    fn model(&self) -> &'static str {
-        "script"
-    }
-    fn complete(
-        &self,
-        request: &Request,
-        cancel: &AtomicBool,
-        _progress: &mut dyn FnMut(Progress),
-    ) -> std::result::Result<Response, Error> {
-        lock(&self.requests).push(request.clone());
-        while !self.release.load(Ordering::Acquire) {
-            if cancel.load(Ordering::Acquire) {
-                return Err(Error::Cancelled);
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        if let Some(disable) = &self.disable {
-            disable.store(false, Ordering::Release);
-        }
-        Ok(Response {
-            message: lock(&self.replies)
-                .pop_front()
-                .unwrap_or_else(|| model::Message {
-                    role: "assistant".into(),
-                    text: "done".into(),
-                    ..Default::default()
-                }),
-            ..Default::default()
-        })
-    }
-}
-impl RuntimeFactory for Script {
-    fn provider(&self, _settings: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
-        Ok(Box::new(self.clone()))
+fn said(text: &str) -> model::Message {
+    model::Message {
+        role: "assistant".into(),
+        text: text.into(),
+        ..Default::default()
     }
 }
 fn fixture(script: Script, budget: usize) -> (PathBuf, Arc<Manager>, Arc<Background>) {
@@ -183,7 +129,7 @@ fn child_session(manager: &Manager, root: &Path) -> Arc<Session> {
 }
 #[test]
 fn thinking_evidence_is_not_companion_public_or_model_context() {
-    let (root, manager, background) = fixture(Script::new(), 20);
+    let (root, manager, background) = fixture(Script::default(), 20);
     let session = source_session(&manager, &root);
     {
         let mut owner = lock(&session.inner);
@@ -226,8 +172,8 @@ fn thinking_evidence_is_not_companion_public_or_model_context() {
 
 #[test]
 fn refresh_general_project_root_is_durable_and_idempotent() {
-    let script = Script::new();
-    script.reply(&label_reply());
+    let script = Script::default();
+    script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = general_project_session(&manager);
     let id = text(&session.info(), "id").to_owned();
@@ -260,7 +206,7 @@ fn refresh_general_project_root_is_durable_and_idempotent() {
 }
 #[test]
 fn refresh_refuses_children_and_companions_without_calling_a_provider() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script.clone(), 10);
     let child = child_session(&manager, &root);
     let parent = source_session(&manager, &root);
@@ -285,13 +231,13 @@ fn refresh_refuses_children_and_companions_without_calling_a_provider() {
 }
 #[test]
 fn tick_labels_general_roots_but_skips_children() {
-    let script = Script::new();
-    script.reply(&label_reply());
+    let script = Script::default();
+    script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
     let general = general_project_session(&manager);
     let child = child_session(&manager, &root);
     // the child's parent is a real ordinary root and is also eligible.
-    script.reply(&label_reply());
+    script.reply(said(&label_reply()));
     background.tick(&AtomicBool::new(false)).unwrap();
     assert_eq!(lock(&script.requests).len(), 2);
     assert!(lock(&general.inner).state.view.label.is_some());
@@ -300,7 +246,7 @@ fn tick_labels_general_roots_but_skips_children() {
 }
 #[test]
 fn refresh_rejects_closed_or_broken_sessions_without_calling_a_provider() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -332,8 +278,8 @@ fn refresh_rejects_closed_or_broken_sessions_without_calling_a_provider() {
 
 #[test]
 fn companion_is_tool_free_durable_and_does_not_regenerate_unchanged_sources() {
-    let script = Script::new();
-    script.reply(&label_reply());
+    let script = Script::default();
+    script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -366,7 +312,7 @@ fn companion_is_tool_free_durable_and_does_not_regenerate_unchanged_sources() {
 }
 #[test]
 fn durable_pending_reply_publishes_after_restart_without_provider_or_budget() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script.clone(), 0);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -391,9 +337,11 @@ fn durable_pending_reply_publishes_after_restart_without_provider_or_budget() {
 #[test]
 fn disabled_policy_skips_later_targets_without_storing_retry_errors() {
     let enabled = Arc::new(AtomicBool::new(true));
-    let mut script = Script::new();
-    script.disable = Some(enabled.clone());
-    script.reply(&label_reply());
+    let script = Script {
+        disable: Some(enabled.clone()),
+        ..Script::default()
+    };
+    script.reply(said(&label_reply()));
     let (root, manager, initial) = fixture(script.clone(), 10);
     let first = source_session(&manager, &root);
     let second = source_session(&manager, &root);
@@ -421,7 +369,7 @@ fn disabled_policy_skips_later_targets_without_storing_retry_errors() {
 }
 #[test]
 fn cancellation_stops_model_without_recording_exchange_or_losing_source() {
-    let script = Script::new();
+    let script = Script::default();
     script.release.store(false, Ordering::Release);
     let (root, manager, initial) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
@@ -450,7 +398,7 @@ fn cancellation_stops_model_without_recording_exchange_or_losing_source() {
 }
 #[test]
 fn companion_batches_bound_truncated_evidence_and_keep_shell_outcomes_explicit() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script, 10);
     let session = source_session(&manager, &root);
     {
@@ -652,8 +600,8 @@ fn shutdown_cancels_inflight_audit_and_joins_worker() {
 
 #[test]
 fn uncertain_companion_exchange_retries_exact_bytes_without_a_second_model_call() {
-    let script = Script::new();
-    script.reply(&label_reply());
+    let script = Script::default();
+    script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 1);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -765,7 +713,7 @@ fn panicking_background_provider_returns_without_waiting_for_timeout() {
             panic!("injected provider panic")
         }
     }
-    let (root, manager, background) = fixture(Script::new(), 10);
+    let (root, manager, background) = fixture(Script::default(), 10);
     let start = Instant::now();
     let error = background
         .complete_bounded(&PanicProvider, &Request::default(), &AtomicBool::new(false))
@@ -805,7 +753,7 @@ fn already_audited_cold_session_is_not_loaded_by_periodic_tick() {
 
 #[test]
 fn shutdown_cancels_provider_preparation_even_for_a_manual_call() {
-    let (root, manager, background) = fixture(Script::new(), 10);
+    let (root, manager, background) = fixture(Script::default(), 10);
     let started = AtomicBool::new(false);
     thread::scope(|scope| {
         let pending = scope.spawn(|| {
@@ -832,7 +780,7 @@ fn shutdown_cancels_provider_preparation_even_for_a_manual_call() {
 
 #[test]
 fn failed_scheduler_join_still_joins_sync_worker_and_closes_companions() {
-    let (root, manager, background) = fixture(Script::new(), 10);
+    let (root, manager, background) = fixture(Script::default(), 10);
     let id = new_id();
     drop(background.companion(&id).unwrap());
     let joined = Arc::new(AtomicBool::new(false));
@@ -890,7 +838,7 @@ fn native_source_session(manager: &Manager, root: &Path) -> Arc<Session> {
 
 #[test]
 fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = native_source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -903,7 +851,7 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
     let reply = |citation| {
         json!({"label":{"title":"Validation blocked","state":"working","summary":"Release blocked by validation"},"milestones":[{"seq":citation,"title":"Validation failed","detail":"Release remains blocked"}]}).to_string()
     };
-    script.reply(&reply(1));
+    script.reply(said(&reply(1)));
     assert!(background.observe(&id, &AtomicBool::new(false)).is_err());
     assert!(lock(&session.inner).state.view.label.is_none());
     let request = lock(&script.requests)[0].clone();
@@ -952,7 +900,7 @@ fn companion_request_omits_native_ciphertext_and_cites_later_outcome() {
     assert_eq!(last["exit_code"], 7);
     assert_eq!(last["running"], false);
     assert_eq!(fs::read(&path).unwrap(), durable);
-    script.reply(&reply(seq));
+    script.reply(said(&reply(seq)));
     let label = background.observe(&id, &AtomicBool::new(false)).unwrap();
     assert_eq!(label["through"], seq);
     assert_eq!(label["timeline"][0]["seq"], seq);
@@ -1081,8 +1029,8 @@ fn companion_source_projection_preserves_unknown_and_malformed_data() {
 
 #[test]
 fn companion_request_keeps_utf8_clipping_after_native_projection() {
-    let script = Script::new();
-    script.reply(&label_reply());
+    let script = Script::default();
+    script.reply(said(&label_reply()));
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
     {
@@ -1127,7 +1075,7 @@ fn companion_request_keeps_utf8_clipping_after_native_projection() {
 
 #[test]
 fn a_label_not_yet_due_leaves_its_session_unloaded() {
-    let script = Script::new();
+    let script = Script::default();
     let (root, manager, background) = fixture(script.clone(), 10);
     let session = source_session(&manager, &root);
     let id = text(&session.info(), "id").to_owned();
@@ -1167,7 +1115,7 @@ fn a_label_not_yet_due_leaves_its_session_unloaded() {
 
 #[test]
 fn ticks_unload_settled_sessions_and_leave_them_unloaded() {
-    let script = Script::new();
+    let script = Script::default();
     let root = std::env::temp_dir().join(format!("ev-background-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = Config::new(root.join("sessions"));

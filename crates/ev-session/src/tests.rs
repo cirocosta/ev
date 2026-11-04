@@ -22,19 +22,46 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A model that answers with `replies` in turn, then "done", and keeps each
+/// request. A cleared `release` holds its calls until it is set or they
+/// are cancelled.
 #[derive(Clone)]
-struct Script {
-    replies: Arc<Mutex<VecDeque<Message>>>,
-    requests: Arc<Mutex<Vec<Request>>>,
-    release: Arc<AtomicBool>,
+pub(crate) struct Script {
+    pub(crate) replies: Arc<Mutex<VecDeque<Message>>>,
+    pub(crate) requests: Arc<Mutex<Vec<Request>>>,
+    pub(crate) release: Arc<AtomicBool>,
+    pub(crate) usage: Usage,
+    /// Cleared as a reply is about to return.
+    pub(crate) disable: Option<Arc<AtomicBool>>,
+}
+impl Default for Script {
+    fn default() -> Self {
+        Self {
+            replies: Arc::default(),
+            requests: Arc::default(),
+            release: Arc::new(AtomicBool::new(true)),
+            usage: Usage::default(),
+            disable: None,
+        }
+    }
 }
 impl Script {
     fn new(messages: Vec<Message>) -> Self {
         Self {
             replies: Arc::new(Mutex::new(messages.into())),
-            requests: Arc::default(),
-            release: Arc::new(AtomicBool::new(true)),
+            usage: Usage {
+                input_tokens: 3,
+                output_tokens: 2,
+                ..Default::default()
+            },
+            ..Self::default()
         }
+    }
+    pub(crate) fn reply(&self, message: Message) {
+        lock(&self.replies).push_back(message);
+    }
+    pub(crate) fn requests(&self) -> Vec<Request> {
+        lock(&self.requests).clone()
     }
 }
 impl Provider for Script {
@@ -54,17 +81,16 @@ impl Provider for Script {
             }
             thread::sleep(Duration::from_millis(2));
         }
+        if let Some(disable) = &self.disable {
+            disable.store(false, Ordering::Release);
+        }
         Ok(Response {
             message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
                 role: "assistant".into(),
                 text: "done".into(),
                 ..Message::default()
             }),
-            usage: Usage {
-                input_tokens: 3,
-                output_tokens: 2,
-                ..Default::default()
-            },
+            usage: self.usage,
             ..Response::default()
         })
     }
