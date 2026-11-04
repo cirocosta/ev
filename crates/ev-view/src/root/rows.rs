@@ -246,7 +246,7 @@ impl Root {
         let action = if !pointed {
             None
         } else if archived(s) {
-            Some(Self::delete_button(&key, cx))
+            s.damaged.is_empty().then(|| Self::delete_button(&key, cx))
         } else {
             (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
         };

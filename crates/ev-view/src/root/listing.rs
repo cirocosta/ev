@@ -252,6 +252,7 @@ mod tests {
 
     fn session(id: &str, cwd: &str, repo: &str, parent: Option<(&str, &str)>) -> SessionInfo {
         SessionInfo {
+            damaged: String::new(),
             project_revision: 0,
             project_id: None,
             general: false,

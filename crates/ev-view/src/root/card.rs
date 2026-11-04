@@ -794,7 +794,7 @@ impl Root {
             })
             .child(Self::menu_next(cx))
             .children(
-                s.is_some_and(|s| s.status == SESSION_CLOSED)
+                s.is_some_and(|s| s.status == SESSION_CLOSED && s.damaged.is_empty())
                     .then(|| Self::menu_delete(&key, cx)),
             );
         Some(
