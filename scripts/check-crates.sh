@@ -1,23 +1,21 @@
 #!/bin/sh
 # clients, portable contracts, and reusable viewer crates have one-way dependencies.
 set -eu
-# capture first so Cargo failures cannot be hidden by the awk pipeline.
-tree=$(cargo tree -p ev-protocol --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 != "ev-protocol" { print "protocol depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
-tree=$(cargo tree -p ev-client --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 != "ev-client" && $1 != "ev-protocol" { print "client depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
-tree=$(cargo tree -p ev-view-ui --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 != "ev-view-ui" && $1 != "ev-protocol" && $1 != "ev-mermaid" && $1 !~ /^ev-gui/ { print "view-ui depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
-tree=$(cargo tree -p ev-view-editor --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 != "ev-view-editor" && $1 != "ev-view-ui" && $1 != "ev-protocol" && $1 != "ev-mermaid" && $1 !~ /^ev-gui/ { print "view-editor depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
-tree=$(cargo tree -p ev-view-document --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 != "ev-view-document" && $1 != "ev-view-editor" && $1 != "ev-view-ui" && $1 != "ev-client" && $1 != "ev-protocol" && $1 != "ev-mermaid" && $1 != "ev-visuals" && $1 != "ev-validate" && $1 !~ /^ev-gui/ { print "view-document depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
+
+# check_crate CRATE LABEL ALLOWED: ALLOWED is a regex of the ev crates CRATE may reach.
+check_crate() {
+    # capture first so Cargo failures cannot be hidden by the awk pipeline.
+    local tree
+    tree=$(cargo tree -p "$1" --edges normal,build,dev --prefix none --all-features)
+    printf '%s\n' "$tree" | awk -v label="$2" -v allowed="^($3)\$" '
+        $1 ~ /^ev-/ && $1 !~ allowed { print label " depends on " $1 > "/dev/stderr"; bad = 1 }
+        END { exit bad }'
+}
+
+check_crate ev-protocol protocol 'ev-protocol'
+check_crate ev-client client 'ev-client|ev-protocol'
+check_crate ev-view-ui view-ui 'ev-view-ui|ev-protocol|ev-mermaid|ev-gui.*'
+check_crate ev-view-editor view-editor 'ev-view-editor|ev-view-ui|ev-protocol|ev-mermaid|ev-gui.*'
+check_crate ev-view-document view-document 'ev-view-document|ev-view-editor|ev-view-ui|ev-client|ev-protocol|ev-mermaid|ev-visuals|ev-validate|ev-gui.*'
 # the UI framework is a foundation: it depends on no other ev crate.
-tree=$(cargo tree -p ev-gui --edges normal,build,dev --prefix none --all-features)
-printf '%s\n' "$tree" |
-    awk '$1 ~ /^ev-/ && $1 !~ /^ev-gui/ { print "gui depends on " $1 > "/dev/stderr"; bad=1 } END { exit bad }'
+check_crate ev-gui gui 'ev-gui.*'
