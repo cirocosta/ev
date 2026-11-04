@@ -1002,7 +1002,7 @@ pub fn count_tests(tests: u64, failed: u64) -> String {
     }
 }
 
-/// The tests a run of calls ran and how many failed, when it ran any.
+/// The tests a group of calls ran and how many failed, when it ran any.
 pub fn run_tests(calls: &[&ToolCallItem]) -> Option<(u64, u64)> {
     let totals = calls
         .iter()
@@ -1157,7 +1157,7 @@ fn line_changes(old: &str, new: &str) -> (u64, u64) {
     )
 }
 
-/// The lines a run of calls added and removed, summed.
+/// The lines a group of calls added and removed, summed.
 pub fn run_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
     calls.iter().fold((0, 0), |(added, removed), c| {
         let (a, r) = changes(&c.call, c.result.as_ref());

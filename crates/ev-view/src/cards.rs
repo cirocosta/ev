@@ -1,5 +1,5 @@
 //! The rows of a transcript: turn headers and footers, messages, tool
-//! calls and runs of them, approvals, and notes.
+//! calls and groups of them, approvals, and notes.
 
 use ev_protocol::{
     Approval, Decision, Note, Plan, STEP_DONE, STEP_IN_PROGRESS, Step, TURN_DONE, ToolCallItem,
@@ -1622,7 +1622,7 @@ pub fn activity(
     } else if failed > 0 {
         Status::Failed(String::new())
     } else {
-        run_status(calls, false)
+        run_status(calls)
     };
     // aggregate activity can stay live for thinking or an earlier process.
     let last = calls.last().filter(|call| running && call.result.is_none());
@@ -1736,10 +1736,10 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
     )
 }
 
-/// Fails a run when a call errs or stops, or when its last shell call
+/// Fails a group when a call errs or stops, or when its last shell call
 /// exits non-zero: earlier exits, such as tests run before a fix, are
 /// part of the work.
-fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
+fn run_status(calls: &[&ToolCallItem]) -> Status {
     let erred = calls
         .iter()
         .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
@@ -1748,15 +1748,14 @@ fn run_status(calls: &[&ToolCallItem], running: bool) -> Status {
         .rev()
         .find(|c| c.call.name == "shell")
         .is_some_and(|c| matches!(tools::status(&c.call, c.result.as_ref()), Status::Failed(_)));
-    let last = calls.last().filter(|_| running);
-    match (last, erred || ended_failing) {
-        (Some(_), _) => Status::Running,
-        (None, true) => Status::Failed(String::new()),
-        (None, false) => Status::Done,
+    if erred || ended_failing {
+        Status::Failed(String::new())
+    } else {
+        Status::Done
     }
 }
 
-/// The lines a run added and removed, as diff colors show them.
+/// The lines a group added and removed, as diff colors show them.
 fn sums(calls: &[&ToolCallItem]) -> Vec<(String, Tone)> {
     let (added, removed) = tools::run_changes(calls);
     [(added, "+", Tone::Added), (removed, "-", Tone::Removed)]

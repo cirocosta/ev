@@ -451,7 +451,7 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
     }
 }
 
-/// display projection uses a single activity disclosure, independent of raw runs.
+/// display projection uses a single activity disclosure.
 pub(super) fn shaped_rows(
     t: &Transcript,
     folds: &Folds,
