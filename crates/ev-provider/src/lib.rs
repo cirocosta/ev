@@ -183,6 +183,7 @@ impl From<serde_json::Error> for Error {
         Self::Json(e)
     }
 }
+const TRANSPORT_TIMED_OUT: &str = "provider transport timed out";
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         // invalid headers/URLs will never succeed on another identical attempt.
@@ -194,7 +195,7 @@ impl From<reqwest::Error> for Error {
             return Self::Connect("provider connection failed".into());
         }
         let kind = if e.is_timeout() {
-            "provider transport timed out"
+            TRANSPORT_TIMED_OUT
         } else if e.is_body() {
             "provider stream read failed"
         } else {
@@ -474,6 +475,9 @@ const RETRY_BUDGET: Duration = Duration::from_secs(600);
 const TRANSPORT_MAX_DELAY: Duration = Duration::from_secs(30);
 /// How many attempts a provider may answer in one ordinary call.
 pub(crate) const MAX_ATTEMPTS: usize = 5;
+/// How many sent attempts a call may make once one times out: each can wait
+/// out the whole idle timeout, and a peer this silent rarely recovers soon.
+const TIMED_OUT_ATTEMPTS: usize = 2;
 /// What one call may still retry. An attempt that reached the provider may be
 /// billed, so `limit` counts those. A connection that never formed sent nothing
 /// and costs only time, so an outage is bounded by `RETRY_BUDGET`.
@@ -542,7 +546,13 @@ impl Retries {
         // this attempt connected, so any outage is over.
         self.started = None;
         self.sent += 1;
-        if self.sent >= self.limit {
+        let timed_out = matches!(error, Error::Transport(m) if m.starts_with(TRANSPORT_TIMED_OUT));
+        let limit = if timed_out {
+            self.limit.min(TIMED_OUT_ATTEMPTS)
+        } else {
+            self.limit
+        };
+        if self.sent >= limit {
             return None;
         }
         retry_delay(self.sent, error)
@@ -756,6 +766,12 @@ mod retry_tests {
         assert_eq!(drops(MAX_ATTEMPTS), 4);
         assert_eq!(drops(3), 2);
         assert_eq!(drops(1), 0);
+
+        // a request ID may follow the message by now.
+        let timed_out = Error::Transport(format!("{TRANSPORT_TIMED_OUT} [request ID: x]"));
+        let mut silent = Retries::of(&Request::default(), MAX_ATTEMPTS);
+        assert!(silent.next(&timed_out).is_some());
+        assert_eq!(silent.next(&timed_out), None);
 
         let mut outage = Retries::of(&Request::default(), MAX_ATTEMPTS);
         let waits: Vec<_> = (0..12).map(|_| outage.next(&connect()).unwrap()).collect();
