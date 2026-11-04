@@ -15,7 +15,7 @@ headless test platform. Outside macOS, `current_platform` panics with
 "nanogpui runs only on macOS; use the test platform elsewhere"
 ([platform.rs](../../crates/ev-gui/src/platform.rs)). So on Linux you can
 build the viewer crates and run their tests, but you cannot open a window.
-The Makefile reflects this: `make install` adds `view-install` only on
+The Makefile reflects this: `make install` adds the local app only on
 Darwin.
 
 ## Build and run
@@ -23,7 +23,6 @@ Darwin.
 | Target | What it runs |
 |---|---|
 | `make view` | `cargo build --profile $(VIEW_PROFILE) -p ev-view` |
-| `make view-install` | `make view`, then installs `ev-view` into `BINDIR` (default `~/.cargo/bin`) through a temporary file and `mv` |
 | `make dev-install` | `make install` with release debug info and incremental builds off |
 
 `VIEW_PROFILE` defaults to `release`. The Makefile maps `dev` and `test`
