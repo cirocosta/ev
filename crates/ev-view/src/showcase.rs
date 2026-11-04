@@ -16,10 +16,7 @@ pub(crate) fn open() {
             crate::setup_fonts(cx);
             cx.set_global(crate::layout::Panes::default());
             cx.on_action(|_: &crate::Quit, cx| cx.quit());
-            cx.set_menus(vec![Menu {
-                name: "Feed showcase".into(),
-                items: vec![MenuItem::action("Quit showcase", crate::Quit)],
-            }]);
+            init_menu(cx);
             let bounds = Bounds::centered(None, size(px(1180.), px(860.)), cx);
             cx.open_window(
                 WindowOptions {
@@ -41,6 +38,14 @@ pub(crate) fn open() {
             .expect("open feed showcase");
             cx.activate(true);
         });
+}
+
+fn init_menu(cx: &mut App) {
+    cx.bind_keys([ev_gui::KeyBinding::new("cmd-q", crate::Quit, None)]);
+    cx.set_menus(vec![Menu {
+        name: "Feed showcase".into(),
+        items: vec![MenuItem::action("Quit showcase", crate::Quit)],
+    }]);
 }
 
 struct Showcase {
@@ -269,5 +274,21 @@ mod tests {
                 "new terminals respect the host expansion"
             );
         }
+    }
+    #[ev_gui::test]
+    fn showcase_quit_shortcut_dispatches_once(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        cx.set_global(crate::layout::Panes::default());
+        let (_, cx) = cx.add_window_view(|_, cx| Showcase::new(cx));
+        let quits = Rc::new(Cell::new(0));
+        let observed = quits.clone();
+        cx.update(|window, cx| {
+            init_menu(cx);
+            cx.on_action(move |_: &crate::Quit, _| observed.set(observed.get() + 1));
+            window.activate_window();
+        });
+        cx.simulate_keystrokes("cmd-q");
+        assert_eq!(quits.get(), 1);
     }
 }
