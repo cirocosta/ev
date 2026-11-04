@@ -3193,9 +3193,8 @@ impl ScrollHandle {
 #[cfg(test)]
 mod scroll_capture_tests {
     use crate::{
-        self as ev_gui, AppContext, Context, InteractiveElement, IntoElement, ParentElement,
-        Render, ScrollDelta, ScrollWheelEvent, Styled, TestAppContext, Window, div, point, px,
-        size,
+        AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollDelta,
+        ScrollWheelEvent, Styled, TestAppContext, Window, div, point, px, size,
     };
     use std::{cell::Cell, rc::Rc};
 

@@ -392,7 +392,6 @@ pub fn generate_list_of_all_registered_actions() -> impl Iterator<Item = MacroAc
 }
 
 mod no_action {
-    use crate as ev_gui;
     use std::any::Any as _;
 
     actions!(

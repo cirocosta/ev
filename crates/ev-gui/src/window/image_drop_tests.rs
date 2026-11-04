@@ -3,8 +3,8 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use image::{Frame, RgbaImage};
 
 use crate::{
-    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, RenderImage, StyleRefinement,
-    TestAppContext, Window, canvas, div, prelude::*, px,
+    AnyView, Context, Entity, IntoElement, Render, RenderImage, StyleRefinement, TestAppContext,
+    Window, canvas, div, prelude::*, px,
 };
 
 struct Pic {

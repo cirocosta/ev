@@ -1,8 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    self as ev_gui, AnyView, Context, Entity, InteractiveText, IntoElement, Modifiers, MouseButton,
-    Render, StyleRefinement, StyledText, TestAppContext, Window, div, point, prelude::*, px,
+    AnyView, Context, Entity, InteractiveText, IntoElement, Modifiers, MouseButton, Render,
+    StyleRefinement, StyledText, TestAppContext, Window, div, point, prelude::*, px,
 };
 
 struct Button(Rc<Cell<usize>>);

@@ -1,9 +1,9 @@
 use super::DispatchEventResult;
 use crate::{
-    self as ev_gui, AnyView, Context, DispatchPhase, Entity, ExternalPaths, FileDropEvent,
-    FocusHandle, InputEvent, IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Render, ScrollWheelEvent, StyleRefinement, TestAppContext,
-    VisualTestContext, Window, canvas, deferred, div, point, prelude::*, px,
+    AnyView, Context, DispatchPhase, Entity, ExternalPaths, FileDropEvent, FocusHandle, InputEvent,
+    IntoElement, MouseButton, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Render, ScrollWheelEvent, StyleRefinement, TestAppContext, VisualTestContext,
+    Window, canvas, deferred, div, point, prelude::*, px,
 };
 use std::{
     cell::{Cell, RefCell},

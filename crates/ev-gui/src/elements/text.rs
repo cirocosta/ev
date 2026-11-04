@@ -915,8 +915,7 @@ impl IntoElement for InteractiveText {
 #[cfg(test)]
 mod reveal_tests {
     use crate::{
-        self as ev_gui, Context, IntoElement, ParentElement as _, Render, Reveal, TestAppContext,
-        Window, div,
+        Context, IntoElement, ParentElement as _, Render, Reveal, TestAppContext, Window, div,
     };
     use std::rc::Rc;
 

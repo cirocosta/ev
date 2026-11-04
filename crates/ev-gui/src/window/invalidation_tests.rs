@@ -1,9 +1,8 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    self as ev_gui, AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _,
-    Render, StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
-    rgb,
+    AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
+    StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
 };
 
 /// A cached view that counts its renders.
