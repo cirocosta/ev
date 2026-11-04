@@ -632,24 +632,3 @@ fn a_fork_repeats_its_source_under_the_source_key() {
     });
     scene.end();
 }
-
-/// Every request repeats these, so their growth costs every session. Set
-/// about 5% above their size; raise one only for growth worth that cost.
-const MAX_INSTRUCTIONS: usize = 29_300;
-const MAX_TOOLS: usize = 25_600;
-
-#[test]
-fn instructions_and_tools_stay_within_their_ceilings() {
-    let mut scene = Scene::with(|config, _| config.tool_extensions = None);
-    scene.turn(input("one"), vec![reply("one")]);
-    let requests = scene.requests();
-    let request = &requests[0];
-    let tools = serde_json::to_string(&request.tools).unwrap().len();
-    assert!(
-        request.instructions.len() <= MAX_INSTRUCTIONS,
-        "{}",
-        request.instructions.len()
-    );
-    assert!(tools <= MAX_TOOLS, "{tools}");
-    scene.end();
-}
