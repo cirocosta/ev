@@ -783,18 +783,30 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let state = match self.readable_state(other) {
+            let folded = self
+                .capture_lifecycle(other)
+                .and_then(|events| validate_history(&events));
+            let state = match folded {
                 Ok(state) => state,
-                // removing a directory could destroy work this session did
-                // there. Anything else only leaves it behind, unsettled.
-                Err(error) if error.code == ErrorCode::Invalid && path.is_empty() => {
+                // a damaged session cannot be deleted, so it holds a removal
+                // only if that may destroy its work: deleting a volume, or
+                // archiving a workspace. Other deletes leave the directory.
+                Err(error) if error.code == ErrorCode::Invalid => {
+                    let removes =
+                        !path.is_empty() && (active_only || description["volume"].is_object());
+                    let holds = removes
+                        && self.readable_state(other).map_or(true, |state| {
+                            !(active_only && state.closed)
+                                && Path::new(text(&state.session, "cwd")).starts_with(path)
+                        });
+                    if holds {
+                        return Err(SessionError::invalid(format!(
+                            "session {other} may work in {path}, but its journal is damaged; repair or move {}: {error}",
+                            self.path(other).display()
+                        )));
+                    }
                     eprintln!("ev: session {other} not checked as a dependent: {error}");
                     continue;
-                }
-                Err(error) if error.code == ErrorCode::Invalid => {
-                    return Err(SessionError::invalid(format!(
-                        "session {other} may work in this workspace, but its journal is damaged: {error}"
-                    )));
                 }
                 Err(error) => return Err(error),
             };

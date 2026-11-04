@@ -388,21 +388,29 @@ fn a_damaged_journal_still_holds_the_workspace_it_works_in() {
     fs::write(&path, format!("{whole}not a record\n")).unwrap();
 
     let reopened = Manager::open(private_config(directory)).unwrap();
+    let volume = |path: &Path| json!({"volume":{"handle":"v"},"cwd":path});
     let workspace = |path: &Path| json!({"workspace":{"path":path}});
+    let other = root.join("other");
     let refused = reopened
-        .check_dependents(&owner, &workspace(&root), false)
+        .check_dependents(&owner, &volume(&root), false)
         .unwrap_err();
     assert!(refused.message.contains(&damaged), "{refused:?}");
     // its records before the damage say it works elsewhere.
     reopened
-        .check_dependents(&owner, &workspace(&root.join("other")), false)
+        .check_dependents(&owner, &volume(&other), false)
         .unwrap();
     // with nothing readable, it could work anywhere.
     fs::write(&path, "not a record\n").unwrap();
-    let refused = reopened
-        .check_dependents(&owner, &workspace(&root.join("other")), false)
-        .unwrap_err();
-    assert!(refused.message.contains(&damaged), "{refused:?}");
+    for (description, archive) in [(volume(&other), false), (workspace(&other), true)] {
+        let refused = reopened
+            .check_dependents(&owner, &description, archive)
+            .unwrap_err();
+        assert!(refused.message.contains(&damaged), "{refused:?}");
+    }
+    // deleting a session leaves a workspace in place, so nothing is at risk.
+    reopened
+        .check_dependents(&owner, &workspace(&other), false)
+        .unwrap();
     reopened.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
