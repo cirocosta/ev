@@ -639,7 +639,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     }
     call_text(
         &tool.call.name,
-        tools::call_verb(&tool.call, tool.result.as_ref()),
+        &tools::call_verb(&tool.call, tool.result.as_ref()),
         tools::display_hint_in(tool, cwd),
         color,
     )
@@ -962,7 +962,7 @@ pub fn tool(
             line.child(div().w(px(MARK_WIDTH)).flex_none())
         })
         .child(
-            if let Some(label) = tools::mcp::issue_label(&tool.call, mcp_preview) {
+            if let Some(label) = tools::mcp::issue_label(&tool.call, result, mcp_preview) {
                 div()
                     .flex_1()
                     .min_w_0()
