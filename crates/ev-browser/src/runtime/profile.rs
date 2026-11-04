@@ -1,7 +1,6 @@
 //! Private Chrome profiles, each held by a locked owner file, and the sweep
 //! that removes those no live owner holds.
 use crate::Result;
-use fs2::FileExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, File, OpenOptions},
@@ -24,7 +23,7 @@ pub(super) fn private_profile_in(root: &std::path::Path) -> Result<(tempfile::Te
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&pending)?;
-    lock.try_lock_exclusive()?;
+    lock.try_lock().map_err(std::io::Error::from)?;
     // publish only the locked inode; a concurrent sweep cannot see an unlocked owner.
     fs::rename(pending, profile.path().join(".ev-owner"))?;
     Ok((profile, lock))
@@ -35,7 +34,7 @@ pub(super) fn sweep_profiles() {
 struct ProfileLease<'a>(&'a File);
 impl Drop for ProfileLease<'_> {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(self.0);
+        let _ = self.0.unlock();
     }
 }
 pub(super) fn sweep_profiles_in(root: &std::path::Path) {
@@ -60,7 +59,7 @@ pub(super) fn sweep_profiles_in(root: &std::path::Path) {
         else {
             continue;
         };
-        if lock.try_lock_exclusive().is_ok() {
+        if lock.try_lock().is_ok() {
             let _lease = ProfileLease(&lock);
             let mut marker = String::new();
             let file = &lock;
@@ -99,7 +98,7 @@ mod tests {
         sweep_profiles_in(root.path());
         assert!(profile.path().exists());
         // concurrent subprocess forks can briefly inherit the open file description.
-        FileExt::unlock(&lock).unwrap();
+        lock.unlock().unwrap();
         drop(lock);
         sweep_profiles_in(root.path());
         assert!(!profile.path().exists());
@@ -113,7 +112,7 @@ mod tests {
         let mut child = command.spawn().unwrap();
         let mut marker = &lock;
         write!(marker, "{}", child.id()).unwrap();
-        FileExt::unlock(&lock).unwrap();
+        lock.unlock().unwrap();
         drop(lock);
         sweep_profiles_in(root.path());
         assert!(profile.path().exists());

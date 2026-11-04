@@ -11,7 +11,6 @@ serde_json.workspace = true
 base64 = "0.22"
 png = "0.18"
 command-fds = "0.3.3"
-fs2 = "0.4"
 libc = "0.2"
 url = "2"
 tempfile = "3"

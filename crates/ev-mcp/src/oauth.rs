@@ -5,7 +5,6 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -118,15 +117,15 @@ impl Auth {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             check_cancel(cancel)?;
-            match lock.try_lock_exclusive() {
+            match lock.try_lock() {
                 Ok(()) => break,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     if Instant::now() >= deadline {
                         return Err(err("MCP OAuth credential lock timed out"));
                     }
                     thread::sleep(Duration::from_millis(20));
                 }
-                Err(e) => return Err(e.into()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
         Ok((path, crate::config::LockGuard { file: lock }))
