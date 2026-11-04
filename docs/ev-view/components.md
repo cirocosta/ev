@@ -144,9 +144,8 @@ view decides what to do.
 ## The prompt editor
 
 ev-gui ships no text box. `Editor`
-([editor.rs](../../crates/ev-view-ui/src/editor.rs)) follows ev-gui's
-`examples/input.rs` and extends it to wrapped multi-line text, selection,
-the clipboard, input methods (marked text), and pasted images. It backs the
+([editor.rs](../../crates/ev-view-ui/src/editor.rs)) handles wrapped
+multi-line text, selection, the clipboard, input methods (marked text), and pasted images. It backs the
 composer, search boxes, and form fields. The vim-style file editor
 is a different component; see [documents](documents.md#the-file-editor).
 

@@ -136,8 +136,6 @@ tail, keeps their place. The rest of the API:
 - `scroll_by(px)`, `scroll_to(ListOffset)`, `scroll_to_reveal_item(ix)`,
   `logical_scroll_top()`, `bounds_for_item(ix)` (measured rows at or after
   the scroll top), and scrollbar helpers such as `scroll_px_offset_for_scrollbar()`.
-- `measure_all()` measures every row on the first layout: a correct
-  scrollbar, at a cost proportional to the row count.
 
 ## The sum tree
 
@@ -184,8 +182,7 @@ and read `cursor.start().count` and `.height` back.
 `Bias::Right` attaches a position on a boundary to the item after it.
 Splicing is `slice` to the range start, `seek_forward` past its end,
 `extend`, then `append` the `suffix()`. Summaries also prune: the `filter`
-cursor skips subtrees whose `has_focus_handles` is false. The tab order in
-[tab_stop.rs](../../crates/ev-gui/src/tab_stop.rs) uses the same crate.
+cursor skips subtrees whose `has_focus_handles` is false.
 
 ## Overlays: deferred and anchored
 

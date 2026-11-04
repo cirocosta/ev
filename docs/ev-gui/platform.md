@@ -70,7 +70,7 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | Lifecycle | `run`, `quit`, `activate`, `hide`, `on_quit`, `on_reopen` |
 | Windows and screens | `open_window`, `active_window`, `displays`, `primary_display`, `window_appearance` |
 | URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths` |
-| Menus | `set_menus`, `on_app_menu_action`, `on_will_open_app_menu`, `on_validate_app_menu_command` |
+| Menus | `set_menus`, `on_app_menu_action`, `on_validate_app_menu_command` |
 | System services | `set_cursor_style`, clipboard read/write |
 
 Callbacks are registered once, by the `App`, and
@@ -86,7 +86,7 @@ registers its callbacks on it. A backend window provides:
   `scale_factor`, `appearance`, `display`, `mouse_position`,
   `modifiers`, `capslock`, `is_active`, `is_fullscreen`.
 - **Commands:** `resize`, `activate`, `minimize`, `zoom`,
-  `toggle_fullscreen`, `set_background_appearance`, `prompt`.
+  `toggle_fullscreen`, `set_opaque_background`, `prompt`.
 - **Text input:** `set_input_handler` / `take_input_handler` (the IME
   bridge, see [input.md](input.md)).
 - **Event callbacks:** `on_input`, `on_active_status_change`,
@@ -161,27 +161,21 @@ cx.set_menus(vec![Menu {
 }]);
 ```
 
-`MenuItem` is `Separator`, `Action { name, action, os_action }` or
-`Submenu(Menu)`. `MacPlatform::create_menu_item`
+`MenuItem` is `Separator` or `Action { name, action }`. `MacPlatform::create_menu_item`
 builds an `NSMenuItem` per item and stores the action at the index
 given by the item's tag. For the shortcut it picks one binding: the
 first (earliest) binding for the action whose context predicate matches a
 default context holding `Workspace`, `Pane` and `Editor`, or the first
-binding if none matches. The menu shows it only if that binding is a
-single keystroke; a chord gets no shortcut. An
-`OsAction` (cut, copy, paste, select all) maps to the standard
-selector, so system panels such as the save dialog get the usual key
-commands. A menu named "Window" becomes the windows menu.
+binding if none matches. A menu named "Window" becomes the windows menu.
 
 `init_app_menus` wires the callbacks: choosing an item dispatches its
-action (`cx.dispatch_action`), validation asks
-`cx.is_action_available`, and opening a menu clears pending keystrokes.
+action (`cx.dispatch_action`), and validation asks
+`cx.is_action_available`.
 
 ### Windows
 
 [mac/window.rs](../../crates/ev-gui/src/platform/mac/window.rs)
-registers `EvGuiWindow` (`NSWindow`), `EvGuiPanel` (`NSPanel`, used for
-`WindowKind::PopUp`) and `EvGuiView` (`NSView`). The view receives
+registers `EvGuiWindow` (`NSWindow`) and `EvGuiView` (`NSView`). The view receives
 key, mouse, scroll and `NSTextInputClient` messages, and its
 `makeBackingLayer` returns the renderer's `CAMetalLayer`. The state is
 an `Arc<Mutex<MacWindowState>>` stored on both objects.

@@ -46,7 +46,6 @@ moves the value into the `EntityMap`, and returns an `Entity<T>`.
 | `AnyEntity` | a strong handle: id, `TypeId`, and a weak pointer to the ref counts |
 | `Entity<T>` | `AnyEntity` plus `PhantomData<fn(T) -> T>`; derefs to `AnyEntity` |
 | `WeakEntity<T>` | a weak handle; `upgrade()` returns `Option<Entity<T>>` |
-| `Reservation<T>` | from `reserve_entity`, so you know the id before `insert_entity` |
 
 The handle does not point at `T`. It is a reference count in
 `EntityRefCounts` ([entity_map.rs](../../crates/ev-gui/src/app/entity_map.rs)):
@@ -207,8 +206,8 @@ listeners, calls its release listeners with `&mut T`, and then drops
 the value. Register a release listener with `cx.on_release` for the
 entity itself (as
 [session/attaching.rs](../../crates/ev-view/src/session/attaching.rs)
-does to free resources), `cx.observe_release(&other, ..)` for another
-entity, or the `App` and `_in` variants.
+does to free resources), `App::observe_release(&other, ..)` for another
+entity.
 
 ## How windows learn what to redraw
 
@@ -248,9 +247,7 @@ type with `impl Global for T {}` ([global.rs](../../crates/ev-gui/src/global.rs)
 | `cx.default_global::<G>()` | inserts `G::default()` if missing; always queues a notification |
 | `cx.observe_global::<G>(\|cx\| ..)` | runs after notifications for `G` |
 
-The `ReadGlobal` and `UpdateGlobal` blanket traits let you write
-`Cache::global(cx)` and `Cache::update_global(cx, ..)`. `update_global`
-is a lease like `update`: the global is out of the map while the
+`update_global` is a lease like `update`: the global is out of the map while the
 closure runs, so reading or updating it again inside panics. Note that
 `remove_global`'s doc comment says it does not notify observers, but
 the code queues a notification.

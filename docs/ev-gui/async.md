@@ -86,7 +86,6 @@ async closures (`AsyncFnOnce`).
 | `Context::<T>::spawn(async move \|this, cx\| ..)` | foreground | `WeakEntity<T>`, `&mut AsyncApp` |
 | `Window::spawn(cx, async move \|cx\| ..)` | foreground | `&mut AsyncWindowContext` |
 | `AsyncApp::spawn`, `AsyncWindowContext::spawn` | foreground | a clone of the context |
-| `cx.background_spawn(fut)` (`AppContext`) | background | nothing; `fut` must be `Send` |
 | `cx.background_executor().spawn(fut)` | background | nothing |
 
 `Context::spawn` passes a `WeakEntity`, not an `Entity`, on purpose:

@@ -100,7 +100,7 @@ You mostly get it from the macro. It implements `AppContext`, so
 `cx.new(...)`, `entity.update(cx, ...)` and `read_with` work as in app code.
 
 - `update(|cx: &mut App| ...)` and `read(...)` give the `App`; globals have
-  `set_global`, `update_global`, `read_global`, `has_global`.
+  `set_global`, `update_global`, `has_global`.
 - `add_window_view(|window, cx| view)` opens a window the size of the test
   display and returns `(Entity<V>, &mut VisualTestContext)`; shadow `cx`
   with the second value. `add_window` returns a `WindowHandle<V>`;
