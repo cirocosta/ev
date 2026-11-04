@@ -341,7 +341,6 @@ pub(crate) fn mask(error: Error, key: &str) -> Error {
         Error::ContextLimit(s) => Error::ContextLimit(s.replace(key, "[redacted]")),
         Error::Credentials(s) => Error::Credentials(s.replace(key, "[redacted]")),
         Error::Transport(s) => Error::Transport(s.replace(key, "[redacted]")),
-        Error::Connect(s) => Error::Connect(s.replace(key, "[redacted]")),
         other => other,
     }
 }

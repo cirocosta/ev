@@ -865,8 +865,7 @@ pub(crate) fn with_request_id(mut error: Error, id: Option<&str>) -> Error {
             Error::Provider { message, .. }
             | Error::ContextLimit(message)
             | Error::Protocol(message)
-            | Error::Transport(message)
-            | Error::Connect(message) => Some(message),
+            | Error::Transport(message) => Some(message),
             _ => None,
         };
         if let Some(message) = message
