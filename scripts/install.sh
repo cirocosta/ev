@@ -3,15 +3,10 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
-[ "$#" -le 1 ] || {
-    echo 'usage: scripts/install.sh [--check]' >&2
+[ "$#" = 0 ] || {
+    echo 'usage: scripts/install.sh' >&2
     exit 2
 }
-case "${1-}" in '' | --check) ;; *)
-    echo 'usage: scripts/install.sh [--check]' >&2
-    exit 2
-    ;;
-esac
 bundle=
 artifacts=${WORKER_ARTIFACTS:-}
 auto_artifacts=
@@ -50,7 +45,6 @@ if [ -n "$artifacts" ]; then
         }
     done
 fi
-[ "${1-}" != --check ] || exit 0
 bin=${BINDIR:-"$HOME/.cargo/bin"}
 target=${CARGO_TARGET_DIR:-target}
 profile=${CLI_PROFILE:-release}
