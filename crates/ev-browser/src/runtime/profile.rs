@@ -2,7 +2,6 @@
 //! that removes those no live owner holds.
 use crate::Result;
 use fs2::FileExt;
-#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     fs::{self, File, OpenOptions},

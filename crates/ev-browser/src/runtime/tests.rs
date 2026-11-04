@@ -28,7 +28,7 @@ fn runtime(cdp: Cdp) -> Runtime {
         child: command.spawn().unwrap(),
         profile,
         profile_lock: lock,
-        socket: Some(cdp),
+        cdp: Some(cdp),
         diagnostics: None,
         cleanup: CleanupState::Active,
         deadline: Instant::now() + Duration::from_secs(45),

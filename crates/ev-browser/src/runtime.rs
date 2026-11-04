@@ -13,7 +13,6 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use command_fds::{CommandFdExt, FdMapping};
 use fs2::FileExt;
 use serde_json::{Value, json};
-#[cfg(unix)]
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -124,7 +123,7 @@ enum CleanupState {
 pub(crate) struct Runtime {
     child: Child,
     profile: tempfile::TempDir,
-    socket: Option<Cdp>,
+    cdp: Option<Cdp>,
     diagnostics: Option<Diagnostics>,
     cleanup: CleanupState,
     deadline: Instant,
@@ -176,7 +175,6 @@ impl Runtime {
         #[cfg(target_os = "linux")]
         command.arg("--password-store=basic");
         command.arg("about:blank");
-        #[cfg(unix)]
         command.process_group(0);
         command
             .fd_mappings(vec![
@@ -197,7 +195,7 @@ impl Runtime {
         let mut runtime = Self {
             child,
             profile,
-            socket: Some(cdp),
+            cdp: Some(cdp),
             diagnostics: None,
             cleanup: CleanupState::Active,
             deadline: Instant::now() + Duration::from_secs(10),
@@ -240,6 +238,11 @@ impl Runtime {
             return Err(error.into());
         }
         Ok(runtime)
+    }
+    fn cdp(&mut self) -> Result<&mut Cdp> {
+        self.cdp
+            .as_mut()
+            .ok_or_else(|| transport("browser connection closed"))
     }
     fn publish_group(&self) -> Result<()> {
         let marker = self.child.id().to_string();
@@ -303,24 +306,16 @@ impl Runtime {
         if text.len() > 16 << 20 {
             return Err(err("browser request exceeds 16 MiB"));
         }
-        self.socket
-            .as_mut()
-            .ok_or_else(|| transport("browser connection closed"))?
-            .send(&text, deadline, halt)?;
+        self.cdp()?.send(&text, deadline, halt)?;
         loop {
-            let frame = self
-                .socket
-                .as_mut()
-                .ok_or_else(|| transport("browser connection closed"))?
-                .read(deadline, halt)
-                .map_err(|mut error| {
-                    if abandonable && error.kind == crate::FailureKind::Deadline {
-                        error.kind = crate::FailureKind::Local;
-                        error.outcome = crate::ActionOutcome::Unchanged;
-                        error.message = "browser wait condition timed out".into();
-                    }
-                    error
-                })?;
+            let frame = self.cdp()?.read(deadline, halt).map_err(|mut error| {
+                if abandonable && error.kind == crate::FailureKind::Deadline {
+                    error.kind = crate::FailureKind::Local;
+                    error.outcome = crate::ActionOutcome::Unchanged;
+                    error.message = "browser wait condition timed out".into();
+                }
+                error
+            })?;
             let value: Value = serde_json::from_slice(&frame)
                 .map_err(|_| transport("invalid Chrome debugger response"))?;
             if value.get("id").and_then(Value::as_u64) == Some(id) {
@@ -340,17 +335,14 @@ impl Runtime {
         let mut message = json!({"id":self.next,"sessionId":session,"method":method});
         message["params"] = params;
         let cancel = AtomicBool::new(false);
-        self.socket
-            .as_mut()
-            .ok_or_else(|| transport("browser connection closed"))?
-            .send(
-                &message.to_string(),
-                Instant::now() + Duration::from_secs(2),
-                Halt {
-                    cancel: &cancel,
-                    closed: &cancel,
-                },
-            )
+        self.cdp()?.send(
+            &message.to_string(),
+            Instant::now() + Duration::from_secs(2),
+            Halt {
+                cancel: &cancel,
+                closed: &cancel,
+            },
+        )
     }
     fn guard_event(&mut self, event: &Value) -> Result<bool> {
         let method = event["method"].as_str().unwrap_or("");
@@ -1171,8 +1163,6 @@ impl Runtime {
             thread::sleep(Duration::from_millis(50));
         }
     }
-}
-impl Runtime {
     pub(crate) fn stop(&mut self) -> Result<()> {
         let group = nix::unistd::Pid::from_raw(
             i32::try_from(self.child.id())
@@ -1181,7 +1171,7 @@ impl Runtime {
         match self.cleanup {
             CleanupState::Done => return Ok(()),
             CleanupState::Active => {
-                self.socket.take();
+                self.cdp.take();
                 thread::sleep(Duration::from_millis(50));
                 // the unreaped leader anchors this group id until the final signal.
                 self.cleanup = CleanupState::Signaled(nix::sys::signal::killpg(
@@ -1437,13 +1427,8 @@ fn chrome_binary(environment: &BTreeMap<String, String>) -> Result<PathBuf> {
     ))
 }
 fn executable(path: &std::path::Path) -> bool {
-    path.metadata().is_ok_and(|m| {
-        #[cfg(unix)]
-        let permitted = m.permissions().mode() & 0o111 != 0;
-        #[cfg(not(unix))]
-        let permitted = true;
-        m.is_file() && permitted
-    })
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 fn url_matches(pattern: &str, address: &str) -> bool {
