@@ -67,35 +67,16 @@ pub fn overrides_for(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
-pub fn catalog(home: &Path, id: &str, adapter: &str) -> Vec<Model> {
-    let mut models = builtin(adapter);
-    for incoming in overrides_for(home, id, adapter) {
-        if incoming.id.is_empty() {
-            continue;
-        }
-        if let Some(existing) = models.iter_mut().find(|m| m.id == incoming.id) {
-            if incoming.context_tokens > 0 {
-                existing.context_tokens = incoming.context_tokens;
-            }
-            if incoming.vision.is_some() {
-                existing.vision = incoming.vision;
-            }
-            existing.auto_compact_tokens = incoming.auto_compact_tokens;
-        } else {
-            models.push(incoming);
-        }
+/// A local override's set fields on top of `value`.
+fn overlay(mut value: Model, local: &Model) -> Model {
+    if local.context_tokens > 0 {
+        value.context_tokens = local.context_tokens;
     }
-    models
-}
-pub fn describe(home: &Path, id: &str, adapter: &str, model: &str) -> Model {
-    let mut result = catalog(home, id, adapter)
-        .into_iter()
-        .find(|m| m.id == model)
-        .unwrap_or_else(|| self::model(model, 128_000, None));
-    if result.context_tokens == 0 {
-        result.context_tokens = 128_000;
+    if local.vision.is_some() {
+        value.vision = local.vision;
     }
-    result
+    value.auto_compact_tokens = local.auto_compact_tokens;
+    value
 }
 pub fn budget(home: &Path, id: &str, adapter: &str, model_id: &str) -> (usize, usize) {
     budget_with_window(home, id, adapter, model_id, 128_000)
@@ -174,25 +155,24 @@ pub fn describe_remote(
     cancel: &AtomicBool,
 ) -> Result<Model, Error> {
     crate::check_cancel(cancel)?;
-    if builtin(adapter).iter().any(|m| m.id == model_id) {
-        return Ok(describe(home, id, adapter, model_id));
+    if let Some(built) = builtin(adapter).into_iter().find(|m| m.id == model_id) {
+        // every override of a built-in model applies, in file order.
+        let merged = overrides_for(home, id, adapter)
+            .iter()
+            .filter(|m| m.id == model_id)
+            .fold(built, overlay);
+        return Ok(normalize(merged));
     }
     let local = overrides_for(home, id, adapter)
         .into_iter()
         .find(|m| m.id == model_id);
-    let overlay = |mut value: Model| {
-        if let Some(local) = &local {
-            if local.context_tokens > 0 {
-                value.context_tokens = local.context_tokens;
-            }
-            if local.vision.is_some() {
-                value.vision = local.vision;
-            }
-            value.auto_compact_tokens = local.auto_compact_tokens;
-        }
-        normalize(value)
+    let localize = |value: Model| {
+        normalize(match &local {
+            Some(local) => overlay(value, local),
+            None => value,
+        })
     };
-    let fallback = || overlay(model(model_id, 128_000, None));
+    let fallback = || localize(model(model_id, 128_000, None));
     if adapter != "openrouter" {
         return Ok(fallback());
     }
@@ -209,7 +189,7 @@ pub fn describe_remote(
         .get(base)
         .map(|models| models.iter().find(|m| m.id == model_id).cloned());
     if let Some(cached) = cached {
-        return Ok(cached.map_or_else(fallback, overlay));
+        return Ok(cached.map_or_else(fallback, localize));
     }
     let fetched = match openrouter_models(base, cancel) {
         Ok(models) => models,
@@ -220,7 +200,7 @@ pub fn describe_remote(
         .iter()
         .find(|m| m.id == model_id)
         .cloned()
-        .map_or_else(fallback, overlay);
+        .map_or_else(fallback, localize);
     let mut cache = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -281,7 +261,16 @@ mod tests {
             (2_000_000, 70000)
         );
         assert_eq!(
-            describe(home, "team", "codex", "gpt-6.1-sol").auto_compact_tokens,
+            describe_remote(
+                home,
+                "team",
+                "codex",
+                "gpt-6.1-sol",
+                "",
+                &AtomicBool::new(false)
+            )
+            .unwrap()
+            .auto_compact_tokens,
             25000
         );
     }
@@ -431,7 +420,8 @@ mod live_tests {
             br#"[{"id":"shared","context_tokens":700000,"vision":false}]"#,
         )
         .unwrap();
-        let model = describe(home, "codex", "chat", "shared");
+        let model =
+            describe_remote(home, "codex", "chat", "shared", "", &AtomicBool::new(false)).unwrap();
         assert_eq!(model.context_tokens, 700_000);
         assert_eq!(model.vision, Some(false));
     }
