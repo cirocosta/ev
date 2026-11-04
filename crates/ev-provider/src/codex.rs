@@ -174,8 +174,8 @@ impl Codex {
                     // an endpoint that cannot read the encoding reads the body as it is.
                     let refused=response.status().as_u16();
                     response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(false).send()=>r?};
-                    // a 400 for the plain body too was not about the encoding.
-                    if refused==415 || response.status().as_u16()!=400 {
+                    // a plain body that fails too says nothing about the encoding.
+                    if refused==415 || response.status().is_success() {
                         COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
                     }
                 }

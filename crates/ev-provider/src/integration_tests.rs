@@ -943,6 +943,10 @@ fn codex_compresses_large_bodies_and_falls_back_when_refused() {
         refused(),
         refused(),
         (200, done.clone()),
+        // a failure of the plain body says nothing about the encoding either.
+        refused(),
+        (403, "{\"error\":{\"message\":\"denied\"}}".to_owned()),
+        (200, done.clone()),
         // a refusal of the encoding.
         refused(),
         (200, done.clone()),
@@ -953,7 +957,7 @@ fn codex_compresses_large_bodies_and_falls_back_when_refused() {
         instructions: "a long instruction file ".repeat(4096),
         ..Request::default()
     };
-    for refused in [false, true, false, false, false] {
+    for refused in [false, true, false, true, false, false, false] {
         let result = provider.complete(&request, &AtomicBool::new(false), &mut |_| {});
         assert_eq!(result.is_err(), refused, "{:?}", result.err());
     }
@@ -977,7 +981,9 @@ fn codex_compresses_large_bodies_and_falls_back_when_refused() {
     // only as it is shows the encoding was refused, and later ones stay plain.
     assert_eq!(
         sent.iter().map(|(zstd, _)| *zstd).collect::<Vec<_>>(),
-        [true, true, false, true, true, false, false]
+        [
+            true, true, false, true, true, false, true, true, false, false
+        ]
     );
     assert!(sent.iter().all(|(_, body)| body == &sent[0].1));
     assert_eq!(sent[0].1["instructions"], request.instructions);
