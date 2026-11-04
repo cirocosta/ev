@@ -623,7 +623,7 @@ impl Session {
             }
             empty = 0;
             let mut recorded = serde_json::to_value(&message).expect("model message serializes");
-            recorded["call"] = json!({"start":chrono::Utc::now().checked_sub_signed(chrono::Duration::from_std(start.elapsed()).unwrap_or_default()),"duration_ms":start.elapsed().as_millis(),"usage":response.usage,"model":provider.model()});
+            recorded["call"] = model_call(start, provider.model(), &response.stats, response.usage);
             let message_seq = match self.record_with_sequence(recorded) {
                 Ok(seq) => seq,
                 Err(error) => return (usage, Some(error.to_string())),
@@ -1424,6 +1424,20 @@ impl Drop for ToolTurn {
     fn drop(&mut self) {
         self.0.end_turn();
     }
+}
+/// The `call` of a message a provider reply became.
+pub(crate) fn model_call(
+    start: Instant,
+    model: &str,
+    stats: &ev_provider::Stats,
+    usage: Usage,
+) -> Value {
+    let elapsed = start.elapsed();
+    let started = chrono::Utc::now()
+        .checked_sub_signed(chrono::Duration::from_std(elapsed).unwrap_or_default());
+    json!({"start":started,"duration_ms":elapsed.as_millis(),
+        "first_output_ms":stats.first_output.as_millis(),"retries":stats.retries,
+        "retry_wait_ms":stats.retry_wait.as_millis(),"usage":usage,"model":model})
 }
 pub(crate) fn estimate(provider: &dyn Provider, request: &Request) -> usize {
     request.instructions.len() / 3

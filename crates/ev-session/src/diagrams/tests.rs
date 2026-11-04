@@ -173,6 +173,12 @@ fn invalid_visual_records_tool_free_repair_and_exact_replacement_reference() {
     assert_eq!(outcomes.len(), 2);
     assert_eq!(outcomes[0]["status"], "requested");
     assert_eq!(outcomes[1]["status"], "corrected");
+    let events = fixture.session.events();
+    let replacement = events
+        .iter()
+        .find(|event| event["seq"] == outcomes[1]["replacement_seq"])
+        .unwrap();
+    assert_eq!(replacement["message"]["call"]["usage"]["output_tokens"], 3);
     assert_eq!(outcomes[0]["message_seq"], fixture.seq);
     let replacement = outcomes[1]["replacement_seq"].as_u64().unwrap();
     assert!(replacement > fixture.seq);

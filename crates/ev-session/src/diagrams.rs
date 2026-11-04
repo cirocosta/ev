@@ -100,6 +100,7 @@ impl Session {
                         return Ok(());
                     }
                     self.activity("repairing diagram");
+                    let start = std::time::Instant::now();
                     let response = self.complete_repair(provider, &request, cancel);
                     let response = match response {
                         Ok(response) => response,
@@ -137,7 +138,14 @@ impl Session {
                     if message.text.trim().is_empty() {
                         message.text = "[harness: diagram repair returned no replacement]".into();
                     }
-                    let replacement = self.record_with_sequence(serde_json::to_value(&message)?)?;
+                    let mut recorded = serde_json::to_value(&message)?;
+                    recorded["call"] = crate::runtime::model_call(
+                        start,
+                        provider.model(),
+                        &response.stats,
+                        response.usage,
+                    );
+                    let replacement = self.record_with_sequence(recorded)?;
                     let checked = ev_validate::check(&ev_validate::Request {
                         version: ev_validate::VERSION,
                         markdown: message.text,
