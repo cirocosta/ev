@@ -58,9 +58,9 @@ Resolution goes through these caches:
    if the family is not there, from the system, and picks the best weight
    and style with font-kit's `find_best_match`.
 
-`TextSystem::resolve_font` falls back through a fixed stack (`.ZedMono`,
-`.ZedSans`, `Helvetica`, ..., `Arial`) when a family fails to load, and
-panics only if none resolves. The names `.ZedSans`, `.ZedMono` and
+`TextSystem::resolve_font` falls back through a fixed stack (`.EvMono`,
+`.EvSans`, `Helvetica`, ..., `Arial`) when a family fails to load, and
+panics only if none resolves. The names `.EvSans`, `.EvMono` and
 `.SystemUIFont` are aliases for IBM Plex Sans, Lilex and the system UI
 font (`font_name_with_fallbacks`). The viewer registers its bundled
 fonts once at startup with `cx.text_system().add_fonts(..)`
