@@ -158,7 +158,7 @@ fn accepted_input_is_idempotent_and_observer_disconnect_does_not_cancel() {
     let input = input("hello");
     session.submit("client", input.clone()).unwrap();
     wait(|| !lock(&script.requests).is_empty());
-    let mut subscription = session.subscribe(0, "").unwrap();
+    let mut subscription = session.subscribe(0).unwrap();
     assert_eq!(
         subscription.take_replay().unwrap().len(),
         session.events().len()
@@ -209,7 +209,8 @@ fn reconnect_live_frame_restores_typed_activity_and_partial_text() {
         owner.activity = "waiting for fixture".into();
         owner.partial = "partial answer".into();
     }
-    let subscription = session.subscribe(0, "client").unwrap();
+    session.claim("client").unwrap();
+    let subscription = session.subscribe(0).unwrap();
     let live: ev_protocol::Live =
         serde_json::from_value(subscription.live["live"].clone()).unwrap();
     assert_eq!(live.status.activity, "waiting for fixture");
@@ -365,8 +366,8 @@ fn invalid_cursor_is_rejected_and_raw_future_payload_replays() {
             )
             .unwrap();
     }
-    assert!(session.subscribe(3, "").is_err());
-    let mut subscription = session.subscribe(1, "").unwrap();
+    assert!(session.subscribe(3).is_err());
+    let mut subscription = session.subscribe(1).unwrap();
     // replay forwards the journal's own bytes after the cursor.
     let id = text(&session.info(), "id").to_owned();
     let journal = fs::read(root.join("sessions").join(format!("{id}.jsonl"))).unwrap();
@@ -395,13 +396,13 @@ fn subscribe_replays_retained_lines_without_reading_the_journal() {
         .map(|byte| if *byte == b'\n' { b'\n' } else { b' ' })
         .collect();
     fs::write(&path, &blank).unwrap();
-    assert_eq!(session.subscribe(0, "").unwrap().replay, journal);
-    assert_eq!(session.subscribe(1, "").unwrap().replay, journal[first..]);
+    assert_eq!(session.subscribe(0).unwrap().replay, journal);
+    assert_eq!(session.subscribe(1).unwrap().replay, journal[first..]);
     let lines = memchr::memchr_iter(b'\n', &journal).count() as u64;
-    let end = session.subscribe(lines, "").unwrap();
+    let end = session.subscribe(lines).unwrap();
     assert_eq!(end.replay, b"");
     assert_eq!(end.next, lines);
-    let error = session.subscribe(lines + 1, "").err().unwrap();
+    let error = session.subscribe(lines + 1).err().unwrap();
     assert_eq!(error.code, ErrorCode::Cursor);
     drop(end);
     fs::write(&path, &journal).unwrap();
@@ -434,7 +435,7 @@ fn subscribing_to_a_closed_session_does_not_claim_it() {
     manager.archive(&id, "owner", true, false).unwrap();
     let session = manager.get(&id).unwrap();
     assert_eq!(session.claim("other").unwrap_err().code, ErrorCode::Closed);
-    let subscription = session.subscribe(0, "other").unwrap();
+    let subscription = session.subscribe(0).unwrap();
     // it still replays, and the controller stays as it was.
     assert_eq!(subscription.replay, fs::read(manager.path(&id)).unwrap());
     assert_eq!(subscription.live["live"]["controller"], "owner");
@@ -446,8 +447,8 @@ fn subscribing_to_a_closed_session_does_not_claim_it() {
 #[test]
 fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let first = session.subscribe(0, "").unwrap();
-    let second = session.subscribe(0, "").unwrap();
+    let first = session.subscribe(0).unwrap();
+    let second = session.subscribe(0).unwrap();
     {
         let mut owner = lock(&session.inner);
         session
@@ -508,7 +509,7 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
         .unwrap();
     assert_eq!(next["seq"], 3);
     assert_eq!(next["future"]["continued"], true);
-    let mut resumed = session.subscribe(1, "").unwrap();
+    let mut resumed = session.subscribe(1).unwrap();
     assert_eq!(resumed.take_replay().unwrap(), session.events()[1..]);
     drop(resumed);
     drop(second);
@@ -518,7 +519,7 @@ fn live_subscribers_share_frames_and_disconnect_without_changing_replay() {
 #[test]
 fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let slow = session.subscribe(0, "").unwrap();
+    let slow = session.subscribe(0).unwrap();
     {
         let mut owner = lock(&session.inner);
         for offset in 0..1024 {
@@ -560,7 +561,7 @@ fn full_live_queue_drops_transients_and_disconnects_before_a_durable_gap() {
             .iter()
             .all(|event| event["seq"].as_u64().unwrap_or_default() == 0)
     );
-    let mut resumed = session.subscribe(1, "").unwrap();
+    let mut resumed = session.subscribe(1).unwrap();
     let replay = resumed.take_replay().unwrap();
     assert_eq!(replay.len(), 1);
     assert_eq!(replay[0]["seq"], 2);
@@ -1654,7 +1655,7 @@ fn append_capacity_precedes_authority_validation_without_writing() {
 #[test]
 fn prompt_capture_keeps_idle_rejection_and_same_turn_publication() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
-    let subscription = session.subscribe(0, "").unwrap();
+    let subscription = session.subscribe(0).unwrap();
     let mut request = Request {
         instructions: "first policy".into(),
         tools: vec![ev_protocol::model::ToolSpec {

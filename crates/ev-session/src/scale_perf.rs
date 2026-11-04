@@ -615,7 +615,7 @@ fn turns(parents: u64, children: usize) -> Viewers {
     let open = |manager: &Manager, id: &str| {
         let begun = Instant::now();
         let session = manager.get(id).unwrap();
-        let subscription = session.subscribe(0, "").unwrap();
+        let subscription = session.subscribe(0).unwrap();
         let elapsed = begun.elapsed();
         drop(subscription);
         elapsed

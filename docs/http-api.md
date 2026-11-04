@@ -185,15 +185,12 @@ To follow a session:
 4. On 409 `cursor`, the log is shorter than `after`: drop state, restart at 0.
 5. Stop after a durable `close` record.
 
-Without `claim`, the stream attaches passively and does not keep the session
-loaded. While the session is unloaded it reads the journal; when the session
-loads or unloads, it attaches again from the cursor and sends another `live`
-frame. With `claim=1`, the stream loads the session, claims control for the
-`X-Ev-Client` value, and keeps it loaded while connected: the one `GET` with
-an effect, because control lasts exactly as long as the stream. Each
+The stream attaches passively and does not keep the session loaded. While the
+session is unloaded it reads the journal; when the session loads or unloads,
+it attaches again from the cursor and sends another `live` frame. Each
 subscriber queues up to 1024 frames. When the queue is full, transient frames
-are dropped. A durable frame that does not fit ends a claimed stream; a
-passive stream re-attaches from its cursor. See
+are dropped. A stream whose durable frame does not fit re-attaches from its
+cursor. See
 [stream.rs](../crates/ev-server/src/stream.rs).
 
 ### Other streams

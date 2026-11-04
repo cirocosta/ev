@@ -82,10 +82,10 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     title(&session, "first");
     let journaled = journal(&root);
 
-    let response = events(app.clone(), session_id(), 0, None).await.unwrap();
+    let response = events(app.clone(), session_id(), 0).await.unwrap();
     let mut body = response.into_body();
     // a second subscriber sees the same frames as the stream's.
-    let witness = session.subscribe(2, "").unwrap();
+    let witness = session.subscribe(2).unwrap();
     // durable records and live control frames, interleaved.
     title(&session, "second");
     title(&session, "third");
@@ -133,7 +133,7 @@ async fn streamed_bytes_match_per_subscriber_encoding_across_replay_and_reconnec
     assert_eq!(&now[journaled.len()..], durable);
     let third = published.iter().rfind(|frame| frame["seq"] == 4).unwrap();
     drop(body);
-    let response = events(app.clone(), session_id(), 3, None).await.unwrap();
+    let response = events(app.clone(), session_id(), 3).await.unwrap();
     let mut body = response.into_body();
     let mut resumed = Vec::new();
     read(&mut body, &mut resumed, third.line.len() + 1).await;
@@ -153,7 +153,7 @@ fn session_id() -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_live_frames_leave_in_fewer_writes() {
     let (root, app, session) = fixture();
-    let response = events(app.clone(), session_id(), 0, None).await.unwrap();
+    let response = events(app.clone(), session_id(), 0).await.unwrap();
     let mut body = response.into_body();
     let journaled = journal(&root);
     let mut received = Vec::new();
@@ -161,7 +161,7 @@ async fn waiting_live_frames_leave_in_fewer_writes() {
     let live = journaled.len() + memchr(&received[journaled.len()..]) + 1;
     read(&mut body, &mut received, live).await;
     // the stream reads nothing while these publish, so they wait.
-    let witness = session.subscribe(1, "").unwrap();
+    let witness = session.subscribe(1).unwrap();
     for n in 0..100 {
         let change = MetaChange {
             title: Some(format!("title {n}")),
@@ -247,7 +247,7 @@ async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() 
     let id = session_id();
     drop(session);
     unload(&app);
-    let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+    let response = events(app.clone(), id.clone(), 0).await.unwrap();
     let mut body = response.into_body();
     let mut received = Vec::new();
     let count = records(&journal(&root)).len();
@@ -271,7 +271,7 @@ async fn a_viewer_follows_an_unloaded_session_across_loads_without_loading_it() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_viewer_dropped_for_a_full_queue_gets_each_record_once() {
     let (root, app, session) = fixture();
-    let response = events(app.clone(), session_id(), 0, None).await.unwrap();
+    let response = events(app.clone(), session_id(), 0).await.unwrap();
     let mut body = response.into_body();
     let mut received = Vec::new();
     read_records(&mut body, &mut received, records(&journal(&root)).len()).await;
@@ -347,7 +347,7 @@ async fn deleting_a_followed_session_ends_its_streams() {
             .unwrap()
         };
         assert_eq!(app.sessions.loaded_infos().len(), usize::from(loaded));
-        let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+        let response = events(app.clone(), id.clone(), 0).await.unwrap();
         let mut body = response.into_body();
         let mut received = Vec::new();
         read_records(&mut body, &mut received, 2).await;
@@ -367,7 +367,7 @@ async fn a_dormant_stream_ends_at_shutdown_and_leaves_no_watch() {
     drop(session);
     unload(&app);
     for shutdown in [false, true] {
-        let response = events(app.clone(), id.clone(), 0, None).await.unwrap();
+        let response = events(app.clone(), id.clone(), 0).await.unwrap();
         let mut body = response.into_body();
         let mut received = Vec::new();
         read_records(&mut body, &mut received, 1).await;
@@ -387,49 +387,34 @@ async fn a_dormant_stream_ends_at_shutdown_and_leaves_no_watch() {
     app.sessions.shutdown().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_claiming_stream_keeps_the_session_loaded() {
-    let (_root, app, session) = fixture();
-    drop(session);
-    let response = events(app.clone(), session_id(), 0, Some("client".into()))
-        .await
-        .unwrap();
-    assert_eq!(app.sessions.unload_idle(Duration::ZERO).len(), 0);
-    drop(response);
-    app.sessions.shutdown().unwrap();
-}
-
 #[tokio::test(start_paused = true)]
 async fn heartbeats_carry_the_time_each_is_sent() {
     let (_root, app, session) = fixture();
     drop(session);
-    // a follower and a claiming stream build their pings apart.
-    for claim in [None, Some("client".to_owned())] {
-        let response = events(app.clone(), session_id(), 0, claim).await.unwrap();
-        let mut body = response.into_body();
-        let (mut received, mut pings) = (Vec::new(), Vec::new());
-        while pings.len() < 2 {
-            // the paused clock jumps to the next heartbeat.
-            let frame = tokio::time::timeout(Duration::from_secs(60), body.frame())
-                .await
-                .expect("stream frame")
-                .unwrap()
-                .unwrap();
-            let Ok(data) = frame.into_data() else {
-                continue;
-            };
-            received.extend_from_slice(&data);
-            while let Some(end) = received.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = received.drain(..=end).collect();
-                let frame: Value = serde_json::from_slice(&line).unwrap();
-                if frame["type"] == "ping" {
-                    pings.push(frame["time"].as_str().unwrap().to_owned());
-                }
+    let response = events(app.clone(), session_id(), 0).await.unwrap();
+    let mut body = response.into_body();
+    let (mut received, mut pings) = (Vec::new(), Vec::new());
+    while pings.len() < 2 {
+        // the paused clock jumps to the next heartbeat.
+        let frame = tokio::time::timeout(Duration::from_secs(60), body.frame())
+            .await
+            .expect("stream frame")
+            .unwrap()
+            .unwrap();
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        received.extend_from_slice(&data);
+        while let Some(end) = received.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = received.drain(..=end).collect();
+            let frame: Value = serde_json::from_slice(&line).unwrap();
+            if frame["type"] == "ping" {
+                pings.push(frame["time"].as_str().unwrap().to_owned());
             }
         }
-        assert_ne!(pings[0], pings[1]);
-        assert!(pings.iter().all(|time| time.ends_with('Z')), "{pings:?}");
     }
+    assert_ne!(pings[0], pings[1]);
+    assert!(pings.iter().all(|time| time.ends_with('Z')), "{pings:?}");
     app.sessions.shutdown().unwrap();
 }
 

@@ -13,31 +13,12 @@ pub(crate) mod perf;
 mod tests;
 
 pub(crate) enum Source {
-    Session(ev_session::Subscription),
     Memory(ev_store::memory::Watcher),
     Notifications(ev_store::notify::Subscription),
 }
 impl Source {
-    /// A session frame already waiting, if any.
-    fn ready_line(&mut self) -> Option<Bytes> {
-        match self {
-            Self::Session(subscription) => subscription
-                .receiver
-                .try_recv()
-                .ok()
-                .map(|published| published.line),
-            Self::Memory(_) | Self::Notifications(_) => None,
-        }
-    }
     async fn next_line(&mut self) -> Result<Bytes, ()> {
         match self {
-            // the session encoded each frame once for all its subscribers.
-            Self::Session(subscription) => subscription
-                .receiver
-                .recv_async()
-                .await
-                .map(|published| published.line)
-                .map_err(|_| ()),
             Self::Memory(watcher) => {
                 let event = watcher.receiver.recv_async().await.map_err(|_| ())?;
                 line(&event).map(Bytes::from).map_err(|_| ())
@@ -49,37 +30,13 @@ impl Source {
         }
     }
 }
-pub(crate) async fn events(
-    app: App,
-    id: String,
-    after: u64,
-    claim: Option<String>,
-) -> Result<Response, ServerError> {
-    if claim.is_none() {
-        let sessions = app.sessions.clone();
-        let attach_id = id.clone();
-        let attached = tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after))
-            .await
-            .map_err(|error| ServerError::internal(error.to_string()))??;
-        return Ok(follow(app, id, attached));
-    }
+pub(crate) async fn events(app: App, id: String, after: u64) -> Result<Response, ServerError> {
     let sessions = app.sessions.clone();
-    let mut subscription = tokio::task::spawn_blocking(move || {
-        sessions
-            .get(&id)?
-            .subscribe(after, claim.as_deref().unwrap_or(""))
-    })
-    .await
-    .map_err(|error| ServerError::internal(error.to_string()))??;
-    let journaled = std::mem::take(&mut subscription.replay);
-    let live = subscription.live.clone();
-    Ok(values(
-        app,
-        journaled,
-        vec![live],
-        Source::Session(subscription),
-        crate::ping,
-    ))
+    let attach_id = id.clone();
+    let attached = tokio::task::spawn_blocking(move || sessions.attach(&attach_id, after))
+        .await
+        .map_err(|error| ServerError::internal(error.to_string()))??;
+    Ok(follow(app, id, attached))
 }
 pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError> {
     let store = app.memory.clone();
@@ -91,35 +48,15 @@ pub(crate) async fn memory(app: App, after: u64) -> Result<Response, ServerError
         .map(|version| json!(version))
         .collect::<Vec<_>>();
     replay.push(json!({"type":"ready"}));
-    Ok(values(
-        app,
-        Vec::new(),
-        replay,
-        Source::Memory(watcher),
-        || json!({"type":"ping"}),
-    ))
+    Ok(values(app, replay, Source::Memory(watcher)))
 }
-/// Stream `journaled` NDJSON bytes as they are, then `replay`, then live
-/// frames from `source`, with a `ping` built for each heartbeat.
-pub(crate) fn values(
-    app: App,
-    journaled: Vec<u8>,
-    replay: Vec<Value>,
-    mut source: Source,
-    ping: fn() -> Value,
-) -> Response {
+/// Stream `replay`, then live frames from `source`, with a `ping` for each
+/// heartbeat.
+pub(crate) fn values(app: App, replay: Vec<Value>, mut source: Source) -> Response {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(8);
     tokio::spawn(async move {
         let mut shutdown = app.shutdown.subscribe();
-        let mut journaled = Bytes::from(journaled);
-        while journaled.len() > 64 << 10 {
-            let chunk = journaled.split_to(64 << 10);
-            if !send_bytes(&sender, chunk).await {
-                return;
-            }
-        }
         let mut buffer = Vec::with_capacity(64 << 10);
-        buffer.extend_from_slice(&journaled);
         for event in replay {
             let Ok(bytes) = line(&event) else {
                 return;
@@ -148,8 +85,8 @@ pub(crate) fn values(
             let bytes = tokio::select! {
                 ()=sender.closed()=>return,
                 _=shutdown.changed()=>return,
-                _=heartbeat.tick()=>match line(&ping()) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
-                frame=source.next_line()=>match frame {Ok(bytes)=>coalesce(bytes, || source.ready_line()),Err(())=>return},
+                _=heartbeat.tick()=>match line(&json!({"type":"ping"})) {Ok(bytes)=>Bytes::from(bytes),Err(_)=>return},
+                frame=source.next_line()=>match frame {Ok(bytes)=>bytes,Err(())=>return},
             };
             if !send_bytes(&sender, bytes).await {
                 return;

@@ -77,7 +77,7 @@ fn kept_summaries_follow_every_change_a_listing_shows() {
     moves(&manager, &session, || session.claim("viewer").unwrap());
     let mut subscription = None;
     moves(&manager, &session, || {
-        subscription = Some(session.subscribe(0, "").unwrap());
+        subscription = Some(session.subscribe(0).unwrap());
     });
     assert_eq!(session.info()["watchers"], 1);
     moves(&manager, &session, || drop(subscription.take()));

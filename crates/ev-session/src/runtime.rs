@@ -1612,7 +1612,7 @@ mod compaction_tests {
                 AppendClass::Normal,
             )
             .unwrap();
-        let subscription = session.subscribe(0, "").unwrap();
+        let subscription = session.subscribe(0).unwrap();
         session.progress(Progress::Text("discard".into()));
         session.progress(Progress::Reasoning("interrupted reasoning".into()));
         session.progress(Progress::Retry {
@@ -1651,7 +1651,7 @@ mod compaction_tests {
             error: "overloaded".into(),
         });
         assert!(lock(&session.inner).subscribers.is_empty());
-        let reattached = session.subscribe(0, "").unwrap();
+        let reattached = session.subscribe(0).unwrap();
         assert_eq!(reattached.live["live"]["text"], "");
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
