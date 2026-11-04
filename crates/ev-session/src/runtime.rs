@@ -850,12 +850,16 @@ impl Session {
                 let quoted: Vec<&Message> = prefix.messages.iter().map(|m| &**m).collect();
                 let transcript = serde_json::to_string(&quoted)?;
                 let summary=Request {session:request.session.clone(),instructions:"Summarize this coding conversation for continuation. Preserve requests, constraints, exact paths, decisions, errors, completed work, and next actions. Answer with the summary only.".into(),messages:vec![Arc::new(Message {role:"user".into(),text:ev_tools::cap_at(&transcript,512<<10),..Default::default()})],..Request::default()};
-                provider
-                    .complete(&summary, cancel, &mut |_| {})
-                    .map_err(|e| {
-                        usage.add(e.usage());
-                        SessionError::unavailable(e.to_string())
-                    })?
+                // the summary's own text and reasoning are not the turn's.
+                let shown = &mut |progress| {
+                    if matches!(progress, Progress::Retry { .. }) {
+                        self.progress(progress);
+                    }
+                };
+                provider.complete(&summary, cancel, shown).map_err(|e| {
+                    usage.add(e.usage());
+                    SessionError::unavailable(e.to_string())
+                })?
             }
             Err(error) => {
                 usage.add(error.usage());
@@ -2109,6 +2113,43 @@ mod compaction_tests {
         check(&session, &request);
         manager.shutdown().unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+    struct RetriesThenFails;
+    impl Provider for RetriesThenFails {
+        fn model(&self) -> &'static str {
+            "fixture"
+        }
+        fn complete(
+            &self,
+            _: &Request,
+            _: &AtomicBool,
+            progress: &mut dyn FnMut(Progress),
+        ) -> std::result::Result<ev_provider::Response, ev_provider::Error> {
+            progress(Progress::Retry {
+                attempt: 2,
+                delay: Duration::from_secs(1),
+                error: "503".into(),
+            });
+            progress(Progress::Text("part of the summary".into()));
+            Err(ev_provider::Error::Protocol("fixture unavailable".into()))
+        }
+    }
+    #[test]
+    fn a_summary_compaction_shows_a_retry_and_not_its_text() {
+        with_compaction_session(|session, request| {
+            session
+                .compact(
+                    &RetriesThenFails,
+                    request,
+                    request.messages.len(),
+                    &mut Usage::default(),
+                    &AtomicBool::new(false),
+                )
+                .unwrap_err();
+            let owner = lock(&session.inner);
+            assert!(owner.activity.starts_with("Retrying"), "{}", owner.activity);
+            assert_eq!(owner.partial, "");
+        });
     }
     struct NativeFailure(bool);
     impl Provider for NativeFailure {
