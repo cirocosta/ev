@@ -1166,6 +1166,25 @@ fn a_refused_connection_is_told_apart_from_one_that_sent() {
         .complete(&request, &AtomicBool::new(false), &mut |_| {})
         .unwrap_err();
     assert!(matches!(error.cause(), Error::Connect(_)), "{error:?}");
+    // one that ends after the request went out may have been billed, so it
+    // spends an attempt: the fourth, which would succeed, never comes.
+    let temp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/responses", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for attempt in 1..=4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            if attempt == 4 {
+                reply(&mut stream, 200, &checkpoint());
+            }
+        }
+    });
+    let error = codex_fixture(&temp, &address)
+        .compact(&Request::default(), &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(error.cause(), Error::Transport(_)), "{error:?}");
+    assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
 /// A connection that ends after the request went out may have been billed.
 #[test]
