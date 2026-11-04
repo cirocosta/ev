@@ -1098,6 +1098,7 @@ impl SessionView {
                 .id("file-pane")
                 .track_focus(&focus_scope)
                 .debug_selector(|| "file-pane".into())
+                .when(self.presentation.managed, ev_gui::Styled::h_full)
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -2523,6 +2524,42 @@ mod tests {
     impl ev_gui::Render for FileSession {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[ev_gui::test]
+    fn managed_markdown_preview_paints_its_document(cx: &mut ev_gui::TestAppContext) {
+        struct FileSurface(Entity<SessionView>);
+        impl ev_gui::Render for FileSurface {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.read(cx).file_surface())
+            }
+        }
+        let view = view(cx);
+        view.update(cx, |view, cx| {
+            view.workbench_mode(false, cx);
+            view.set_file_focused(true, cx);
+            view.files.target.as_mut().unwrap().path = "README.md".into();
+            view.files.editor.as_ref().unwrap().update(cx, |editor, cx| {
+                editor.replace(
+                    format!("# Recipe matching\n\nDraft contract.\n\n```mermaid\nflowchart LR\n  A[Source] --> B[Consumer]\n```\n\n{}", "More detail.\n\n".repeat(100)),
+                    1,
+                    cx,
+                );
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| FileSurface(view.clone()));
+        cx.run_until_parked();
+        view.update(cx, SessionView::toggle_file_preview);
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear());
+            let pane = cx.debug_bounds("file-pane").unwrap();
+            let block = cx
+                .debug_bounds("preview-block-0")
+                .expect("nonempty draft must paint");
+            assert!(block.size.height > ev_gui::px(0.));
+            assert!(block.top() >= pane.top() && block.bottom() <= pane.bottom());
         }
     }
 
