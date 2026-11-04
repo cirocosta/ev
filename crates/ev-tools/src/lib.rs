@@ -55,12 +55,12 @@ impl From<serde_json::Error> for ToolError {
 }
 pub type Result<T> = std::result::Result<T, ToolError>;
 
-/// What a tool call returns besides its text.
+/// What a tool call returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Output {
+pub enum Returns {
     Text,
     /// Also the data a code-mode program reads.
-    Structured,
+    Data,
 }
 
 /// Read scheduling is independent from permission approval.
@@ -405,28 +405,29 @@ impl ToolSet {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
         {
-            return match runner.run(call, cancelled, Output::Structured) {
+            return match runner.run(call, cancelled, Returns::Data) {
                 Ok((result, data)) => (cap(result), data.bounded()),
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
-        let (mut result, data) =
-            match call.name.as_str() {
-                "read_file" => with_data(decode(&call.arguments).and_then(|a| {
-                    files::read_window(&self.directory, a, Output::Structured, &self.observations)
-                })),
-                "glob_files" => with_data(decode(&call.arguments).and_then(|a| {
-                    search::glob(&self.directory, &a, cancelled, Output::Structured)
-                })),
-                "grep_files" => with_data(decode(&call.arguments).and_then(|a| {
-                    search::grep(&self.directory, &a, cancelled, Output::Structured)
-                })),
-                _ => (
-                    self.run(call, cancelled)
-                        .unwrap_or_else(ToolResult::failure),
-                    codemode::Data::FromText,
-                ),
-            };
+        let (mut result, data) = match call.name.as_str() {
+            "read_file" => with_data(decode(&call.arguments).and_then(|a| {
+                files::read_window(&self.directory, a, Returns::Data, &self.observations)
+            })),
+            "glob_files" => with_data(
+                decode(&call.arguments)
+                    .and_then(|a| search::glob(&self.directory, &a, cancelled, Returns::Data)),
+            ),
+            "grep_files" => with_data(
+                decode(&call.arguments)
+                    .and_then(|a| search::grep(&self.directory, &a, cancelled, Returns::Data)),
+            ),
+            _ => (
+                self.run(call, cancelled)
+                    .unwrap_or_else(ToolResult::failure),
+                codemode::Data::FromText,
+            ),
+        };
         // the program reads a capped observation whole.
         if matches!(data, codemode::Data::FromText)
             && !result.failed
@@ -444,7 +445,7 @@ impl ToolSet {
             && worker::CORE.contains(&call.name.as_str())
         {
             return runner
-                .run(call, cancelled, Output::Text)
+                .run(call, cancelled, Returns::Text)
                 .map(|(result, _)| result);
         }
         match call.name.as_str() {
@@ -467,14 +468,14 @@ impl ToolSet {
                 &self.directory,
                 &decode(&call.arguments)?,
                 cancelled,
-                Output::Text,
+                Returns::Text,
             )
             .map(|(result, _)| result),
             "grep_files" => search::grep(
                 &self.directory,
                 &decode(&call.arguments)?,
                 cancelled,
-                Output::Text,
+                Returns::Text,
             )
             .map(|(result, _)| result),
             "plan" => plan(decode(&call.arguments)?),
