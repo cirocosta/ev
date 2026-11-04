@@ -146,20 +146,17 @@ pub fn openrouter_models(
 
 // model metadata is public, process-wide, and keyed by its captured endpoint.
 static LIVE: OnceLock<Mutex<BTreeMap<String, Live>>> = OnceLock::new();
-/// How long a fetched listing serves before it is fetched again.
+/// How long a fetched listing serves before it is fetched again, which is
+/// also how long a newly listed model can wait: each fetch holds a turn.
 const REFRESH: Duration = Duration::from_hours(1);
 /// How long before another fetch after a failure, which may have cost a turn
 /// its whole timeout.
 const RETRY: Duration = Duration::from_secs(60);
-/// How long before another fetch for a model a good listing lacks. It may never
-/// be listed, and each look holds a turn for the fetch.
-const MISSING: Duration = Duration::from_mins(10);
 struct Live {
     /// The last listing fetched. A failed fetch keeps it: the fallback's
     /// smaller window would compact a large model's session far too early.
     models: Vec<Model>,
-    refresh_at: Instant,
-    retry_at: Instant,
+    fetch_at: Instant,
 }
 pub fn describe_remote(
     home: &Path,
@@ -202,15 +199,13 @@ pub fn describe_remote(
     let (cached, due) = crate::lock(cache)
         .get_mut(base)
         .map_or((None, true), |live| {
-            let cached = find(&live.models);
             let now = Instant::now();
-            let due = now >= live.refresh_at || (cached.is_none() && now >= live.retry_at);
+            let due = now >= live.fetch_at;
             if due {
                 // this turn fetches; others use the listing rather than fetch too.
-                live.refresh_at = now + RETRY;
-                live.retry_at = now + RETRY;
+                live.fetch_at = now + RETRY;
             }
-            (cached, due)
+            (find(&live.models), due)
         });
     if !due {
         return Ok(cached.map_or_else(fallback, localize));
@@ -231,11 +226,9 @@ pub fn describe_remote(
     }
     let live = cache.entry(base.into()).or_insert_with(|| Live {
         models: Vec::new(),
-        refresh_at: now,
-        retry_at: now,
+        fetch_at: now,
     });
-    live.retry_at = now + if fetched.is_some() { MISSING } else { RETRY };
-    live.refresh_at = now + if fetched.is_some() { REFRESH } else { RETRY };
+    live.fetch_at = now + if fetched.is_some() { REFRESH } else { RETRY };
     if let Some(fetched) = fetched {
         live.models = fetched;
     }
@@ -398,14 +391,12 @@ mod live_tests {
         assert_eq!(requests.len(), 1);
         assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
     }
-    /// As if the listing of `base` were old, or just its retry wait had passed.
-    fn age(base: &str, stale: bool) {
-        let mut cache = crate::lock(LIVE.get().unwrap());
-        let live = cache.get_mut(base).unwrap();
-        live.retry_at = Instant::now();
-        if stale {
-            live.refresh_at = Instant::now();
-        }
+    /// As if the next fetch of `base` were due.
+    fn age(base: &str) {
+        crate::lock(LIVE.get().unwrap())
+            .get_mut(base)
+            .unwrap()
+            .fetch_at = Instant::now();
     }
     fn listing(models: &[(&str, usize)]) -> String {
         let data: Vec<_> = models
@@ -437,19 +428,19 @@ mod live_tests {
         };
         assert_eq!(window(), 900_000);
         assert_eq!(window(), 900_000);
-        age(&base, true);
+        age(&base);
         // this refresh fails, and the next turn does not try again yet.
         assert_eq!(window(), 900_000);
         assert_eq!(window(), 900_000);
-        age(&base, true);
+        age(&base);
         // an empty listing is a failure too, not a list of no models.
         assert_eq!(window(), 900_000);
-        age(&base, true);
+        age(&base);
         assert_eq!(window(), 1_000_000);
         assert_eq!(server.join().unwrap().len(), 4);
     }
     #[test]
-    fn a_model_the_listing_lacks_is_looked_for_again_after_its_wait() {
+    fn a_model_the_listing_lacks_waits_for_the_next_fetch() {
         let (base, server) = fixture(vec![
             (200, listing(&[("old", 900_000)])),
             (200, listing(&[("old", 900_000), ("new", 700_000)])),
@@ -469,12 +460,11 @@ mod live_tests {
         };
         assert_eq!(window("old"), 900_000);
         assert_eq!(window("new"), 128_000);
-        let wait = crate::lock(LIVE.get().unwrap())[&base].retry_at - Instant::now();
-        assert!(wait > Duration::from_mins(9), "{wait:?}");
-        age(&base, false);
-        // a model it has does not start a fetch, however often it is asked for.
-        assert_eq!(window("old"), 900_000);
+        let wait = crate::lock(LIVE.get().unwrap())[&base].fetch_at - Instant::now();
+        assert!(wait > Duration::from_mins(59), "{wait:?}");
+        age(&base);
         assert_eq!(window("new"), 700_000);
+        assert_eq!(window("old"), 900_000);
         assert_eq!(server.join().unwrap().len(), 2);
     }
     #[test]
@@ -487,8 +477,7 @@ mod live_tests {
             base.clone(),
             Live {
                 models: vec![model("m", 900_000, None)],
-                refresh_at: now,
-                retry_at: now,
+                fetch_at: now,
             },
         );
         let describe = |cancel: &AtomicBool| {
@@ -532,7 +521,7 @@ mod live_tests {
                 .context_tokens,
             128_000
         );
-        age(&base, true);
+        age(&base);
         let metadata =
             describe_remote(home, "openrouter", "openrouter", "unknown", &base, &cancel).unwrap();
         assert_eq!(metadata.context_tokens, 900_000);
