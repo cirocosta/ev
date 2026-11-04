@@ -359,6 +359,11 @@ impl Root {
     fn drop_tab(&mut self, key: &Surface, column: u64, cx: &mut Context<Self>) {
         if !self.workbench.columns.iter().any(|c| c.tabs.contains(key))
             || !self.workbench.columns.iter().any(|c| c.id == column)
+            || self
+                .workbench
+                .columns
+                .iter()
+                .any(|c| c.id == column && c.tabs.contains(key))
         {
             return;
         }
@@ -951,6 +956,32 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn dropping_an_inactive_tab_in_its_own_column_is_a_noop(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(7), cx);
+            root.select_tab(&key(5), cx);
+            root
+        });
+        root.update(cx, |root, cx| {
+            let column = root.workbench.columns[0].id;
+            let before = root.workbench.columns[0].tabs.clone();
+            root.drop_tab(&Surface::Session(key(7)), column, cx);
+            assert_eq!(root.workbench.columns[0].tabs, before);
+            assert_eq!(
+                root.workbench.columns[0].active,
+                Some(Surface::Session(key(5)))
+            );
+            assert_eq!(root.selected, Some(key(5)));
+        });
+    }
+
+    #[ev_gui::test]
     fn dragging_an_inactive_tab_across_columns_retains_drafts(cx: &mut TestAppContext) {
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
@@ -985,6 +1016,11 @@ mod tests {
             from + ev_gui::point(px(12.), px(0.)),
             Some(ev_gui::MouseButton::Left),
             ev_gui::Modifiers::default(),
+        );
+        cx.redraw();
+        assert!(
+            cx.debug_bounds("pane-tab-preview").is_some(),
+            "drag preview must be visible"
         );
         cx.simulate_mouse_move(
             to,

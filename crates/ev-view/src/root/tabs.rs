@@ -250,6 +250,11 @@ impl Root {
             "Close tab (keeps the conversation)"
         };
         let mark = self.tab_mark(key);
+        let preview = TabPreview {
+            title: title.clone(),
+            file: file.clone(),
+            mark,
+        };
         let menu = surface.clone();
         let debug_key = key.1.clone();
         let is_file = matches!(surface, Surface::File { .. });
@@ -300,7 +305,7 @@ impl Root {
             }))
             .on_drag(
                 super::workbench_ui::PaneTab(surface.clone()),
-                |tab, _, _, cx| cx.new(|_| tab.clone()),
+                move |_, _, _, cx| cx.new(|_| preview.clone()),
             )
             .on_mouse_down(
                 ev_gui::MouseButton::Right,
@@ -789,6 +794,37 @@ impl Render for TabHint {
             .text_xs()
             .text_color(theme::text())
             .child(self.0.clone())
+    }
+}
+
+#[derive(Clone)]
+struct TabPreview {
+    title: String,
+    file: Option<crate::session::FileTab>,
+    mark: crate::attention::Mark,
+}
+
+impl Render for TabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "pane-tab-preview".into())
+            .flex()
+            .items_center()
+            .w(px(TAB))
+            .h(px(theme::TABS))
+            .px_2()
+            .gap_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::ground())
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .when(self.mark != crate::attention::Mark::Quiet, |tab| {
+                tab.child(crate::attention::dot(self.mark))
+            })
+            .child(tab_label(self.title.clone(), self.file.clone()))
     }
 }
 
