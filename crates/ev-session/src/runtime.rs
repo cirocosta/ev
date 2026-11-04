@@ -1291,7 +1291,7 @@ impl Session {
     pub(crate) fn end_turn(
         &self,
         owner: &mut Inner,
-        usage: Usage,
+        usage: impl Into<Option<Usage>>,
         error: Option<&str>,
         interrupted: bool,
     ) -> Result<()> {
@@ -1370,11 +1370,15 @@ impl Session {
         } else {
             ""
         };
+        let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason});
+        if let Some(usage) = usage.into() {
+            end["usage"] = json!(usage);
+        }
         self.append(
             owner,
             "turn.end",
             "turn_end",
-            json!({"id":id,"status":status,"error":error.unwrap_or(""),"usage":usage,"reason":reason}),
+            end,
             AppendClass::Finalization,
         )
     }

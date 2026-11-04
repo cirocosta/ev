@@ -159,3 +159,60 @@ fn a_message_changed_in_place_is_encoded_again() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Begin a turn that a restart will find open.
+fn open_turn(session: &Session) {
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"open"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+}
+fn last_end(session: &Session) -> Value {
+    session
+        .events()
+        .into_iter()
+        .rfind(|event| event["type"] == "turn.end")
+        .unwrap()["turn_end"]
+        .clone()
+}
+
+#[test]
+fn recovery_keeps_the_usage_its_open_turn_recorded() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    // an earlier turn's spend is already in that turn's total.
+    session.submit("client", input("earlier")).unwrap();
+    done(&session);
+    let before = lock(&session.inner).state.view.usage;
+    open_turn(&session);
+    let reply = |input_tokens| json!({"role":"assistant","text":"partial","call":{"start":"2026-01-01T00:00:00Z","usage":{"input_tokens":input_tokens,"output_tokens":1}}});
+    session.record(reply(10)).unwrap();
+    session.record(reply(20)).unwrap();
+    session
+        .append(
+            &mut lock(&session.inner),
+            "compact.attempt",
+            "compact_attempt",
+            json!({"turn":"open","started":"2026-01-01T00:00:00Z","attempt":1,"phase":"finished","timeout_ms":1,
+                "call":{"start":"2026-01-01T00:00:00Z","usage":{"input_tokens":5,"output_tokens":1}}}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    session.recover(&mut lock(&session.inner)).unwrap();
+    assert_eq!(last_end(&session)["usage"]["input_tokens"], 35);
+    assert_eq!(
+        lock(&session.inner).state.view.usage.input_tokens,
+        before.input_tokens + 35
+    );
+
+    // nothing reported is not a report of zero.
+    open_turn(&session);
+    session.recover(&mut lock(&session.inner)).unwrap();
+    assert!(last_end(&session).get("usage").is_none());
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
