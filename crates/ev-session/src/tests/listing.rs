@@ -273,30 +273,30 @@ fn listings_share_the_summaries_that_did_not_change() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The id and journal of another session of `manager`, which it closes
+/// so a test can damage that journal.
+fn closed_second_session(manager: &Manager, root: &Path) -> (String, PathBuf) {
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            settings_for_test(),
+            None,
+        )
+        .unwrap();
+    let id = text(&session.info(), "id").to_owned();
+    manager.shutdown().unwrap();
+    let path = root.join("sessions").join(format!("{id}.jsonl"));
+    (id, path)
+}
+
 #[test]
 fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let directory = root.join("sessions");
     let healthy = text(&session.info(), "id").to_owned();
-    let damaged = text(
-        &manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec![],
-                Settings {
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
-            .unwrap()
-            .info(),
-        "id",
-    )
-    .to_owned();
-    manager.shutdown().unwrap();
-    let path = directory.join(format!("{damaged}.jsonl"));
+    let (damaged, path) = closed_second_session(&manager, &root);
     let whole = fs::read(&path).unwrap();
     let mut broken = b"not a record\n".to_vec();
     broken.extend_from_slice(&whole);
@@ -358,25 +358,7 @@ fn a_damaged_journal_blocks_no_delete_or_archive_of_another_session() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let directory = root.join("sessions");
     let healthy = text(&session.info(), "id").to_owned();
-    let damaged = text(
-        &manager
-            .create(
-                &new_id(),
-                root.to_str().unwrap(),
-                vec![],
-                Settings {
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
-                None,
-            )
-            .unwrap()
-            .info(),
-        "id",
-    )
-    .to_owned();
-    manager.shutdown().unwrap();
-    let path = directory.join(format!("{damaged}.jsonl"));
+    let (damaged, path) = closed_second_session(&manager, &root);
     fs::write(&path, "not a record\n").unwrap();
 
     let reopened = Manager::open(private_config(directory)).unwrap();
