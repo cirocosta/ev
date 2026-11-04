@@ -147,11 +147,6 @@ impl TestAppContext {
         Self::build(dispatcher, None)
     }
 
-    /// The name of the test function that created this `TestAppContext`
-    pub fn test_function_name(&self) -> Option<&'static str> {
-        self.fn_name
-    }
-
     /// Checks whether there have been any new path prompts received by the platform.
     pub fn did_prompt_for_new_path(&self) -> bool {
         self.test_platform.did_prompt_for_new_path()
@@ -360,12 +355,6 @@ impl TestAppContext {
         read(app.global(), &app)
     }
 
-    /// runs the given closure with a reference to the global (if set)
-    pub fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R> {
-        let lock = self.app.borrow();
-        Some(read(lock.try_global()?, &lock))
-    }
-
     /// sets the global in this context.
     pub fn set_global<G: Global>(&mut self, global: G) {
         let mut lock = self.app.borrow_mut();
@@ -548,38 +537,6 @@ impl<T: 'static> Entity<T> {
             let event = rx.await.expect("no event emitted");
             drop(subscription);
             event
-        }
-    }
-}
-
-impl<V: 'static> Entity<V> {
-    /// Returns a future that resolves when the view is next updated.
-    pub fn next_notification(
-        &self,
-        advance_clock_by: Duration,
-        cx: &TestAppContext,
-    ) -> impl Future<Output = ()> {
-        use postage::prelude::{Sink as _, Stream as _};
-
-        let (mut tx, mut rx) = postage::mpsc::channel(1);
-        let subscription = cx.app.borrow_mut().observe(self, move |_, _| {
-            tx.try_send(()).ok();
-        });
-
-        let duration = if std::env::var("CI").is_ok() {
-            Duration::from_secs(5)
-        } else {
-            Duration::from_secs(1)
-        };
-
-        cx.executor().advance_clock(advance_clock_by);
-
-        async move {
-            let notification = crate::util::smol_timeout(duration, rx.recv())
-                .await
-                .expect("next notification timed out");
-            drop(subscription);
-            notification.expect("entity dropped while test was waiting for its next notification")
         }
     }
 }
@@ -776,14 +733,6 @@ impl VisualTestContext {
         })
     }
 
-    /// Simulate a capslock changed event
-    pub fn simulate_capslock_change(&mut self, on: bool) {
-        self.simulate_event(ModifiersChangedEvent {
-            modifiers: Modifiers::none(),
-            capslock: Capslock { on },
-        })
-    }
-
     /// Simulates the user resizing the window to the new size.
     pub fn simulate_resize(&self, size: Size<Pixels>) {
         self.simulate_window_resize(self.window, size)
@@ -868,35 +817,6 @@ impl VisualTestContext {
             self.test_platform.set_active_window(None)
         }
         self.background_executor.run_until_parked();
-    }
-
-    /// Simulates the user closing the window.
-    /// Returns true if the window was closed.
-    pub fn simulate_close(&mut self) -> bool {
-        let handler = self
-            .cx
-            .update_window(self.window, |_, window, _| {
-                window
-                    .platform_window
-                    .as_test()
-                    .unwrap()
-                    .0
-                    .lock()
-                    .should_close_handler
-                    .take()
-            })
-            .unwrap();
-        if let Some(mut handler) = handler {
-            let should_close = handler();
-            self.cx
-                .update_window(self.window, |_, window, _| {
-                    window.platform_window.on_should_close(handler);
-                })
-                .unwrap();
-            should_close
-        } else {
-            false
-        }
     }
 
     /// Get an &mut VisualTestContext (which is mostly what you need to pass to other methods).
@@ -1006,17 +926,6 @@ impl VisualContext for VisualTestContext {
         self.window
     }
 
-    fn new_window_entity<T: 'static>(
-        &mut self,
-        build_entity: impl FnOnce(&mut Window, &mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>> {
-        self.window
-            .update(&mut self.cx, |_, window, cx| {
-                cx.new(|cx| build_entity(window, cx))
-            })
-            .unwrap()
-    }
-
     fn update_window_entity<V: 'static, R>(
         &mut self,
         view: &Entity<V>,
@@ -1025,20 +934,6 @@ impl VisualContext for VisualTestContext {
         self.window
             .update(&mut self.cx, |_, window, cx| {
                 view.update(cx, |v, cx| update(v, window, cx))
-            })
-            .unwrap()
-    }
-
-    fn replace_root_view<V>(
-        &mut self,
-        build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-    ) -> Self::Result<Entity<V>>
-    where
-        V: 'static + Render,
-    {
-        self.window
-            .update(&mut self.cx, |_, window, cx| {
-                window.replace_root(cx, build_view)
             })
             .unwrap()
     }

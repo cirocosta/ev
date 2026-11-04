@@ -1,9 +1,8 @@
 use crate::{
-    AnyElement, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
-    GlobalElementId, Hitbox, Image, InspectorElementId, InteractiveElement, Interactivity,
-    IntoElement, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
-    SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri, StyleRefinement, Styled, SvgSize, Task,
-    Window, px, swap_rgba_pa_to_bgra,
+    App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId, GlobalElementId, Hitbox,
+    Image, InspectorElementId, InteractiveElement, Interactivity, IntoElement, LayoutId, Length,
+    ObjectFit, Pixels, RenderImage, Resource, SMOOTH_SVG_SCALE_FACTOR, SharedString, SharedUri,
+    StyleRefinement, Styled, SvgSize, Task, Window, px, swap_rgba_pa_to_bgra,
 };
 use anyhow::{Context as _, Result};
 
@@ -27,7 +26,7 @@ use util::ResultExt;
 
 use super::{Stateful, StatefulInteractiveElement};
 
-/// The delay before showing the loading state.
+/// The delay before an image still loading redraws its view.
 pub const LOADING_DELAY: Duration = Duration::from_millis(200);
 
 /// A type alias to the resource loader that the `img()` element uses.
@@ -128,8 +127,6 @@ where
 pub struct ImageStyle {
     grayscale: bool,
     object_fit: ObjectFit,
-    loading: Option<Box<dyn Fn() -> AnyElement>>,
-    fallback: Option<Box<dyn Fn() -> AnyElement>>,
 }
 
 impl Default for ImageStyle {
@@ -137,8 +134,6 @@ impl Default for ImageStyle {
         Self {
             grayscale: false,
             object_fit: ObjectFit::Contain,
-            loading: None,
-            fallback: None,
         }
     }
 }
@@ -157,18 +152,6 @@ pub trait StyledImage: Sized {
     /// Set the object fit for the image.
     fn object_fit(mut self, object_fit: ObjectFit) -> Self {
         self.image_style().object_fit = object_fit;
-        self
-    }
-
-    /// Set the object fit for the image.
-    fn with_fallback(mut self, fallback: impl Fn() -> AnyElement + 'static) -> Self {
-        self.image_style().fallback = Some(Box::new(fallback));
-        self
-    }
-
-    /// Set the object fit for the image.
-    fn with_loading(mut self, loading: impl Fn() -> AnyElement + 'static) -> Self {
-        self.image_style().loading = Some(Box::new(loading));
         self
     }
 }
@@ -220,13 +203,12 @@ impl DerefMut for Stateful<Img> {
 struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
-    started_loading: Option<(Instant, Task<()>)>,
+    started_loading: Option<Task<()>>,
 }
 
 /// The image layout state between frames
 pub struct ImgLayoutState {
     frame_index: usize,
-    replacement: Option<AnyElement>,
 }
 
 impl Element for Img {
@@ -248,10 +230,7 @@ impl Element for Img {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut layout_state = ImgLayoutState {
-            frame_index: 0,
-            replacement: None,
-        };
+        let mut layout_state = ImgLayoutState { frame_index: 0 };
 
         window.with_optional_element_state(global_id, |state, window| {
             let mut state = state.map(|state| {
@@ -270,8 +249,6 @@ impl Element for Img {
                 window,
                 cx,
                 |mut style, window, cx| {
-                    let mut replacement_id = None;
-
                     match self.source.use_data(window, cx) {
                         Some(Ok(data)) => {
                             if let Some(state) = &mut state {
@@ -332,26 +309,13 @@ impl Element for Img {
                             }
                         }
                         Some(_err) => {
-                            if let Some(fallback) = self.style.fallback.as_ref() {
-                                let mut element = fallback();
-                                replacement_id = Some(element.request_layout(window, cx));
-                                layout_state.replacement = Some(element);
-                            }
                             if let Some(state) = &mut state {
                                 state.started_loading = None;
                             }
                         }
                         None => {
                             if let Some(state) = &mut state {
-                                if let Some((started_loading, _)) = state.started_loading {
-                                    if started_loading.elapsed() > LOADING_DELAY
-                                        && let Some(loading) = self.style.loading.as_ref()
-                                    {
-                                        let mut element = loading();
-                                        replacement_id = Some(element.request_layout(window, cx));
-                                        layout_state.replacement = Some(element);
-                                    }
-                                } else {
+                                if state.started_loading.is_none() {
                                     let current_view = window.current_view();
                                     let task = window.spawn(cx, async move |cx| {
                                         cx.background_executor().timer(LOADING_DELAY).await;
@@ -360,13 +324,13 @@ impl Element for Img {
                                         })
                                         .ok();
                                     });
-                                    state.started_loading = Some((Instant::now(), task));
+                                    state.started_loading = Some(task);
                                 }
                             }
                         }
                     }
 
-                    window.request_layout(style, replacement_id, cx)
+                    window.request_layout(style, None, cx)
                 },
             );
 
@@ -381,7 +345,7 @@ impl Element for Img {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        request_layout: &mut Self::RequestLayoutState,
+        _: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
@@ -392,13 +356,7 @@ impl Element for Img {
             bounds.size,
             window,
             cx,
-            |_, _, hitbox, window, cx| {
-                if let Some(replacement) = &mut request_layout.replacement {
-                    replacement.prepaint(window, cx);
-                }
-
-                hitbox
-            },
+            |_, _, hitbox, _, _| hitbox,
         )
     }
 
@@ -439,8 +397,6 @@ impl Element for Img {
                             self.style.grayscale,
                         )
                         .log_err();
-                } else if let Some(replacement) = &mut layout_state.replacement {
-                    replacement.paint(window, cx);
                 }
             },
         )

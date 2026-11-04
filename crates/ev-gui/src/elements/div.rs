@@ -975,25 +975,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Apply the given style when the given data type is dragged over this element's group
-    fn group_drag_over<S: 'static>(
-        mut self,
-        group_name: impl Into<SharedString>,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
-    ) -> Self {
-        self.interactivity()
-            .handlers()
-            .group_drag_over_styles
-            .push((
-                TypeId::of::<S>(),
-                GroupStyle {
-                    group: group_name.into(),
-                    style: Box::new(f(StyleRefinement::default())),
-                },
-            ));
-        self
-    }
-
     /// Bind the given callback to drop events of the given type, whether or not the drag started on this element
     /// The fluent API equivalent to [`Interactivity::on_drop`]
     ///
@@ -1049,16 +1030,6 @@ pub trait InteractiveElement: Sized {
         self.interactivity().focus_style = Some(Box::new(f(StyleRefinement::default())));
         self
     }
-
-    /// Set the given styles to be applied when this element is inside another element that is focused.
-    /// Requires that the element is focusable. Elements can be made focusable using [`InteractiveElement::track_focus`].
-    fn in_focus(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self
-    where
-        Self: Sized,
-    {
-        self.interactivity().in_focus_style = Some(Box::new(f(StyleRefinement::default())));
-        self
-    }
 }
 
 /// A trait for elements that want to use the standard GPUI interactivity features
@@ -1067,13 +1038,6 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     /// Set this element to focusable.
     fn focusable(mut self) -> Self {
         self.interactivity().focusable = true;
-        self
-    }
-
-    /// Set the overflow x and y to scroll.
-    fn overflow_scroll(mut self) -> Self {
-        self.interactivity().base_style.overflow.x = Some(Overflow::Scroll);
-        self.interactivity().base_style.overflow.y = Some(Overflow::Scroll);
         self
     }
 
@@ -1485,7 +1449,6 @@ pub struct Interactivity {
     /// by focus, active, etc.
     pub base_style: Box<StyleRefinement>,
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
-    pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
@@ -1515,7 +1478,6 @@ pub(crate) struct Handlers {
         TypeId,
         Box<dyn Fn(&dyn Any, &mut Window, &mut App) -> StyleRefinement>,
     )>,
-    pub(crate) group_drag_over_styles: Vec<(TypeId, GroupStyle)>,
     pub(crate) mouse_down_listeners: Vec<MouseDownListener>,
     pub(crate) mouse_up_listeners: Vec<MouseUpListener>,
     pub(crate) mouse_move_listeners: Vec<MouseMoveListener>,
@@ -2543,12 +2505,6 @@ impl Interactivity {
         style.refine(&self.base_style);
 
         if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
-            if let Some(in_focus_style) = self.in_focus_style.as_ref()
-                && focus_handle.within_focused(window, cx)
-            {
-                style.refine(in_focus_style);
-            }
-
             if let Some(focus_style) = self.focus_style.as_ref()
                 && focus_handle.is_focused(window)
             {
@@ -2584,18 +2540,6 @@ impl Interactivity {
 
                 if can_drop {
                     let handlers = self.handlers.as_deref();
-                    let group_drag_over_styles =
-                        handlers.map_or(&[][..], |h| &h.group_drag_over_styles);
-                    for (state_type, group_drag_style) in group_drag_over_styles {
-                        if let Some(group_hitbox_id) =
-                            GroupHitboxes::get(&group_drag_style.group, cx)
-                            && *state_type == drag.value.as_ref().type_id()
-                            && group_hitbox_id.is_hovered(window)
-                        {
-                            style.refine(&group_drag_style.style);
-                        }
-                    }
-
                     let drag_over_styles = handlers.map_or(&[][..], |h| &h.drag_over_styles);
                     for (state_type, build_drag_over_style) in drag_over_styles {
                         if *state_type == drag.value.as_ref().type_id() && hitbox.is_hovered(window)
@@ -3198,25 +3142,6 @@ impl ScrollHandle {
             if top < bounds.top() {
                 Ordering::Greater
             } else if top > bounds.bottom() {
-                Ordering::Less
-            } else {
-                Ordering::Equal
-            }
-        }) {
-            Ok(ix) => ix,
-            Err(ix) => ix.min(state.child_bounds.len().saturating_sub(1)),
-        }
-    }
-
-    /// Get the bottom child that's scrolled into view.
-    pub fn bottom_item(&self) -> usize {
-        let state = self.0.borrow();
-        let bottom = state.bounds.bottom() - state.offset.borrow().y;
-
-        match state.child_bounds.binary_search_by(|bounds| {
-            if bottom < bounds.top() {
-                Ordering::Greater
-            } else if bottom > bounds.bottom() {
                 Ordering::Less
             } else {
                 Ordering::Equal

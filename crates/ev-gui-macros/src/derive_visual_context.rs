@@ -40,23 +40,6 @@ pub fn derive_visual_context(input: TokenStream) -> TokenStream {
                 gpui::AppContext::update_entity(self.#app_variable, entity, |entity, cx| update(entity, self.#window_variable, cx))
             }
 
-            fn new_window_entity<T: 'static>(
-                &mut self,
-                build_entity: impl FnOnce(&mut gpui::Window, &mut gpui::Context<'_, T>) -> T,
-            ) -> Self::Result<gpui::Entity<T>> {
-                gpui::AppContext::new(self.#app_variable, |cx| build_entity(self.#window_variable, cx))
-            }
-
-            fn replace_root_view<V>(
-                &mut self,
-                build_view: impl FnOnce(&mut gpui::Window, &mut gpui::Context<V>) -> V,
-            ) -> Self::Result<gpui::Entity<V>>
-            where
-                V: 'static + gpui::Render,
-            {
-                self.#window_variable.replace_root(self.#app_variable, build_view)
-            }
-
             fn focus<V>(&mut self, entity: &gpui::Entity<V>) -> Self::Result<()>
             where
                 V: gpui::Focusable,

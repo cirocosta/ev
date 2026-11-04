@@ -192,7 +192,7 @@ most elements register none and every builder call moves the element.
 | Element | Constructor | What it does |
 | --- | --- | --- |
 | `Canvas<T>` | `canvas(prepaint, paint)` | Closures for one-off drawing without a new type; `Styled` |
-| `Img` | `img(source)` | Loads an `ImageSource`; `object_fit`, `with_loading`, `with_fallback` via `StyledImage` |
+| `Img` | `img(source)` | Loads an `ImageSource`; `object_fit`, `grayscale` via `StyledImage` |
 | `Svg` | `svg().path(..)` | Paints an SVG asset as a mask in its own `text_color` (none set, nothing paints) |
 | text | `"str"`, `StyledText::new` | Shaped, wrapped text; `StyledText` adds runs and highlights |
 | `InteractiveText` | `InteractiveText::new(id, styled)` | Text with per-range `on_click`, plus `on_hover` and `tooltip` by index |
