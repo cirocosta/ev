@@ -778,8 +778,19 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let events = self.capture_lifecycle(other)?;
-            let state = validate_history(&events)?;
+            let folded = self
+                .capture_lifecycle(other)
+                .and_then(|events| validate_history(&events));
+            let state = match folded {
+                Ok(state) => state,
+                // what a damaged journal depends on is unknown, and only an
+                // owner can settle it; other sessions must stay removable.
+                Err(error) if error.code == ErrorCode::Invalid => {
+                    eprintln!("ev: session {other} not checked as a dependent: {error}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if active_only && state.closed {
                 continue;
             }
