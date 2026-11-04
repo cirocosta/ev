@@ -1,5 +1,4 @@
 mod app_menu;
-mod keyboard;
 mod keystroke;
 
 #[cfg(target_os = "macos")]
@@ -41,7 +40,6 @@ use strum::EnumIter;
 use uuid::Uuid;
 
 pub use app_menu::*;
-pub use keyboard::*;
 pub use keystroke::*;
 
 #[cfg(target_os = "macos")]
