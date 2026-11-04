@@ -439,9 +439,6 @@ impl ToolSet {
         }
         (cap(result), data.bounded())
     }
-}
-
-impl ToolSet {
     fn run(&self, call: &ToolCall, cancelled: &AtomicBool) -> Result<ToolResult> {
         if let Some(runner) = &self.runner
             && worker::CORE.contains(&call.name.as_str())
