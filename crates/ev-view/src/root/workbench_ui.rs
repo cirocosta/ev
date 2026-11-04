@@ -35,10 +35,17 @@ impl Root {
         let widths = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let measured_widths = widths.clone();
         let mut row = div()
-            .on_children_prepainted(move |bounds, _, cx| {
-                *measured_widths.borrow_mut() =
-                    bounds.iter().map(|b| f32::from(b.size.width)).collect();
+            .on_children_prepainted(move |_, window, cx| {
                 let _ = root.update(cx, |root, cx| {
+                    if root.update_tab_destination(window.mouse_position(), cx) {
+                        let entity = cx.entity();
+                        cx.defer(move |cx| cx.notify(entity.entity_id()));
+                    }
+                    // tracked scrolling retains child layout bounds on the handle.
+                    *measured_widths.borrow_mut() = (0..root.workbench.columns.len())
+                        .filter_map(|index| root.workbench_scroll.bounds_for_item(index))
+                        .map(|bounds| f32::from(bounds.size.width))
+                        .collect();
                     let Some(key) = root.column_reveal.borrow_mut().take() else {
                         return;
                     };
@@ -61,7 +68,15 @@ impl Root {
             .min_w_0()
             .h_full()
             .overflow_x_scroll()
-            .track_scroll(&self.workbench_scroll);
+            .track_scroll(&self.workbench_scroll)
+            .on_drag_move(cx.listener(
+                move |root, event: &ev_gui::DragMoveEvent<PaneTab>, _, cx| {
+                    // only semantic transitions dirty the root and its strip digests.
+                    if root.update_tab_destination(event.event.position, cx) {
+                        cx.notify();
+                    }
+                },
+            ));
         for column in columns {
             row = row.child(self.peer_column(&column, many, widths.clone(), window, cx));
         }
@@ -153,6 +168,12 @@ impl Root {
             .flex_col()
             .h_full()
             .min_w(px(400.))
+            .relative()
+            .on_drop(cx.listener(move |root, tab: &PaneTab, _, cx| {
+                root.tab_destination = None;
+                root.drop_tab(&tab.0, column_id, cx);
+                cx.notify();
+            }))
             .border_l_1()
             .border_color(if focused && many {
                 theme::muted()
@@ -235,6 +256,20 @@ impl Root {
                             },
                         ),
                 );
+        }
+        if self.tab_destination == Some(column_id) {
+            pane = pane.child(
+                div()
+                    .debug_selector(|| "tab-body-cue".into())
+                    .absolute()
+                    .top(px(theme::BAR + theme::TABS + 4.))
+                    .bottom(px(4.))
+                    .left(px(4.))
+                    .right(px(4.))
+                    .border_1()
+                    .border_color(theme::accent())
+                    .rounded_sm(),
+            );
         }
         pane.into_any_element()
     }
@@ -356,15 +391,44 @@ impl Root {
         self.move_beside(cx);
     }
 
-    fn drop_tab(&mut self, key: &Surface, column: u64, cx: &mut Context<Self>) {
-        if !self.workbench.columns.iter().any(|c| c.tabs.contains(key))
-            || !self.workbench.columns.iter().any(|c| c.id == column)
-            || self
+    pub(super) fn update_tab_destination(
+        &mut self,
+        position: ev_gui::Point<ev_gui::Pixels>,
+        cx: &ev_gui::App,
+    ) -> bool {
+        let destination = cx.active_drag::<PaneTab>().and_then(|tab| {
+            if !self.workbench_scroll.bounds().contains(&position) {
+                return None;
+            }
+            self.workbench
+                .columns
+                .iter()
+                .enumerate()
+                .find_map(|(index, column)| {
+                    let mut bounds = self.workbench_scroll.bounds_for_item(index)?;
+                    bounds.origin += self.workbench_scroll.offset();
+                    (bounds.contains(&position) && self.accepts_tab(&tab.0, column.id))
+                        .then_some(column.id)
+                })
+        });
+        if self.tab_destination == destination {
+            return false;
+        }
+        self.tab_destination = destination;
+        true
+    }
+
+    fn accepts_tab(&self, key: &Surface, column: u64) -> bool {
+        self.workbench.columns.iter().any(|c| c.tabs.contains(key))
+            && self
                 .workbench
                 .columns
                 .iter()
-                .any(|c| c.id == column && c.tabs.contains(key))
-        {
+                .any(|c| c.id == column && !c.tabs.contains(key))
+    }
+
+    fn drop_tab(&mut self, key: &Surface, column: u64, cx: &mut Context<Self>) {
+        if !self.accepts_tab(key, column) {
             return;
         }
         self.workbench.place_in_column(key, column);
@@ -388,20 +452,34 @@ impl Root {
             })
             .id(("peer-tabs", id))
             .debug_selector(move || format!("peer-tabs-{id}"))
-            .overflow_x_scroll()
-            .track_scroll(&self.peer_tab_scroll[&id])
+            .relative()
             .w_full()
             .min_w_0()
             .flex()
             .h(px(theme::TABS))
             .flex_shrink_0()
             .bg(theme::ground())
-            .on_drop(cx.listener(move |root, tab: &PaneTab, _, cx| {
-                root.drop_tab(&tab.0, id, cx);
-            }))
-            .children(column.tabs.iter().enumerate().map(|(index, key)| {
-                self.conversation_tab(index, key, column.active.as_ref() == Some(key), true, cx)
-            }))
+            .child(
+                div()
+                    .id(("peer-tabs-scroll", id))
+                    .flex()
+                    .size_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.peer_tab_scroll[&id])
+                    .children(column.tabs.iter().enumerate().map(|(index, key)| {
+                        self.conversation_tab(
+                            index,
+                            key,
+                            column.active.as_ref() == Some(key),
+                            true,
+                            cx,
+                        )
+                    })),
+            )
+            .when(self.tab_destination == Some(id), |strip| {
+                strip.child(Self::tab_append_cue())
+            })
             .into_any_element()
     }
 }
@@ -982,6 +1060,423 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn stationary_tab_target_clears_on_mouse_exit(cx: &mut TestAppContext) {
+        stationary_tab_target_cleanup(cx, false);
+    }
+
+    #[ev_gui::test]
+    fn stationary_tab_target_tracks_horizontal_wheel(cx: &mut TestAppContext) {
+        stationary_tab_target_cleanup(cx, true);
+    }
+
+    fn stationary_tab_target_cleanup(cx: &mut TestAppContext, wheel: bool) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        cx.simulate_resize(ev_gui::size(px(900.), px(900.)));
+        cx.run_until_parked();
+        cx.redraw();
+        let before = root.read_with(cx, |root, _| root.workbench.clone());
+        let from = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        let modifiers = ev_gui::Modifiers::default();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            from + ev_gui::point(px(20.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        root.update(cx, |root, cx| {
+            root.workbench_scroll.scroll_to_item(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.redraw();
+        let row = cx.debug_bounds("workbench-columns").unwrap();
+        let to = ev_gui::point(row.left() + px(100.), row.center().y);
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+        root.read_with(cx, |root, _| assert_eq!(root.tab_destination, Some(2)));
+        cx.update(|window, cx| {
+            if wheel {
+                window.dispatch_event(
+                    ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
+                        position: to,
+                        delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(1000.), px(0.))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            } else {
+                window.dispatch_event(
+                    ev_gui::PlatformInput::MouseExited(ev_gui::MouseExitEvent {
+                        position: ev_gui::point(px(-10.), to.y),
+                        pressed_button: Some(ev_gui::MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        root.read_with(cx, |root, cx| {
+            if wheel {
+                assert_eq!(
+                    root.workbench_scroll.offset().x,
+                    px(0.),
+                    "wheel actually scrolled the workbench"
+                );
+            }
+            assert!(
+                cx.active_drag::<PaneTab>().is_some(),
+                "cleanup must not end a still-held drag"
+            );
+            assert_eq!(root.workbench, before);
+            assert_eq!(
+                root.tab_destination, None,
+                "cue tracks exit/layout changes without a mouse move"
+            );
+        });
+        cx.redraw();
+        assert!(cx.debug_bounds("tab-append-cue").is_none());
+        assert!(cx.debug_bounds("tab-body-cue").is_none());
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+    }
+
+    #[ev_gui::test]
+    fn file_body_drop_preserves_shared_owner_and_dirty_drafts(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+            root.select_tab(&key(5), cx);
+            root.retained[&key(5)].update(cx, |view, cx| {
+                view.prefill("composer draft", cx);
+                view.show_file("a.rs", "dirty file draft".into(), cx);
+                view.file_editor()
+                    .unwrap()
+                    .update(cx, |editor, cx| editor.saved("baseline".into(), cx));
+            });
+            root
+        });
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
+        cx.run_until_parked();
+        cx.redraw();
+        let owner = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
+        let editor = owner.read_with(cx, |view, _| view.file_editor().unwrap());
+        let from = cx
+            .debug_bounds("file-tab-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        let to = cx.debug_bounds("peer-column-1").unwrap().center();
+        let modifiers = ev_gui::Modifiers::default();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            from + ev_gui::point(px(20.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        cx.redraw();
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            assert_eq!(root.workbench.columns.len(), 1);
+            assert_eq!(
+                root.workbench.columns[0].tabs,
+                [Surface::Session(key(5)), Surface::File { owner: key(5) }]
+            );
+            assert_eq!(root.retained.len(), 1);
+            assert_eq!(root.retained[&key(5)], owner);
+            assert_eq!(owner.read(cx).file_editor().unwrap(), editor);
+            assert_eq!(editor.read(cx).text(), "dirty file draft");
+            assert!(owner.read(cx).dirty_file(cx));
+            assert_eq!(owner.read(cx).box_text(cx), "composer draft");
+            assert_eq!(root.tabs, [key(5)]);
+            assert!(root.closed_tabs.is_empty());
+        });
+    }
+
+    #[ev_gui::test]
+    fn pane_tab_target_uses_scrolled_clipped_bounds(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.workbench.beside(&key(6));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        cx.simulate_resize(ev_gui::size(px(900.), px(900.)));
+        cx.run_until_parked();
+        cx.redraw();
+        let from = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        let modifiers = ev_gui::Modifiers::default();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            from + ev_gui::point(px(20.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        root.update(cx, |root, cx| {
+            root.workbench_scroll.scroll_to_item(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.redraw();
+        let row = cx.debug_bounds("workbench-columns").unwrap();
+        let target = cx.debug_bounds("peer-column-2").unwrap();
+        root.read_with(cx, |root, _| {
+            assert!(root.workbench_scroll.offset().x < px(0.))
+        });
+        let to = ev_gui::point(
+            (target.left().max(row.left()) + target.right().min(row.right())) / 2.,
+            row.center().y,
+        );
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+        root.read_with(cx, |root, _| assert_eq!(root.tab_destination, Some(2)));
+        let cue = cx.debug_bounds("tab-append-cue").unwrap();
+        assert!(
+            cue.right() <= target.right(),
+            "append label stays in the strip viewport"
+        );
+        let outside = ev_gui::point(row.left() - px(1.), to.y);
+        cx.simulate_mouse_move(outside, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(
+                root.tab_destination, None,
+                "clipped panes cannot become targets outside the viewport"
+            )
+        });
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.workbench.columns.len(), 1);
+            assert_eq!(root.workbench.columns[0].id, 2);
+            assert_eq!(
+                root.workbench.columns[0].tabs.last(),
+                Some(&Surface::Session(key(5)))
+            );
+        });
+    }
+
+    #[ev_gui::test]
+    fn primary_strip_rejects_its_source_and_fast_peer_drop_works(cx: &mut TestAppContext) {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.select_tab(&key(6), cx);
+            root.select_tab(&key(5), cx);
+            root
+        });
+        cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
+        cx.run_until_parked();
+        cx.redraw();
+        let before = root.read_with(cx, |root, _| root.workbench.clone());
+        let from = cx.debug_bounds("conversation-tab-1").unwrap().center();
+        let modifiers = ev_gui::Modifiers::default();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            from + ev_gui::point(px(20.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        cx.redraw();
+        assert!(cx.debug_bounds("tab-append-cue").is_none());
+        cx.simulate_mouse_up(from, ev_gui::MouseButton::Left, modifiers);
+        root.read_with(cx, |root, _| assert_eq!(root.workbench, before));
+        root.update(cx, |root, cx| {
+            root.workbench.beside(&key(6));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.redraw();
+        let from = cx
+            .debug_bounds("peer-tab-00000000000000000000000000000005")
+            .unwrap()
+            .center();
+        let to = cx.debug_bounds("peer-column-2").unwrap().center();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert_eq!(root.workbench.columns.len(), 1);
+            assert_eq!(
+                root.workbench.columns[0].tabs.last(),
+                Some(&Surface::Session(key(5)))
+            );
+        });
+    }
+
+    #[ev_gui::test]
+    fn pane_tab_destinations_are_symmetric_and_cancel_cleanly(cx: &mut TestAppContext) {
+        for (source, destination, body) in
+            [(7, 2, true), (6, 1, true), (7, 2, false), (6, 1, false)]
+        {
+            let (root, cx) = cx.add_window_view(|_, cx| {
+                let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+                root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+                root.select_tab(&key(5), cx);
+                root.select_tab(&key(6), cx);
+                root.workbench.beside(&key(6));
+                root.select_tab(&key(5), cx);
+                root.select_tab(&key(7), cx);
+                root.retained[&key(source)].update(cx, |view, cx| view.prefill("drag draft", cx));
+                root.select_tab(&key(if source == 6 { 6 } else { 5 }), cx);
+                root
+            });
+            cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
+            cx.run_until_parked();
+            cx.redraw();
+            let before = root.read_with(cx, |root, _| root.workbench.clone());
+            let owners = root.read_with(cx, |root, _| root.retained.clone());
+            let tabs = root.read_with(cx, |root, _| root.tabs.clone());
+            let from = cx
+                .debug_bounds(if source == 7 {
+                    "peer-tab-00000000000000000000000000000007"
+                } else {
+                    "peer-tab-00000000000000000000000000000006"
+                })
+                .unwrap()
+                .center();
+            let to = cx
+                .debug_bounds(match (destination, body) {
+                    (1, true) => "peer-column-1",
+                    (2, true) => "peer-column-2",
+                    (1, false) => "peer-tabs-1",
+                    _ => "peer-tabs-2",
+                })
+                .unwrap()
+                .center();
+            let modifiers = ev_gui::Modifiers::default();
+            for cancel in [true, false] {
+                cx.simulate_mouse_move(from, None, modifiers);
+                cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+                cx.simulate_mouse_move(
+                    from + ev_gui::point(px(20.), px(0.)),
+                    Some(ev_gui::MouseButton::Left),
+                    modifiers,
+                );
+                cx.redraw();
+                assert!(
+                    cx.debug_bounds("tab-append-cue").is_none(),
+                    "source is not a destination"
+                );
+                cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+                cx.run_until_parked();
+                cx.redraw();
+                assert!(
+                    cx.debug_bounds("tab-append-cue").is_some(),
+                    "destination has an explicit append cue: source={source} destination={destination} body={body} semantic={:?}",
+                    root.read_with(cx, |root, _| root.tab_destination)
+                );
+                assert!(cx.debug_bounds("tab-body-cue").is_some());
+                let renders = |cx: &mut ev_gui::VisualTestContext| {
+                    root.read_with(cx, |root, cx| {
+                        (
+                            root.peer_tab_views
+                                .values()
+                                .map(|strip| strip.read(cx).renders)
+                                .sum::<usize>(),
+                            root.retained
+                                .values()
+                                .map(|view| view.read(cx).transcript_render_count(cx))
+                                .sum::<usize>(),
+                        )
+                    })
+                };
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear());
+                let cached = renders(cx);
+                for offset in 1..5 {
+                    cx.simulate_mouse_move(
+                        to + ev_gui::point(px(offset as f32), px(0.)),
+                        Some(ev_gui::MouseButton::Left),
+                        modifiers,
+                    );
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.draw(cx).clear());
+                    assert_eq!(
+                        renders(cx),
+                        cached,
+                        "movement within a destination reuses strips and transcripts"
+                    );
+                }
+                root.read_with(cx, |root, _| {
+                    assert_eq!(
+                        root.workbench, before,
+                        "hover must not mutate placement or focus"
+                    );
+                    assert_eq!(root.tabs, tabs);
+                    assert_eq!(root.retained, owners);
+                    assert!(root.closed_tabs.is_empty());
+                });
+                // leaving all panes clears the semantic destination, not just the preview.
+                cx.simulate_mouse_move(
+                    ev_gui::point(px(1.), px(1.)),
+                    Some(ev_gui::MouseButton::Left),
+                    modifiers,
+                );
+                cx.run_until_parked();
+                cx.redraw();
+                assert!(cx.debug_bounds("tab-append-cue").is_none());
+                cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+                cx.run_until_parked();
+                if cancel {
+                    cx.simulate_keystrokes("escape");
+                    cx.run_until_parked();
+                    cx.redraw();
+                    assert!(cx.debug_bounds("tab-append-cue").is_none());
+                    assert!(cx.debug_bounds("tab-body-cue").is_none());
+                }
+                cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+                cx.run_until_parked();
+                cx.redraw();
+                assert!(cx.debug_bounds("tab-append-cue").is_none());
+                assert!(cx.debug_bounds("tab-body-cue").is_none());
+                root.read_with(cx, |root, cx| {
+                    if cancel {
+                        assert_eq!(root.workbench, before, "Escape then release must not move");
+                    } else {
+                        let column = root
+                            .workbench
+                            .columns
+                            .iter()
+                            .find(|c| c.id == destination)
+                            .unwrap();
+                        assert_eq!(column.tabs.last(), Some(&Surface::Session(key(source))));
+                        assert_eq!(column.active, Some(Surface::Session(key(source))));
+                    }
+                    assert_eq!(root.tabs, tabs);
+                    assert_eq!(root.retained, owners);
+                    assert!(root.closed_tabs.is_empty());
+                    assert_eq!(owners[&key(source)].read(cx).box_text(cx), "drag draft");
+                });
+            }
+        }
+    }
+
+    #[ev_gui::test]
     fn dragging_an_inactive_tab_across_columns_retains_drafts(cx: &mut TestAppContext) {
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
@@ -1515,6 +2010,26 @@ mod tests {
             assert_eq!(resized.right(), left.right() + px(delta));
             assert_eq!(neighbor.right(), right.right());
         }
+        cx.redraw();
+        let before = cx.debug_bounds("peer-column-1").unwrap();
+        let from = cx.debug_bounds("peer-divider-1").unwrap().center();
+        let modifiers = ev_gui::Modifiers::default();
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(
+            from + ev_gui::point(px(20.), px(0.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        cx.redraw();
+        let to = from + ev_gui::point(px(28.), px(0.));
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+        assert_eq!(
+            cx.debug_bounds("peer-column-1").unwrap().right(),
+            before.right() + px(8.)
+        );
     }
 
     #[ev_gui::test]

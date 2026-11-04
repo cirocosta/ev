@@ -108,9 +108,17 @@ pub const CASES: &[Case] = &[
     Case::new("workbench.companion", 16_667, companion_scroll),
     // actual pointer movement after the drag threshold, over retained peers.
     // refresh is a same-binary mechanism control, not a historical revision.
-    Case::new("workbench.tab_drag.dirty", 16_667, |cx| tab_drag(cx, false)),
-    Case::new("workbench.tab_drag.refresh", 16_667, |cx| {
-        tab_drag(cx, true)
+    Case::new("workbench.tab_drag.dirty", 8_333, |cx| {
+        tab_drag(cx, false, false)
+    }),
+    Case::new("workbench.tab_drag.refresh", 8_333, |cx| {
+        tab_drag(cx, true, false)
+    }),
+    Case::new("workbench.tab_drag.crossing.dirty", 8_333, |cx| {
+        tab_drag(cx, false, true)
+    }),
+    Case::new("workbench.tab_drag.crossing.refresh", 8_333, |cx| {
+        tab_drag(cx, true, true)
     }),
     // Cmd-K over 2000 sessions: the frame that opens the palette, and
     // then keys typed into its query, each filtering every item.
@@ -1049,7 +1057,7 @@ fn workbench_resize(cx: &mut App) -> Vec<Sample> {
 
 /// Times movement only: setup, threshold crossing, warmup and drop stay outside
 /// samples. Both coordinates must start the expected real tab drag before use.
-fn tab_drag(cx: &mut App, refresh: bool) -> Vec<Sample> {
+fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
     use super::workbench::Surface;
     use super::workbench_ui::PaneTab;
     use ev_gui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
@@ -1138,14 +1146,20 @@ fn tab_drag(cx: &mut App, refresh: bool) -> Vec<Sample> {
         Some(&expected)
     );
     bench::draw(cx, window);
-    // move over the transcript body, not a drop target. alternate positions so
-    // every sample includes real pointer movement, not a stationary redraw.
+    // pair within-target reuse with source/target crossings on the same fixture.
+    let within = [
+        point(target.x + px(40.), target.y + px(120.)),
+        point(target.x + px(200.), target.y + px(160.)),
+    ];
     let positions = [
+        within[0],
+        within[1],
         point(source.x + px(40.), source.y + px(120.)),
         point(source.x + px(200.), source.y + px(160.)),
     ];
+    let count = if crossing { 4 } else { 2 };
     for i in 0..10 {
-        tab_drag_move(cx, window, positions[i % 2], true, refresh);
+        tab_drag_move(cx, window, positions[i % count], true, refresh);
         bench::draw(cx, window);
     }
     let samples = (0..SCROLL_FRAMES)
@@ -1155,9 +1169,17 @@ fn tab_drag(cx: &mut App, refresh: bool) -> Vec<Sample> {
                 Some(&expected)
             );
             let start = Timer::start();
-            tab_drag_move(cx, window, positions[i % 2], true, refresh);
+            tab_drag_move(cx, window, positions[i % count], true, refresh);
             bench::draw(cx, window);
             let sample = start.stop();
+            window
+                .update(cx, |root, _, _| {
+                    assert_eq!(
+                        root.tab_destination,
+                        (i % count < 2).then_some(target_column)
+                    );
+                })
+                .unwrap();
             assert_eq!(
                 cx.active_drag::<PaneTab>().map(|tab| &tab.0),
                 Some(&expected)

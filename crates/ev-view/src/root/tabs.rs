@@ -120,6 +120,7 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
+        (self.tab_destination == Some(column.id)).hash(&mut hash);
         // explicit navigation must prepaint even when this column stays active.
         self.tab_reveal
             .as_ref()
@@ -146,6 +147,7 @@ impl Root {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         self.selected.hash(&mut hash);
+        self.tab_destination.hash(&mut hash);
         for key in self.workbench.local_tabs() {
             self.hash_tab(key, &mut hash);
         }
@@ -190,6 +192,7 @@ impl Root {
             .min_w_0()
             .bg(theme::ground())
             .px_2()
+            .relative()
             .child(
                 div()
                     .on_children_prepainted(move |_, _, cx| {
@@ -217,6 +220,27 @@ impl Root {
                         },
                     )),
             )
+            .when(self.tab_destination.is_some(), |strip| {
+                strip.child(Self::tab_append_cue())
+            })
+    }
+
+    // outside the scrolling tabs: the label means append even with hidden tabs.
+    pub(super) fn tab_append_cue() -> impl IntoElement {
+        div()
+            .debug_selector(|| "tab-append-cue".into())
+            .absolute()
+            .right(px(4.))
+            .top(px(4.))
+            .bottom(px(4.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .bg(theme::raised())
+            .text_color(theme::accent())
+            .text_size(px(12.))
+            .child("Append tab")
     }
 
     pub(super) fn conversation_tab(

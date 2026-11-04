@@ -16,6 +16,7 @@ impl Render for Root {
         crate::perf::frame_start();
         let _trace = crate::perf::span(c"root");
         theme::set_appearance(window.appearance());
+        self.update_tab_destination(window.mouse_position(), cx);
         if self.settings.visible
             || self.page.is_some()
             || self.connection.is_some()

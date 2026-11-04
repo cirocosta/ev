@@ -160,6 +160,7 @@ pub struct Root {
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
+    tab_destination: Option<u64>,
     peer_tab_scroll: HashMap<u64, ev_gui::ScrollHandle>,
     tab_scroll: ev_gui::ScrollHandle,
     /// reveal after the mounted strip has established its viewport.
@@ -491,6 +492,7 @@ impl Root {
             palette: palette::State::Closed,
             tab_view: None,
             peer_tab_views: HashMap::new(),
+            tab_destination: None,
             peer_tab_scroll: HashMap::new(),
             tab_scroll: ev_gui::ScrollHandle::new(),
             tab_reveal: None,

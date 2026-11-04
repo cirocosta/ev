@@ -41,6 +41,11 @@ Each viewer root owns its workbench, retained views and subscriptions. The
 single `MainWindow` and lease-based store do not coordinate multiple roots.
 Close/reopen is not a safe live transfer primitive.
 
+The first detach increment supports exclusive owners only. Reject shared
+file/session ownership and dock conflicts with a clear explanation, without
+moving or losing work. Detached windows use the full workbench, not a restricted
+Host UI. Broader ownership transfer remains part of the vision below.
+
 ## Ordered increments
 
 1. Run an isolated AppKit routing probe using owned windows. Establish held
