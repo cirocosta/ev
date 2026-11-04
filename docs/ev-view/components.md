@@ -245,7 +245,7 @@ Tracing is off unless `EV_VIEW_TRACE` is set to a comma-separated list:
 
 Views mark their own spans with `let _trace = perf::span(c"session");`;
 the span records when it drops. Building with the `trace` feature also
-forwards GPUI's `gpui draw`, `gpui present`, and `gpui event` spans. With
+forwards GPUI's `gui draw`, `gui present`, and `gui event` spans. With
 tracing on, startup steps (fonts, window, first frame, first listing) print
 once with their time since `main`. GPU time and signposts are macOS only;
 [perf/unavailable.rs](../../crates/ev-view-ui/src/perf/unavailable.rs)

@@ -14,9 +14,9 @@ use tracing_core::{Event, Interest, LevelFilter, Metadata, Subscriber};
 /// The GPUI spans a trace shows, by the name `profiling` gives them,
 /// with the names the trace uses.
 const SPANS: [(&str, &CStr); 3] = [
-    ("draw", c"gpui draw"),
-    ("present", c"gpui present"),
-    ("dispatch_event", c"gpui event"),
+    ("draw", c"gui draw"),
+    ("present", c"gui present"),
+    ("dispatch_event", c"gui event"),
 ];
 
 /// Whether `target`, a module path, is in the framework crate itself: a

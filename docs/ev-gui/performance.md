@@ -73,7 +73,7 @@ prefixes to run a subset. Build steps are in
 For live behavior, `EV_VIEW_TRACE=1` prints a line a second summing frames
 and their layout, prepaint and paint phases; `json`, `signpost` and
 `chrome:PATH` select other outputs, and the `trace` feature adds ev-gui's
-own `gpui draw`, `gpui present` and `gpui event` spans.
+own `gui draw`, `gui present` and `gui event` spans.
 
 ## What ev changed, and why
 
