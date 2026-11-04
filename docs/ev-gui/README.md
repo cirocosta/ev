@@ -44,9 +44,9 @@ it does not by itself stop `open_window`.
 Each helper crate is a vendored copy of the matching gpui 0.2.2 crate.
 The packages are named `ev-gui-*` (so their libraries are `ev_gui_*`),
 and dependents rename them back to upstream's names, e.g.
-`util = { .., package = "ev-gui-util" }` in
+`sum_tree = { .., package = "ev-gui-sum-tree" }` in
 [ev-gui's Cargo.toml](../../crates/ev-gui/Cargo.toml). That keeps the
-vendored code unchanged: it still writes `util::` or `sum_tree::`.
+vendored code unchanged: it still writes `sum_tree::`.
 
 | Crate | Imported as | What it provides |
 | --- | --- | --- |
@@ -54,7 +54,6 @@ vendored code unchanged: it still writes `util::` or `sum_tree::`.
 | `ev-gui-derive-refineable` | | `#[derive(Refineable)]` |
 | `ev-gui-macros` | `ev_gui_macros` | `Action`, `Render`, `IntoElement`, `AppContext`, `VisualContext` derives, `#[ev_gui::test]`, and the style method generators |
 | `ev-gui-sum-tree` | `sum_tree` | the B-tree used by `list` and `tab_stop` |
-| `ev-gui-util` | `util` | shared helpers such as `ResultExt`, `defer`, `post_inc` |
 | `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
 
 ## The mental model

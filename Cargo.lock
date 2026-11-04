@@ -1848,7 +1848,6 @@ dependencies = [
  "ev-gui-macros",
  "ev-gui-refineable",
  "ev-gui-sum-tree",
- "ev-gui-util",
  "foreign-types",
  "futures",
  "hashbrown",
@@ -1940,13 +1939,6 @@ dependencies = [
  "ctor",
  "log",
  "rand 0.9.5",
-]
-
-[[package]]
-name = "ev-gui-util"
-version = "0.1.0"
-dependencies = [
- "log",
 ]
 
 [[package]]
