@@ -310,10 +310,7 @@ fn tooltip_cached_owner_rehover_waits_for_new_show_delay(cx: &mut TestAppContext
 
     cx.simulate_mouse_move(point(px(400.), px(400.)), None, Default::default());
     draw(cx);
-    assert!(
-        !visible(cx),
-        "non-hoverable tooltip hides immediately on leave"
-    );
+    assert!(!visible(cx), "a tooltip hides immediately on leave");
     let count = renders.get();
     cx.simulate_mouse_move(point(px(40.), px(40.)), None, Default::default());
     cx.executor().advance_clock(Duration::from_millis(499));

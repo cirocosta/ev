@@ -310,7 +310,7 @@ fn fixed_conflict(key: &str, composer: bool) -> bool {
         .iter()
         .chain(fixed_bindings().iter())
         .chain(crate::session::search_bindings().iter())
-        .any(|binding| binding.keystrokes()[0].as_keystroke().unparse() == key)
+        .any(|binding| binding.keystroke().as_keystroke().unparse() == key)
 }
 
 pub fn validate(values: &Overrides) -> Result<(), String> {

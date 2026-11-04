@@ -752,7 +752,7 @@ fn rebuilt_keymap_preserves_fixed_tab_navigation() {
             assert!(
                 bindings
                     .iter()
-                    .all(|binding| { binding.keystrokes()[0].as_keystroke().unparse() != key }),
+                    .all(|binding| { binding.keystroke().as_keystroke().unparse() != key }),
                 "{key} must not switch tabs"
             );
         }
@@ -764,9 +764,7 @@ fn rebuilt_keymap_preserves_fixed_tab_navigation() {
         ] {
             let binding = bindings
                 .iter()
-                .find(|binding| {
-                    binding.keystrokes()[0].as_keystroke().unparse() == platform_key(key)
-                })
+                .find(|binding| binding.keystroke().as_keystroke().unparse() == platform_key(key))
                 .expect("fixed tab navigation must survive every rebuild");
             assert_eq!(binding.action().as_any().is::<crate::root::NextTab>(), next);
             assert_eq!(
@@ -1179,7 +1177,7 @@ fn close_tab_control_alias_is_reserved_across_rebindings() {
         Overrides::from([("app.close_tab".into(), None)]),
     ] {
         assert!(model::bindings(&values).iter().any(|binding| {
-            binding.keystrokes()[0].as_keystroke().unparse() == "ctrl-w"
+            binding.keystroke().as_keystroke().unparse() == "ctrl-w"
                 && binding.action().as_any().is::<crate::root::CloseTab>()
         }));
     }
