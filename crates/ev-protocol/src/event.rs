@@ -217,6 +217,8 @@ pub struct Event {
     pub discard: Option<Discard>,
     #[serde(default)]
     pub turn_start: Option<TurnStart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<Box<crate::peer::Mail>>,
     #[serde(default)]
     pub message: Option<Message>,
     #[serde(default)]

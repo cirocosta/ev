@@ -14,6 +14,7 @@ pub(super) const SCENES: &[&str] = &[
     "fork-typed",
     "plan-typed",
     "goal-typed",
+    "peer-note",
 ];
 
 pub(super) const CHILD_ID: &str = "11112222333344445555666677778888";
@@ -49,6 +50,17 @@ pub(super) fn events(scene: &str) -> Vec<Event> {
         json!({"type":"message","message":{"role":"user","text":"Review this synthetic offline example."}}),
     ];
     match scene {
+        "peer-note" => {
+            log.push(json!({"type":"mail","mail":{"id":"synthetic-mail","key":"example","from":{"session":CHILD_ID},"to":{"session":"style-preview"},"text":"I am updating the session card. Are you touching any hover code?"}}));
+            call(
+                &mut log,
+                "send-note",
+                "session_send",
+                json!({"recipients":[{"session":CHILD_ID}],"key":"example-reply","text":"Only settings/providers.rs; no overlap."}),
+                r#"{"receipts":[{"status":"accepted"}]}"#,
+                None,
+            );
+        }
         "thinking" | "hierarchy" => {
             if scene == "hierarchy" {
                 let plan = json!({"title":"Inspect the feed","steps":[{"text":"Read evidence","status":"done"},{"text":"Review hierarchy","status":"in_progress"},{"text":"Compare results","status":"pending"}]});

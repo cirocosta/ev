@@ -311,6 +311,26 @@ impl SessionView {
                 }
                 child_answer(card)
             }
+            Some(Item::Tool(tool)) if tool.call.name == "session_send" => {
+                let details = self.folds.full.contains(&key);
+                let machine = key
+                    .call
+                    .and_then(|call| self.children.get(&call))
+                    .map_or(&self.machine, |child| &child.machine);
+                let card = div()
+                    .flex()
+                    .flex_col()
+                    .child(cards::peer_sent(key, tool, machine, details, view))
+                    .when(details, |card| {
+                        card.child(self.tool_card(ix, key, tool, view, cx))
+                    })
+                    .into_any_element();
+                if top {
+                    self.anchored(ix, whole, card, view)
+                } else {
+                    card
+                }
+            }
             Some(Item::Tool(tool)) if top => {
                 let card = self.tool_card(ix, key, tool, view, cx);
                 self.anchored(ix, whole, card, view)
@@ -396,6 +416,29 @@ impl SessionView {
 
     fn note_card(&self, key: Key, note: &ev_protocol::Note, view: &Entity<Self>) -> AnyElement {
         let link = match note {
+            ev_protocol::Note::PeerMail {
+                mail, delivered, ..
+            } => {
+                let machine = if mail.from.machine.is_empty() {
+                    key.call
+                        .and_then(|call| self.children.get(&call))
+                        .map_or(&self.machine, |child| &child.machine)
+                        .clone()
+                } else {
+                    mail.from.machine.clone()
+                };
+                return cards::peer_mail(
+                    key,
+                    mail,
+                    *delivered,
+                    machine,
+                    self.folds.full.contains(&key),
+                    view,
+                );
+            }
+            ev_protocol::Note::PeerMailHistory { text, .. } => {
+                return cards::peer_history(key, text, self.folds.full.contains(&key), view);
+            }
             ev_protocol::Note::ForkCreated { fork, .. } => {
                 Some(("Fork created: ", &fork.title, &fork.session, None))
             }
@@ -744,6 +787,10 @@ impl SessionView {
                 self.activity_card(ix, t, Key::child(call, entry, start), view)
             }),
             Step::Empty => cards::child_status(child.status()),
+            Step::Note(entry) => match child.transcript.entries.get(entry) {
+                Some(Entry::Note(note)) => self.note_card(Key::child(call, entry, 0), note, view),
+                _ => empty(),
+            },
             Step::Item(entry, item) => turn(entry).map_or_else(empty, |t| {
                 self.item_card(
                     ix,
