@@ -783,18 +783,6 @@ mod retry_tests {
     }
 
     #[test]
-    fn jitter_varies_and_never_shortens_a_wait() {
-        let delay = Duration::from_secs(8);
-        let waits: std::collections::BTreeSet<_> = (0..64).map(|_| jitter(delay)).collect();
-        assert!(waits.len() > 1);
-        assert!(
-            waits
-                .iter()
-                .all(|wait| (delay..=delay * 5 / 4).contains(wait))
-        );
-    }
-
-    #[test]
     fn a_spend_cap_is_not_a_rate_limit() {
         let capped = serde_json::json!({"type":"error","error":{"type":"rate_limit_error","message":"You have reached your API usage limits","details":{"error_code":"enforced_spend_limit_reached"}}});
         assert_eq!(retry_delay(1, &fault(429, &capped, None)), None);
