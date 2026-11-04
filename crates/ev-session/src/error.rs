@@ -90,16 +90,12 @@ pub type Result<T> = std::result::Result<T, SessionError>;
 /// Keeps store codes, but dirty and cancelled are invalid and JSON errors say "invalid stored JSON".
 pub(crate) fn dirty_as_invalid(error: ev_store::Error) -> SessionError {
     match error {
-        ev_store::Error::Conflict(message) => SessionError::new(ErrorCode::Conflict, message),
-        ev_store::Error::NotFound(message) => SessionError::new(ErrorCode::NotFound, message),
-        ev_store::Error::Io(error) => SessionError::unavailable(error.to_string()),
-        ev_store::Error::Invalid(message) | ev_store::Error::Dirty(message) => {
-            SessionError::new(ErrorCode::Invalid, message)
-        }
+        ev_store::Error::Dirty(message) => SessionError::invalid(message),
         ev_store::Error::Json(error) => {
-            SessionError::new(ErrorCode::Invalid, format!("invalid stored JSON: {error}"))
+            SessionError::invalid(format!("invalid stored JSON: {error}"))
         }
-        ev_store::Error::Cancelled => SessionError::new(ErrorCode::Invalid, "operation cancelled"),
+        ev_store::Error::Cancelled => SessionError::invalid("operation cancelled"),
+        other => dirty_as_conflict(other),
     }
 }
 
