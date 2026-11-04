@@ -476,6 +476,9 @@ fn canonical_keys_roundtrip_through_gui_and_preferences() {
         ("ctrl-alt-k", "ctrl-alt-k"),
         ("cmd--", "cmd--"),
         ("ESCAPE", "escape"),
+        // a hand-edited file may carry spaces, which a binding refuses.
+        ("shift-cmd-u ", "cmd-shift-u"),
+        (" shift-cmd-u", "cmd-shift-u"),
     ] {
         let expected = platform_key(expected);
         let canonical = model::canonical(input).unwrap();
