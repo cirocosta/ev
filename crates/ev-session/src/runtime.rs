@@ -102,7 +102,8 @@ impl Session {
                     Some("internal error: session runtime panicked".into()),
                 ),
             };
-            if session.finish_worker(&id, &cancel, usage, error.as_deref()) {
+            let in_pod = session.finish_worker(&id, &cancel, usage, error.as_deref());
+            if in_pod {
                 session.checkpoint_after_turn();
             }
             if catch_unwind(AssertUnwindSafe(|| session.after_turn(&cancel))).is_err() {
