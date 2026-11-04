@@ -14,8 +14,8 @@ check_crate() {
 
 check_crate ev-protocol protocol 'ev-protocol'
 check_crate ev-client client 'ev-client|ev-protocol'
-check_crate ev-view-ui view-ui 'ev-view-ui|ev-protocol|ev-mermaid|ev-gui.*'
-check_crate ev-view-editor view-editor 'ev-view-editor|ev-view-ui|ev-protocol|ev-mermaid|ev-gui.*'
+check_crate ev-view-ui view-ui 'ev-view-ui|ev-mermaid|ev-gui.*'
+check_crate ev-view-editor view-editor 'ev-view-editor|ev-view-ui|ev-mermaid|ev-gui.*'
 check_crate ev-view-document view-document 'ev-view-document|ev-view-editor|ev-view-ui|ev-client|ev-protocol|ev-mermaid|ev-visuals|ev-validate|ev-gui.*'
 # the UI framework is a foundation: it depends on no other ev crate.
 check_crate ev-gui gui 'ev-gui.*'

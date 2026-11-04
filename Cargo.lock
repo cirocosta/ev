@@ -2129,7 +2129,6 @@ dependencies = [
  "chrono",
  "ev-gui",
  "ev-mermaid",
- "ev-protocol",
  "mimalloc",
  "profiling",
  "serde_json",
