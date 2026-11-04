@@ -216,3 +216,30 @@ fn recovery_keeps_the_usage_its_open_turn_recorded() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_reply_records_how_its_call_went() {
+    let mut script = Script::new(vec![]);
+    script.stats = ev_provider::Stats {
+        first_output: Duration::from_millis(40),
+        retries: 2,
+        retry_wait: Duration::from_millis(600),
+    };
+    let (root, manager, session) = fixture(&script);
+    session.submit("client", input("hello")).unwrap();
+    done(&session);
+    let events = session.events();
+    let reply = events
+        .iter()
+        .find(|event| event["message"]["role"] == "assistant")
+        .unwrap();
+    let call: ev_protocol::ModelCall =
+        serde_json::from_value(reply["message"]["call"].clone()).unwrap();
+    assert_eq!(
+        (call.first_output_ms, call.retries, call.retry_wait_ms),
+        (40, 2, 600)
+    );
+    assert_eq!(call.usage.input_tokens, 3);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
