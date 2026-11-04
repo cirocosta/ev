@@ -759,8 +759,6 @@ fn diff_view(cx: &mut App) -> Entity<SessionView> {
     let view = session_view(cx, &super::fixture::diff_session(DIFFS, 8));
     view.update(cx, |view, _| {
         let calls = diff_calls(view);
-        // grouping must not turn diff benchmarks into collapsed-summary benchmarks.
-        view.folds.runs.insert(Key::top(0, 1));
         view.folds.full.extend(calls);
         view.relayout(true);
         assert_eq!(
@@ -2603,7 +2601,6 @@ fn mcp_frames(cx: &mut App, expanded: bool, pending: bool) -> Vec<Sample> {
             for (item, value) in turn.items.iter().enumerate() {
                 if matches!(value, Item::Tool(_)) {
                     let key = Key::top(entry, item);
-                    view.folds.runs.insert(key);
                     if expanded {
                         view.folds.calls.insert(key);
                     }
@@ -2635,7 +2632,6 @@ fn output_frames(cx: &mut App, lines: usize, expanded: bool, full: bool) -> Vec<
             for (item, value) in turn.items.iter().enumerate() {
                 if matches!(value, Item::Tool(_)) {
                     let key = Key::top(entry, item);
-                    view.folds.runs.insert(key);
                     if expanded {
                         view.folds.calls.insert(key);
                     }

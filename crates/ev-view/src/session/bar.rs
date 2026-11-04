@@ -179,8 +179,8 @@ impl SessionView {
         let turn = target.and_then(|entry| entries.iter().position(|e| *e == entry));
         let mut visible = FoldState::default();
         let mut groups = FoldState::default();
-        for key in self.group_keys(None) {
-            let open = self.folds.runs.contains(&key);
+        for key in self.activity_keys(None) {
+            let open = !self.folds.activities.contains(&key);
             groups.add(open);
             if Some(key.row_entry()) == target {
                 visible.add(open);
@@ -663,10 +663,10 @@ mod tests {
                 first.items.extend(second.items.clone());
             }
             view.transcript.entries.push(turn);
-            view.folds.runs.clear();
-            let keys = view.group_keys(Some(0));
+            view.folds.activities.clear();
+            let keys = view.activity_keys(Some(0));
             assert_eq!(keys.len(), 2);
-            view.folds.runs.insert(keys[0]);
+            view.folds.activities.insert(keys[0]);
             view.folds.open.clear();
             view.folds.open.extend([0, 999]); // stale choices do not affect state.
             view.folding_menu = Some(view.folding_menu_state(Some(0)));
@@ -686,9 +686,9 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.folding_menu.is_none());
             assert!(
-                view.group_keys(None)
+                view.activity_keys(None)
                     .iter()
-                    .all(|key| !view.folds.runs.contains(key))
+                    .all(|key| view.folds.activities.contains(key))
             );
         });
         cx.update(|window, cx| window.draw(cx).clear());

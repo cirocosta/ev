@@ -169,7 +169,6 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
     ] {
         let session = session(&events, cx);
         session.update(cx, |session, _| {
-            session.folds.runs.insert(Key::top(0, 1));
             session.relayout(true);
         });
         let rows = session.read_with(cx, |session, _| {
@@ -825,7 +824,6 @@ fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppConte
                             let Entry::Turn(turn) = entry else { continue };
                             for (i, item) in turn.items.iter().enumerate() {
                                 let key = Key::top(e, i);
-                                v.folds.runs.insert(key);
                                 match item {
                                     Item::Tool(tool) if tools::changed_file(tool).is_some() => {
                                         if !expanded {

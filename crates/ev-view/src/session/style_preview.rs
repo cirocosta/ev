@@ -62,7 +62,6 @@ fn session(cx: &mut App, scene: &str) -> Entity<SessionView> {
                         view.folds.calls.insert(key);
                     }
                     Item::Tool(tool) => {
-                        view.folds.runs.insert(key);
                         view.folds.calls.insert(key);
                         if tool.call.name == "plan" {
                             view.folds.plans.insert(key);

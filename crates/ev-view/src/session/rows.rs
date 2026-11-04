@@ -3,7 +3,6 @@
 //! when its row needs measuring again.
 
 use std::collections::HashMap;
-use std::ops::ControlFlow;
 
 use ev_protocol::{Entry, Item, Streamed, Transcript, Turn};
 
@@ -122,58 +121,6 @@ const ASK: &str = "ask";
 /// place, so a session with many subagents stays cheap.
 const TIMELINE_CHILDREN: usize = 32;
 
-/// Whether an item joins runs: a subagent call with a child stands on
-/// its own line, so that it can open in place, an ask call shows as its
-/// questions, and a test run that failed shows its failures.
-fn joins_runs(item: &Item, shell_safe: bool) -> bool {
-    matches!(item, Item::Tool(tool) if tool.child.is_none() && tool.call.name != ASK
-        && tool.call.name != "codemode"
-        && !tools::is_mcp(&tool.call)
-        && (!matches!(tool.call.name.as_str(), "shell" | "experiment") || shell_safe)
-        && tool.result.as_ref().is_none_or(|r| r.attachments.is_none()
-            && !r.interrupted && (!r.failed || r.skipped)))
-        && test_facts(Some(item)).is_none_or(|t| t.totals.failed == 0)
-}
-
-/// only completed foreground origins with structured success may disappear in a run.
-fn foreground_shell(t: &Transcript, entry: usize, index: usize, item: &Item) -> bool {
-    let Item::Tool(tool) = item else { return false };
-    let action = tool.call.arguments.get("action");
-    if !matches!(tool.call.name.as_str(), "shell" | "experiment")
-        || action.is_some_and(|action| action.as_str() != Some("run"))
-    {
-        return false;
-    }
-    let Some(result) = &tool.result else {
-        return false;
-    };
-    if result.failed
-        || result.interrupted
-        || result.skipped
-        || result.attachments.is_some()
-        || result
-            .facts
-            .as_ref()
-            .and_then(|f| f.tests.as_ref())
-            .is_some_and(|tests| tests.totals.failed > 0)
-        || !result
-            .facts
-            .as_ref()
-            .and_then(|f| f.shell.as_ref())
-            .is_some_and(|shell| !shell.background && shell.exit_code == Some(0))
-    {
-        return false;
-    }
-    let at = (entry, index);
-    t.shells.process(at).is_some_and(|process| {
-        process.origin == at
-            && !process
-                .observations
-                .iter()
-                .any(|observation| observation.running == Some(true))
-    })
-}
-
 /// Whether an item is an ask call whose questions the turn shows.
 fn shown_as_question(turn: &Turn, item: &Item) -> bool {
     let Item::Tool(tool) = item else { return false };
@@ -211,82 +158,6 @@ impl RunContext<'_> {
             self.originals,
         )
     }
-
-    fn command(self, item: usize, value: &Item) -> bool {
-        foreground_shell(self.transcript, self.key.entry, item, value)
-    }
-}
-
-/// Calls `f` with each run of four or more tool calls in a row, as an
-/// item range, in order, until it breaks. The first plan call stands
-/// apart, and later ones neither join nor end a run.
-fn each_run(
-    turn: &Turn,
-    source: Option<RunContext<'_>>,
-    mut f: impl FnMut((usize, usize)) -> ControlFlow<()>,
-) {
-    let plan = first_plan(turn);
-    let hidden = |index| source.is_some_and(|source| source.hidden(index));
-    let command = |index, item: &Item| source.is_some_and(|source| source.command(index, item));
-    // preserve mixed runs of four; shorter segments may contain command pairs.
-    let mut emit = |first, end, calls| {
-        if calls >= 4 {
-            return f((first, end));
-        }
-        let mut commands = None;
-        for index in first..=end {
-            if index < end
-                && (hidden(index) || (is_plan(&turn.items[index]) && Some(index) != plan))
-            {
-                continue;
-            }
-            if index < end && command(index, &turn.items[index]) {
-                let (start, count) = commands.unwrap_or((index, 0));
-                commands = Some((start, count + 1));
-            } else if let Some((start, count)) = commands.take()
-                && count >= 2
-                && f((start, index)).is_break()
-            {
-                return ControlFlow::Break(());
-            }
-        }
-        ControlFlow::Continue(())
-    };
-    let mut open = None;
-    for (index, item) in turn.items.iter().enumerate() {
-        if hidden(index) || (is_plan(item) && Some(index) != plan) {
-            continue;
-        }
-        if joins_runs(item, command(index, item)) && !is_plan(item) {
-            let (first, calls) = open.unwrap_or((index, 0));
-            open = Some((first, calls + 1));
-        } else if let Some((first, calls)) = open.take()
-            && emit(first, index, calls).is_break()
-        {
-            return;
-        }
-    }
-    if let Some((first, calls)) = open {
-        let _ = emit(first, turn.items.len(), calls);
-    }
-}
-
-/// The lookup for rendering and reveal paths; `key` scopes the turn.
-pub(super) fn find_run(
-    context: RunContext<'_>,
-    turn: &Turn,
-    pick: impl Fn((usize, usize)) -> bool,
-) -> Option<(usize, usize)> {
-    let mut found = None;
-    each_run(turn, Some(context), |run| {
-        if pick(run) {
-            found = Some(run);
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
-    found
 }
 
 /// The steps of one turn into `steps`, which it clears first: its items,

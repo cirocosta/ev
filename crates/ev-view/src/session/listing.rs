@@ -5,10 +5,9 @@
 use ev_protocol::{Entry, Item, Transcript};
 use gpui::{Context, ListOffset, Pixels, px};
 
-use super::regrouping::{protect_regrouping, same_call};
 #[cfg(test)]
 use super::rows::shape;
-use super::rows::{Folds, Row, find_run, row_entry, shaped_rows, stream_rows, voice_rows};
+use super::rows::{Folds, Row, Step, row_entry, shaped_rows, stream_rows, voice_rows};
 use super::{Connection, Key, SessionView};
 use crate::collections::common_ends;
 use crate::tools;
@@ -164,14 +163,14 @@ impl SessionView {
     /// Lays out the rows of the entries from `from` on, when nothing else
     /// changed the rows of those before it.
     pub(super) fn relayout_from(&mut self, reset: bool, from: usize) {
-        self.layout_from(reset, from, true, false);
+        self.layout_from(reset, from, false);
     }
 
     pub(super) fn relayout_after_events(&mut self, reset: bool, from: usize) {
-        self.layout_from(reset, from, true, true);
+        self.layout_from(reset, from, true);
     }
 
-    pub(super) fn layout_from(&mut self, reset: bool, from: usize, protect: bool, passive: bool) {
+    pub(super) fn layout_from(&mut self, reset: bool, from: usize, passive: bool) {
         let _trace = crate::perf::span(c"relayout");
         // new comments may land on the rows of any entry.
         let placed = self.reviewing.placed_for;
@@ -182,21 +181,6 @@ impl SessionView {
             from
         };
         let kept = self.rows.partition_point(|(row, _)| row_entry(*row) < from);
-        if !reset && protect {
-            let visible = self
-                .rows
-                .get(self.list.logical_scroll_top().item_ix)
-                .map(|r| r.0);
-            protect_regrouping(
-                &self.transcript,
-                &self.children,
-                &self.tool_views,
-                &mut self.folds,
-                visible,
-                from,
-                self.feed_search.is_some(),
-            );
-        }
         let originals = self.feed_search.is_some();
         let mut rows: Vec<(Row, u64)> = shaped_rows(
             &self.transcript,
@@ -481,15 +465,6 @@ impl SessionView {
         {
             self.folds.full.insert(Key::top(key.0, key.1));
         }
-        if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
-            && let Some((start, _)) = find_run(
-                self.run_context(&self.transcript, Key::top(key.0, 0)),
-                turn,
-                |r| r.0 <= key.1 && key.1 < r.1,
-            )
-        {
-            self.folds.runs.insert(Key::top(key.0, start));
-        }
         self.relayout(false);
         if let Some(ix) = self.rows.iter().position(
             |(row, _)| matches!(*row, Row::Item(e, i) | Row::Nested(e, i) if (e, i) == key),
@@ -558,6 +533,24 @@ fn tail_start(rows: &[(Row, u64)], tail: impl Fn(&Row) -> bool) -> usize {
             .unwrap_or(rows.len())
     );
     start
+}
+
+/// a call keeps its scroll anchor when adaptive grouping changes its indentation.
+fn same_call(left: Row, right: Row) -> bool {
+    match (left, right) {
+        (Row::Item(e, i), Row::Nested(f, j)) | (Row::Nested(e, i), Row::Item(f, j)) => {
+            (e, i) == (f, j)
+        }
+        (Row::Child(call, Step::Item(e, i)), Row::Child(other, Step::Nested(f, j)))
+        | (Row::Child(call, Step::Nested(e, i)), Row::Child(other, Step::Item(f, j))) => {
+            call == other && (e, i) == (f, j)
+        }
+        (Row::Diff(a), Row::Diff(b)) => (a.entry, a.item, a.line) == (b.entry, b.item, b.line),
+        (Row::Test(a), Row::Test(b)) => {
+            (a.entry, a.item, a.file, a.case) == (b.entry, b.item, b.file, b.case)
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,5 @@
 use gpui::AppContext as _;
 
-use super::super::regrouping::inspected_call;
 use super::super::rows::{Step, TestRow};
 use super::*;
 
@@ -125,7 +124,6 @@ fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
         turn.items.insert(2, turn.items[1].clone());
         let parent = Key::top(0, 1);
         let child = Key::child((0, 1), 0, 1);
-        view.folds.runs.insert(child);
         view.relayout(false);
         let nested = Row::Child((0, 1), Step::Nested(0, 2));
         let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
@@ -139,7 +137,6 @@ fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
             super::super::rows::activity_header(child)
         );
         assert!(!view.rows.iter().any(|r| r.0 == nested));
-        assert!(view.folds.runs.contains(&child));
         view.toggle_activity(child, cx);
         assert!(view.rows.iter().any(|r| r.0 == nested));
         let item_ix = view.rows.iter().position(|r| r.0 == nested).unwrap();
@@ -165,24 +162,24 @@ fn activity_folds_reveal_bulk_and_child_collapse_anchor() {
 }
 
 #[test]
-fn group_keys_ignore_stale_choices_and_empty_scopes() {
+fn activity_keys_ignore_stale_choices_and_empty_scopes() {
     with_fixture("shell", |view, cx| {
         view.transcript =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
         view.folds = Folds::default();
-        view.folds.runs.insert(Key::top(99, 99));
-        let keys = view.group_keys(None);
+        view.folds.activities.insert(Key::top(99, 99));
+        let keys = view.activity_keys(None);
         assert_eq!(keys.len(), 1);
-        assert!(keys.iter().all(|key| !view.folds.runs.contains(key)));
-        assert_eq!(view.group_keys(Some(99)), []);
-        view.fold_groups(None, false, cx);
+        assert!(keys.iter().all(|key| !view.folds.activities.contains(key)));
+        assert_eq!(view.activity_keys(Some(99)), []);
+        view.fold_groups(None, true, cx);
         assert!(
-            view.group_keys(None)
+            view.activity_keys(None)
                 .iter()
-                .all(|key| view.folds.runs.contains(key))
+                .all(|key| view.folds.activities.contains(key))
         );
         view.transcript.entries.clear();
-        assert_eq!(view.group_keys(None), []);
+        assert_eq!(view.activity_keys(None), []);
         assert_eq!(view.turn_entries(), [] as [usize; 0]);
     });
 }
@@ -212,9 +209,8 @@ fn group_actions_preserve_turns_outputs_and_viewport_scope() {
         let open = view.folds.open.clone();
         let calls = view.folds.calls.clone();
         view.fold_groups(Some(0), false, cx);
-        assert!(view.folds.runs.contains(&Key::top(0, 1)));
-        assert!(!view.folds.runs.contains(&Key::top(1, 1)));
-        // inspect a nested row: explicit collapse must beat regrouping protection.
+        assert!(!view.folds.activities.contains(&Key::top(0, 1)));
+        // inspect a nested row: a relayout must not undo the explicit collapse.
         let nested = view
             .rows
             .iter()
@@ -225,18 +221,18 @@ fn group_actions_preserve_turns_outputs_and_viewport_scope() {
             offset_in_item: px(0.),
         });
         view.fold_groups(Some(0), true, cx);
-        assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+        assert!(view.folds.activities.contains(&Key::top(0, 1)));
         view.relayout(false);
-        assert!(!view.folds.runs.contains(&Key::top(0, 1)));
+        assert!(view.folds.activities.contains(&Key::top(0, 1)));
         view.fold_groups(None, false, cx);
         for entry in 0..3 {
-            assert!(view.folds.runs.contains(&Key::top(entry, 1)));
+            assert!(!view.folds.activities.contains(&Key::top(entry, 1)));
         }
         view.fold_groups(Some(1), true, cx);
-        assert!(view.folds.runs.contains(&Key::top(0, 1)));
-        assert!(!view.folds.runs.contains(&Key::top(1, 1)));
+        assert!(!view.folds.activities.contains(&Key::top(0, 1)));
+        assert!(view.folds.activities.contains(&Key::top(1, 1)));
         view.fold_groups(None, true, cx);
-        assert!(view.folds.runs.is_empty());
+        assert_eq!(view.folds.activities.len(), 3);
         assert_eq!(view.folds.open, open);
         assert_eq!(view.folds.calls, calls);
         assert!(view.rows.iter().any(|(r, _)| matches!(r, Row::Item(0, 0))));
@@ -279,10 +275,11 @@ fn group_actions_include_loaded_children_in_the_owning_turn() {
     with_fixture("shell", |view, cx| {
         install_child(view, 5);
         let child = Key::child((0, 1), 0, 1);
-        view.fold_groups(Some(1), false, cx);
-        assert!(!view.folds.runs.contains(&child));
+        view.fold_groups(Some(1), true, cx);
+        assert!(!view.folds.activities.contains(&child));
+        view.fold_groups(Some(0), true, cx);
+        assert!(view.folds.activities.contains(&child));
         view.fold_groups(Some(0), false, cx);
-        assert!(view.folds.runs.contains(&child));
         let nested = view
             .rows
             .iter()
@@ -298,7 +295,7 @@ fn group_actions_include_loaded_children_in_the_owning_turn() {
             view.rows[view.list.logical_scroll_top().item_ix].0,
             Row::Child((0, 1), Step::Activity(0, 1))
         );
-        assert!(!view.folds.runs.contains(&child));
+        assert!(view.folds.activities.contains(&child));
         assert!(view.folds.open.contains(&0));
         assert!(view.folds.calls.contains(&Key::top(0, 1)));
     });
@@ -348,7 +345,7 @@ fn a_child_batch_leaves_the_rows_of_a_full_layout() {
 }
 
 #[test]
-fn closed_histories_do_not_prime_grouping_or_failure_caches() {
+fn closed_histories_do_not_prime_the_failure_cache() {
     with_fixture("shell", |view, _cx| {
         install_child(view, 40);
         let turn = view.children[&(0, 1)].transcript.entries[0].clone();
@@ -357,63 +354,20 @@ fn closed_histories_do_not_prime_grouping_or_failure_caches() {
         view.folds = Folds::default();
         view.rows.clear();
         view.tool_views.clear();
-        let before = view.tool_views.protection_passes.get();
         view.relayout(true);
-        assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
+        assert_eq!(view.tool_views.failure_cache_size(), 0);
         view.relayout(false);
         view.relayout_from(false, 50);
-        assert_eq!(view.tool_views.grouping_cache_sizes(), (0, 0));
-        assert_eq!(view.tool_views.protection_passes.get(), before);
+        assert_eq!(view.tool_views.failure_cache_size(), 0);
     });
 }
 
 #[test]
-fn diff_disclosures_skip_protection_bookkeeping() {
-    with_fixture("shell", |view, cx| {
-        view.transcript =
-            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 20));
-        view.folds = Folds::default();
-        view.folds.open.insert(0);
-        view.folds.runs.insert(Key::top(0, 1));
-        view.rows.clear();
-        view.relayout(true);
-        // the first inspection lazily establishes the protected scope.
-        view.relayout(false);
-        let before = view.tool_views.protection_passes.get();
-        view.toggle(Key::top(0, 2), cx);
-        view.toggle_full(Key::top(0, 2), cx);
-        view.toggle_raw(Key::top(0, 2), cx);
-        view.relayout(false);
-        assert_eq!(view.tool_views.protection_passes.get(), before);
-    });
-}
-
-#[test]
-fn grouping_neutral_relayouts_skip_protection_bookkeeping() {
-    with_fixture("shell", |view, cx| {
-        install_child(view, 4);
-        view.folds.runs.insert(Key::child((0, 1), 0, 1));
-        view.relayout(false);
-        let before = view.tool_views.protection_passes.get();
-        view.toggle_full(Key::top(0, 1), cx);
-        view.toggle_raw(Key::top(0, 1), cx);
-        view.relayout(false);
-        assert_eq!(view.tool_views.protection_passes.get(), before);
-        view.children.get_mut(&(0, 1)).unwrap().transcript =
-            ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(5, 1));
-        view.relayout(false);
-        assert_eq!(view.tool_views.protection_passes.get(), before + 1);
-    });
-}
-
-#[test]
-fn child_reset_replays_with_fresh_grouping_protection() {
+fn child_reset_replays_its_rows() {
     with_fixture("shell", |view, cx| {
         let call = (0, 1);
         install_child(view, 4);
-        view.folds.runs.insert(Key::child(call, 0, 1));
         view.relayout(false);
-        let before = view.tool_views.protection_passes.get();
         view.child_changed(
             call,
             vec![crate::feed::Followed::Signal(ev_client::Signal::Reset)],
@@ -424,7 +378,6 @@ fn child_reset_replays_with_fresh_grouping_protection() {
             .map(|event| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(event))))
             .collect();
         view.child_changed(call, replay, cx);
-        assert_eq!(view.tool_views.protection_passes.get(), before + 1);
         assert!(
             view.rows
                 .iter()
@@ -452,7 +405,6 @@ fn fourth_call_preserves_an_explicitly_opened_small_batch() {
         assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
         view.transcript = complete;
         view.relayout_from(false, 0);
-        assert!(view.folds.runs.contains(&Key::top(0, 1)));
         assert!(view.rows.iter().any(|r| r.0 == Row::Nested(0, 2)));
         view.toggle_activity(Key::top(0, 1), cx);
         assert!(
@@ -585,7 +537,6 @@ fn output_subrows_keep_their_anchor_when_indentation_changes() {
         ..test
     };
     assert!(same_call(Row::Test(test), Row::Test(nested)));
-    assert_eq!(inspected_call(Row::Test(test)), Some(Key::top(0, 2)));
     assert!(!same_call(
         Row::Test(test),
         Row::Test(TestRow { file: 2, ..nested })
@@ -634,7 +585,6 @@ fn fourth_child_call_preserves_open_output_and_explicit_collapse() {
         view.children.get_mut(&call).unwrap().transcript =
             ev_protocol::Transcript::from_events(&super::super::fixture::diff_session(4, 1));
         view.relayout_from(false, 0);
-        assert!(view.folds.runs.contains(&Key::child(call, 0, 1)));
         assert!(
             view.rows
                 .iter()
@@ -808,7 +758,7 @@ fn raw_and_full_toggles_are_independent_per_key() {
 }
 
 #[test]
-fn jumping_to_a_grouped_edit_opens_its_run_and_diff() {
+fn jumping_to_a_grouped_edit_opens_its_diff() {
     for cwd in ["/w", "/elsewhere"] {
         with_fixture("shell", |view, cx| {
             view.transcript =
@@ -818,7 +768,6 @@ fn jumping_to_a_grouped_edit_opens_its_run_and_diff() {
             view.tool_views.clear();
             view.relayout(false);
             view.jump((0, 2), cx);
-            assert!(view.folds.runs.contains(&Key::top(0, 1)));
             assert!(view.rows.iter().any(|(row, _)| *row == Row::Nested(0, 2)));
             assert!(
                 view.rows

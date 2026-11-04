@@ -16,7 +16,6 @@ use gpui::{
 
 use super::{
     Key, Row, SessionView,
-    rows::find_run,
     search::{DocumentId, Hit, Kind},
 };
 use crate::{cards, markdown, selection, theme};
@@ -160,30 +159,18 @@ impl SessionView {
         self.shift.borrow_mut().take();
         self.folds.open.insert(hit.document.entry);
         let key = Key::top(hit.document.entry, hit.document.item);
-        if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry) {
-            if let Some((start, _)) = find_run(
-                super::rows::RunContext {
-                    transcript: &self.transcript,
-                    folds: &self.folds,
-                    key,
-                    originals: true,
-                },
-                turn,
-                |range| range.0 <= key.item && key.item < range.1,
-            ) {
-                self.folds.runs.insert(Key::top(key.entry, start));
-            }
-            if let Some(Item::Tool(tool)) = turn.items.get(key.item) {
-                // structured defaults can add diff/test rows; search reveals raw text instead.
-                let shown = self.tool_view(key, tool);
-                let close_default =
-                    super::Folds::diff_default(&self.transcript.state.session.cwd, tool)
-                        || shown.tests.as_ref().is_some_and(|tests| tests.failed > 0);
-                if close_default {
-                    self.folds.calls.insert(key);
-                } else {
-                    self.folds.calls.remove(&key);
-                }
+        if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.entry)
+            && let Some(Item::Tool(tool)) = turn.items.get(key.item)
+        {
+            // structured defaults can add diff/test rows; search reveals raw text instead.
+            let shown = self.tool_view(key, tool);
+            let close_default =
+                super::Folds::diff_default(&self.transcript.state.session.cwd, tool)
+                    || shown.tests.as_ref().is_some_and(|tests| tests.failed > 0);
+            if close_default {
+                self.folds.calls.insert(key);
+            } else {
+                self.folds.calls.remove(&key);
             }
         }
         self.folds.full.insert(key);

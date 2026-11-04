@@ -59,7 +59,6 @@ fn session(cx: &mut App, busy: bool) -> Entity<SessionView> {
                     view.folds.plans.insert(key);
                 }
                 if tool.call.name == "memory" && !expanded_memory && busy {
-                    view.folds.runs.insert(key);
                     view.folds.calls.insert(key);
                     expanded_memory = true;
                 }

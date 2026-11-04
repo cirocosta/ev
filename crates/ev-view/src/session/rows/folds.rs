@@ -15,8 +15,6 @@ pub(crate) struct Folds {
     pub(in crate::session) setup: rustc_hash::FxHashSet<usize>,
     /// Tool calls whose output, or child, shows.
     pub(in crate::session) calls: rustc_hash::FxHashSet<Key>,
-    /// Runs of calls shown one per line, by their first item.
-    pub(in crate::session) runs: rustc_hash::FxHashSet<Key>,
     /// Turns shown open, by entry; the others show as one line.
     pub(in crate::session) open: rustc_hash::FxHashSet<usize>,
     /// Prompts and open calls that show all of their text, not only its

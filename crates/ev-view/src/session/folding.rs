@@ -4,7 +4,7 @@
 use ev_protocol::{Entry, Item};
 use gpui::{Context, ListOffset, px};
 
-use super::rows::{Row, Step, TestRow, find_run, row_entry};
+use super::rows::{Row, Step, TestRow, row_entry};
 use super::{Key, SessionView};
 use crate::collections::flip;
 
@@ -185,7 +185,7 @@ impl SessionView {
             })
     }
 
-    fn activity_keys(&self, target: Option<usize>) -> Vec<Key> {
+    pub(super) fn activity_keys(&self, target: Option<usize>) -> Vec<Key> {
         let mut keys = Vec::new();
         let mut collect = |source: &ev_protocol::Transcript, call| {
             for (entry, value) in source.entries.iter().enumerate() {
@@ -252,7 +252,7 @@ impl SessionView {
         };
         flip(&mut self.folds.activities, key);
         self.mark_latest_unseen();
-        self.layout_from(false, key.row_entry(), false, false);
+        self.layout_from(false, key.row_entry(), false);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
         {
@@ -295,13 +295,6 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let anchor = collapse.then(|| self.activity_anchor(target)).flatten();
-        for key in self.group_keys(target) {
-            if collapse {
-                self.folds.runs.remove(&key);
-            } else {
-                self.folds.runs.insert(key);
-            }
-        }
         for key in self.activity_keys(target) {
             if collapse {
                 self.folds.activities.insert(key);
@@ -310,8 +303,7 @@ impl SessionView {
             }
         }
         self.at_tail.set(false);
-        // explicit group choices must not be undone by viewport protection.
-        self.layout_from(false, 0, false, false);
+        self.layout_from(false, 0, false);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
         {
@@ -321,33 +313,6 @@ impl SessionView {
             });
         }
         cx.notify();
-    }
-
-    /// enumerate actual headers, not saved keys that may outlive regrouping.
-    pub(super) fn group_keys(&self, target: Option<usize>) -> Vec<Key> {
-        let keys = std::cell::RefCell::new(Vec::new());
-        let collect = |source: &ev_protocol::Transcript, call: Option<(usize, usize)>| {
-            for (entry, value) in source.entries.iter().enumerate() {
-                let key = Key {
-                    call,
-                    entry,
-                    item: 0,
-                };
-                if target.is_some_and(|target| key.row_entry() != target) {
-                    continue;
-                }
-                let Entry::Turn(turn) = value else { continue };
-                find_run(self.run_context(source, key), turn, |(item, _)| {
-                    keys.borrow_mut().push(Key { item, ..key });
-                    false
-                });
-            }
-        };
-        collect(&self.transcript, None);
-        for (&call, child) in &self.children {
-            collect(&child.transcript, Some(call));
-        }
-        keys.into_inner()
     }
 
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
