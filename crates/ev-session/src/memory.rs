@@ -84,13 +84,7 @@ impl Session {
         draft.scope = text(&owner.state.session, "id").into();
         let version = memory::new_fact(draft, source, chrono::Utc::now().fixed_offset())
             .map_err(dirty_as_invalid)?;
-        self.append(
-            owner,
-            "memory",
-            "memory",
-            json!(version),
-            AppendClass::Normal,
-        )?;
+        self.append_memory(owner, &version)?;
         Ok(version.fact)
     }
     pub fn memory_change(
@@ -105,10 +99,6 @@ impl Session {
         self.start_turn();
         result
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "scope transfers keep admission, destination handoff and durable completion together"
-    )]
     fn memory_change_inner(&self, client: &str, id: &str, request: Value) -> Result<Value> {
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
@@ -205,13 +195,7 @@ impl Session {
             self.changed.notify_all();
             stored?;
         }
-        self.append(
-            &mut owner,
-            "memory",
-            "memory",
-            json!(version),
-            AppendClass::Normal,
-        )?;
+        self.append_memory(&mut owner, &version)?;
         Ok(json!(version.fact))
     }
     pub fn take_fact(&self, client: &str, mut version: Version) -> Result<Fact> {
@@ -236,14 +220,17 @@ impl Session {
         version.change = "move".into();
         version.fact.forgotten = false;
         validate_session_fact(&owner, &version.fact)?;
+        self.append_memory(&mut owner, &version)?;
+        Ok(version.fact)
+    }
+    fn append_memory(&self, owner: &mut Inner, version: &Version) -> Result<()> {
         self.append(
-            &mut owner,
+            owner,
             "memory",
             "memory",
             json!(version),
             AppendClass::Normal,
-        )?;
-        Ok(version.fact)
+        )
     }
     pub(crate) fn recall(&self, query: &str, fresh: bool) -> Result<()> {
         let Some(store) = &self.config.memory else {
@@ -424,25 +411,11 @@ impl Session {
                         .ok_or_else(|| missing_fact(call, &scope))?
                         .clone(),
                 )?;
-                let edit = Edit {
-                    text: if action == "update" {
-                        Some(text(&call.arguments, "text").into())
-                    } else {
-                        None
-                    },
-                    forgotten: if action == "forget" { Some(true) } else { None },
-                    ..Default::default()
-                };
+                let edit = requested_edit(action, &call.arguments);
                 let version = memory::apply(&old, edit, source, chrono::Utc::now().fixed_offset())
                     .map_err(dirty_as_invalid)?;
                 validate_session_fact(&owner, &version.fact)?;
-                self.append(
-                    &mut owner,
-                    "memory",
-                    "memory",
-                    json!(version),
-                    AppendClass::Normal,
-                )?;
+                self.append_memory(&mut owner, &version)?;
                 Ok(json!(vec![version.fact]))
             }
             _ => Err(SessionError::invalid(
@@ -495,15 +468,7 @@ impl Session {
                         "fact does not belong to requested level {level}; update/forget must match the fact's level and scope; search that level first"
                     )));
                 }
-                let edit = Edit {
-                    text: if action == "update" {
-                        Some(text(&call.arguments, "text").into())
-                    } else {
-                        None
-                    },
-                    forgotten: if action == "forget" { Some(true) } else { None },
-                    ..Default::default()
-                };
+                let edit = requested_edit(action, &call.arguments);
                 Ok(json!(
                     store
                         .change(id, edit, source)
@@ -531,6 +496,14 @@ fn missing_fact(call: &ev_protocol::model::ToolCall, scope: &str) -> SessionErro
             text(&call.arguments, "id")
         ),
     )
+}
+/// The change an update or forget tool call asks of a fact.
+fn requested_edit(action: &str, arguments: &Value) -> Edit {
+    Edit {
+        text: (action == "update").then(|| text(arguments, "text").into()),
+        forgotten: (action == "forget").then_some(true),
+        ..Default::default()
+    }
 }
 
 fn project_key(session: &Value) -> String {
