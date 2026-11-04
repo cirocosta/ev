@@ -206,9 +206,9 @@ pub fn describe_remote(
         return Ok(cached.map_or_else(fallback, localize));
     }
     let fetched = match openrouter_models(base, cancel) {
-        Ok(models) => Some(models),
+        Ok(models) if !models.is_empty() => Some(models),
         Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(_) => None,
+        _ => None,
     };
     let selected = fetched
         .as_deref()
@@ -409,6 +409,7 @@ mod live_tests {
         let (base, server) = fixture(vec![
             (200, listing(&[("m", 900_000)])),
             (503, "{}".into()),
+            (200, listing(&[])),
             (200, listing(&[("m", 1_000_000)])),
         ]);
         let window = || {
@@ -431,8 +432,11 @@ mod live_tests {
         assert_eq!(window(), 900_000);
         assert_eq!(window(), 900_000);
         age(&base, true);
+        // an empty listing is a failure too, not a list of no models.
+        assert_eq!(window(), 900_000);
+        age(&base, true);
         assert_eq!(window(), 1_000_000);
-        assert_eq!(server.join().unwrap().len(), 3);
+        assert_eq!(server.join().unwrap().len(), 4);
     }
     #[test]
     fn a_model_the_listing_lacks_is_looked_for_again_after_the_short_wait() {
