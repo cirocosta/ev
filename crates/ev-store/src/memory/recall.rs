@@ -6,7 +6,7 @@ use std::{
 
 pub const FIRST_BUDGET: usize = 6 << 10;
 pub const CHILD_BUDGET: usize = 3 << 10;
-pub const LATER_BUDGET: usize = 2 << 10;
+const LATER_BUDGET: usize = 2 << 10;
 #[derive(Debug, Clone, Default)]
 pub struct Pool {
     pub facts: Vec<Fact>,
