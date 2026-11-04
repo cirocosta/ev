@@ -529,6 +529,14 @@ impl SessionView {
         if self.dictation.is_some() || (draft.is_some() && self.submitting.is_some()) {
             return;
         }
+        if command == Command::Search {
+            if self.begin_feed_search(cx) {
+                self.finish_draft(draft, true, cx);
+                self.confirm = None;
+                self.notice = None;
+            }
+            return;
+        }
         if command == Command::Goal
             && !commands::goal_cleanup(value.as_deref().unwrap_or_default(), self.goal_status())
             && let Some(reason) = self.goals.reason()
@@ -886,7 +894,7 @@ impl SessionView {
     }
 
     /// Stop always targets this session, independently of the draft's destination.
-    fn composer_stop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn composer_stop(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use ev_gui::{ParentElement as _, Styled as _, div, prelude::*, px};
         if !self.transcript.state.can_stop() {
             return None;
@@ -1103,11 +1111,11 @@ mod tests {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear());
             let search = cx.debug_bounds("feed-search-field").unwrap();
-            let search_icon = cx.debug_bounds("composer-mode-icon").unwrap();
+            assert!(cx.debug_bounds("composer-mode-icon").is_none());
             assert_eq!(compose.size.width, search.size.width);
             assert!(search.size.height <= px(70.));
             assert_eq!(compose.left(), search.left());
-            assert!(search_icon.left() > search.left());
+            assert!(cx.debug_bounds("composer-mode-indicator-Search").is_some());
             view.update(cx, SessionView::cancel_feed_search);
             cx.run_until_parked();
         }

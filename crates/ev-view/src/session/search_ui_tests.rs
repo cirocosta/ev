@@ -2,7 +2,13 @@ use super::*;
 use ev_gui::{AppContext, TestAppContext, VisualTestContext};
 
 fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
-    cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
+    cx.update(|cx| {
+        cx.bind_keys(crate::editor::bindings());
+        crate::shortcuts::init(cx);
+        let mut panes = crate::layout::Panes::of(cx);
+        panes.inspector_open = false;
+        cx.set_global(panes);
+    });
     let view = cx.new(|cx| {
         let view = crate::session::closed_view("machine", "session", cx);
         view.editor.update(cx, |editor, cx| {
@@ -120,6 +126,88 @@ fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
         assert!(state.active.is_none());
         assert!(view.search_restore.is_some());
     });
+}
+
+#[ev_gui::test]
+fn search_command_opens_an_independent_query_without_submitting(cx: &mut TestAppContext) {
+    for click in [false, true] {
+        let (view, cx) = session(cx);
+        view.update(cx, |view, cx| view.set_box("/search", cx));
+        view.read_with(cx, |view, _| assert!(view.feed_search.is_none()));
+        if click {
+            cx.update(|window, cx| window.draw(cx).clear());
+            let chip = cx.debug_bounds("composer-command-0").unwrap();
+            cx.simulate_click(chip.center(), ev_gui::Modifiers::default());
+        } else {
+            cx.update(|window, cx| view.read(cx).focus_box(window, cx));
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.simulate_keystrokes("enter");
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        view.read_with(cx, |view, cx| {
+            let state = view.feed_search.as_ref().expect("command starts search");
+            assert!(state.editing);
+            assert_eq!(state.editor.read(cx).text(), "");
+            assert_eq!(view.editor.read(cx).text(), "");
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+            assert!(view.submitting.is_none());
+        });
+        cx.update(|window, cx| {
+            view.read_with(cx, |view, cx| {
+                assert!(
+                    view.feed_search
+                        .as_ref()
+                        .unwrap()
+                        .editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+            });
+        });
+        cx.simulate_input("needle");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |view, cx| {
+            assert!(view.feed_search.is_none());
+            assert_eq!(view.editor.read(cx).text(), "");
+            assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+        });
+    }
+}
+
+#[ev_gui::test]
+fn rejected_search_command_preserves_its_draft(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    view.update(cx, |view, cx| {
+        view.set_box("/search", cx);
+        view.changing.open = true;
+        let before = view.editor.read(cx).draft_snapshot().unwrap();
+        view.command(crate::commands::Command::Search, None, cx);
+        assert!(view.feed_search.is_none());
+        assert_eq!(view.editor.read(cx).draft_snapshot().unwrap(), before);
+        assert_eq!(view.sending, [] as [ev_protocol::Input; 0]);
+    });
+}
+
+#[ev_gui::test]
+fn search_footer_shares_mode_layout_without_message_controls(cx: &mut TestAppContext) {
+    let (view, cx) = session(cx);
+    cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
+    for width in [280., 460., 1200.] {
+        cx.simulate_resize(ev_gui::size(px(width), px(600.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let field = cx.debug_bounds("feed-search-field").unwrap();
+        let footer = cx.debug_bounds("composer-footer").unwrap();
+        let indicator = cx.debug_bounds("composer-mode-indicator-Search").unwrap();
+        assert!(footer.top() >= field.bottom());
+        assert!(indicator.left() >= footer.left() && indicator.right() <= footer.right());
+        assert!(cx.debug_bounds("composer-mode-icon").is_none());
+        assert!(cx.debug_bounds("composer-send-button").is_none());
+        assert!(cx.debug_bounds("composer-dictation-hint").is_none());
+        assert!(cx.debug_bounds("composer-model-menu").is_none());
+    }
 }
 
 #[ev_gui::test]
