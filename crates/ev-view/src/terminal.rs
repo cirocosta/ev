@@ -25,11 +25,7 @@ fn preview(text: &str) -> &str {
             text.len(),
             |(i, _)| if i + 1 == text.len() { text.len() } else { i },
         );
-    let mut end = lines.min(PREVIEW_BYTES).min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(lines.min(PREVIEW_BYTES))]
 }
 
 // the header is a preview, never the source for execution or copying.
@@ -72,17 +68,11 @@ impl Tail {
         }
         self.omitted = true;
         if excess >= self.text.len() {
-            let mut start = excess - self.text.len();
-            while !text.is_char_boundary(start) {
-                start += 1;
-            }
+            let start = text.ceil_char_boundary(excess - self.text.len());
             self.text.clear();
             self.text.push_str(&text[start..]);
         } else {
-            let mut start = excess;
-            while !self.text.is_char_boundary(start) {
-                start += 1;
-            }
+            let start = self.text.ceil_char_boundary(excess);
             self.text.drain(..start);
             self.text.push_str(text);
         }

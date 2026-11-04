@@ -280,10 +280,7 @@ impl Highlighting {
 
 // bound detection even for a multi-megabyte first line, without splitting UTF-8.
 fn detection_line(text: &str) -> &str {
-    let mut end = text.len().min(256);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(256);
     text[..end].split('\n').next().unwrap_or_default()
 }
 

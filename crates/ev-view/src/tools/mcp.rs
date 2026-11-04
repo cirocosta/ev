@@ -154,10 +154,7 @@ fn issue(call: &ToolCall, value: &Value) -> Option<Preview> {
         .get("description")
         .and_then(|v| v.as_str())
         .map(|text| {
-            let mut end = text.len().min(8192);
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
+            let end = text.floor_char_boundary(8192);
             let mut shown: String = text[..end]
                 .chars()
                 .map(|c| {

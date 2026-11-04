@@ -250,10 +250,7 @@ fn preview(text: &str) -> String {
     if text.len() <= MCP_BYTES {
         return text.into();
     }
-    let mut end = MCP_BYTES - TRUNCATED.len();
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(MCP_BYTES - TRUNCATED.len());
     format!("{}{TRUNCATED}", &text[..end])
 }
 

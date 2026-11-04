@@ -517,14 +517,8 @@ impl Engine {
 }
 
 fn viewport(text: &str, range: Range<usize>) -> Range<usize> {
-    let mut start = range.start.min(text.len());
-    let mut end = range.end.min(text.len());
-    while start < text.len() && !text.is_char_boundary(start) {
-        start += 1;
-    }
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let start = text.ceil_char_boundary(range.start);
+    let end = text.floor_char_boundary(range.end);
     start..end.max(start)
 }
 

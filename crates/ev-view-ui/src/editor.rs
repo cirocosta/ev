@@ -463,11 +463,7 @@ impl Editor {
 
     /// An offset made safe to slice at: within the text, on a character.
     fn clamp(&self, offset: usize) -> usize {
-        let mut offset = offset.min(self.text.len());
-        while !self.text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        offset
+        self.text.floor_char_boundary(offset)
     }
 
     fn cursor(&self) -> usize {

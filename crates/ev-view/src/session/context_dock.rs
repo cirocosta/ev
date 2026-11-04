@@ -235,10 +235,7 @@ impl<'a> Preview<'a> {
             self.answer.push_str("\n\n");
         }
         let room = PREVIEW_BYTES.saturating_sub(self.answer.len());
-        let mut end = text.len().min(room);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
+        let end = text.floor_char_boundary(room);
         self.answer.push_str(&text[..end]);
         self.truncated |= end < text.len();
     }

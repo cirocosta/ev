@@ -1082,11 +1082,7 @@ fn text_frame(
 /// The end of the next piece of `answer` after `offset`, at a character
 /// boundary.
 fn next_piece(answer: &str, offset: usize) -> usize {
-    let mut end = (offset + crate::session::perf::STREAM_BYTES).min(answer.len());
-    while !answer.is_char_boundary(end) {
-        end += 1;
-    }
-    end
+    answer.ceil_char_boundary(offset + crate::session::perf::STREAM_BYTES)
 }
 
 /// `STRESS_WINDOWS` windows, each over its own copy of a streaming
