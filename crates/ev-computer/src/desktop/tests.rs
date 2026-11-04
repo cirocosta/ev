@@ -1200,15 +1200,7 @@ fn physical_text_cleanup_never_reposts_the_payload() {
         cancelled: &cancel,
         deadline: Instant::now() + Duration::from_secs(1),
     };
-    let events = crate::input::inputs(
-        &crate::Request {
-            action: "type".into(),
-            text: "private😀".into(),
-            ..Default::default()
-        },
-        &crate::Window::default(),
-    )
-    .unwrap();
+    let events = crate::input::text_inputs("private😀");
     let mut released = Vec::new();
     let result = super::sequence::deliver(events, &cx, |input, cleanup, _| {
         if cleanup {

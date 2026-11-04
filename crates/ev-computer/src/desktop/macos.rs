@@ -51,13 +51,11 @@ impl Mac {
                 .arg(source)
                 .arg("-o")
                 .arg(&path);
-            crate::native::macos::run_post(command, Some(cx.cancelled), cx.deadline).map_err(
-                |e| {
-                    cx.check().err().unwrap_or_else(|| {
-                        Failure::new("INTERNAL", format!("compile AX helper: {e}"))
-                    })
-                },
-            )?;
+            crate::native::run_post(command, cx.cancelled, cx.deadline).map_err(|e| {
+                cx.check()
+                    .err()
+                    .unwrap_or_else(|| Failure::new("INTERNAL", format!("compile AX helper: {e}")))
+            })?;
             let _ = BINARY.set(Binary {
                 _directory: directory,
                 path,
@@ -88,13 +86,7 @@ impl Mac {
             crate::input::key_inputs(&request.chord())
                 .map_err(|_| Failure::invalid("unsupported key chord"))?
         } else if action == "physical_type" {
-            let legacy = crate::Request {
-                action: "type".into(),
-                text: request.string("text").into(),
-                ..Default::default()
-            };
-            crate::input::inputs(&legacy, &crate::Window::default())
-                .map_err(|_| Failure::invalid("invalid physical text"))?
+            crate::input::text_inputs(request.string("text"))
         } else {
             let event = |kind: &str| crate::Input {
                 kind: kind.into(),
@@ -216,7 +208,7 @@ impl Backend for Mac {
             command.arg("-m");
         }
         command.arg(&path);
-        crate::native::macos::run_post(command, Some(cx.cancelled), cx.deadline).map_err(|_| {
+        crate::native::run_post(command, cx.cancelled, cx.deadline).map_err(|_| {
             cx.check()
                 .err()
                 .unwrap_or_else(|| Failure::new("ACTION_FAILED", "native capture failed"))

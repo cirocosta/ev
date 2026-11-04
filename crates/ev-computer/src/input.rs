@@ -1,4 +1,4 @@
-use crate::{Error, Point, Request, Window};
+use crate::{Error, Point};
 use serde::Serialize;
 #[derive(Clone, Debug, Default, serde::Deserialize, Serialize)]
 pub(crate) struct Input {
@@ -17,16 +17,6 @@ impl Input {
         Self {
             kind: kind.into(),
             ..Self::default()
-        }
-    }
-    pub fn point(&self) -> Option<Point> {
-        if matches!(
-            self.kind.as_str(),
-            "move" | "down" | "up" | "drag" | "scroll"
-        ) {
-            Some(self.point)
-        } else {
-            None
         }
     }
     pub fn release(&self) -> Option<Self> {
@@ -177,96 +167,9 @@ pub(crate) fn key_inputs(chord: &str) -> Result<Vec<Input>, Error> {
     }
     Ok(output)
 }
-pub(crate) fn inputs(request: &Request, window: &Window) -> Result<Vec<Input>, Error> {
-    if request.action == "press" {
-        return key_inputs(&request.key);
-    }
-    if request.action == "type" {
-        return Ok(text_inputs(&request.text));
-    }
-    let point = window.local(request.x, request.y)?;
-    let move_ = Input {
-        point,
-        ..Input::kind("move")
-    };
-    match request.action.as_str() {
-        "move" => Ok(vec![move_]),
-        "click" => {
-            let button = u32::from(request.button == "right");
-            let mut output = vec![move_];
-            for count in 1..=request.count.max(1) {
-                output.push(Input {
-                    point,
-                    button,
-                    count,
-                    ..Input::kind("down")
-                });
-                output.push(Input {
-                    point,
-                    button,
-                    count,
-                    ..Input::kind("up")
-                });
-            }
-            Ok(output)
-        }
-        "scroll" => {
-            let amount = if request.amount == 0 {
-                600
-            } else {
-                request.amount
-            };
-            let amount = i32::try_from(amount).map_err(|_| "scroll amount exceeds native range")?;
-            let (dx, dy) = match request.direction.as_str() {
-                "up" => (0, amount),
-                "down" => (0, -amount),
-                "left" => (amount, 0),
-                "right" => (-amount, 0),
-                _ => return Err("invalid scroll direction".into()),
-            };
-            Ok(vec![
-                move_,
-                Input {
-                    point,
-                    dx,
-                    dy,
-                    ..Input::kind("scroll")
-                },
-            ])
-        }
-        "drag" => {
-            let to = window.local(request.to_x, request.to_y)?;
-            let mut output = vec![
-                move_,
-                Input {
-                    point,
-                    count: 1,
-                    ..Input::kind("down")
-                },
-            ];
-            for step in 1..=12 {
-                let fraction = f64::from(step) / 12.0;
-                output.push(Input {
-                    point: Point {
-                        x: point.x + (to.x - point.x) * fraction,
-                        y: point.y + (to.y - point.y) * fraction,
-                    },
-                    count: 1,
-                    ..Input::kind("drag")
-                });
-            }
-            output.push(Input {
-                point: to,
-                count: 1,
-                ..Input::kind("up")
-            });
-            Ok(output)
-        }
-        _ => Err("unsupported input action".into()),
-    }
-}
 
-fn text_inputs(text: &str) -> Vec<Input> {
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn text_inputs(text: &str) -> Vec<Input> {
     if text.is_empty() {
         return Vec::new();
     }
