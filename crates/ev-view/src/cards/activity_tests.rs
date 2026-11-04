@@ -66,7 +66,7 @@ impl Render for ChildNavigation {
                     live: None,
                 },
             ),
-            ("test", "/work"),
+            ("test", "/work", None),
             &self.view,
         ))
     }
@@ -112,7 +112,10 @@ fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppConte
             .expect("task is separate from the ID link");
         let row = cx.debug_bounds("activity-tool-0-0").unwrap();
         assert!(id.size.width < px(120.), "only the short ID is linked");
-        assert!(task.left() > id.right());
+        assert!(
+            task.right() <= id.left(),
+            "the task leads; the ID is secondary"
+        );
         assert!(task.right() <= row.right());
         assert!(task.size.width > px(30.));
         if let Some(previous) = id_width {
@@ -184,6 +187,76 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
     }
 }
 
+struct WaitNavigation(Entity<SessionView>, Option<ev_protocol::DelegationState>);
+
+impl Render for WaitNavigation {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut wait = call("subagent", "");
+        wait.call.arguments = json!({"session":"child-id"});
+        // the durable launch owns the inline child, so waits have no child link.
+        wait.child = None;
+        div().w(px(360.)).child(super::tool(
+            0,
+            key(0),
+            &wait,
+            (
+                &Status::Done,
+                &Body::Text("legacy result".into()),
+                None,
+                Shown {
+                    expanded: false,
+                    full: false,
+                    inline: false,
+                    live: None,
+                },
+            ),
+            ("test", "/work", self.1.as_ref()),
+            &self.0,
+        ))
+    }
+}
+
+#[ev_gui::test]
+fn agent_wait_recovers_task_and_route_without_an_inline_child(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (navigation, cx) = cx.add_window_view(|_, _| WaitNavigation(view.clone(), None));
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = opened.clone();
+    let _sub = cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, event: &crate::session::OpenSession, _| {
+            events
+                .borrow_mut()
+                .push((event.machine.clone(), event.session.clone()));
+        })
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("activity-child-action").is_some());
+    assert!(cx.debug_bounds("activity-child-name").is_some());
+    assert!(
+        cx.debug_bounds("activity-child-task").is_none(),
+        "do not invent a task"
+    );
+    navigation.update(cx, |navigation, cx| {
+        navigation.1 = Some(ev_protocol::DelegationState {
+            child: "child-id".into(),
+            task: "Review the feed labels and navigation".into(),
+            machine: "remote".into(),
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    draw(cx);
+    let task = cx.debug_bounds("activity-child-task").unwrap();
+    let link = cx.debug_bounds("activity-child-name").unwrap();
+    assert!(task.size.width > px(30.));
+    assert!(task.right() <= link.left());
+    cx.simulate_click(link.center(), ev_gui::Modifiers::default());
+    assert_eq!(
+        opened.borrow().as_slice(),
+        &[("remote".into(), "child-id".into())]
+    );
+}
+
 struct NoteNavigation {
     view: Entity<SessionView>,
     arguments: serde_json::Value,
@@ -210,7 +283,7 @@ impl Render for NoteNavigation {
                     live: None,
                 },
             ),
-            (&self.machine, "/work"),
+            (&self.machine, "/work", None),
             &self.view,
         ))
     }
@@ -350,7 +423,7 @@ impl Render for Activity {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.view,
             ),
             Kind::Thinking => activity(0, key(0), &[], "/work", true, (true, 0), 1, &self.view),
@@ -687,7 +760,7 @@ impl Render for Commands {
                             live: None,
                         },
                     ),
-                    ("test", "/work"),
+                    ("test", "/work", None),
                     &self.0,
                 ))
         }))
@@ -760,7 +833,7 @@ impl Render for RawPreview {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.view,
             ))
     }
@@ -820,7 +893,7 @@ impl Render for MachineSelections {
                     live: None,
                 },
             ),
-            ("test", "/work"),
+            ("test", "/work", None),
             &self.0,
         ))
     }
@@ -878,7 +951,7 @@ impl Render for LongHost {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.0,
             ))
     }
@@ -974,7 +1047,7 @@ impl Render for AskPreview {
                         live: None,
                     },
                 ),
-                ("test", "/work"),
+                ("test", "/work", None),
                 &self.0,
             ))
     }

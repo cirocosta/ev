@@ -1633,6 +1633,51 @@ fn folds_hide_turns() {
 }
 
 #[test]
+fn completed_agent_wait_receipts_do_not_keep_finished_activity_live() {
+    use serde_json::json;
+    let child = ev_protocol::child_id("parent", "launch");
+    for observed in ["starting", "running", "unreachable"] {
+        let values = vec![
+            json!({"type":"session","session":{"id":"parent"}}),
+            json!({"type":"turn.start","turn_start":{"id":"turn"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"launch","name":"subagent","arguments":{"task":"Review labels"}}]}}),
+            json!({"type":"delegation","delegation":{"action":"start","call":"launch","child":child,"task":"Review labels","permissions":"ask","status":"starting"}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"launch","text":"scheduled","facts":{"subagent":{"child":child,"status":"starting"}}}}),
+            json!({"type":"delegation","delegation":{"action":"update","child":child,"status":"running"}}),
+            json!({"type":"message","message":{"role":"assistant","tool_calls":[{"id":"wait","name":"subagent","arguments":{"session":child}}]}}),
+            json!({"type":"message","message":{"role":"tool","tool_call_id":"wait","text":"results arrive automatically","facts":{"subagent":{"child":child,"status":observed}}}}),
+            json!({"type":"delegation","delegation":{"action":"update","child":child,"status":"done","text":"Review complete"}}),
+            json!({"type":"turn.end","turn_end":{"id":"turn","status":"done"}}),
+        ];
+        let events: Vec<Event> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut value)| {
+                value["seq"] = json!(i + 1);
+                value["time"] = json!("2026-10-18T12:00:00Z");
+                serde_json::from_value(value).unwrap()
+            })
+            .collect();
+        let transcript = Transcript::from_events(&events);
+        assert_eq!(transcript.state.delegations.len(), 1);
+        assert!(transcript.state.delegations[0].terminal());
+        let turn = transcript.turns().next().unwrap();
+        let context = ActivityContext {
+            transcript: &transcript,
+            folds: &Folds::default(),
+            key: Key::top(0, 0),
+            originals: false,
+        };
+        let summary = activity_summary(turn, context, &ToolCache::default());
+        assert_eq!(summary.calls.len(), 2, "keep the wait receipt visible");
+        assert!(
+            !summary.live,
+            "historical {observed} receipt is not live child state"
+        );
+    }
+}
+
+#[test]
 fn an_open_subagent_call_shows_its_child_under_it() {
     let t = transcript("subagent");
     let call = subagent_call(&t);

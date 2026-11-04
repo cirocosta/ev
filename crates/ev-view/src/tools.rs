@@ -389,17 +389,66 @@ pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>)
         Some(result) if result.failed || result.interrupted || result.skipped => {
             "Request did not complete successfully. Inspect the original result for details.".into()
         }
-        Some(result) => facts(result).and_then(|f| f.subagent.as_ref()).map_or_else(
-            || "Request returned. Inspect the original result for details.".into(),
-            |agent| format!("Agent status: {}", display_atom(&agent.status)),
-        ),
+        Some(_) if argument(call, "action") == "models" => {
+            "Request returned. Inspect the original result for details.".into()
+        }
+        Some(_) if argument(call, "action") == "stop" => {
+            "Stop requested; agent completion is not confirmed.".into()
+        }
+        Some(result) => {
+            let state = match agent_status(result) {
+                Some("starting" | "starting (paused)") => "Agent starting.",
+                Some("running" | "running (paused)") => "Agent still running.",
+                Some("unreachable" | "unreachable (paused)") => "Agent status unavailable.",
+                Some("done") => "Agent finished.",
+                Some("failed") => "Agent failed.",
+                Some("interrupted") => "Agent interrupted.",
+                _ => "Agent status unknown. Inspect the original result for details.",
+            };
+            // folded launch results retain the child's report, not just its status.
+            match result.text.split_once("\n\n") {
+                Some((status, report))
+                    if Some(status) == agent_status(result) && !report.is_empty() =>
+                {
+                    format!("{state}\n\n{}", preview(report))
+                }
+                _ => state.into(),
+            }
+        }
     };
     let task = argument(call, "task");
     Some(if task.is_empty() {
-        format!("{}\n\n{state}", agent_hint(call))
+        state
     } else {
         format!("{}\n\n{state}", preview(task))
     })
+}
+
+/// Structured status, or the exact header of a folded durable launch result.
+fn agent_status(result: &ToolResult) -> Option<&str> {
+    if let Some(agent) = facts(result).and_then(|f| f.subagent.as_ref()) {
+        return Some(&agent.status);
+    }
+    let (status, _) = result.text.split_once("\n\n")?;
+    matches!(
+        status.strip_suffix(" (paused)").unwrap_or(status),
+        "starting" | "running" | "unreachable" | "done" | "failed" | "interrupted"
+    )
+    .then_some(status)
+}
+
+/// The launch metadata for this call, within its owning transcript only.
+pub(crate) fn agent_delegation<'a>(
+    tool: &ToolCallItem,
+    delegations: &'a [ev_protocol::DelegationState],
+) -> Option<&'a ev_protocol::DelegationState> {
+    if tool.call.name != "subagent" {
+        return None;
+    }
+    let session = argument(&tool.call, "session");
+    delegations
+        .iter()
+        .find(|d| d.call == tool.call.id || (!session.is_empty() && d.child == session))
 }
 
 fn agent_hint(call: &ToolCall) -> String {
@@ -1201,7 +1250,7 @@ pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str
             ("models", _, false) => "Listing agent models",
             ("models", _, true) => "Listed agent models",
             ("stop", _, false) => "Stopping",
-            ("stop", _, true) => "Stopped",
+            ("stop", _, true) => "Requested stop for",
             (_, true, false) => "Waiting for",
             (_, true, true) => "Waited for",
             (_, false, false) => "Starting agent",
@@ -1318,6 +1367,112 @@ mod tests {
         assert_eq!(call_verb(&task, None), "Starting agent");
         assert!(hint(&task).chars().count() <= 96);
         assert!(exact_hint(&task).len() > hint(&task).len());
+    }
+
+    #[test]
+    fn agent_outcomes_do_not_repeat_identity_or_claim_stop_completion() {
+        let id = "a".repeat(32);
+        let wait = call("subagent", json!({"session":id}));
+        let mut running = result("still working", false);
+        running.facts =
+            serde_json::from_value(json!({"subagent":{"child":id,"status":"running"}})).ok();
+        assert_eq!(
+            coordination_summary(&wait, Some(&running)).unwrap(),
+            "Agent still running."
+        );
+        let unknown = result("legacy result", false);
+        let summary = coordination_summary(&wait, Some(&unknown)).unwrap();
+        assert!(
+            !summary.contains(&id[..12]),
+            "the header already links the ID"
+        );
+        assert!(summary.contains("unknown"));
+        let stop = call("subagent", json!({"action":"stop","session":id}));
+        assert_eq!(call_verb(&stop, Some(&running)), "Requested stop for");
+        let launch = call("subagent", json!({"task":"Review the labels"}));
+        let overlay = result("running\n\nReview in progress.", false);
+        let summary = coordination_summary(&launch, Some(&overlay)).unwrap();
+        assert!(summary.contains("Agent still running."));
+        assert!(summary.contains("Review in progress."));
+        assert!(!summary.contains("Request returned"));
+        assert_eq!(status(&wait, Some(&running)), Status::Done);
+        for (child_status, expected) in [
+            ("starting", "Agent starting."),
+            ("done", "Agent finished."),
+            ("failed", "Agent failed."),
+            ("interrupted", "Agent interrupted."),
+            ("unreachable", "Agent status unavailable."),
+            ("future-status", "Agent status unknown."),
+        ] {
+            let mut observed = result("observed result", false);
+            observed.facts =
+                serde_json::from_value(json!({"subagent":{"child":id,"status":child_status}})).ok();
+            assert!(
+                coordination_summary(&wait, Some(&observed))
+                    .unwrap()
+                    .starts_with(expected)
+            );
+            assert_eq!(call_verb(&wait, Some(&observed)), "Waited for");
+        }
+        for flag in ["failed", "interrupted", "skipped"] {
+            let mut attempted = result("request did not complete", false);
+            match flag {
+                "failed" => attempted.failed = true,
+                "interrupted" => attempted.interrupted = true,
+                _ => attempted.skipped = true,
+            }
+            assert_eq!(call_verb(&stop, Some(&attempted)), "Stop");
+            assert_eq!(call_verb(&launch, Some(&attempted)), "Start agent");
+            assert_eq!(call_verb(&wait, Some(&attempted)), "Wait for");
+            assert!(
+                coordination_summary(&wait, Some(&attempted))
+                    .unwrap()
+                    .contains("did not complete successfully")
+            );
+        }
+        let Body::Text(raw) = body(&wait, Some(&running)) else {
+            panic!("raw coordination body")
+        };
+        assert!(raw.contains(&id));
+        assert!(raw.contains("still working"));
+    }
+
+    #[test]
+    fn agent_metadata_matches_only_the_owning_launch_or_exact_child() {
+        let time = chrono::Utc::now().fixed_offset();
+        let mut tool = ToolCallItem {
+            time,
+            call: call("subagent", json!({"session":"child-id"})),
+            result: None,
+            child: None,
+        };
+        let metadata = vec![ev_protocol::DelegationState {
+            call: "launch".into(),
+            child: "child-id".into(),
+            task: "Review labels".into(),
+            ..Default::default()
+        }];
+        assert_eq!(
+            agent_delegation(&tool, &metadata).unwrap().task,
+            "Review labels"
+        );
+        tool.call.arguments = json!({"session":"child"});
+        assert!(
+            agent_delegation(&tool, &metadata).is_none(),
+            "prefixes are ambiguous"
+        );
+        tool.call.id = "launch".into();
+        tool.call.arguments = json!({"task":"Review labels"});
+        assert_eq!(
+            agent_delegation(&tool, &metadata).unwrap().child,
+            "child-id"
+        );
+        assert!(
+            agent_delegation(&tool, &[]).is_none(),
+            "do not cross transcript scopes"
+        );
+        tool.call.name = "session_send".into();
+        assert!(agent_delegation(&tool, &metadata).is_none());
     }
 
     #[test]

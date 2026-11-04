@@ -683,36 +683,58 @@ fn note_label(
     )
 }
 
-fn activity_label(
+fn agent_label(
     key: Key,
     tool: &ToolCallItem,
-    cwd: &str,
-    (color, expanded): (ev_gui::Rgba, bool),
-    machine: &str,
+    color: ev_gui::Rgba,
+    (machine, delegation): (&str, Option<&ev_protocol::DelegationState>),
     view: &Entity<SessionView>,
-) -> AnyElement {
-    if let Some(child) = &tool.child {
-        let machine = crate::subagent::linked_machine(&child.machine, machine).to_string();
-        let task = tool
-            .call
-            .arguments
-            .get("task")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        return div()
+) -> Option<AnyElement> {
+    let child = tool.child.as_ref();
+    let session = child.map(|c| c.session.as_str()).or_else(|| {
+        (tool.call.name == "subagent")
+            .then(|| {
+                tool.call
+                    .arguments
+                    .get("session")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .flatten()
+    });
+    let session = session.filter(|s| !s.is_empty())?;
+    let route = child
+        .map(|c| c.machine.as_str())
+        .filter(|m| !m.is_empty())
+        .or_else(|| delegation.map(|d| d.machine.as_str()))
+        .unwrap_or_default();
+    let machine = crate::subagent::linked_machine(route, machine).to_string();
+    let task = tool
+        .call
+        .arguments
+        .get("task")
+        .and_then(serde_json::Value::as_str)
+        .filter(|task| !task.trim().is_empty())
+        .or_else(|| delegation.map(|d| d.task.as_str()))
+        .unwrap_or_default();
+    let verb = tools::call_verb(&tool.call, tool.result.as_ref());
+    Some(
+        div()
             .flex()
             .items_center()
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(div().flex_none().text_color(color).child("Agent"))
-            .child(session_link(
-                key,
-                view,
-                machine,
-                child.session.clone(),
-                task.to_string(),
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(color)
+                    .debug_selector(|| "activity-child-action".into())
+                    .child(if task.is_empty() && !verb.ends_with("agent") {
+                        format!("{verb} agent")
+                    } else {
+                        verb.to_string()
+                    }),
+            )
             .when(!task.trim().is_empty(), |label| {
                 label.child(
                     div()
@@ -723,13 +745,32 @@ fn activity_label(
                         .overflow_hidden()
                         .text_color(color)
                         .debug_selector(|| "activity-child-task".into())
-                        .child(path::PathText::plain(format!(
-                            "to {}",
-                            task.split_whitespace().collect::<Vec<_>>().join(" ")
-                        ))),
+                        .child(path::PathText::plain(
+                            task.split_whitespace().collect::<Vec<_>>().join(" "),
+                        )),
                 )
             })
-            .into_any_element();
+            .child(session_link(
+                key,
+                view,
+                machine,
+                session.to_string(),
+                task.to_string(),
+            ))
+            .into_any_element(),
+    )
+}
+
+fn activity_label(
+    key: Key,
+    tool: &ToolCallItem,
+    cwd: &str,
+    (color, expanded): (ev_gui::Rgba, bool),
+    (machine, delegation): (&str, Option<&ev_protocol::DelegationState>),
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    if let Some(label) = agent_label(key, tool, color, (machine, delegation), view) {
+        return label;
     }
     if let Some(label) = note_label(key, tool, color, machine, view) {
         return label;
@@ -939,7 +980,7 @@ pub fn tool(
     key: Key,
     tool: &ToolCallItem,
     (status, body, listing, shown): (&Status, &Body, Option<Listing<'_>>, Shown),
-    (machine, cwd): (&str, &str),
+    (machine, cwd, delegation): (&str, &str, Option<&ev_protocol::DelegationState>),
     view: &Entity<SessionView>,
 ) -> AnyElement {
     if let Body::Program(program) = body {
@@ -989,7 +1030,8 @@ pub fn tool(
                     .child(label)
                     .into_any_element()
             } else {
-                activity_label(key, tool, cwd, (color, expanded), machine, view)
+                let scope = (machine, delegation);
+                activity_label(key, tool, cwd, (color, expanded), scope, view)
             },
         )
         .children(details(tools::details(&tool.call, result)));
