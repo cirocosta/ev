@@ -433,20 +433,13 @@ pub fn adapters() -> Value {
     json!([("codex","Codex","subscription"),("claude","Claude Code","cli"),("router","Router","api-key"),("openrouter","OpenRouter","api-key"),("chat","Chat Completions","api-key"),("typesafe","Typesafe","api-key")].map(|(id,name,auth)|json!({"id":id,"name":name,"capabilities":capabilities(id),"auth":auth,"models":[]})))
 }
 fn default_models(adapter: &str) -> Vec<String> {
-    match adapter {
-        "codex" => vec![
-            "gpt-6.1-terra".into(),
-            "gpt-6.1-sol".into(),
-            "gpt-6-luna".into(),
-        ],
-        "claude" | "router" => crate::catalog::builtin(adapter)
-            .into_iter()
-            .map(|m| m.id)
-            .collect(),
-        "openrouter" => vec!["z-ai/glm-5.3-flash".into()],
-        "typesafe" => vec!["jev-1.14.0".into()],
-        _ => vec![],
+    if adapter == "openrouter" {
+        return vec!["z-ai/glm-5.3-flash".into()];
     }
+    crate::catalog::builtin(adapter)
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
 }
 fn seed() -> Config {
     let mut config = Config {
