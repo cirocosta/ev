@@ -23,8 +23,8 @@
 //! until the first element prepaints (nested views render as they are
 //! laid out), `prepaint` until the last element prepaints, `paint` from
 //! the first element's paint to the last's. A build with the `trace`
-//! feature adds GPUI's own spans: `gpui draw`, `gpui present` (handing
-//! the scene to Metal) and `gpui event` (dispatching an input event).
+//! feature adds GPUI's own spans: `gui draw`, `gui present` (handing
+//! the scene to Metal) and `gui event` (dispatching an input event).
 //! Once a second, the trace reads the GPU time the process used.
 //!
 //! With tracing on, the steps of startup print once each, with the time
@@ -355,7 +355,7 @@ fn exit_gui(name: &'static CStr) {
         let mut t = t.borrow_mut();
         if let Some(i) = t.gui.iter().rposition(|open| open.name == name) {
             let open = t.gui.remove(i);
-            t.close(open, "gpui", true);
+            t.close(open, "gui", true);
         }
     });
 }
