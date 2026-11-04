@@ -1163,6 +1163,11 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// Return the active drag value when it has the requested type.
+    pub fn active_drag<T: 'static>(&self) -> Option<&T> {
+        self.active_drag.as_ref()?.value.downcast_ref()
+    }
+
     /// Obtain a new [`FocusHandle`], which allows you to track and manipulate the keyboard focus
     /// for elements rendered within this window.
     #[track_caller]

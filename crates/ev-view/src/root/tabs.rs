@@ -258,6 +258,9 @@ impl Root {
         let menu = surface.clone();
         let debug_key = key.1.clone();
         let is_file = matches!(surface, Surface::File { .. });
+        let dragging = cx
+            .active_drag::<super::workbench_ui::PaneTab>()
+            .is_some_and(|tab| tab.0 == *surface);
         div()
             .id(crate::cards::hashed("conversation-tab", surface))
             .debug_selector(move || {
@@ -270,6 +273,7 @@ impl Root {
                 }
             })
             .group("conversation-tab")
+            .when(dragging, |tab| tab.opacity(0.5))
             .flex()
             .flex_shrink_0()
             .items_center()

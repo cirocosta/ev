@@ -649,3 +649,84 @@ fn drag_over_entry_exit_and_accepted_drop_update_cached_target(cx: &mut TestAppC
     assert_eq!(drops.get(), 1);
     assert!(!cx.update(|_, cx| cx.has_active_drag()));
 }
+
+struct CancelDragRoot {
+    focus: FocusHandle,
+    keys: Rc<RefCell<Vec<String>>>,
+    drops: Rc<Cell<usize>>,
+    states: Rc<RefCell<Vec<bool>>>,
+}
+
+impl Render for CancelDragRoot {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.states.borrow_mut().push(cx.has_active_drag());
+        let keys = self.keys.clone();
+        let drops = self.drops.clone();
+        div()
+            .id("cancel-drag")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(move |event, _, _| keys.borrow_mut().push(event.keystroke.key.clone()))
+            .on_drag((), |_, _, _, cx| cx.new(|_| DragPreview))
+            .on_drop(move |_: &(), _, _| drops.set(drops.get() + 1))
+    }
+}
+
+#[ev_gui::test]
+fn escape_cancels_drag_before_focused_keys_and_prevents_drop(cx: &mut TestAppContext) {
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let drops = Rc::new(Cell::new(0));
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| CancelDragRoot {
+        focus: cx.focus_handle(),
+        keys: keys.clone(),
+        drops: drops.clone(),
+        states: states.clone(),
+    });
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    cx.update(|window, cx| {
+        window.focus(&focus);
+        window.draw(cx).clear();
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(&*keys.borrow(), &["escape"]);
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: point(px(20.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    dispatch(
+        cx,
+        MouseMoveEvent {
+            position: point(px(40.), px(20.)),
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    cx.update(|_, cx| {
+        assert_eq!(cx.active_drag::<()>(), Some(&()));
+        assert!(cx.active_drag::<String>().is_none());
+    });
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(states.borrow().last(), Some(&true));
+    cx.simulate_keystrokes("a");
+    assert_eq!(&*keys.borrow(), &["escape", "a"]);
+    cx.simulate_keystrokes("escape");
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    assert_eq!(&*keys.borrow(), &["escape", "a"]);
+    cx.update(|window, cx| window.draw(cx).clear());
+    assert_eq!(states.borrow().last(), Some(&false));
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: point(px(40.), px(20.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert_eq!(drops.get(), 0);
+}

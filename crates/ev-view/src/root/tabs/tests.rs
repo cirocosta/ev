@@ -489,3 +489,55 @@ fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppCont
         assert_eq!(root.session, current);
     });
 }
+
+#[ev_gui::test]
+fn dragging_session_and_file_with_same_owner_keeps_surface_identity(cx: &mut TestAppContext) {
+    let key: Key = ("mac".into(), format!("{:032x}", 5));
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
+        root.select_tab(&key, cx);
+        root.session.as_ref().unwrap().update(cx, |view, cx| {
+            view.show_file("CONTRIBUTING.md", "contribution guide".into(), cx);
+        });
+        root
+    });
+    cx.run_until_parked();
+    let modifiers = ev_gui::Modifiers::default();
+    for (selector, expected) in [
+        (
+            "peer-tab-00000000000000000000000000000005",
+            Surface::Session(key.clone()),
+        ),
+        (
+            "file-tab-00000000000000000000000000000005",
+            Surface::File { owner: key.clone() },
+        ),
+    ] {
+        cx.redraw();
+        let from = cx.debug_bounds(selector).unwrap().center();
+        let to = ev_gui::point(from.x + px(20.), from.y);
+        cx.simulate_mouse_move(from, None, modifiers);
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.update(|_, cx| {
+            let drag = cx
+                .active_drag::<super::super::workbench_ui::PaneTab>()
+                .unwrap();
+            assert_eq!(drag.0, expected);
+            assert_ne!(
+                drag.0,
+                match &expected {
+                    Surface::Session(key) => Surface::File { owner: key.clone() },
+                    Surface::File { owner } => Surface::Session(owner.clone()),
+                }
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(cx.update(|_, cx| {
+            cx.active_drag::<super::super::workbench_ui::PaneTab>()
+                .is_none()
+        }));
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+    }
+}

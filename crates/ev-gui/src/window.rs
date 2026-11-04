@@ -3382,6 +3382,16 @@ impl Window {
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
+        if event
+            .downcast_ref::<KeyDownEvent>()
+            .is_some_and(|event| event.keystroke.key == "escape")
+            && cx.active_drag.take().is_some()
+        {
+            self.refresh();
+            cx.stop_propagation();
+            self.prevent_default();
+            return;
+        }
         if self.invalidator.is_dirty() {
             self.draw(cx).clear();
         }
