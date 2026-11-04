@@ -5,8 +5,8 @@ use gpui::prelude::FluentBuilder;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Rgba,
-    SharedString, Style, Styled, TextRun, Window, WrappedLine, div, point, px, relative, size,
+    InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels, Rgba, SharedString, Style,
+    Styled, TextRun, Window, WrappedLine, div, point, px, relative, size,
 };
 
 pub(super) struct Section {
@@ -69,14 +69,9 @@ impl Element for Preview {
     fn id(&self) -> Option<ElementId> {
         None
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -126,7 +121,6 @@ impl Element for Preview {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -180,7 +174,6 @@ impl Element for Preview {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
         (): &mut (),

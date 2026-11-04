@@ -7,9 +7,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextRun, TextStyle, Window,
-    point, px, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, IntoElement, LayoutId,
+    Pixels, ShapedLine, SharedString, Style, TextRun, TextStyle, Window, point, px, size,
 };
 
 const ELLIPSIS: &str = "\u{2026}";
@@ -131,14 +130,9 @@ impl Element for PathText {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, TextStyle) {
@@ -158,7 +152,6 @@ impl Element for PathText {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut TextStyle,
         _: &mut Window,
@@ -169,7 +162,6 @@ impl Element for PathText {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         style: &mut TextStyle,
         (): &mut (),

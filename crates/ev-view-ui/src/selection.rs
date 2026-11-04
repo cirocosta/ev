@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Element, ElementId, FocusHandle,
-    GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, KeyDownEvent,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StyledText, TextAlign, TextLayout, Window, fill, point, px, size,
+    GlobalElementId, Hitbox, HitboxBehavior, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StyledText,
+    TextAlign, TextLayout, Window, fill, point, px, size,
 };
 use unicode_segmentation::GraphemeCursor;
 #[cfg(test)]
@@ -1097,14 +1097,9 @@ impl Element for Scope {
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -1114,7 +1109,6 @@ impl Element for Scope {
     fn prepaint(
         &mut self,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -1179,7 +1173,6 @@ impl Element for Scope {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         hitbox: &mut Hitbox,
@@ -1289,13 +1282,9 @@ impl Element for Leaf {
     fn id(&self) -> Option<ElementId> {
         None
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -1304,7 +1293,6 @@ impl Element for Leaf {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -1315,7 +1303,6 @@ impl Element for Leaf {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

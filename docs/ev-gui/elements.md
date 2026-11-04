@@ -58,12 +58,10 @@ covers the reuse mechanics.
 
 ## The Element trait
 
-`Element` has two associated types, five required methods and a provided
+`Element` has two associated types, four required methods and a provided
 `into_any`; the [custom element guide](custom-elements.md) shows full
-signatures. `id()` returns an optional `ElementId`, `source_location()` names
-where the element was built, and the three phases each receive an optional
-`GlobalElementId`, an inspector id that is always `None`, `&mut Window` and
-`&mut App`:
+signatures. `id()` returns an optional `ElementId`, and the three phases each
+receive an optional `GlobalElementId`, `&mut Window` and `&mut App`:
 
 - `request_layout` returns a `LayoutId` and a `RequestLayoutState`.
 - `prepaint` gets `bounds` and that state, and returns a `PrepaintState`.

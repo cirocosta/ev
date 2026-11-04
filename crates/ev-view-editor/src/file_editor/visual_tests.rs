@@ -106,7 +106,6 @@ fn visual_highlights_clip_to_rows_and_keep_the_active_cursor(cx: &mut TestAppCon
         };
         let painted = element.prepaint(
             None,
-            None,
             Bounds::new(
                 point(px(0.), px(0.)),
                 size(px(200.), window.line_height() * 2.),
@@ -125,7 +124,6 @@ fn visual_highlights_clip_to_rows_and_keep_the_active_cursor(cx: &mut TestAppCon
         assert_eq!(shaped.cover(&(15..16)), Vec::<Bounds<Pixels>>::new());
         editor.update(cx, |editor, cx| editor.sync_command("k", cx));
         let painted = element.prepaint(
-            None,
             None,
             Bounds::new(
                 point(px(0.), px(0.)),

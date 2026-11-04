@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Rgba, Style, TextLayout, TextStyle, Window, fill, point, px, size,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
+    Rgba, Style, TextLayout, TextStyle, Window, fill, point, px, size,
 };
 
 use crate::theme;
@@ -60,14 +60,9 @@ impl Element for CodeText {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Laid) {
@@ -90,7 +85,6 @@ impl Element for CodeText {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         laid: &mut Laid,
         window: &mut Window,
@@ -102,7 +96,6 @@ impl Element for CodeText {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         laid: &mut Laid,
         (): &mut (),

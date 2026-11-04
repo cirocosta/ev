@@ -616,10 +616,7 @@ impl DispatchTree {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        self as gpui, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Style,
-    };
-    use core::panic;
+    use crate::{self as gpui, Element, ElementId, GlobalElementId, LayoutId, Style};
     use std::{cell::RefCell, ops::Range, rc::Rc};
 
     use crate::{
@@ -708,13 +705,9 @@ mod tests {
             fn id(&self) -> Option<ElementId> {
                 Some("custom".into())
             }
-            fn source_location(&self) -> Option<&'static panic::Location<'static>> {
-                None
-            }
             fn request_layout(
                 &mut self,
                 _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> (LayoutId, Self::RequestLayoutState) {
@@ -723,7 +716,6 @@ mod tests {
             fn prepaint(
                 &mut self,
                 _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
                 _: Bounds<Pixels>,
                 _: &mut Self::RequestLayoutState,
                 window: &mut Window,
@@ -734,7 +726,6 @@ mod tests {
             fn paint(
                 &mut self,
                 _: Option<&GlobalElementId>,
-                _: Option<&InspectorElementId>,
                 _: Bounds<Pixels>,
                 _: &mut Self::RequestLayoutState,
                 _: &mut Self::PrepaintState,

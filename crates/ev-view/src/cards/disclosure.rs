@@ -2,8 +2,8 @@
 use super::{hashed, link_button, setup_toggle_key};
 use crate::session::{Key, SessionView};
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ParentElement, Pixels, Styled, Window, div, prelude::*, px,
+    AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, IntoElement, LayoutId,
+    ParentElement, Pixels, Styled, Window, div, prelude::*, px,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -49,13 +49,9 @@ impl Element for Disclosure {
     fn id(&self) -> Option<ElementId> {
         Some(hashed("answer-disclosure", self.key))
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -124,7 +120,6 @@ impl Element for Disclosure {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -135,7 +130,6 @@ impl Element for Disclosure {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),
@@ -165,13 +159,9 @@ impl Element for Probe {
     fn id(&self) -> Option<ElementId> {
         None
     }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -180,7 +170,6 @@ impl Element for Probe {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -204,7 +193,6 @@ impl Element for Probe {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

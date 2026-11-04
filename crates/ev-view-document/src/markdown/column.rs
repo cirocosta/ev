@@ -13,9 +13,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Display, Element, ElementId, FlexDirection,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Length, ListOffset, ListState,
-    ParentElement, Pixels, Position, Style, Styled, TextStyleRefinement, Window, div, px, relative,
-    size,
+    GlobalElementId, IntoElement, LayoutId, Length, ListOffset, ListState, ParentElement, Pixels,
+    Position, Style, Styled, TextStyleRefinement, Window, div, px, relative, size,
 };
 
 use crate::selection::Selection;
@@ -520,14 +519,9 @@ impl Element for Measure {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -545,7 +539,6 @@ impl Element for Measure {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         _: &mut Window,
@@ -556,7 +549,6 @@ impl Element for Measure {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),
@@ -576,14 +568,9 @@ impl Element for Column {
         Some(self.id.clone())
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Layout) {
@@ -661,7 +648,6 @@ impl Element for Column {
     fn prepaint(
         &mut self,
         id: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         layout: &mut Layout,
         window: &mut Window,
@@ -771,7 +757,6 @@ impl Element for Column {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut Layout,
         (paint, alone): &mut (Vec<usize>, Vec<AnyElement>),
@@ -829,14 +814,9 @@ impl Element for Probe {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
@@ -846,7 +826,6 @@ impl Element for Probe {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -891,7 +870,6 @@ impl Element for Probe {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

@@ -1195,14 +1195,9 @@ impl Element for FileEditorElement {
         None
     }
 
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         _: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -1232,7 +1227,6 @@ impl Element for FileEditorElement {
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -1274,7 +1268,6 @@ impl Element for FileEditorElement {
     fn paint(
         &mut self,
         _: Option<&GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut Self::RequestLayoutState,
         painted: &mut Self::PrepaintState,
@@ -1891,7 +1884,6 @@ mod review_regressions {
                     editor: editor.clone(),
                 };
                 let painted = element.prepaint(
-                    None,
                     None,
                     Bounds::new(point(px(0.), px(0.)), size(px(90.), px(100.))),
                     &mut (),

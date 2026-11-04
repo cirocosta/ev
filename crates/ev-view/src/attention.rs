@@ -123,14 +123,9 @@ impl gpui::Element for Dot {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> (gpui::LayoutId, ()) {
@@ -144,7 +139,6 @@ impl gpui::Element for Dot {
     fn prepaint(
         &mut self,
         _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
@@ -159,7 +153,6 @@ impl gpui::Element for Dot {
     fn paint(
         &mut self,
         _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),

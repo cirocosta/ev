@@ -14,9 +14,8 @@ use std::sync::{Arc, Mutex};
 use ev_mermaid::{Anchor, Diagram, Font, Item, Measure, Paint, Role, Scene, Stroke, Weight};
 use gpui::{
     App, AvailableSpace, BorderStyle, Bounds, Corners, DispatchPhase, Element, ElementId, EntityId,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Point,
-    ScrollWheelEvent, SharedString, Style, TextRun, TextSystem, Window, point, px, quad, relative,
-    size,
+    FontWeight, GlobalElementId, Hsla, IntoElement, LayoutId, Pixels, Point, ScrollWheelEvent,
+    SharedString, Style, TextRun, TextSystem, Window, point, px, quad, relative, size,
 };
 
 use crate::theme;
@@ -343,14 +342,9 @@ impl Element for Canvas {
         None
     }
 
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
@@ -395,7 +389,6 @@ impl Element for Canvas {
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _laid: &mut Self::RequestLayoutState,
         window: &mut Window,
@@ -409,7 +402,6 @@ impl Element for Canvas {
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         laid: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,

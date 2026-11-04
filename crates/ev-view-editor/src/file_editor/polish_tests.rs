@@ -160,7 +160,6 @@ fn current_row_paints_below_selection_and_ime_underlines(cx: &mut TestAppContext
             };
             let mut painted = element.prepaint(
                 None,
-                None,
                 Bounds::new(point(px(0.), px(0.)), size(px(400.), px(100.))),
                 &mut (),
                 window,
