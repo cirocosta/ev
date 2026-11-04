@@ -7,7 +7,7 @@ use ev_protocol::{Entry, Item, Transcript, Turn};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
-    DiffRow, Folds, Row, RunContext, Step, TestRow, ToolCache, first_plan, is_plan,
+    ActivityContext, DiffRow, Folds, Row, Step, TestRow, ToolCache, first_plan, is_plan,
     shown_as_question,
 };
 use crate::session::Key;
@@ -47,7 +47,7 @@ fn activity_eligible(turn: &Turn, item: &Item) -> bool {
 
 pub(in crate::session) fn activity_summary<'a>(
     turn: &'a Turn,
-    context: RunContext<'_>,
+    context: ActivityContext<'_>,
     views: &ToolCache,
 ) -> ActivitySummary<'a> {
     let start = context.key.item;
@@ -114,7 +114,7 @@ pub(in crate::session) fn activity_summary<'a>(
 
 pub(in crate::session) fn activity_group(
     turn: &Turn,
-    context: RunContext<'_>,
+    context: ActivityContext<'_>,
     views: &ToolCache,
 ) -> bool {
     let summary = activity_summary(turn, context, views);
@@ -128,12 +128,12 @@ pub(in crate::session) struct ActivitySummary<'a> {
     pub live: bool,
 }
 
-pub(super) fn activity_shape(turn: &Turn, context: RunContext<'_>, views: &ToolCache) -> u64 {
+pub(super) fn activity_shape(turn: &Turn, context: ActivityContext<'_>, views: &ToolCache) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
     let summary = activity_summary(turn, context, views);
     (summary.thinking, summary.failed, summary.live).hash(&mut hash);
-    crate::cards::run_summary_shape(&summary.calls).hash(&mut hash);
+    crate::cards::group_summary_shape(&summary.calls).hash(&mut hash);
     context
         .folds
         .activities
@@ -198,7 +198,7 @@ pub(super) fn activity_rows(
                     entry,
                     item: start,
                 };
-                let context = RunContext {
+                let context = ActivityContext {
                     transcript: source,
                     folds,
                     key,

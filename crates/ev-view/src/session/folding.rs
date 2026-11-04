@@ -181,7 +181,11 @@ impl SessionView {
             .find(|(start, end)| *start <= key.item && key.item < *end)
             .map(|(item, _)| Key { item, ..key })
             .filter(|key| {
-                super::rows::activity_group(turn, self.run_context(source, *key), &self.tool_views)
+                super::rows::activity_group(
+                    turn,
+                    self.activity_context(source, *key),
+                    &self.tool_views,
+                )
             })
     }
 
@@ -205,7 +209,7 @@ impl SessionView {
                         .filter(|key| {
                             super::rows::activity_group(
                                 turn,
-                                self.run_context(source, *key),
+                                self.activity_context(source, *key),
                                 &self.tool_views,
                             )
                         }),

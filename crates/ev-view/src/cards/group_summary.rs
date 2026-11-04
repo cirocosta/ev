@@ -72,11 +72,11 @@ pub(super) fn tally(calls: &[&ToolCallItem]) -> String {
             })
             .collect();
         if !other.is_empty() {
-            parts.push(bounded(&tools::activity_run_tally(&other)));
+            parts.push(bounded(&tools::group_tally(&other)));
         }
         return distinct(calls, parts.join(" · "));
     }
-    distinct(calls, bounded(&tools::activity_run_tally(calls)))
+    distinct(calls, bounded(&tools::group_tally(calls)))
 }
 
 fn distinct(calls: &[&ToolCallItem], tally: String) -> String {

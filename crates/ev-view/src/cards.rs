@@ -15,6 +15,7 @@ use crate::border;
 mod browser;
 mod change;
 pub(crate) mod disclosure;
+mod group_summary;
 mod layer;
 mod mcp;
 mod memory_detail;
@@ -23,7 +24,6 @@ mod path;
 mod program;
 #[cfg(test)]
 mod program_tests;
-mod run_summary;
 mod sessions;
 use crate::icons::{self, Icon};
 use crate::session::{Key, SessionView};
@@ -1622,7 +1622,7 @@ pub fn activity(
     } else if failed > 0 {
         Status::Failed(String::new())
     } else {
-        run_status(calls)
+        group_status(calls)
     };
     // aggregate activity can stay live for thinking or an earlier process.
     let last = calls.last().filter(|call| running && call.result.is_none());
@@ -1638,7 +1638,7 @@ pub fn activity(
                 .flex_none()
                 .text_color(theme::muted())
                 .debug_selector(|| "activity-title".into())
-                .child(run_summary::group_label(calls, thinking)),
+                .child(group_summary::group_label(calls, thinking)),
         );
     let line = line.when(!calls.is_empty() && thinking > 0, |line| {
         line.child(
@@ -1670,7 +1670,7 @@ pub fn activity(
                 .child(if calls.is_empty() {
                     String::new()
                 } else {
-                    run_summary::tally(calls)
+                    group_summary::tally(calls)
                 }),
         )
         .children(tests_tally(calls))
@@ -1691,13 +1691,13 @@ pub fn activity(
 }
 
 /// layout follows all metadata displayed by the shared group header.
-pub(crate) fn run_summary_shape(calls: &[&ToolCallItem]) -> u64 {
+pub(crate) fn group_summary_shape(calls: &[&ToolCallItem]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
-    run_summary::label(calls).hash(&mut hash);
-    run_summary::tally(calls).hash(&mut hash);
-    tools::run_changes(calls).hash(&mut hash);
-    tools::run_tests(calls).hash(&mut hash);
+    group_summary::label(calls).hash(&mut hash);
+    group_summary::tally(calls).hash(&mut hash);
+    tools::group_changes(calls).hash(&mut hash);
+    tools::group_tests(calls).hash(&mut hash);
     tools::timing::group(calls).hash(&mut hash);
     hash.finish()
 }
@@ -1716,7 +1716,7 @@ fn timing(text: Option<String>) -> Option<Div> {
 
 /// A self-contained test tally, with test failures distinct from failed calls.
 fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
-    let (tests, failed) = tools::run_tests(calls)?;
+    let (tests, failed) = tools::group_tests(calls)?;
     let ran = format!("Ran {}", tools::count_tests(tests, 0));
     Some(
         div()
@@ -1739,7 +1739,7 @@ fn tests_tally(calls: &[&ToolCallItem]) -> Option<Div> {
 /// Fails a group when a call errs or stops, or when its last shell call
 /// exits non-zero: earlier exits, such as tests run before a fix, are
 /// part of the work.
-fn run_status(calls: &[&ToolCallItem]) -> Status {
+fn group_status(calls: &[&ToolCallItem]) -> Status {
     let erred = calls
         .iter()
         .any(|c| c.result.as_ref().is_some_and(|r| r.failed || r.interrupted));
@@ -1757,7 +1757,7 @@ fn run_status(calls: &[&ToolCallItem]) -> Status {
 
 /// The lines a group added and removed, as diff colors show them.
 fn sums(calls: &[&ToolCallItem]) -> Vec<(String, Tone)> {
-    let (added, removed) = tools::run_changes(calls);
+    let (added, removed) = tools::group_changes(calls);
     [(added, "+", Tone::Added), (removed, "-", Tone::Removed)]
         .into_iter()
         .filter(|(n, ..)| *n > 0)

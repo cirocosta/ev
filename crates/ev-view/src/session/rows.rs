@@ -142,14 +142,14 @@ fn first_plan(turn: &Turn) -> Option<usize> {
 
 /// all consumers use the same visible item sequence, including child turns.
 #[derive(Clone, Copy)]
-pub(super) struct RunContext<'a> {
+pub(super) struct ActivityContext<'a> {
     pub(super) transcript: &'a Transcript,
     pub(super) folds: &'a Folds,
     pub(super) key: Key,
     pub(super) originals: bool,
 }
 
-impl RunContext<'_> {
+impl ActivityContext<'_> {
     pub(super) fn hidden(self, item: usize) -> bool {
         super::terminal::consumed(
             self.transcript,

@@ -28,12 +28,12 @@ impl SessionView {
     }
 
     /// How this view reads the items of `transcript`, which `key` scopes.
-    pub(super) fn run_context<'a>(
+    pub(super) fn activity_context<'a>(
         &'a self,
         transcript: &'a Transcript,
         key: Key,
-    ) -> super::rows::RunContext<'a> {
-        super::rows::RunContext {
+    ) -> super::rows::ActivityContext<'a> {
+        super::rows::ActivityContext {
             transcript,
             folds: &self.folds,
             key,
