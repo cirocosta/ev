@@ -292,11 +292,6 @@ pub(crate) fn fork(call: &Call) -> Reply {
             .info(),
     ))
 }
-pub(crate) fn side_question(call: &Call) -> Reply {
-    let session = session(call)?;
-    let request: SideQuestion = call.decode(&["question"])?;
-    Ok(json_response(session.side_question(&request.question)?))
-}
 pub(crate) fn label(call: &Call) -> Reply {
     session(call)?;
     Ok(json_response(call.app.background.refresh_label(
@@ -472,10 +467,6 @@ impl From<InputRequest> for Input {
             voice: value.voice,
         }
     }
-}
-#[derive(Deserialize)]
-struct SideQuestion {
-    question: String,
 }
 #[derive(Deserialize)]
 struct Planning {

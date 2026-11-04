@@ -173,7 +173,7 @@ fn try_lock(session: &Session) -> Option<(MutexGuard<'_, Inner>, bool)> {
 
 impl Session {
     /// Whether nothing uses this session and nothing would change when
-    /// it loads again: no turn, side question, audit, or forwarded
+    /// it loads again: no turn, audit, or forwarded
     /// decision; no subscriber but passive ones, such as viewers, whom
     /// the unload ends; no queued input; no
     /// running child; no live voice, working goal, or pending bug report;
@@ -190,7 +190,6 @@ impl Session {
             && owner.broken.is_none()
             && !owner.journal.pending()
             && owner.cancel.is_none()
-            && owner.side_cancel.is_none()
             && owner.resource_cleanup != crate::ResourceCleanup::Running
             && owner
                 .subscribers

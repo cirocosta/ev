@@ -76,7 +76,7 @@ the server could refuse them.
 
 **Methods.** `GET` reads. `POST` to a collection creates with a client-chosen
 ID, or runs one of the few actions with no natural noun (`claim`, `interrupt`,
-`close`, `fork`, `side-question`, `label`, `act`, `pull`, `probe`). `PUT`
+`close`, `fork`, `label`, `act`, `pull`, `probe`). `PUT`
 replaces a value, `PATCH` changes some fields of one resource and applies
 whole or not at all, and `DELETE` removes. A known path with another method
 returns 405 with `Allow`.

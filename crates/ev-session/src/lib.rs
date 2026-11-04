@@ -30,7 +30,6 @@ mod questions;
 mod read_budget;
 mod runtime;
 pub(crate) use read_budget::ReadBudget;
-mod side;
 mod summaries;
 mod unload;
 mod voice;
@@ -975,7 +974,6 @@ struct Inner {
     subscribers: HashMap<u64, Subscriber>,
     next_subscriber: u64,
     cancel: Option<Arc<AtomicBool>>,
-    side_cancel: Option<Arc<AtomicBool>>,
     auditing: bool,
     forwarding: bool,
     stopping: bool,
@@ -1123,7 +1121,6 @@ impl Session {
                 subscribers: HashMap::new(),
                 next_subscriber: 0,
                 cancel: None,
-                side_cancel: None,
                 auditing: false,
                 forwarding: false,
                 stopping: false,
@@ -1435,24 +1432,17 @@ impl Session {
         }
         Ok(())
     }
-    /// Cancel the turn and side work, and wake whatever waits on them.
+    /// Cancel the turn and wake whatever waits on it.
     fn cancel_work(&self, owner: &Inner) {
         if let Some(cancel) = &owner.cancel {
-            cancel.store(true, Ordering::Release);
-        }
-        if let Some(cancel) = &owner.side_cancel {
             cancel.store(true, Ordering::Release);
         }
         self.changed.notify_all();
         self.wake_tools();
     }
-    /// Wait until no turn, side work, save or forwarded decision is running.
+    /// Wait until no turn, save or forwarded decision is running.
     fn wait_work_settled<'a>(&'a self, mut owner: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
-        while owner.cancel.is_some()
-            || owner.side_cancel.is_some()
-            || owner.saving
-            || owner.forwarding
-        {
+        while owner.cancel.is_some() || owner.saving || owner.forwarding {
             owner = self
                 .changed
                 .wait(owner)
@@ -1893,7 +1883,7 @@ impl Session {
         if owner.unloaded {
             return Err(SessionError::closed());
         }
-        if owner.cancel.is_some() || owner.side_cancel.is_some() || owner.auditing || owner.saving {
+        if owner.cancel.is_some() || owner.auditing || owner.saving {
             return Err(SessionError::conflict(
                 "the session is stopping after a storage failure; retry once it settles",
             ));

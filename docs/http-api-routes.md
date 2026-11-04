@@ -65,7 +65,6 @@ unknown one 404.
 | `POST /close` | ctl; archive; optional `{keep_workspace, force, review}` |
 | `DELETE /archive/workspace` | confirm cleanup of an archive as archive decided |
 | `POST /fork` | copy records up to `{seq}` into new session `{id}`; returns its info |
-| `POST /side-question` | ask `{question}`; blocks until the model answers |
 | `POST /coordination` | account-trusted typed tree coordination; passive identity/binding/task/members, validated reservation/status/resume; see [Subagents](subagents.md) |
 | `POST /label` | regenerate the label; blocks on a background model call |
 | `GET /verdicts`, `GET /changes` | background check verdicts; workspace changes made in the session |
