@@ -150,7 +150,7 @@ impl Voice {
     }
 
     fn follow(endpoint: &Endpoint, cx: &mut Context<Self>) -> Task<()> {
-        let client = Client::new(endpoint.clone(), ev_client::new_client_id());
+        let client = Client::new(endpoint.clone(), ev_client::new_client_id("ev-view"));
         crate::feed::deliver(
             crate::feed::voice(client),
             cx,
@@ -443,7 +443,7 @@ impl Voice {
     }
 
     fn request(&mut self, action: VoiceAction, draft: Option<u64>, cx: &mut Context<Self>) {
-        let client = Client::new(self.endpoint.clone(), ev_client::new_client_id());
+        let client = Client::new(self.endpoint.clone(), ev_client::new_client_id("ev-view"));
         let target = Some((self.state.machine.clone(), self.state.session.clone()));
         self.act(client, action, target, draft, cx);
     }

@@ -94,7 +94,7 @@ struct Host {
 impl Host {
     fn new(demo: Demo, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = async_channel::unbounded();
-        let identity = ev_client::new_client_id();
+        let identity = ev_client::new_client_id("ev-view");
         // /dev/null is not a directory: even normal composer/service requests
         // cannot reach a server, regardless of the user's configured endpoint.
         let client = Client::new(

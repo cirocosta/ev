@@ -94,7 +94,7 @@ pub fn machines() -> Machines {
     thread::spawn(move || {
         let local = Client::new(
             Endpoint::Socket(ev_client::default_socket()),
-            ev_client::new_client_id(),
+            ev_client::new_client_id("ev-view"),
         );
         run_machines(
             &tx,
@@ -220,7 +220,7 @@ fn run_machines(
 pub(crate) fn wait_for_worker(name: &str) -> Option<MachineSessions> {
     let local = Client::new(
         Endpoint::Socket(ev_client::default_socket()),
-        ev_client::new_client_id(),
+        ev_client::new_client_id("ev-view"),
     );
     for _ in 0..15 {
         if let Ok(servers) = ev_client::discover_fresh(&local)
