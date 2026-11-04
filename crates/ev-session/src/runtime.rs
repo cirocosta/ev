@@ -238,7 +238,7 @@ impl Session {
                 )
                 .unwrap_or_default();
                 if description["pod"].is_object() {
-                    return self.pod_toolset(&description, cwd.clone(), skills.clone());
+                    return self.pod_toolset(&description, cwd, skills);
                 }
                 let blobs = self.blob_store();
                 let browser = ev_tools::integrations::BrowserTools::new(
