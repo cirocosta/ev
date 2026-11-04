@@ -25,7 +25,7 @@ pub fn run(input: &[String]) -> Result<()> {
     }
     let app = App {
         paths: Paths::find()?,
-        client_id: ev_client::new_client_id().replacen("ev-view-", "ev-cli-", 1),
+        client_id: ev_client::new_client_id("ev-cli"),
     };
     let (command, rest) = input
         .split_first()

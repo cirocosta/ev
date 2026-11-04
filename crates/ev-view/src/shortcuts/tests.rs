@@ -242,7 +242,7 @@ pub(crate) fn install_owner(cx: &mut App) {
         snapshot: Some(store::Snapshot {
             path: std::env::temp_dir().join(format!(
                 "ev-shortcuts-recorder-{}.json",
-                ev_client::new_client_id()
+                ev_client::new_client_id("ev-view")
             )),
             bytes: None,
             values: Overrides::new(),

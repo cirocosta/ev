@@ -13,7 +13,7 @@ use crate::dump;
 fn local() -> Client {
     Client::new(
         Endpoint::Socket(ev_client::default_socket()),
-        ev_client::new_client_id(),
+        ev_client::new_client_id("ev-view"),
     )
 }
 

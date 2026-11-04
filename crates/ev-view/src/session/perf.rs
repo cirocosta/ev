@@ -251,7 +251,7 @@ fn session_decode(_: &mut App) -> Vec<Sample> {
                 std::io::BufReader::with_capacity(64 << 10, std::io::Cursor::new(log.clone()));
             let start = Timer::start();
             let mut events = Vec::new();
-            ev_client::read_events_pipelined(Box::new(body), &mut 0, |e| {
+            ev_client::read_events(Box::new(body), &mut 0, |e| {
                 events.push(e);
                 std::ops::ControlFlow::Continue(())
             })
@@ -284,7 +284,7 @@ fn read_and_fold(overlap: bool) -> Vec<Sample> {
             let start = Timer::start();
             let mut folder = super::following::Prefolder::default();
             let mut batch = Vec::new();
-            ev_client::read_events_pipelined(Box::new(body), &mut 0, |e| {
+            ev_client::read_events(Box::new(body), &mut 0, |e| {
                 let message = Followed::Signal(e);
                 batch.push(if overlap {
                     folder.push_owned(message)

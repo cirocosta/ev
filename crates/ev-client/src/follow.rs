@@ -88,7 +88,7 @@ impl Client {
         if handle(Signal::Connected).is_break() {
             return Ok(End::Stop);
         }
-        if read_events_pipelined(body, after, handle)? {
+        if read_events(body, after, handle)? {
             Ok(End::Stop)
         } else {
             Err(ended("event stream"))
@@ -120,7 +120,7 @@ const PART_BYTES: usize = 128 << 10;
 /// event while it waits for more: each wait follows the hand-off of
 /// everything read before it. The other threads end at the stream's end,
 /// or at its next line once this one returns.
-pub fn read_events_pipelined(
+pub fn read_events(
     body: Box<dyn BufRead + Send>,
     after: &mut u64,
     mut handle: impl FnMut(Signal) -> ControlFlow<()>,
@@ -195,7 +195,7 @@ fn decode_stream(
     }
 }
 
-/// Reads `body` in blocks of whole lines for [`read_events_pipelined`],
+/// Reads `body` in blocks of whole lines for [`read_events`],
 /// `None` at its end, until the receiver is gone.
 fn read_blocks(mut body: Box<dyn BufRead + Send>, tx: &std::sync::mpsc::SyncSender<Part<Vec<u8>>>) {
     loop {
@@ -501,7 +501,7 @@ mod tests {
     use std::io::BufReader;
     use std::ops::ControlFlow;
 
-    use super::{Signal, read_events_pipelined, unreadable_seq};
+    use super::{Signal, read_events, unreadable_seq};
 
     fn shown(signal: Signal) -> String {
         match signal {
@@ -510,13 +510,13 @@ mod tests {
         }
     }
 
-    /// What `read_events_pipelined` hands over, stopping after `stop`
+    /// What `read_events` hands over, stopping after `stop`
     /// signals.
     fn pipelined(body: &str, capacity: usize, stop: usize) -> (Vec<String>, String) {
         let mut seen = Vec::new();
         let reader =
             BufReader::with_capacity(capacity, std::io::Cursor::new(body.as_bytes().to_vec()));
-        let ended = read_events_pipelined(Box::new(reader), &mut 0, |signal| {
+        let ended = read_events(Box::new(reader), &mut 0, |signal| {
             seen.push(shown(signal));
             if seen.len() >= stop {
                 ControlFlow::Break(())

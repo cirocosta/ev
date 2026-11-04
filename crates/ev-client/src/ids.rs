@@ -22,10 +22,11 @@ pub fn new_input_id() -> String {
         .collect()
 }
 
-/// A client id for this process, so the server can tell viewers apart.
-pub fn new_client_id() -> String {
+/// A client id for this process of `program`, so the server can tell
+/// clients apart.
+pub fn new_client_id(program: &str) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    format!("ev-view-{:x}-{nanos:x}", std::process::id())
+    format!("{program}-{:x}-{nanos:x}", std::process::id())
 }
