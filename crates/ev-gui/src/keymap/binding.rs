@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use crate::{
-    Action, AsKeystroke, DummyKeyboardMapper, InvalidKeystrokeError, KeyBindingContextPredicate,
-    KeybindingKeystroke, Keystroke, PlatformKeyboardMapper, SharedString,
+    Action, AsKeystroke, InvalidKeystrokeError, KeyBindingContextPredicate, KeybindingKeystroke,
+    Keystroke,
 };
 use smallvec::SmallVec;
 
@@ -12,8 +12,6 @@ pub struct KeyBinding {
     pub(crate) keystrokes: SmallVec<[KeybindingKeystroke; 2]>,
     pub(crate) context_predicate: Option<Rc<KeyBindingContextPredicate>>,
     pub(crate) meta: Option<KeyBindingMetaIndex>,
-    /// The json input string used when building the keybinding, if any
-    pub(crate) action_input: Option<SharedString>,
 }
 
 impl Clone for KeyBinding {
@@ -23,7 +21,6 @@ impl Clone for KeyBinding {
             keystrokes: self.keystrokes.clone(),
             context_predicate: self.context_predicate.clone(),
             meta: self.meta,
-            action_input: self.action_input.clone(),
         }
     }
 }
@@ -33,45 +30,18 @@ impl KeyBinding {
     pub fn new<A: Action>(keystrokes: &str, action: A, context: Option<&str>) -> Self {
         let context_predicate =
             context.map(|context| KeyBindingContextPredicate::parse(context).unwrap().into());
-        Self::load(
-            keystrokes,
-            Box::new(action),
-            context_predicate,
-            false,
-            None,
-            &DummyKeyboardMapper,
-        )
-        .unwrap()
-    }
-
-    /// Load a keybinding from the given raw data.
-    pub fn load(
-        keystrokes: &str,
-        action: Box<dyn Action>,
-        context_predicate: Option<Rc<KeyBindingContextPredicate>>,
-        use_key_equivalents: bool,
-        action_input: Option<SharedString>,
-        keyboard_mapper: &dyn PlatformKeyboardMapper,
-    ) -> std::result::Result<Self, InvalidKeystrokeError> {
-        let keystrokes: SmallVec<[KeybindingKeystroke; 2]> = keystrokes
+        let keystrokes = keystrokes
             .split_whitespace()
-            .map(|source| {
-                let keystroke = Keystroke::parse(source)?;
-                Ok(KeybindingKeystroke::new_with_mapper(
-                    keystroke,
-                    use_key_equivalents,
-                    keyboard_mapper,
-                ))
-            })
-            .collect::<std::result::Result<_, _>>()?;
+            .map(|source| Keystroke::parse(source).map(KeybindingKeystroke::from_keystroke))
+            .collect::<std::result::Result<_, InvalidKeystrokeError>>()
+            .unwrap();
 
-        Ok(Self {
+        Self {
             keystrokes,
-            action,
+            action: Box::new(action),
             context_predicate,
             meta: None,
-            action_input,
-        })
+        }
     }
 
     /// Set the metadata for this binding.
@@ -112,11 +82,6 @@ impl KeyBinding {
     /// Get the metadata for this binding
     pub fn meta(&self) -> Option<KeyBindingMetaIndex> {
         self.meta
-    }
-
-    /// Get the action input associated with the action for this binding
-    pub fn action_input(&self) -> Option<SharedString> {
-        self.action_input.clone()
     }
 }
 

@@ -190,8 +190,7 @@ update; `FocusHandle::dispatch_action` targets that handle's node.
 
 `KeyBinding::new("cmd-k left", action, Some("Editor"))`
 ([binding.rs](../../crates/ev-gui/src/keymap/binding.rs)) parses
-space-separated keystrokes and panics on a parse error; `KeyBinding::load`
-returns the error instead. Modifiers are `cmd` (also `super`, `win`),
+space-separated keystrokes and panics on a parse error. Modifiers are `cmd` (also `super`, `win`),
 `ctrl`, `alt`, `shift`, `fn`, and `secondary` (cmd on macOS).
 `App::bind_keys` appends bindings and refreshes every window.
 
