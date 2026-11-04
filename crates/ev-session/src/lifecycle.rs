@@ -769,6 +769,11 @@ impl Manager {
         description: &Value,
         active_only: bool,
     ) -> Result<()> {
+        let path = if description["volume"].is_object() {
+            text(description, "cwd")
+        } else {
+            text(&description["workspace"], "path")
+        };
         for entry in fs::read_dir(&self.config.directory)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -778,16 +783,18 @@ impl Manager {
             if !valid_id(other) || other == id {
                 continue;
             }
-            let folded = self
-                .capture_lifecycle(other)
-                .and_then(|events| validate_history(&events));
-            let state = match folded {
+            let state = match self.readable_state(other) {
                 Ok(state) => state,
-                // what a damaged journal depends on is unknown, and only an
-                // owner can settle it; other sessions must stay removable.
-                Err(error) if error.code == ErrorCode::Invalid => {
+                // removing a directory could destroy work this session did
+                // there. Anything else only leaves it behind, unsettled.
+                Err(error) if error.code == ErrorCode::Invalid && path.is_empty() => {
                     eprintln!("ev: session {other} not checked as a dependent: {error}");
                     continue;
+                }
+                Err(error) if error.code == ErrorCode::Invalid => {
+                    return Err(SessionError::invalid(format!(
+                        "session {other} may work in this workspace, but its journal is damaged: {error}"
+                    )));
                 }
                 Err(error) => return Err(error),
             };
@@ -796,23 +803,44 @@ impl Manager {
             }
             let links = &state.session;
             let cwd = Path::new(text(links, "cwd"));
-            let path = if description["volume"].is_object() {
-                text(description, "cwd")
-            } else {
-                text(&description["workspace"], "path")
-            };
             let dependent = text(&links["parent"], "session") == id
                 || text(&links["discovery"], "owner") == id
                 || (!path.is_empty() && cwd.starts_with(path));
             if dependent {
                 return Err(SessionError::invalid(if active_only {
-                    "archive active dependent sessions before removing their workspace"
+                    format!(
+                        "archive active dependent session {other} before removing its workspace"
+                    )
                 } else {
-                    "delete dependent sessions before deleting their parent or workspace owner"
+                    format!(
+                        "delete dependent session {other} before deleting its parent or workspace owner"
+                    )
                 }));
             }
         }
         Ok(())
+    }
+
+    /// The state of session `id`, or of its records before any damage: the
+    /// links that say where it works come first in a journal. Invalid only if
+    /// those cannot be read.
+    pub(crate) fn readable_state(&self, id: &str) -> Result<AuthoritativeState> {
+        let error = match self
+            .capture_lifecycle(id)
+            .and_then(|events| validate_history(&events))
+        {
+            Err(error) if error.code == ErrorCode::Invalid => error,
+            folded => return folded,
+        };
+        let mut state = AuthoritativeState::default();
+        // the fold stops at the damage, which `error` has already reported.
+        let _ = Journal::fold(&self.path(id), |text, line| {
+            state.apply_text(text, &line).map_err(SessionError::from)
+        });
+        if text(&state.session, "id").is_empty() {
+            return Err(error);
+        }
+        Ok(state)
     }
 
     fn verify_lifecycle_binding(

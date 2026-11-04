@@ -385,3 +385,32 @@ fn a_damaged_journal_blocks_no_delete_or_archive_of_another_session() {
     reopened.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_damaged_journal_still_holds_the_workspace_it_works_in() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let directory = root.join("sessions");
+    let owner = text(&session.info(), "id").to_owned();
+    let (damaged, path) = closed_second_session(&manager, &root);
+    let whole = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{whole}not a record\n")).unwrap();
+
+    let reopened = Manager::open(private_config(directory)).unwrap();
+    let workspace = |path: &Path| json!({"workspace":{"path":path}});
+    let refused = reopened
+        .check_dependents(&owner, &workspace(&root), false)
+        .unwrap_err();
+    assert!(refused.message.contains(&damaged), "{refused:?}");
+    // its records before the damage say it works elsewhere.
+    reopened
+        .check_dependents(&owner, &workspace(&root.join("other")), false)
+        .unwrap();
+    // with nothing readable, it could work anywhere.
+    fs::write(&path, "not a record\n").unwrap();
+    let refused = reopened
+        .check_dependents(&owner, &workspace(&root.join("other")), false)
+        .unwrap_err();
+    assert!(refused.message.contains(&damaged), "{refused:?}");
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
