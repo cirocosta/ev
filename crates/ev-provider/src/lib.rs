@@ -524,7 +524,7 @@ impl Retries {
     }
 }
 /// `delay` plus up to a quarter, so parallel agents do not retry together.
-/// Only ever longer, as a provider's hint must not be cut short.
+/// Only ever longer, so it does not cut short a provider's capped hint.
 fn jitter(delay: Duration) -> Duration {
     let spread = u64::try_from((delay / 4).as_millis()).unwrap_or(u64::MAX);
     let random =
@@ -556,8 +556,8 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             || code.parse::<u16>().is_ok_and(|n| n == 429) =>
         {
             // a rate limit lasts seconds to a minute, and agents running in
-            // parallel share it: back off long enough to outlast it, and
-            // no less than the provider asks
+            // parallel share it: back off long enough to outlast it, and no
+            // less than the provider asks, up to the longest wait
             let backoff = Duration::from_secs(2 << (attempt - 1));
             Some(
                 retry_after
@@ -598,32 +598,16 @@ const SPEND_CAP: &str = "enforced_spend_limit_reached";
 /// 429 codes that waiting cannot fix: the account is out of quota.
 const QUOTA_CODES: [&str; 3] = ["insufficient_quota", "usage_limit_reached", SPEND_CAP];
 
-/// A response's `Retry-After`, at most the longest wait.
+/// A response's `Retry-After` in seconds, at most the longest wait.
 pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    parse_retry_after(headers.get("Retry-After")?.to_str().ok()?)
-}
-/// Seconds or an HTTP date; a date that has passed asks for no wait.
-fn parse_retry_after(value: &str) -> Option<Duration> {
-    let value = value.trim();
-    let wait = match value.parse() {
-        Ok(secs) => Duration::from_secs(secs),
-        Err(_) => (chrono::DateTime::parse_from_rfc2822(value).ok()?.to_utc() - chrono::Utc::now())
-            .to_std()
-            .unwrap_or_default(),
-    };
-    Some(wait.min(RATE_LIMIT_MAX_DELAY))
-}
-/// The `Retry-After` a failure in a stream relays in its `headers`. No provider
-/// documents this, so anything unreadable leaves the ordinary backoff.
-pub(crate) fn streamed_retry_after(value: &serde_json::Value) -> Option<Duration> {
-    let headers = value.get("headers")?.as_object()?;
-    let (_, advice) = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
-    match advice {
-        serde_json::Value::String(advice) => parse_retry_after(advice),
-        advice => Some(Duration::from_secs(advice.as_u64()?).min(RATE_LIMIT_MAX_DELAY)),
-    }
+    let secs = headers
+        .get("Retry-After")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(secs).min(RATE_LIMIT_MAX_DELAY))
 }
 
 #[cfg(test)]
@@ -832,16 +816,8 @@ mod retry_tests {
         assert_eq!(h("45"), Some(s(45)));
         assert_eq!(h(" 7 "), Some(s(7)));
         assert_eq!(h("600"), Some(s(60)));
-        // an HTTP date is a wait from now; one that has passed asks for none
-        let date = |after: i64| {
-            (chrono::Utc::now() + chrono::TimeDelta::seconds(after))
-                .format("%a, %d %b %Y %H:%M:%S GMT")
-                .to_string()
-        };
-        let wait = h(&date(30)).unwrap();
-        assert!(wait > s(25) && wait <= s(30), "{wait:?}");
-        assert_eq!(h(&date(600)), Some(s(60)));
-        assert_eq!(h("Wed, 21 Oct 2015 07:28:00 GMT"), Some(s(0)));
+        // a date leaves the ordinary backoff, and a clock ahead of it no instant retry.
+        assert_eq!(h("Wed, 21 Oct 2015 07:28:00 GMT"), None);
         assert_eq!(h("soon"), None);
         assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
     }
@@ -894,9 +870,6 @@ pub(crate) fn fault(
     retry_after: Option<Duration>,
 ) -> Error {
     let e = value.get("error").unwrap_or(value);
-    let retry_after = retry_after
-        .or_else(|| streamed_retry_after(e))
-        .or_else(|| streamed_retry_after(value));
     let spend_capped = |detail: &serde_json::Value| {
         detail
             .pointer("/details/error_code")
