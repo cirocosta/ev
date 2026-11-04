@@ -39,6 +39,8 @@ pub(super) enum Step {
     Nested(usize, usize),
     /// The turn's plan, where its first plan call is.
     Plan(usize, usize),
+    /// A note recorded between a child's turns.
+    Note(usize),
     /// What a child does while it has no steps to show.
     Empty,
 }
@@ -209,6 +211,15 @@ fn child_steps(t: &Transcript, folds: &Folds, call: (usize, usize), originals: b
     let mut all = Vec::new();
     let mut steps = Vec::new();
     for (entry, e) in t.entries.iter().enumerate() {
+        if matches!(
+            e,
+            Entry::Note(
+                ev_protocol::Note::PeerMail { .. } | ev_protocol::Note::PeerMailHistory { .. }
+            )
+        ) {
+            all.push(Step::Note(entry));
+            continue;
+        }
         let Entry::Turn(turn) = e else { continue };
         turn_steps(turn, entry, &mut steps);
         for &step in &steps {
@@ -281,7 +292,7 @@ fn project_rows(
                     }
                 }
                 // only activity sections open nested rows, after projection.
-                Step::Activity(..) | Step::Nested(..) | Step::Empty => {}
+                Step::Activity(..) | Step::Nested(..) | Step::Note(..) | Step::Empty => {}
             }
         }
         if turn.end.is_some() {
@@ -447,7 +458,7 @@ pub(super) fn step_quiet(t: &Transcript, step: Step) -> bool {
             Some(Entry::Turn(turn)) if matches!(turn.items.get(i), Some(Item::Tool(_) | Item::Approval { .. }))
         ),
         Step::Activity(..) | Step::Nested(..) | Step::Empty => true,
-        Step::Plan(..) => false,
+        Step::Plan(..) | Step::Note(..) => false,
     }
 }
 

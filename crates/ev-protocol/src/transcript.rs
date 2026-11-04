@@ -35,6 +35,8 @@ pub struct Transcript {
     spawns: Vec<Spawn>,
     /// Evidence navigation indexes, derived alongside visible message items.
     sources: Vec<Option<(usize, usize)>>,
+    /// Locations of incoming notes, retained so delivery updates the receipt.
+    mail_notes: HashMap<String, (usize, Option<usize>)>,
     /// Tool items that code-mode programs made, by entry and item, with the
     /// id of each program's call. Entries and items stay their usual size.
     nested: Vec<((usize, usize), String)>,
@@ -283,6 +285,16 @@ pub struct Child {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Note {
+    PeerMail {
+        time: Time,
+        mail: Box<crate::peer::Mail>,
+        delivered: bool,
+    },
+    /// A fork can retain a delivery without its original receipt.
+    PeerMailHistory {
+        time: Time,
+        text: String,
+    },
     ForkCreated {
         time: Time,
         fork: crate::ForkCreated,
@@ -461,6 +473,23 @@ impl Transcript {
             return Rest::Nothing;
         }
         match e.kind.as_str() {
+            crate::TYPE_MAIL => {
+                if let Some(mail) = &e.mail {
+                    let entry = self.entries.len().saturating_sub(1);
+                    let item = self.open_turn().map(|turn| turn.items.len());
+                    let at = if item.is_some() {
+                        entry
+                    } else {
+                        self.entries.len()
+                    };
+                    self.mail_notes.insert(mail.id.clone(), (at, item));
+                    self.note(Note::PeerMail {
+                        time: e.time,
+                        mail: mail.clone(),
+                        delivered: false,
+                    });
+                }
+            }
             crate::TYPE_FORK_CREATED | crate::TYPE_FORK_ORIGIN => self.fork_provenance(e),
             crate::TYPE_THINKING | crate::TYPE_DIAGRAM_REPAIR => self.evidence(e),
             crate::TYPE_FILE_EDIT => {
@@ -1048,6 +1077,25 @@ impl Transcript {
     }
 
     fn add_message(&mut self, seq: u64, time: Time, m: Message) {
+        if let Some(&(entry, item)) = self.mail_notes.get(&m.mail) {
+            let note = match (self.entries.get_mut(entry), item) {
+                (Some(Entry::Note(note)), None) => Some(note),
+                (Some(Entry::Turn(turn)), Some(item)) => match turn.items.get_mut(item) {
+                    Some(Item::Note(note)) => Some(note),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(Note::PeerMail { delivered, .. }) = note {
+                *delivered = true;
+            }
+        }
+        if !m.mail.is_empty() && !self.mail_notes.contains_key(&m.mail) {
+            self.note(Note::PeerMailHistory {
+                time,
+                text: m.text.clone(),
+            });
+        }
         // generated context and peer mail are not messages from the person.
         if m.planning
             || !m.skill.is_empty()
@@ -1883,6 +1931,70 @@ mod tests {
             .enumerate()
             .map(|(i, v)| event(i + 1, v[0].as_str().unwrap(), v[1].clone()))
             .collect()
+    }
+
+    #[test]
+    fn peer_mail_payload_survives_event_decode() {
+        let mail = json!({"id":"mail-1", "key":"k", "from":{"session":"sender"}, "to":{"session":"recipient"}, "text":"hello"});
+        let e = event(1, "mail", mail.clone());
+        assert_eq!(serde_json::to_value(e).unwrap()["mail"], mail);
+    }
+
+    #[test]
+    fn peer_mail_receipt_is_updated_by_delivery() {
+        let events = vec![
+            event(1, "session", json!({"id":"s"})),
+            event(
+                2,
+                "mail",
+                json!({"id":"m", "key":"k", "from":{"session":"sender"}, "to":{"session":"s"}, "text":"hello"}),
+            ),
+            event(3, "turn.start", json!({"id":"t"})),
+            event(
+                4,
+                "message",
+                json!({"role":"user", "mail":"m", "text":"attributed note"}),
+            ),
+        ];
+        let before = Transcript::from_events(events[..2].iter());
+        assert!(matches!(
+            &before.entries[0],
+            Entry::Note(Note::PeerMail {
+                delivered: false,
+                ..
+            })
+        ));
+        let after = Transcript::from_events(&events);
+        assert!(matches!(
+            &after.entries[0],
+            Entry::Note(Note::PeerMail {
+                delivered: true,
+                ..
+            })
+        ));
+        assert!(matches!(&after.entries[1], Entry::Turn(turn) if turn.items.is_empty()));
+        let mut owned = Transcript::default();
+        for event in events {
+            owned.push_owned(Box::new(event));
+        }
+        assert_eq!(after.entries, owned.entries);
+    }
+
+    #[test]
+    fn orphaned_peer_delivery_remains_visible_as_history() {
+        let events = vec![
+            event(1, "session", json!({"id":"s"})),
+            event(2, "turn.start", json!({"id":"t"})),
+            event(
+                3,
+                "message",
+                json!({"role":"user", "mail":"m", "text":"attributed historical note"}),
+            ),
+        ];
+        let transcript = Transcript::from_events(&events);
+        assert!(
+            matches!(&transcript.entries[0], Entry::Turn(turn) if matches!(&turn.items[0], Item::Note(Note::PeerMailHistory { text, .. }) if text == "attributed historical note"))
+        );
     }
 
     #[test]

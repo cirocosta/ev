@@ -40,7 +40,9 @@ pub(in crate::session) fn activity_ranges(turn: &Turn) -> Vec<(usize, usize)> {
 fn activity_eligible(turn: &Turn, item: &Item) -> bool {
     match item {
         Item::Thinking { text, .. } => !text.trim().is_empty(),
-        Item::Tool(_) => !is_plan(item) && !shown_as_question(turn, item),
+        Item::Tool(tool) => {
+            tool.call.name != "session_send" && !is_plan(item) && !shown_as_question(turn, item)
+        }
         _ => false,
     }
 }

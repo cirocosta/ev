@@ -1774,12 +1774,28 @@ fn session_link(
     task: String,
 ) -> impl IntoElement {
     let name = crate::session::short(&session).to_string();
+    session_link_named(key, view, machine, session, task, name)
+}
+
+fn session_link_named(
+    key: Key,
+    view: &Entity<SessionView>,
+    machine: String,
+    session: String,
+    task: String,
+    name: String,
+) -> impl IntoElement {
     let identity = format!("{machine} · {session}");
     let keyboard = view.clone();
     let keyboard_machine = machine.clone();
     let keyboard_session = session.clone();
     let mouse = view.clone();
-    clickable(hashed("child-name", key))
+    let link_id = if name == "another session" {
+        "peer-name"
+    } else {
+        "child-name"
+    };
+    clickable(hashed(link_id, key))
         .debug_selector(|| "activity-child-name".into())
         .ml_1()
         .flex_none()
@@ -2239,6 +2255,215 @@ pub fn compacting() -> AnyElement {
         .into_any_element()
 }
 
+pub fn peer_sent(
+    key: Key,
+    tool: &ToolCallItem,
+    machine: &str,
+    details: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let recipients = tool
+        .call
+        .arguments
+        .get("recipients")
+        .and_then(serde_json::Value::as_array);
+    let mut header = div()
+        .flex()
+        .text_sm()
+        .text_color(theme::muted())
+        .child("To");
+    if let Some([recipient]) = recipients.map(Vec::as_slice)
+        && let Some(session) = recipient
+            .get("session")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+    {
+        let route = recipient
+            .get("machine")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(machine);
+        header = header.child(session_link_named(
+            key,
+            view,
+            route.to_owned(),
+            session.to_owned(),
+            String::new(),
+            "another session".into(),
+        ));
+    } else {
+        header = header.child(format!(" {} sessions", recipients.map_or(0, Vec::len)));
+    }
+    let body = tool
+        .call
+        .arguments
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let summary = tools::coordination_summary(&tool.call, tool.result.as_ref()).unwrap_or_default();
+    let status = summary
+        .rsplit("\n\n")
+        .next()
+        .unwrap_or("Delivery outcome unknown.")
+        .to_owned();
+    let compact_status = if status.starts_with("Accepted -") {
+        "Accepted"
+    } else if status.starts_with("Accepted 0 ") {
+        "Unknown"
+    } else if status.starts_with("Accepted ") {
+        "Mixed"
+    } else if status.starts_with("Delivery pending") {
+        "Pending"
+    } else if status.starts_with("Not sent") {
+        "Not sent"
+    } else {
+        "Unknown"
+    };
+    let toggle = view.clone();
+    let card = div()
+        .max_w(relative(0.9))
+        .px_3p5()
+        .py_2p5()
+        .rounded(px(8.))
+        .bg(theme::bubble())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div().flex().justify_between().gap_2().child(header).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::muted())
+                            .child(compact_status),
+                    )
+                    .child(
+                        link_button(hashed("peer-details", key))
+                            .text_sm()
+                            .on_click(move |_, _, cx| {
+                                toggle.update(cx, |v, cx| v.toggle_full(key, cx))
+                            })
+                            .child(if details { "Hide" } else { "Details" }),
+                    ),
+            ),
+        )
+        .child(peer_preview(&body, details));
+    div().flex().items_start().child(card).into_any_element()
+}
+
+pub fn peer_mail(
+    key: Key,
+    mail: &ev_protocol::peer::Mail,
+    delivered: bool,
+    machine: String,
+    full: bool,
+    view: &Entity<SessionView>,
+) -> AnyElement {
+    let mut card = div()
+        .debug_selector(|| "peer-mail-note".into())
+        .max_w(relative(0.9))
+        .px_3p5()
+        .py_2p5()
+        .rounded(px(8.))
+        .bg(theme::bubble())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .text_sm()
+                        .text_color(theme::muted())
+                        .child("From")
+                        .child(session_link_named(
+                            key,
+                            view,
+                            machine,
+                            mail.from.session.clone(),
+                            String::new(),
+                            "another session".into(),
+                        ))
+                        .child(" (unverified)"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::muted())
+                        .child(if delivered { "Delivered" } else { "Waiting" }),
+                ),
+        )
+        .child(peer_preview(&mail.text, full));
+    if full {
+        for evidence in &mail.evidence {
+            card = card.child(div().text_color(theme::muted()).child(format!(
+                "Sender-provided evidence: {} · record {} · {}{}\n{}",
+                evidence.source.session,
+                evidence.seq,
+                evidence.digest,
+                if evidence.truncated {
+                    " · truncated"
+                } else {
+                    ""
+                },
+                evidence.text
+            )));
+        }
+    }
+    if mail.text.chars().count() > 400 || !mail.evidence.is_empty() {
+        let toggle = view.clone();
+        card = card.child(
+            link_button(hashed("peer-mail-full", key))
+                .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle_full(key, cx)))
+                .child(if full { "Show less" } else { "Show details" }),
+        );
+    }
+    div().flex().items_start().child(card).into_any_element()
+}
+
+pub fn peer_history(key: Key, text: &str, full: bool, view: &Entity<SessionView>) -> AnyElement {
+    let mut card = div()
+        .w_full()
+        .p_4()
+        .bg(theme::raised())
+        .border_l_2()
+        .border_color(theme::muted())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_color(theme::muted())
+                .child("Historical peer note · sender not verified"),
+        )
+        .child(peer_preview(text, full));
+    if text.chars().count() > 400 {
+        let toggle = view.clone();
+        card = card.child(
+            link_button(hashed("peer-history-full", key))
+                .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle_full(key, cx)))
+                .child(if full { "Show less" } else { "Show full note" }),
+        );
+    }
+    card.into_any_element()
+}
+
+fn peer_preview(text: &str, full: bool) -> String {
+    if full || text.chars().count() <= 400 {
+        return text.to_owned();
+    }
+    format!("{}...", text.chars().take(400).collect::<String>())
+}
+
 pub fn note(note: &Note, cwd: &str) -> AnyElement {
     if let Note::Voice { voice, .. } = note
         && voice.action == ev_protocol::VOICE_UTTERANCE
@@ -2246,6 +2471,53 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
         return crate::voice::spoken(&voice.role, &voice.text, false);
     }
     let text = match note {
+        Note::PeerMail {
+            mail, delivered, ..
+        } => {
+            return div()
+                .w_full()
+                .p_4()
+                .bg(theme::raised())
+                .border_l_2()
+                .border_color(theme::muted())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(theme::muted())
+                        .child("Note from another session"),
+                )
+                .child(format!(
+                    "Session {}",
+                    crate::session::short(&mail.from.session)
+                ))
+                .child(mail.text.clone())
+                .child(div().text_color(theme::muted()).child(if *delivered {
+                    "Delivered to turn"
+                } else {
+                    "Waiting for delivery"
+                }))
+                .into_any_element();
+        }
+        Note::PeerMailHistory { text, .. } => {
+            return div()
+                .w_full()
+                .p_4()
+                .bg(theme::raised())
+                .border_l_2()
+                .border_color(theme::muted())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_color(theme::muted())
+                        .child("Historical peer note · sender not verified"),
+                )
+                .child(text.clone())
+                .into_any_element();
+        }
         Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
         Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => {

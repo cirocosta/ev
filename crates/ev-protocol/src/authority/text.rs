@@ -122,6 +122,7 @@ fn decodes_alike(e: &Event) -> bool {
         input: _,
         discard: _,
         turn_start: _,
+        mail,
         message,
         thinking: _,
         prompt,
@@ -156,6 +157,7 @@ fn decodes_alike(e: &Event) -> bool {
         && workspace_base.is_none()
         && workspace_ready.is_none()
         && workspace_error.is_none()
+        && mail.is_none()
         && message.is_none()
         && approval.is_none()
         && question.is_none()

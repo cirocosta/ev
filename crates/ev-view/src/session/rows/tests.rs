@@ -82,6 +82,42 @@ fn summary_label(summary: ActivitySummary<'_>) -> String {
 }
 
 #[test]
+fn child_peer_note_is_visible_between_turns() {
+    let mut t = Transcript::default();
+    let time = chrono::Utc::now().fixed_offset();
+    t.entries.push(Entry::Note(ev_protocol::Note::PeerMail {
+        time,
+        mail: Box::default(),
+        delivered: false,
+    }));
+    let steps = child_steps(&t, &Folds::default(), (0, 0), false);
+    assert_eq!(steps, vec![Step::Note(0)]);
+}
+
+#[test]
+fn peer_note_shape_tracks_delivery_and_disclosure() {
+    let mut t = Transcript::default();
+    let time = chrono::Utc::now().fixed_offset();
+    t.entries.push(Entry::Note(ev_protocol::Note::PeerMail {
+        time,
+        mail: Box::default(),
+        delivered: false,
+    }));
+    let mut folds = Folds::default();
+    assert_eq!(child_steps(&t, &folds, (1, 0), false), vec![Step::Note(0)]);
+    let initial = shape(&t, &folds, &HashMap::new(), Row::Note(0));
+    folds.full.insert(Key::top(0, 0));
+    assert_ne!(initial, shape(&t, &folds, &HashMap::new(), Row::Note(0)));
+    if let Entry::Note(ev_protocol::Note::PeerMail { delivered, .. }) = &mut t.entries[0] {
+        *delivered = true;
+    }
+    assert_ne!(
+        initial,
+        shape(&t, &Folds::default(), &HashMap::new(), Row::Note(0))
+    );
+}
+
+#[test]
 fn singleton_primary_items_are_direct_despite_activity_fold() {
     for name in ["skill", "read_file", "edit_file", "shell", "subagent"] {
         let mut t = foreground_shells(1);

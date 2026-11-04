@@ -39,6 +39,17 @@ pub(in crate::session) fn row_shape(
         folds.setup.contains(&row_entry(row)).hash(&mut hash);
         return hash.finish();
     }
+    if let Some(Entry::Note(ev_protocol::Note::PeerMail { delivered, .. })) =
+        t.entries.get(row_entry(row))
+    {
+        return u64::from(*delivered)
+            | (u64::from(folds.full.contains(&Key::top(row_entry(row), 0))) << 1);
+    }
+    if let Some(Entry::Note(ev_protocol::Note::PeerMailHistory { .. })) =
+        t.entries.get(row_entry(row))
+    {
+        return u64::from(folds.full.contains(&Key::top(row_entry(row), 0)));
+    }
     let Some(Entry::Turn(turn)) = t.entries.get(row_entry(row)) else {
         return 0;
     };
@@ -96,6 +107,18 @@ fn step_shape(
     views: &ToolCache,
     originals: bool,
 ) -> u64 {
+    if let Step::Note(entry) = step {
+        let key = Key::child(call, entry, 0);
+        return match t.entries.get(entry) {
+            Some(Entry::Note(ev_protocol::Note::PeerMail { delivered, .. })) => {
+                u64::from(*delivered) | (u64::from(folds.full.contains(&key)) << 1)
+            }
+            Some(Entry::Note(ev_protocol::Note::PeerMailHistory { .. })) => {
+                u64::from(folds.full.contains(&key))
+            }
+            _ => 0,
+        };
+    }
     let (Step::Activity(entry, item)
     | Step::Item(entry, item)
     | Step::Nested(entry, item)
@@ -156,6 +179,12 @@ pub(super) fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
         }
         Some(Item::Question { answer, .. }) => {
             u64::from(answer.is_some()) | u64::from(folds.calls.contains(&key)) << 1
+        }
+        Some(Item::Note(ev_protocol::Note::PeerMail { delivered, .. })) => {
+            u64::from(*delivered) | (u64::from(folds.full.contains(&key)) << 1)
+        }
+        Some(Item::Note(ev_protocol::Note::PeerMailHistory { .. })) => {
+            u64::from(folds.full.contains(&key))
         }
         Some(Item::User { .. }) => u64::from(folds.full.contains(&key)),
         Some(Item::Thinking {

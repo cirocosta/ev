@@ -256,6 +256,15 @@ fn visible_note(note: &Note, full: bool) -> String {
 
 fn note_line(note: &Note) -> String {
     match note {
+        Note::PeerMail {
+            mail, delivered, ..
+        } => format!(
+            "peer note from {} ({}): {}",
+            mail.from.session,
+            if *delivered { "delivered" } else { "pending" },
+            one_line(&mail.text)
+        ),
+        Note::PeerMailHistory { text, .. } => format!("historical peer note: {}", one_line(text)),
         Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
         Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => format!(
