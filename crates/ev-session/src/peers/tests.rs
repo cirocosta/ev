@@ -641,7 +641,7 @@ fn identity_attention_and_context_describe_this_session() {
     script.reply(call(
         "context",
         "session_context",
-        json!({"section":"tools","after":2,"limit":20}),
+        json!({"section":"tools","limit":MAX_PAGE}),
     ));
     session.submit("client", input("who am i")).unwrap();
     idle_after_turns(&session, 1);
@@ -663,13 +663,10 @@ fn identity_attention_and_context_describe_this_session() {
     assert_eq!(attention["pending_mail"].as_array().unwrap().len(), 0);
     let context: Value =
         serde_json::from_str(text(&result_of(&session, "context"), "text")).unwrap();
-    assert!(
-        context["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "session_context")
-    );
+    let page = context["tools"].as_array().unwrap();
+    let offered = identity["tools"].as_array().unwrap();
+    assert_eq!(page.len(), MAX_PAGE.min(offered.len()));
+    assert!(page.iter().all(|tool| offered.contains(&tool["name"])));
 }
 
 #[test]
