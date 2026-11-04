@@ -634,5 +634,4 @@ async fn send(
 }
 
 #[cfg(test)]
-#[path = "voice_tests.rs"]
 mod tests;

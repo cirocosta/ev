@@ -623,9 +623,7 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "follow_perf.rs"]
 mod workload_perf;
 
 #[cfg(test)]
-#[path = "follow_lines_tests.rs"]
 mod line_tests;
