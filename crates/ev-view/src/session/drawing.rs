@@ -57,14 +57,8 @@ impl SessionView {
     fn activity_card(&self, ix: usize, turn: &Turn, key: Key, view: &Entity<Self>) -> AnyElement {
         let summary = super::rows::activity_summary(
             turn,
-            key.item,
-            Some(super::rows::RunContext {
-                transcript: self.transcript_of(key).expect("activity transcript"),
-                folds: &self.folds,
-                key,
-                originals: self.feed_search.is_some(),
-            }),
-            Some(&self.tool_views),
+            self.run_context(self.transcript_of(key).expect("activity transcript"), key),
+            &self.tool_views,
         );
         cards::activity(
             ix,

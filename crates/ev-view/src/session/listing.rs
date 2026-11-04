@@ -28,6 +28,20 @@ impl SessionView {
         }
     }
 
+    /// How this view reads the items of `transcript`, which `key` scopes.
+    pub(super) fn run_context<'a>(
+        &'a self,
+        transcript: &'a Transcript,
+        key: Key,
+    ) -> super::rows::RunContext<'a> {
+        super::rows::RunContext {
+            transcript,
+            folds: &self.folds,
+            key,
+            originals: self.feed_search.is_some(),
+        }
+    }
+
     /// The transcript to draw `key` from: this session's once its child is gone.
     pub(super) fn shown_transcript(&self, key: Key) -> &Transcript {
         self.transcript_of(key).unwrap_or(&self.transcript)
@@ -370,7 +384,7 @@ impl SessionView {
                 &self.folds,
                 &self.children,
                 row,
-                Some(&self.tool_views),
+                &self.tool_views,
                 self.feed_search.is_some(),
             ) ^ self.overlay_shape(row);
             let mut updated = [(row, shape)];
@@ -469,12 +483,7 @@ impl SessionView {
         }
         if let Some(Entry::Turn(turn)) = self.transcript.entries.get(key.0)
             && let Some((start, _)) = find_run(
-                super::rows::RunContext {
-                    transcript: &self.transcript,
-                    folds: &self.folds,
-                    key: Key::top(key.0, 0),
-                    originals: self.feed_search.is_some(),
-                },
+                self.run_context(&self.transcript, Key::top(key.0, 0)),
                 turn,
                 |r| r.0 <= key.1 && key.1 < r.1,
             )

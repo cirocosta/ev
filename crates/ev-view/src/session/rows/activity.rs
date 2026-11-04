@@ -47,10 +47,10 @@ fn activity_eligible(turn: &Turn, item: &Item) -> bool {
 
 pub(in crate::session) fn activity_summary<'a>(
     turn: &'a Turn,
-    start: usize,
-    context: Option<RunContext<'_>>,
-    views: Option<&ToolCache>,
+    context: RunContext<'_>,
+    views: &ToolCache,
 ) -> ActivitySummary<'a> {
+    let start = context.key.item;
     let plan = first_plan(turn).filter(|_| turn.plan().is_some());
     let end = turn.items[start..]
         .iter()
@@ -62,7 +62,7 @@ pub(in crate::session) fn activity_summary<'a>(
     let (mut calls, mut thinking, mut failed, mut live) = (Vec::new(), 0, 0, false);
     for (index, item) in turn.items[start..end].iter().enumerate() {
         let index = start + index;
-        if context.is_some_and(|c| c.hidden(index)) {
+        if context.hidden(index) {
             continue;
         }
         match item {
@@ -72,21 +72,16 @@ pub(in crate::session) fn activity_summary<'a>(
             }
             Item::Tool(tool) if !is_plan(item) => {
                 calls.push(tool);
-                let mut tool_failed = match (context, views) {
-                    (Some(context), Some(views)) => views.failed(
-                        Key {
-                            item: index,
-                            ..context.key
-                        },
-                        tool,
-                    ),
-                    _ => tools::failed(&tool.call, tool.result.as_ref()),
-                };
-                let process =
-                    context.and_then(|c| c.transcript.shells.process((c.key.entry, index)));
-                let lifetime = context.and_then(|c| {
-                    process.and_then(|p| c.transcript.state.shell_processes.get(&p.id))
-                });
+                let mut tool_failed = views.failed(
+                    Key {
+                        item: index,
+                        ..context.key
+                    },
+                    tool,
+                );
+                let transcript = context.transcript;
+                let process = transcript.shells.process((context.key.entry, index));
+                let lifetime = process.and_then(|p| transcript.state.shell_processes.get(&p.id));
                 let last = process.and_then(|p| p.observations.last());
                 let running = if let Some(life) = lifetime {
                     if let Some(ev_protocol::ShellEnd::Exited { exit_code, .. }) = &life.end {
@@ -120,9 +115,9 @@ pub(in crate::session) fn activity_summary<'a>(
 pub(in crate::session) fn activity_group(
     turn: &Turn,
     context: RunContext<'_>,
-    views: Option<&ToolCache>,
+    views: &ToolCache,
 ) -> bool {
-    let summary = activity_summary(turn, context.key.item, Some(context), views);
+    let summary = activity_summary(turn, context, views);
     summary.calls.len() + summary.thinking >= 2
 }
 
@@ -133,14 +128,10 @@ pub(in crate::session) struct ActivitySummary<'a> {
     pub live: bool,
 }
 
-pub(super) fn activity_shape(
-    turn: &Turn,
-    context: RunContext<'_>,
-    views: Option<&ToolCache>,
-) -> u64 {
+pub(super) fn activity_shape(turn: &Turn, context: RunContext<'_>, views: &ToolCache) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::hash::DefaultHasher::new();
-    let summary = activity_summary(turn, context.key.item, Some(context), views);
+    let summary = activity_summary(turn, context, views);
     (summary.thinking, summary.failed, summary.live).hash(&mut hash);
     crate::cards::run_summary_shape(&summary.calls).hash(&mut hash);
     context
@@ -177,7 +168,7 @@ pub(super) fn activity_rows(
     rows: Vec<(Row, u64)>,
     originals: bool,
     from: usize,
-    views: Option<&ToolCache>,
+    views: &ToolCache,
 ) -> Vec<(Row, u64)> {
     // search retains original rows; explicit reveal opens the containing section.
     let mut owners = FxHashMap::default();

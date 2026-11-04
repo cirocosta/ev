@@ -104,7 +104,7 @@ pub(super) fn protect_regrouping(
                             key,
                             originals,
                         },
-                        Some(views),
+                        views,
                     )
             })
             .collect();

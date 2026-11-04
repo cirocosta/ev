@@ -181,16 +181,7 @@ impl SessionView {
             .find(|(start, end)| *start <= key.item && key.item < *end)
             .map(|(item, _)| Key { item, ..key })
             .filter(|key| {
-                super::rows::activity_group(
-                    turn,
-                    super::rows::RunContext {
-                        transcript: source,
-                        folds: &self.folds,
-                        key: *key,
-                        originals: self.feed_search.is_some(),
-                    },
-                    Some(&self.tool_views),
-                )
+                super::rows::activity_group(turn, self.run_context(source, *key), &self.tool_views)
             })
     }
 
@@ -214,13 +205,8 @@ impl SessionView {
                         .filter(|key| {
                             super::rows::activity_group(
                                 turn,
-                                super::rows::RunContext {
-                                    transcript: source,
-                                    folds: &self.folds,
-                                    key: *key,
-                                    originals: self.feed_search.is_some(),
-                                },
-                                Some(&self.tool_views),
+                                self.run_context(source, *key),
+                                &self.tool_views,
                             )
                         }),
                 );
@@ -351,19 +337,10 @@ impl SessionView {
                     continue;
                 }
                 let Entry::Turn(turn) = value else { continue };
-                find_run(
-                    super::rows::RunContext {
-                        transcript: source,
-                        folds: &self.folds,
-                        key,
-                        originals: self.feed_search.is_some(),
-                    },
-                    turn,
-                    |(item, _)| {
-                        keys.borrow_mut().push(Key { item, ..key });
-                        false
-                    },
-                );
+                find_run(self.run_context(source, key), turn, |(item, _)| {
+                    keys.borrow_mut().push(Key { item, ..key });
+                    false
+                });
             }
         };
         collect(&self.transcript, None);

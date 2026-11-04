@@ -53,7 +53,7 @@ pub(in crate::session) fn shape(
     children: &HashMap<(usize, usize), Child>,
     row: Row,
 ) -> u64 {
-    row_shape(t, folds, children, row, None, false)
+    row_shape(t, folds, children, row, &ToolCache::default(), false)
 }
 
 /// The runs of the turn `key` scopes, as group keys and reveals find them.
@@ -88,23 +88,30 @@ fn in_run(t: &Transcript, folds: &Folds, key: Key, item: usize) -> bool {
         .any(|run| run.0 <= item && item < run.1)
 }
 
-fn activity_label(turn: &Turn, start: usize) -> String {
-    activity_label_with(turn, start, None, None)
+/// The summary of a turn with no shells or children around it.
+fn lone_summary(turn: &Turn, start: usize) -> ActivitySummary<'_> {
+    let (t, folds) = (Transcript::default(), Folds::default());
+    let context = RunContext {
+        transcript: &t,
+        folds: &folds,
+        key: Key::top(0, start),
+        originals: false,
+    };
+    activity_summary(turn, context, &ToolCache::default())
 }
 
-fn activity_label_with(
-    turn: &Turn,
-    start: usize,
-    context: Option<RunContext<'_>>,
-    views: Option<&ToolCache>,
-) -> String {
+fn activity_label(turn: &Turn, start: usize) -> String {
+    summary_label(lone_summary(turn, start))
+}
+
+fn summary_label(summary: ActivitySummary<'_>) -> String {
     use std::fmt::Write as _;
     let ActivitySummary {
         calls,
         thinking,
         failed,
         live,
-    } = activity_summary(turn, start, context, views);
+    } = summary;
     let mut label = if calls.is_empty() {
         format!("{thinking} thinking")
     } else {
@@ -271,7 +278,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
         interrupted: false,
     }];
     let folds = Folds::default();
-    let summary = activity_summary(turn, 0, None, None);
+    let summary = lone_summary(turn, 0);
     assert_eq!(summary.calls, [] as [&ev_protocol::ToolCallItem; 0]);
     assert_eq!(summary.thinking, 1);
     assert!(summary.live);
@@ -281,7 +288,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
         key: Key::top(0, 0),
         originals: false,
     };
-    let before = activity_shape(t.turns().next().unwrap(), context, None);
+    let before = activity_shape(t.turns().next().unwrap(), context, &ToolCache::default());
     let Entry::Turn(turn) = &mut t.entries[0] else {
         unreachable!()
     };
@@ -289,7 +296,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
         unreachable!()
     };
     *ended = true;
-    let summary = activity_summary(turn, 0, None, None);
+    let summary = lone_summary(turn, 0);
     assert!(!summary.live);
     let context = RunContext {
         transcript: &t,
@@ -299,7 +306,7 @@ fn thinking_only_activity_tracks_liveness_and_metadata_shape() {
     };
     assert_ne!(
         before,
-        activity_shape(t.turns().next().unwrap(), context, None)
+        activity_shape(t.turns().next().unwrap(), context, &ToolCache::default())
     );
 
     let mut t = foreground_shells(1);
@@ -460,17 +467,16 @@ fn activity_summary_tracks_merged_shells_and_pending_children() {
             panic!("turn")
         };
         let folds = Folds::default();
-        let label = activity_label_with(
+        let label = summary_label(activity_summary(
             turn,
-            2,
-            Some(RunContext {
+            RunContext {
                 transcript: &t,
                 folds: &folds,
                 key: Key::top(0, 2),
                 originals: false,
-            }),
-            Some(&ToolCache::default()),
-        );
+            },
+            &ToolCache::default(),
+        ));
         assert!(label.starts_with("Activity · 1 tools"), "{label}");
         assert_eq!(label.ends_with("running"), running, "{label}");
     }
@@ -658,21 +664,13 @@ fn assert_projection_shapes(
         .map(|row| {
             (
                 row,
-                row_shape(t, folds, children, row, Some(&expected_views), originals),
+                row_shape(t, folds, children, row, &expected_views, originals),
             )
         })
         .collect();
     let views = ToolCache::default();
     let actual = shaped_rows(t, folds, children, &views, 0, originals);
-    let expected = activity_rows(
-        t,
-        folds,
-        children,
-        expected,
-        originals,
-        0,
-        Some(&expected_views),
-    );
+    let expected = activity_rows(t, folds, children, expected, originals, 0, &expected_views);
     assert_eq!(actual, expected);
 }
 
@@ -711,15 +709,10 @@ fn projection_shapes_start_at_requested_entry() {
         let views = ToolCache::default();
         let expected: Vec<_> = project_rows(&t, &folds, &children, &views, from, false)
             .into_iter()
-            .map(|row| {
-                (
-                    row,
-                    row_shape(&t, &folds, &children, row, Some(&views), false),
-                )
-            })
+            .map(|row| (row, row_shape(&t, &folds, &children, row, &views, false)))
             .collect();
         let actual = shaped_rows(&t, &folds, &children, &ToolCache::default(), from, false);
-        let expected = activity_rows(&t, &folds, &children, expected, false, from, Some(&views));
+        let expected = activity_rows(&t, &folds, &children, expected, false, from, &views);
         assert_eq!(actual, expected, "from entry {from}");
     }
 }

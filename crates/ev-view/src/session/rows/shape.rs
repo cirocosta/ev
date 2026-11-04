@@ -18,7 +18,7 @@ pub(in crate::session) fn row_shape(
     folds: &Folds,
     children: &HashMap<(usize, usize), Child>,
     row: Row,
-    views: Option<&ToolCache>,
+    views: &ToolCache,
     originals: bool,
 ) -> u64 {
     if let Some(Entry::Setup(setup)) = t.entries.get(row_entry(row)) {
@@ -93,7 +93,7 @@ fn step_shape(
     folds: &Folds,
     call: (usize, usize),
     step: Step,
-    views: Option<&ToolCache>,
+    views: &ToolCache,
     originals: bool,
 ) -> u64 {
     let (Step::Activity(entry, item)
