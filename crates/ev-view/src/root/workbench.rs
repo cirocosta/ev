@@ -350,18 +350,16 @@ impl Workbench {
             owner: owner.clone(),
         };
         if !self.contains(&file) {
-            let source = Surface::Session(owner.clone());
-            let destination =
-                if let Some(index) = self.columns.iter().position(|c| c.tabs.contains(&source)) {
-                    if index + 1 == self.columns.len() {
-                        self.add_column();
-                    }
-                    self.columns[index + 1].id
-                } else {
-                    // a dock or a closed conversation has no source column to invent.
-                    self.add_column();
-                    self.columns.last().unwrap().id
-                };
+            let destination = if let Some(column) = self
+                .columns
+                .iter()
+                .find(|column| column.active.as_ref() == self.focused.as_ref())
+            {
+                column.id
+            } else {
+                self.add_column();
+                self.columns.last().unwrap().id
+            };
             self.place_in_column(&file, destination);
         }
         self.focus(&file);
@@ -804,6 +802,19 @@ mod file_surface_tests {
         Surface::File { owner: key(id) }
     }
     #[test]
+    fn file_open_keeps_the_focused_column() {
+        let mut bench = Workbench::default();
+        bench.focus(&key("owner"));
+        bench.open_file(&key("owner"));
+        assert_eq!(bench.columns.len(), 1);
+        assert_eq!(
+            bench.columns[0].tabs,
+            [Surface::Session(key("owner")), file("owner")]
+        );
+        assert_eq!(bench.focused, Some(file("owner")));
+    }
+
+    #[test]
     fn accepted_file_selects_right_pane_without_replacing_its_tabs() {
         let mut bench = Workbench::default();
         bench.focus(&key("owner"));
@@ -868,13 +879,16 @@ mod file_surface_tests {
         assert!(bench.visible(&key("owner")));
     }
     #[test]
-    fn file_only_and_docked_origins_use_a_new_column_without_fabricating_a_session() {
+    fn file_only_and_docked_origins_use_focused_column_without_fabricating_a_session() {
         let mut bench = Workbench::default();
         bench.focus(&key("left"));
         bench.dock(&key("left"), &key("docked"));
         bench.open_file(&key("docked"));
-        assert_eq!(bench.columns.len(), 2);
-        assert_eq!(bench.columns[1].tabs, [file("docked")]);
+        assert_eq!(bench.columns.len(), 1);
+        assert_eq!(
+            bench.columns[0].tabs,
+            [Surface::Session(key("left")), file("docked")]
+        );
         bench.remove(&key("left"));
         bench.validate();
         assert_eq!(bench.focused, Some(file("docked")));

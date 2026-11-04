@@ -381,6 +381,7 @@ impl Panes {
 
     pub(super) fn file(&self) -> AnyElement {
         div()
+            .h_full()
             .flex_1()
             .min_h_0()
             .child(AnyView::from(self.file.clone()).cached(fill(None)))
