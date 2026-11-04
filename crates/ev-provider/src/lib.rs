@@ -162,22 +162,6 @@ impl Error {
             other => other,
         }
     }
-    pub(crate) fn after_attempts(mut self, attempts: usize) -> Self {
-        if attempts > 1 && retry_delay(attempts.min(4), &self).is_some() {
-            let suffix = format!(
-                "; automatic recovery stopped after {attempts} attempts; try again shortly"
-            );
-            match &mut self {
-                Self::Provider { message, .. }
-                | Self::Transport(message)
-                | Self::Connect(message) => {
-                    message.push_str(&suffix);
-                }
-                _ => {}
-            }
-        }
-        self
-    }
     pub(crate) fn with_usage(self, usage: Usage) -> Self {
         if usage == Usage::default() {
             self
@@ -500,16 +484,52 @@ pub(crate) struct Retries {
     started: Option<Instant>,
 }
 impl Retries {
-    pub(crate) fn new(limit: usize) -> Self {
+    /// At most `limit` sent attempts, or one if `request` asks for that.
+    pub(crate) fn of(request: &Request, limit: usize) -> Self {
         Self {
-            limit,
+            limit: if request.single_attempt { 1 } else { limit },
             sent: 0,
             unsent: 0,
             started: None,
         }
     }
+    /// Show and wait out the delay before another attempt after `error`,
+    /// or give `error` back to end the call.
+    pub(crate) async fn retry(
+        &mut self,
+        mut error: Error,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &AtomicBool,
+        stats: &mut Stats,
+    ) -> Result<(), Error> {
+        let Some(delay) = self.next(&error) else {
+            let attempts = self.sent + self.unsent;
+            let stopped = format!(
+                "; automatic recovery stopped after {attempts} attempts; try again shortly"
+            );
+            // whether an error can be retried does not depend on the attempt,
+            // and past an outage `attempts` is too large for its backoff.
+            if attempts > 1
+                && retry_delay(1, &error).is_some()
+                && let Error::Provider { message, .. }
+                | Error::Transport(message)
+                | Error::Connect(message) = &mut error
+            {
+                message.push_str(&stopped);
+            }
+            return Err(error);
+        };
+        progress(Progress::Retry {
+            attempt: self.sent + self.unsent + 1,
+            delay,
+            error: error.to_string(),
+        });
+        stats.retry_wait += wait_retry(delay, cancel).await?;
+        stats.retries += 1;
+        Ok(())
+    }
     /// The wait before another attempt after `error`, if one should follow.
-    pub(crate) fn next(&mut self, error: &Error) -> Option<Duration> {
+    fn next(&mut self, error: &Error) -> Option<Duration> {
         if self.limit <= 1 {
             return None;
         }
@@ -539,9 +559,6 @@ fn jitter(delay: Duration) -> Duration {
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     if let Error::Transport(_) | Error::Connect(_) = error {
         return Some(Duration::from_millis(200 << (attempt - 1).min(8)).min(TRANSPORT_MAX_DELAY));
-    }
-    if attempt >= 5 {
-        return None;
     }
     match error {
         Error::Provider { code, .. } if QUOTA_CODES.contains(&code.as_str()) => None,
@@ -631,12 +648,9 @@ mod retry_tests {
     #[test]
     fn rate_limits_back_off_long_enough_to_outlast_them() {
         let limited = provider(429, "", None);
-        let delays: Vec<_> = (1..=5).map(|a| retry_delay(a, &limited)).collect();
+        let delays: Vec<_> = (1..=4).map(|a| retry_delay(a, &limited)).collect();
         let s = Duration::from_secs;
-        assert_eq!(
-            delays,
-            [Some(s(2)), Some(s(4)), Some(s(8)), Some(s(16)), None]
-        );
+        assert_eq!(delays, [Some(s(2)), Some(s(4)), Some(s(8)), Some(s(16))]);
         // a provider's own hint wins when longer, up to a minute; a
         // shorter one does not cut the backoff
         assert_eq!(retry_delay(1, &provider(429, "", Some(s(30)))), Some(s(30)));
@@ -680,13 +694,12 @@ mod retry_tests {
             "provider (server_is_overloaded): Our servers are currently overloaded. [request ID: req-123]"
         );
         assert_eq!(
-            (1..=5).map(|a| retry_delay(a, &error)).collect::<Vec<_>>(),
+            (1..=4).map(|a| retry_delay(a, &error)).collect::<Vec<_>>(),
             [
                 Some(Duration::from_secs(2)),
                 Some(Duration::from_secs(4)),
                 Some(Duration::from_secs(8)),
                 Some(Duration::from_secs(16)),
-                None
             ]
         );
         let typed = fault(
@@ -699,12 +712,6 @@ mod retry_tests {
             "provider HTTP 403 (permission_error): Not allowed"
         );
         assert_eq!(retry_delay(1, &typed), None);
-        assert!(
-            error
-                .after_attempts(5)
-                .to_string()
-                .contains("automatic recovery stopped after 5 attempts")
-        );
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("x-request-id", "req-header".parse().unwrap());
         assert_eq!(
@@ -748,7 +755,7 @@ mod retry_tests {
         let transport = || Error::Transport(String::new());
         let connect = || Error::Connect(String::new());
         let drops = |limit| {
-            let mut retries = Retries::new(limit);
+            let mut retries = Retries::of(&Request::default(), limit);
             (0..9)
                 .take_while(|_| retries.next(&transport()).is_some())
                 .count()
@@ -758,7 +765,7 @@ mod retry_tests {
         assert_eq!(drops(3), 2);
         assert_eq!(drops(1), 0);
 
-        let mut outage = Retries::new(MAX_ATTEMPTS);
+        let mut outage = Retries::of(&Request::default(), MAX_ATTEMPTS);
         let waits: Vec<_> = (0..12).map(|_| outage.next(&connect()).unwrap()).collect();
         let s = Duration::from_secs;
         assert!(waits[0] < Duration::from_millis(251), "{waits:?}");
@@ -768,7 +775,11 @@ mod retry_tests {
         // the budget ends the outage, whatever it counted.
         outage.started = Instant::now().checked_sub(RETRY_BUDGET);
         assert_eq!(outage.next(&connect()), None);
-        assert_eq!(Retries::new(1).next(&connect()), None);
+        let single = Request {
+            single_attempt: true,
+            ..Request::default()
+        };
+        assert_eq!(Retries::of(&single, MAX_ATTEMPTS).next(&connect()), None);
     }
 
     #[test]

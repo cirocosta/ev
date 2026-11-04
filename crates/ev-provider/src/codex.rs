@@ -127,18 +127,15 @@ impl Codex {
         let mut metrics = Stats::default();
         let start = Instant::now();
         let mut usage = Usage::default();
-        let mut retries = crate::Retries::new(if request.single_attempt {
-            1
-        } else if compact {
+        let limit = if compact {
             COMPACTION_MAX_ATTEMPTS
         } else {
             crate::MAX_ATTEMPTS
-        });
+        };
+        let mut retries = crate::Retries::of(request, limit);
         let client = &self.client;
         let compressed = compress(&json)?.map(bytes::Bytes::from);
-        let mut attempt = 0;
         loop {
-            attempt += 1;
             let mut state = Stream::new(&self.config.model, progress, start, compact);
             let request = |zstd: bool| {
                 let send = client
@@ -218,18 +215,10 @@ impl Codex {
                         let error = auth.credentials(true, cancel).err().unwrap_or(error);
                         return Err(error.with_usage(usage));
                     }
-                    let Some(delay) = retries.next(&error) else {
-                        return Err(error.after_attempts(attempt).with_usage(usage));
-                    };
-                    progress(Progress::Retry {
-                        attempt: attempt + 1,
-                        delay,
-                        error: error.to_string(),
-                    });
-                    metrics.retry_wait += crate::wait_retry(delay, cancel)
+                    retries
+                        .retry(error, progress, cancel, &mut metrics)
                         .await
                         .map_err(|error| error.with_usage(usage))?;
-                    metrics.retries += 1;
                 }
             }
         }
