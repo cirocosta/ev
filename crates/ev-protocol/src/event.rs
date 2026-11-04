@@ -566,8 +566,8 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Input {
-    /// The compaction-paused turn this input resumes; only this viewer's
-    /// own inputs carry it.
+    /// The compaction-paused turn this input resumes, so a stale resume is
+    /// refused; ordinary input clears a pause without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Box<str>>,
     pub id: String,

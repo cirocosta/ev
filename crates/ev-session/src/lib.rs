@@ -1319,11 +1319,12 @@ impl Session {
             self.start_turn();
             return Ok(());
         }
+        // any input clears a pause; a resume must still name the paused turn.
         if let Some(paused) = owner.state.view.compaction_paused.as_deref()
-            && input.resume.as_deref() != Some(paused)
+            && input.resume.as_deref().is_some_and(|turn| turn != paused)
         {
             return Err(SessionError::conflict(
-                "compaction recovery requires the paused turn identity",
+                "this input resumes a turn that is not the paused one",
             ));
         }
         self.append(
