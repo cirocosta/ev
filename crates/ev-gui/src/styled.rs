@@ -4,7 +4,7 @@ use crate::{
     JustifyContent, Length, SharedString, StrikethroughStyle, StyleRefinement, TextAlign,
     TextOverflow, TextStyleRefinement, UnderlineStyle, WhiteSpace, px, relative, rems,
 };
-pub use gpui_macros::{
+pub use ev_gui_macros::{
     border_style_methods, box_shadow_style_methods, cursor_style_methods, margin_style_methods,
     overflow_style_methods, padding_style_methods, position_style_methods,
     visibility_style_methods,
@@ -18,15 +18,15 @@ pub trait Styled: Sized {
     /// Returns a reference to the style memory of this element.
     fn style(&mut self) -> &mut StyleRefinement;
 
-    gpui_macros::style_helpers!();
-    gpui_macros::visibility_style_methods!();
-    gpui_macros::margin_style_methods!();
-    gpui_macros::padding_style_methods!();
-    gpui_macros::position_style_methods!();
-    gpui_macros::overflow_style_methods!();
-    gpui_macros::cursor_style_methods!();
-    gpui_macros::border_style_methods!();
-    gpui_macros::box_shadow_style_methods!();
+    ev_gui_macros::style_helpers!();
+    ev_gui_macros::visibility_style_methods!();
+    ev_gui_macros::margin_style_methods!();
+    ev_gui_macros::padding_style_methods!();
+    ev_gui_macros::position_style_methods!();
+    ev_gui_macros::overflow_style_methods!();
+    ev_gui_macros::cursor_style_methods!();
+    ev_gui_macros::border_style_methods!();
+    ev_gui_macros::box_shadow_style_methods!();
 
     /// Sets the display type of the element to `block`.
     /// [Docs](https://tailwindcss.com/docs/display)

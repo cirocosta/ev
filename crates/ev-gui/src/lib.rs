@@ -49,7 +49,7 @@ mod window;
 #[cfg(doc)]
 pub mod _ownership_and_data_flow;
 
-/// Do not touch, here be dragons for use by gpui_macros and such.
+/// Do not touch, here be dragons for use by ev_gui_macros and such.
 #[doc(hidden)]
 pub mod private {
     pub use anyhow;
@@ -75,10 +75,10 @@ pub use color::*;
 pub use ctor::ctor;
 pub use element::*;
 pub use elements::*;
+pub use ev_gui_macros::{AppContext, IntoElement, Render, VisualContext, register_action, test};
 pub use executor::*;
 pub use geometry::*;
 pub use global::*;
-pub use gpui_macros::{AppContext, IntoElement, Render, VisualContext, register_action, test};
 pub use http_client;
 pub use input::*;
 pub use interactive::*;
