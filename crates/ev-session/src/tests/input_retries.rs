@@ -81,56 +81,32 @@ fn ordinary_input_clears_a_compaction_pause_and_runs() {
     session.submit("client", sent).unwrap();
     wait(|| !lock(&script.requests).is_empty());
     assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    // the pause is gone, so there is nothing left to resume.
+    let mut sent = input("Continue from where you stopped.");
+    sent.resume = Some("stuck".into());
+    assert_eq!(
+        session.submit("client", sent).unwrap_err().code,
+        ErrorCode::Conflict
+    );
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
-fn a_resume_naming_another_turn_is_refused_while_paused() {
+fn only_a_resume_of_the_paused_turn_runs_and_its_retry_is_accepted() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     paused(&session, "stuck");
-    let mut sent = input("continue");
+    let mut sent = input("Continue from where you stopped.");
     sent.resume = Some("another turn".into());
     assert_eq!(
-        session.submit("client", sent).unwrap_err().code,
+        session.submit("client", sent.clone()).unwrap_err().code,
         ErrorCode::Conflict
     );
-    let mut sent = input("continue");
-    sent.resume = Some("stuck".into());
-    session.submit("client", sent).unwrap();
-    wait(|| !lock(&script.requests).is_empty());
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_resume_is_refused_once_other_input_cleared_the_pause() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    paused(&session, "stuck");
-    session
-        .submit("client", input("try something else"))
-        .unwrap();
-    let mut sent = input("Continue from where you stopped.");
-    sent.resume = Some("stuck".into());
-    assert_eq!(
-        session.submit("client", sent).unwrap_err().code,
-        ErrorCode::Conflict
-    );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_retried_resume_is_accepted_after_it_cleared_the_pause() {
-    let script = Script::new(vec![]);
-    let (root, manager, session) = fixture(&script);
-    paused(&session, "stuck");
-    let mut sent = input("Continue from where you stopped.");
     sent.resume = Some("stuck".into());
     session.submit("client", sent.clone()).unwrap();
     assert!(lock(&session.inner).state.view.compaction_paused.is_none());
+    wait(|| !lock(&script.requests).is_empty());
     session.submit("client", sent).unwrap();
     let inputs = session.events();
     assert_eq!(inputs.iter().filter(|e| e["type"] == "input").count(), 1);
