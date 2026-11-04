@@ -30,7 +30,7 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 /// of text that compresses about fourfold.
 const COMPRESS_FROM: usize = 32 << 10;
 /// Cleared for the rest of the process once the endpoint refuses a
-/// compressed body, which is then sent again as it is.
+/// compressed body and accepts it sent again as it is.
 static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
 
@@ -170,8 +170,12 @@ impl Codex {
                 let mut response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(zstd).send()=>r?};
                 if zstd && matches!(response.status().as_u16(), 400 | 415) {
                     // an endpoint that cannot read the encoding reads the body as it is.
-                    COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    let refused=response.status().as_u16();
                     response=tokio::select!{()=crate::cancelled(cancel)=>return Err(Error::Cancelled),r=request(false).send()=>r?};
+                    // a 400 for the plain body too was not about the encoding.
+                    if refused==415 || response.status().as_u16()!=400 {
+                        COMPRESS.store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 let status=response.status().as_u16();
                 request_id=crate::request_id(response.headers());
