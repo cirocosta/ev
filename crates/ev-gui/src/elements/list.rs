@@ -70,7 +70,6 @@ struct StateInner {
     reset: bool,
     #[allow(clippy::type_complexity)]
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
-    measuring_behavior: ListMeasuringBehavior,
 }
 
 #[derive(Clone, Copy)]
@@ -110,26 +109,6 @@ pub enum ListSizingBehavior {
     /// The list should not calculate a fixed size.
     #[default]
     Auto,
-}
-
-/// The measuring behavior to apply during layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ListMeasuringBehavior {
-    /// Measure all items in the list.
-    /// Note: This can be expensive for the first frame in a large list.
-    Measure(bool),
-    /// Only measure visible items
-    #[default]
-    Visible,
-}
-
-impl ListMeasuringBehavior {
-    fn reset(&mut self) {
-        match self {
-            ListMeasuringBehavior::Measure(has_measured) => *has_measured = false,
-            ListMeasuringBehavior::Visible => {}
-        }
-    }
 }
 
 struct LayoutItemsResponse {
@@ -231,18 +210,9 @@ impl ListState {
             overdraw,
             scroll_handler: None,
             reset: false,
-            measuring_behavior: ListMeasuringBehavior::default(),
         })));
         this.splice(0..0, item_count);
         this
-    }
-
-    /// Set the list to measure all items in the list in the first layout phase.
-    ///
-    /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
-    pub fn measure_all(self) -> Self {
-        self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
-        self
     }
 
     /// Reset this instantiation of the list state.
@@ -253,7 +223,6 @@ impl ListState {
             let state = &mut *self.0.borrow_mut();
             state.reset = true;
             state.item_anchor = None;
-            state.measuring_behavior.reset();
             state.logical_scroll_top = None;
             state.items.summary().count
         };
@@ -627,48 +596,6 @@ impl StateInner {
         start.height + logical_scroll_top.offset_in_item
     }
 
-    fn layout_all_items(
-        &mut self,
-        available_width: Pixels,
-        render_item: &mut RenderItemFn,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        match &mut self.measuring_behavior {
-            ListMeasuringBehavior::Visible => {
-                return;
-            }
-            ListMeasuringBehavior::Measure(has_measured) => {
-                if *has_measured {
-                    return;
-                }
-                *has_measured = true;
-            }
-        }
-
-        let mut cursor = self.items.cursor::<Count>(());
-        let available_item_space = size(
-            AvailableSpace::Definite(available_width),
-            AvailableSpace::MinContent,
-        );
-
-        let mut measured_items = Vec::default();
-
-        for (ix, item) in cursor.enumerate() {
-            let size = item.size().unwrap_or_else(|| {
-                let mut element = render_item(ix, window, cx);
-                element.layout_as_root(available_item_space, window, cx)
-            });
-
-            measured_items.push(ListItem::Measured {
-                size,
-                focus_handle: item.focus_handle(),
-            });
-        }
-
-        self.items = SumTree::from_iter(measured_items, ());
-    }
-
     fn layout_items(
         &mut self,
         available_width: Option<Pixels>,
@@ -883,13 +810,6 @@ impl StateInner {
         cx: &mut App,
     ) -> Result<LayoutItemsResponse, ListOffset> {
         window.transact(|window| {
-            match self.measuring_behavior {
-                ListMeasuringBehavior::Measure(has_measured) if !has_measured => {
-                    self.layout_all_items(bounds.size.width, render_item, window, cx);
-                }
-                _ => {}
-            }
-
             let mut layout_response = self.layout_items(
                 Some(bounds.size.width),
                 bounds.size.height,
@@ -1371,6 +1291,22 @@ mod test {
         }
     }
 
+    /// gives every row the size rendering it would measure, so the whole
+    /// tree is known without laying out rows a viewport never reaches.
+    fn seed_heights(state: &crate::ListState, height: impl Fn(usize) -> crate::Pixels) {
+        let inner = &mut *state.0.borrow_mut();
+        let rows: Vec<_> = inner
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| super::ListItem::Measured {
+                size: size(px(100.), height(ix)),
+                focus_handle: item.focus_handle(),
+            })
+            .collect();
+        inner.items = crate::sum_tree::SumTree::from_iter(rows, ());
+    }
+
     fn assert_unchanged_measurements(alignment: crate::ListAlignment, cx: &mut TestAppContext) {
         let changed_item = if alignment == crate::ListAlignment::Top {
             5
@@ -1474,8 +1410,7 @@ mod test {
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let focus = cx.focus_handle();
-            let state =
-                crate::ListState::new(1_000, crate::ListAlignment::Top, px(5.5)).measure_all();
+            let state = crate::ListState::new(1_000, crate::ListAlignment::Top, px(5.5));
             state.splice_focusable(
                 0..1_000,
                 (0..1_000).map(|ix| (ix == 501).then(|| focus.clone())),
@@ -1491,8 +1426,12 @@ mod test {
             }
         });
         cx.simulate_resize(size(px(100.), px(37.5)));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear();
+        });
         view.update(cx, |v, _| {
-            v.state.0.borrow_mut().measuring_behavior.reset();
+            seed_heights(&v.state, |ix| if ix % 5 == 0 { px(0.) } else { px(0.5) });
             v.state.scroll_to(crate::ListOffset {
                 item_ix: 500,
                 offset_in_item: px(0.25),
@@ -1899,7 +1838,7 @@ mod test {
         };
 
         let cx = cx.add_empty_window();
-        let state = ListState::new(100, alignment, px(10.)).measure_all();
+        let state = ListState::new(100, alignment, px(10.));
         if alignment == crate::ListAlignment::Top {
             state.scroll_to(ev_gui::ListOffset {
                 item_ix: 50,
@@ -1918,6 +1857,7 @@ mod test {
         cx.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, cx| {
             cx.new(|_| TestView(state.clone()))
         });
+        seed_heights(&state, |_| px(20.));
         cx.simulate_events(deltas.iter().map(|delta| {
             ev_gui::PlatformInput::ScrollWheel(ScrollWheelEvent {
                 position: point(px(1.), px(1.)),
