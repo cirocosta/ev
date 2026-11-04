@@ -870,15 +870,6 @@
       "allocs": 2604,
       "instructions": 8379503
     },
-    "sidebar.placing": {
-      "p50_us": 909,
-      "p95_us": 950,
-      "p99_us": 1273,
-      "max_us": 1273,
-      "samples": 60,
-      "allocs": 3021,
-      "instructions": 11350400
-    },
     "sidebar.plan": {
       "p50_us": 579,
       "p95_us": 594,
