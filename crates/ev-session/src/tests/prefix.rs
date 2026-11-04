@@ -226,12 +226,7 @@ impl Scene {
                 &new_id(),
                 root.to_str().unwrap(),
                 vec!["PATH=/usr/bin:/bin".into()],
-                Settings {
-                    provider: "test".into(),
-                    model: "test-model".into(),
-                    permissions: "full-access".into(),
-                    ..Settings::default()
-                },
+                settings_for_test(),
                 None,
             )
             .unwrap();
@@ -269,10 +264,7 @@ impl Scene {
         Self { session, ..self }
     }
     fn record(&self, kind: &str, value: Value) {
-        let mut owner = lock(&self.session.inner);
-        self.session
-            .append(&mut owner, kind, kind, value, AppendClass::Normal)
-            .unwrap();
+        append_event(&self.session, kind, kind, value);
     }
     /// Every request so far; every reply was used.
     fn requests(&self) -> Vec<Request> {
@@ -436,8 +428,7 @@ fn a_first_mcp_server_mid_session_leaves_the_tool_list_alone() {
     scene.turn(input("before"), vec![reply("one")]);
     mcp_server(&scene.root);
     scene.turn(input("after"), vec![reply("two")]);
-    let rendered: Vec<_> = scene.requests().iter().map(chat).collect();
-    assert_eq!(breaks(&rendered), []);
+    assert_no_breaks(&scene.requests());
     scene.end();
 }
 

@@ -55,7 +55,6 @@ fn reusing_an_input_id_with_different_review_or_resume_conflicts() {
 
 /// A session whose last turn ended with a failed compaction.
 fn paused(session: &Session, turn: &str) {
-    let mut owner = lock(&session.inner);
     for (kind, field, value) in [
         ("turn.start", "turn_start", json!({"id":turn})),
         (
@@ -64,10 +63,9 @@ fn paused(session: &Session, turn: &str) {
             json!({"id":turn,"status":"failed","error":"compaction failed","reason":"compaction"}),
         ),
     ] {
-        session
-            .append(&mut owner, kind, field, value, AppendClass::Normal)
-            .unwrap();
+        append_event(session, kind, field, value);
     }
+    let owner = lock(&session.inner);
     assert_eq!(owner.state.view.compaction_paused.as_deref(), Some(turn));
 }
 

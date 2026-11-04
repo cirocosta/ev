@@ -116,10 +116,13 @@ fn private_config(directory: PathBuf) -> Config {
     config
 }
 fn fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
+    fixture_with(Arc::new(script.clone()))
+}
+fn fixture_with(runtime: Arc<dyn RuntimeFactory>) -> (PathBuf, Manager, Arc<Session>) {
     let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
     fs::create_dir(&root).unwrap();
     let mut config = private_config(root.join("sessions"));
-    config.runtime = Some(Arc::new(script.clone()));
+    config.runtime = Some(runtime);
     config.user_home = root.clone();
     config.config_directory = root.join("home");
     let manager = Manager::open(config).unwrap();
@@ -128,12 +131,7 @@ fn fixture(script: &Script) -> (PathBuf, Manager, Arc<Session>) {
             &new_id(),
             root.to_str().unwrap(),
             vec!["PATH=/usr/bin:/bin".into()],
-            Settings {
-                provider: "test".into(),
-                model: "test-model".into(),
-                permissions: "full-access".into(),
-                ..Settings::default()
-            },
+            settings_for_test(),
             None,
         )
         .unwrap();
@@ -1406,19 +1404,8 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
 fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_recorded_once() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
-    {
-        let mut owner = lock(&session.inner);
-        session
-            .append(
-                &mut owner,
-                "turn.start",
-                "turn_start",
-                json!({"id":"manual"}),
-                AppendClass::Normal,
-            )
-            .unwrap();
-        owner.journal.fail_next_sync();
-    }
+    append_event(&session, "turn.start", "turn_start", json!({"id":"manual"}));
+    lock(&session.inner).journal.fail_next_sync();
     let (_, error) = session.run_loop(
         &Settings {
             provider: "test".into(),
@@ -1444,15 +1431,12 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_rec
     // a later turn records only a prompt that changed.
     let mut changed = lock(&script.requests)[0].clone();
     changed.instructions.push_str(" changed");
-    session
-        .append(
-            &mut lock(&session.inner),
-            "turn.start",
-            "turn_start",
-            json!({"id":"changed"}),
-            AppendClass::Normal,
-        )
-        .unwrap();
+    append_event(
+        &session,
+        "turn.start",
+        "turn_start",
+        json!({"id":"changed"}),
+    );
     session.capture_prompt(&changed, "system").unwrap();
     let last = session.events().pop().unwrap();
     assert_eq!(last["prompt"]["turn"], "changed");
@@ -1847,6 +1831,19 @@ fn prompt_capture_preserves_numeric_schemas_and_opaque_historical_tools() {
     }
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+/// Append an event as the owner would, outside any turn's work.
+fn append_event(session: &Session, kind: &str, field: &str, value: Value) {
+    session
+        .append(
+            &mut lock(&session.inner),
+            kind,
+            field,
+            value,
+            AppendClass::Normal,
+        )
+        .unwrap();
 }
 
 fn settings_for_test() -> Settings {
