@@ -56,6 +56,15 @@ fn header(
         .on_click(move |_, _, cx| toggle.update(cx, |view, cx| view.toggle(key, cx)))
         .child(chevron(expanded))
         .child(mark(status, tool_icon(&tool.call.name)))
+        .child(
+            div()
+                .flex_none()
+                .mr_1()
+                .debug_selector(|| "activity-action".into())
+                .text_xs()
+                .text_color(theme::muted())
+                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+        )
         .children(tools::changed_file(tool).map(|(path, line)| {
             open_button(key, path, line, view).flex_1().min_w_0().child(
                 file_path(
@@ -65,13 +74,6 @@ fn header(
                 .debug_selector(|| "activity-title".into()),
             )
         }))
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme::muted())
-                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
-        )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
         .children(super::timing(tools::timing::completed(
             tool.result.as_ref(),

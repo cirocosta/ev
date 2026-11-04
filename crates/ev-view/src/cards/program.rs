@@ -54,7 +54,12 @@ fn header(
         .on_click(move |_, _, cx| toggle.update(cx, |v, cx| v.toggle(key, cx)))
         .child(chevron(expanded))
         .child(mark(status, tool_icon(&tool.call.name)))
-        .child(div().flex_none().child("program"))
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "activity-action".into())
+                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+        )
         .child(
             control(key, "program-open-source", view, true)
                 .mx_1()

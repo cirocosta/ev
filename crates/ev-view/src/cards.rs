@@ -540,24 +540,23 @@ fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
-    let file_location = name == "read_file" && !hint.is_empty();
     let label = div()
         .flex()
         .items_center()
         .min_w_0()
         .text_color(color)
-        .when(!file_location, |label| {
-            label.child(div().flex_none().child(verb.to_string()))
-        });
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(|| "activity-action".into())
+                .child(verb.to_string()),
+        );
     if hint.is_empty() {
         return label;
     }
-    let arg = div()
-        .when(!file_location, ev_gui::Styled::ml_1)
-        .min_w_0()
-        .truncate();
+    let arg = div().ml_1().min_w_0().truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        file_path(hint, color).when(!file_location, ev_gui::Styled::ml_1)
+        file_path(hint, color).ml_1()
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -601,17 +600,21 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             });
     }
     if matches!(tool.call.name.as_str(), "shell" | "experiment") {
-        let (action, host) = tools::shell_action(&tool.call);
-        let labeled = !action.is_empty() && host.is_none();
+        let (_, host) = tools::shell_action(&tool.call);
         return div()
             .flex()
             .items_center()
             .min_w_0()
             .text_color(color)
-            .when(labeled, |row| row.child(shell_action(&tool.call)))
             .child(
                 div()
-                    .when(labeled, ev_gui::Styled::ml_2)
+                    .flex_none()
+                    .debug_selector(|| "activity-shell-action".into())
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(
+                div()
+                    .ml_2()
                     .min_w_0()
                     .truncate()
                     .font_family(theme::MONO)
@@ -714,7 +717,12 @@ fn activity_label(
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(div().flex_none().text_color(color).child("Agent"))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(color)
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
             .child(session_link(
                 key,
                 view,
@@ -785,30 +793,6 @@ fn activity_label(
 }
 
 // the action stays visible while a remote host yields to the trailing status.
-fn shell_action(call: &ev_protocol::ToolCall) -> AnyElement {
-    let action = div()
-        .flex_none()
-        .debug_selector(|| "activity-shell-action".into());
-    match tools::shell_action(call) {
-        (verb, None) => action.child(verb).into_any_element(),
-        (verb, Some(host)) => div()
-            .flex()
-            .flex_shrink_0()
-            .max_w(relative(0.65))
-            .min_w_0()
-            .child(action.child(verb))
-            .child(
-                div()
-                    .ml_1()
-                    .min_w_0()
-                    .truncate()
-                    .debug_selector(|| "activity-shell-host".into())
-                    .child(host.to_string()),
-            )
-            .into_any_element(),
-    }
-}
-
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
 /// colors of a diff for changed lines.
 fn details(details: Vec<(String, Tone)>) -> Option<Div> {
@@ -1510,7 +1494,7 @@ pub fn plan(
                 .truncate()
                 .text_color(theme::text())
                 .debug_selector(|| "activity-title".into())
-                .child(plan.title.clone()),
+                .child(format!("Updated plan: {}", plan.title)),
         )
         .child(
             div()
@@ -2971,6 +2955,9 @@ pub fn setup_details(
         }))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod action_tests;
 
 #[cfg(test)]
 mod activity_tests;
