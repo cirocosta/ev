@@ -405,7 +405,7 @@ impl<'a> Stream<'a> {
             self.done = true;
             return Ok(true);
         }
-        let value: Value = serde_json::from_slice(data)?;
+        let value = sse::event(data)?;
         if !value["error"].is_null() {
             return Err(crate::fault(0, &value, None));
         }
