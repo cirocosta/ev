@@ -1145,7 +1145,7 @@ impl Session {
                 }
                 owner.partial.clear();
                 owner.activity = format!(
-                    "Retrying (attempt {attempt}/5, {:.1}s backoff): {error}",
+                    "Retrying (attempt {attempt}, {:.1}s backoff): {error}",
                     delay.as_secs_f64()
                 );
                 let live = frame(
@@ -1677,7 +1677,7 @@ mod compaction_tests {
             reset["live"]["status"]["activity"]
                 .as_str()
                 .unwrap()
-                .contains("attempt 2/5")
+                .contains("attempt 2,")
         );
         let events = session.events();
         assert!(events.iter().any(|e| e["thinking"]["interrupted"] == true));
