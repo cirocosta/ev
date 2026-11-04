@@ -213,7 +213,8 @@ impl Codex {
                         .with_usage(usage));
                     }
                     let error = match error {
-                        Error::Transport(_) if compact => {
+                        // it shows no retries, so an outage spends its attempts too.
+                        Error::Transport(_) | Error::Connect(_) if compact => {
                             Error::Transport(format!("Codex compaction: {error}"))
                         }
                         error => error,

@@ -1307,6 +1307,20 @@ fn a_stall_counts_against_the_attempt_limit() {
         .unwrap_err();
     assert!(error.to_string().contains("after 3 attempts"), "{error}");
 }
+/// Compaction shows no retries, so an outage must not hold it for the budget.
+#[test]
+fn codex_compaction_gives_up_on_an_outage_after_its_attempts() {
+    let temp = tempfile::tempdir().unwrap();
+    let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        flag.store(true, Ordering::Release);
+    });
+    let error = provider.compact(&Request::default(), &cancel).unwrap_err();
+    assert!(error.to_string().contains("after 3 attempts"), "{error}");
+}
 #[test]
 fn codex_read_timeout_resets_on_heartbeats() {
     let temp = tempfile::tempdir().unwrap();
