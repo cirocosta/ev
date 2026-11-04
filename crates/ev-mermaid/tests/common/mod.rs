@@ -5,6 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use ev_mermaid::Seg;
+use serde_json::Value;
+
+pub const CLOSE: f64 = 0.02;
+
 /// An SVG element: its name, attributes, and text.
 #[derive(Debug, Default)]
 pub struct Element {
@@ -112,4 +117,87 @@ pub fn path_points(d: &str) -> Vec<f64> {
     }
     flush(command, &mut numbers, &mut out);
     out
+}
+
+/// The numbers of a drawn path, in order, to compare with [`path_points`].
+pub fn numbers(segs: &[Seg]) -> Vec<f64> {
+    segs.iter()
+        .flat_map(|s| match *s {
+            Seg::Move(p) | Seg::Line(p) => vec![p.x, p.y],
+            Seg::Cubic(a, b, c) => vec![a.x, a.y, b.x, b.y, c.x, c.y],
+            Seg::Close => vec![],
+        })
+        .map(f64::from)
+        .collect()
+}
+
+/// What a port laid out: each node's id, center, and size, and each path.
+pub type Layout = (Vec<(String, f64, f64, f64, f64)>, Vec<Vec<Seg>>);
+
+/// Every case of a Pele fixture must place its nodes and draw its paths
+/// as Pele does, measured the same way.
+pub fn matches_pele(
+    fixture: &str,
+    layout: impl Fn(&str) -> Option<Layout>,
+    pele_nodes: impl Fn(&[Element]) -> Vec<(String, f64, f64)>,
+    pele_paths: impl Fn(&[Element]) -> Vec<Vec<f64>>,
+) {
+    let cases: Vec<Value> = serde_json::from_str(fixture).expect("fixture parses");
+    let mut failures = Vec::new();
+    for (n, case) in cases.iter().enumerate() {
+        let source = case["source"].as_str().expect("a source");
+        let els = elements(case["svg"].as_str().expect("an svg"));
+        let Some((nodes, paths)) = layout(source) else {
+            failures.push(format!("case {n}: does not parse:\n{source}"));
+            continue;
+        };
+        let mut got: Vec<(String, f64, f64)> = nodes
+            .iter()
+            .map(|(id, x, y, _, _)| (id.clone(), *x, *y))
+            .collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        let want = pele_nodes(&els);
+        let same_nodes = got.len() == want.len()
+            && got
+                .iter()
+                .zip(&want)
+                .all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < CLOSE && (a.2 - b.2).abs() < CLOSE);
+        if !same_nodes {
+            failures.push(format!(
+                "case {n}: nodes {got:.2?}\nwant {want:?}\n{source}"
+            ));
+            continue;
+        }
+        let want = pele_paths(&els);
+        if want.len() != paths.len() {
+            failures.push(format!(
+                "case {n}: {} paths, want {}",
+                paths.len(),
+                want.len()
+            ));
+            continue;
+        }
+        for (k, (path, want)) in paths.iter().zip(&want).enumerate() {
+            let got = numbers(path);
+            let same =
+                got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < CLOSE);
+            if !same {
+                failures.push(format!(
+                    "case {n} path {k}: {got:.2?}\nwant {want:?}\n{source}"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases differ; first:\n{}",
+        failures.len(),
+        cases.len(),
+        failures
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    );
 }

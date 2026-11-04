@@ -7,11 +7,9 @@
 
 mod common;
 
-use common::{Element, elements, path_points};
-use ev_mermaid::{Diagram, FixedWidth, Seg};
+use common::{CLOSE, Element, elements, numbers, path_points};
+use ev_mermaid::{Diagram, FixedWidth};
 use serde_json::Value;
-
-const CLOSE: f64 = 0.02;
 
 /// Where Pele put each class, note, and interface: its center.
 fn pele_nodes(els: &[Element]) -> Vec<(String, f64, f64)> {
@@ -86,17 +84,6 @@ fn pele_cards(els: &[Element]) -> Vec<(String, f64, f64)> {
                 f64::from(e.num("y")) - 11. * 0.35,
             )
         })
-        .collect()
-}
-
-fn numbers(segs: &[Seg]) -> Vec<f64> {
-    segs.iter()
-        .flat_map(|s| match *s {
-            Seg::Move(p) | Seg::Line(p) => vec![p.x, p.y],
-            Seg::Cubic(a, b, c) => vec![a.x, a.y, b.x, b.y, c.x, c.y],
-            Seg::Close => vec![],
-        })
-        .map(f64::from)
         .collect()
 }
 
