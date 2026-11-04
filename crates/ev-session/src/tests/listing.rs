@@ -352,3 +352,51 @@ fn a_damaged_journal_lists_as_a_row_and_stays_strict_to_load() {
     assert!(!saved.contains(&damaged));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_damaged_journal_blocks_no_delete_or_archive_of_another_session() {
+    let (root, manager, session) = fixture(&Script::new(vec![]));
+    let directory = root.join("sessions");
+    let healthy = text(&session.info(), "id").to_owned();
+    let damaged = text(
+        &manager
+            .create(
+                &new_id(),
+                root.to_str().unwrap(),
+                vec![],
+                Settings {
+                    permissions: "full-access".into(),
+                    ..Settings::default()
+                },
+                None,
+            )
+            .unwrap()
+            .info(),
+        "id",
+    )
+    .to_owned();
+    manager.shutdown().unwrap();
+    let path = directory.join(format!("{damaged}.jsonl"));
+    fs::write(&path, "not a record\n").unwrap();
+
+    let reopened = Manager::open(private_config(directory)).unwrap();
+    // the check that removing a workspace goes through.
+    reopened
+        .check_dependents(&healthy, &json!({}), true)
+        .unwrap();
+    reopened.archive(&healthy, "client", true, false).unwrap();
+    reopened.delete(&healthy).unwrap();
+    assert_eq!(
+        reopened.get(&healthy).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+
+    // the damaged journal is evidence: nothing here removes it.
+    assert_eq!(
+        reopened.delete(&damaged).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    assert!(path.exists());
+    reopened.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
