@@ -140,7 +140,7 @@ done
 }
 
 #[test]
-fn mcp_restore_reads_successful_selections_in_the_order_requests_listed_them() {
+fn mcp_restore_reads_successful_selections_in_log_order() {
     let dir = tempfile::tempdir().unwrap();
     let config = ev_mcp::Config {
         workspace: dir.path().into(),
@@ -178,14 +178,19 @@ fn mcp_restore_reads_successful_selections_in_the_order_requests_listed_them() {
         reply("2", schema("alpha")),
         select("3", "refused"),
         reply("3", "error: MCP tool not found".into()),
-        // selecting a listed tool again keeps its place, and a reply
-        // without its call selects nothing.
+        // selecting a listed tool again moves it last, and a reply without
+        // its call selects nothing.
         select("4", "zulu"),
         reply("4", schema("zulu")),
         reply("5", schema("orphan")),
     ];
     let mcp = McpTools::new(config, std::env::vars().collect());
-    mcp.restore(messages.into_iter());
+    mcp.restore(|| {
+        messages
+            .iter()
+            .map(|message| serde_json::to_value(message).unwrap().into())
+            .collect()
+    });
     let tools =
         ToolSet::new(dir.path().into(), std::env::vars().collect()).with_extension(Arc::new(mcp));
     let added: Vec<_> = tools
@@ -194,6 +199,6 @@ fn mcp_restore_reads_successful_selections_in_the_order_requests_listed_them() {
         .map(|spec| spec.name)
         .filter(|name| name.starts_with("mcp__"))
         .collect();
-    assert_eq!(added, ["mcp__local__zulu", "mcp__local__alpha"]);
+    assert_eq!(added, ["mcp__local__alpha", "mcp__local__zulu"]);
     assert!(tools.effect(&call("mcp__local__zulu", json!({}))).is_ok());
 }
