@@ -664,22 +664,16 @@ pub fn validate(config: &Config) -> Result<(), Error> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> Self {
-            let p = std::env::temp_dir().join(format!("ev-provider-{}", crate::unique()));
-            fs::create_dir_all(&p).unwrap();
-            Self(p)
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn store_in(temp: &tempfile::TempDir) -> Store {
+        Store::new(
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
+            BTreeMap::new(),
+        )
     }
     #[test]
     fn claude_picker_aliases_are_rejected() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let mut config = seed();
         let claude = config
             .connections
@@ -691,9 +685,9 @@ mod tests {
             ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5"]
         );
         claude.models.push("sonnet".into());
-        let path = temp.0.join("providers.json");
+        let path = temp.path().join("providers.json");
         replace(&path, &serde_json::to_vec(&config).unwrap()).unwrap();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let store = store_in(&temp);
         assert!(store.config().is_err());
         let mut config = seed();
         config.defaults.work.connection = "claude".into();
@@ -713,13 +707,13 @@ mod tests {
     }
     #[test]
     fn absent_settings_use_built_in_defaults_and_ignore_settings_json() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         fs::write(
-            temp.0.join("settings.json"),
+            temp.path().join("settings.json"),
             br#"{"provider":"openrouter"}"#,
         )
         .unwrap();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let store = store_in(&temp);
         let (config, _) = store.config().unwrap();
         assert_eq!(config.defaults.work.connection, "codex");
         assert_eq!(config.defaults.work.model, "gpt-6.1-terra");
@@ -728,12 +722,12 @@ mod tests {
         let codex = config.connections.iter().find(|c| c.id == "codex").unwrap();
         assert_eq!(codex.models, ["gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-luna"]);
         assert_eq!(store.catalog().unwrap()["models"], json!(codex.models));
-        assert!(!temp.0.join("providers.json").exists());
+        assert!(!temp.path().join("providers.json").exists());
     }
     #[test]
     fn saved_work_model_is_not_replaced_by_built_in_default() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (mut config, revision) = store.config().unwrap();
         config.defaults.work.model = "gpt-6.1-sol".into();
         store.save(&revision, config).unwrap();
@@ -741,22 +735,22 @@ mod tests {
     }
     #[test]
     fn adapter_auth_files_do_not_supply_built_in_keys() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         replace(
-            &temp.0.join("openrouter-auth.json"),
+            &temp.path().join("openrouter-auth.json"),
             br#"{"source":"key","key":"old-secret"}"#,
         )
         .unwrap();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let store = store_in(&temp);
         let connection = store.connection("openrouter").unwrap();
         assert!(store.key_for(&connection).is_err());
     }
     #[test]
     fn discovery_reports_only_local_auth_readiness_without_secrets_or_requests() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let store = Store::new(
-            temp.0.clone(),
-            temp.0.join("codex"),
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
             BTreeMap::from([("OPENROUTER_API_KEY".into(), "environment-secret".into())]),
         );
         let (mut config, revision) = store.config().unwrap();
@@ -800,8 +794,8 @@ mod tests {
     }
     #[test]
     fn subscription_logged_out_selection_is_enforced_before_runtime_creation() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (_, rev) = store.config().unwrap();
         let connection = store.connection("claude").unwrap();
         assert!(store.session_enabled(&connection).is_ok());
@@ -810,8 +804,8 @@ mod tests {
     }
     #[test]
     fn stale_auth_writes_cannot_bind_key_to_new_destination() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (mut config, rev) = store.config().unwrap();
         chat(&mut config, "https://first.example/v1");
         let snap = store.save(&rev, config).unwrap();
@@ -831,10 +825,10 @@ mod tests {
     }
     #[test]
     fn logged_out_and_explicit_keys_do_not_fall_back_to_environment() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let store = Store::new(
-            temp.0.clone(),
-            temp.0.join("codex"),
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
             BTreeMap::from([("OPENROUTER_API_KEY".into(), "env-key".into())]),
         );
         let (_, rev) = store.config().unwrap();
@@ -851,13 +845,13 @@ mod tests {
     }
     #[test]
     fn revision_covers_exact_bytes_and_unknown_fields_fail() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (c, rev) = store.config().unwrap();
         let saved = store.save(&rev, c).unwrap();
         assert_ne!(saved["revision"], rev);
         let (_, rev) = store.config().unwrap();
-        let path = temp.0.join("providers.json");
+        let path = temp.path().join("providers.json");
         let mut bytes = fs::read(&path).unwrap();
         bytes.push(b'\n');
         replace(&path, &bytes).unwrap();
@@ -869,17 +863,17 @@ mod tests {
     }
     #[test]
     fn cached_settings_follow_edits_permissions_and_removal() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (seeded, seed_rev) = store.config().unwrap();
         store.save(&seed_rev, seeded).unwrap();
         let (mut config, rev) = store.config().unwrap();
         assert_eq!(store.config().unwrap().1, rev);
         // an in-place edit keeps the inode, so only the stamp's size and times change.
-        let path = temp.0.join("providers.json");
+        let path = temp.path().join("providers.json");
         chat(&mut config, "https://example.com/v1");
         fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
-        let other = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let other = store_in(&temp);
         for store in [&store, &other] {
             let (loaded, edited) = store.config().unwrap();
             assert_ne!(edited, rev);
@@ -899,8 +893,8 @@ mod tests {
     }
     #[test]
     fn absent_settings_stay_the_same_until_the_file_appears() {
-        let temp = Scratch::new();
-        let store = Store::new(temp.0.clone(), temp.0.join("codex"), BTreeMap::new());
+        let temp = tempfile::tempdir().unwrap();
+        let store = store_in(&temp);
         let (first, revision) = store.config().unwrap();
         assert_eq!(store.config().unwrap(), (first.clone(), revision.clone()));
         assert_eq!(store.effective().unwrap(), store.effective().unwrap());
@@ -913,7 +907,7 @@ mod tests {
         let mut config = first.clone();
         config.defaults.work.model = "gpt-6.1-sol".into();
         replace(
-            &temp.0.join("providers.json"),
+            &temp.path().join("providers.json"),
             &serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
@@ -927,14 +921,14 @@ mod tests {
     }
     #[test]
     fn private_files_and_symlinks_are_rejected() {
-        let temp = Scratch::new();
-        let path = temp.0.join("a");
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a");
         fs::write(&path, b"{}").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(private_read(&path, 100).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        std::os::unix::fs::symlink(&path, temp.0.join("link")).unwrap();
-        assert!(private_read(&temp.0.join("link"), 100).is_err());
+        std::os::unix::fs::symlink(&path, temp.path().join("link")).unwrap();
+        assert!(private_read(&temp.path().join("link"), 100).is_err());
     }
     #[test]
     fn unsafe_endpoint_and_invalid_role_configurations_are_rejected() {
@@ -963,10 +957,10 @@ mod tests {
     }
     #[test]
     fn routines_off_disables_background_and_decisions() {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let store = Store::new(
-            temp.0.clone(),
-            temp.0.join("codex"),
+            temp.path().to_path_buf(),
+            temp.path().join("codex"),
             BTreeMap::from([("EV_ROUTINES".into(), "off".into())]),
         );
         let c = store.effective().unwrap();
