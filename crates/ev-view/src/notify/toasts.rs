@@ -14,7 +14,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{Inbox, InboxEvent, Key, look};
+use super::{Inbox, InboxEvent, NotificationKey, look};
 use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -39,7 +39,7 @@ pub struct Toasts {
 }
 
 struct Toast {
-    key: Key,
+    key: NotificationKey,
     id: u64,
     /// Removes the toast when it is due; none while it waits for an
     /// answer.
@@ -66,7 +66,7 @@ impl Toasts {
     }
 
     /// Shows a notification as the newest toast.
-    pub fn raise(&mut self, key: Key, cx: &mut Context<Self>) {
+    pub fn raise(&mut self, key: NotificationKey, cx: &mut Context<Self>) {
         self.stack.retain(|t| t.key != key);
         let sticky = self.inbox.read(cx).get(&key).is_some_and(waits);
         self.born += 1;
@@ -88,7 +88,7 @@ impl Toasts {
         cx.notify();
     }
 
-    fn hide_later(key: Key, after: Duration, cx: &mut Context<Self>) -> Task<()> {
+    fn hide_later(key: NotificationKey, after: Duration, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(after).await;
             let _ = this.update(cx, |toasts, cx| toasts.expire(&key, cx));
@@ -97,7 +97,7 @@ impl Toasts {
 
     /// Removes a toast that is due, unless the reader may still be
     /// reading it: then it waits another while.
-    fn expire(&mut self, key: &Key, cx: &mut Context<Self>) {
+    fn expire(&mut self, key: &NotificationKey, cx: &mut Context<Self>) {
         let away = !self.inbox.read(cx).active();
         if self.hovered || away {
             let again = Self::hide_later(key.clone(), SHOW_FOR, cx);
@@ -109,7 +109,7 @@ impl Toasts {
         self.close(key, cx);
     }
 
-    fn close(&mut self, key: &Key, cx: &mut Context<Self>) {
+    fn close(&mut self, key: &NotificationKey, cx: &mut Context<Self>) {
         let before = self.stack.len();
         self.stack.retain(|t| t.key != *key);
         if self.stack.len() != before {
@@ -147,7 +147,7 @@ impl Toasts {
     }
 
     /// Closes a toast for good and removes it from the unread center.
-    fn dismiss(&mut self, key: &Key, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, key: &NotificationKey, cx: &mut Context<Self>) {
         self.close(key, cx);
         self.inbox
             .update(cx, |inbox, cx| inbox.read(std::slice::from_ref(key), cx));
@@ -356,7 +356,7 @@ pub fn done_line(done: &str) -> Div {
 /// A notification's actions as quiet buttons, the primary one first,
 /// wrapping to fit, with a note when one would take control.
 pub fn actions(
-    key: &Key,
+    key: &NotificationKey,
     n: &Notification,
     inbox: &Inbox,
     place: &str,

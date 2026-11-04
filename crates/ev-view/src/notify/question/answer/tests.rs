@@ -19,7 +19,7 @@ fn question() -> Question {
     .unwrap()
 }
 
-fn key() -> Key {
+fn key() -> NotificationKey {
     ("mac".into(), "session/test".into())
 }
 

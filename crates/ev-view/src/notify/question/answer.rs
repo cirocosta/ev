@@ -6,7 +6,7 @@ mod tests;
 use ev_protocol::{Answer, Question};
 use gpui::Context;
 
-use super::super::{Inbox, InboxEvent, Key};
+use super::super::{Inbox, InboxEvent, NotificationKey};
 use crate::question::Draft;
 
 pub(in crate::notify) struct Response {
@@ -50,7 +50,7 @@ impl Inbox {
         });
     }
 
-    fn response_mut(&mut self, key: &Key, id: &str) -> Option<&mut Response> {
+    fn response_mut(&mut self, key: &NotificationKey, id: &str) -> Option<&mut Response> {
         let question = self.get(key)?.question.as_ref()?;
         if question.id != id || !self.get(key)?.done.is_empty() || question.questions.is_empty() {
             return None;
@@ -68,7 +68,7 @@ impl Inbox {
 
     pub(in crate::notify) fn pick_answer(
         &mut self,
-        key: &Key,
+        key: &NotificationKey,
         id: &str,
         step: usize,
         option: usize,
@@ -90,7 +90,7 @@ impl Inbox {
 
     pub(in crate::notify) fn answer_step(
         &mut self,
-        key: &Key,
+        key: &NotificationKey,
         id: &str,
         delta: isize,
         cx: &mut Context<Self>,
@@ -114,7 +114,7 @@ impl Inbox {
         cx.notify();
     }
 
-    fn send_answer(&mut self, key: &Key, id: &str, cx: &mut Context<Self>) {
+    fn send_answer(&mut self, key: &NotificationKey, id: &str, cx: &mut Context<Self>) {
         let Some(client) = self.client(&key.0) else {
             return;
         };
