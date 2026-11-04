@@ -1,11 +1,9 @@
-mod font_fallbacks;
 mod font_features;
 mod line;
 mod line_layout;
 mod line_wrapper;
 mod wrap_points;
 
-pub use font_fallbacks::*;
 pub use font_features::*;
 pub use line::*;
 pub use line_layout::*;
@@ -874,9 +872,6 @@ pub struct Font {
     /// The font features to use.
     pub features: FontFeatures,
 
-    /// The fallbacks fonts to use.
-    pub fallbacks: Option<FontFallbacks>,
-
     /// The font weight.
     pub weight: FontWeight,
 
@@ -891,7 +886,6 @@ pub fn font(family: impl Into<SharedString>) -> Font {
         features: FontFeatures::default(),
         weight: FontWeight::default(),
         style: FontStyle::default(),
-        fallbacks: None,
     }
 }
 
