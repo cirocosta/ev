@@ -272,14 +272,14 @@ fn browser_raw_disclosure_keeps_keyboard_focus_and_does_not_expand_all_output(
     );
     view.update(cx, |_, cx| cx.notify());
     settle(cx);
-    cx.simulate_keystrokes("enter");
+    crate::cards::press(cx, "enter");
     settle(cx);
     assert_eq!(
         cx.debug_bounds("activity-tool-0-1").unwrap().top(),
         folded,
         "Enter folds raw on the still-focused disclosure"
     );
-    cx.simulate_keystrokes("space");
+    crate::cards::press(cx, "space");
     settle(cx);
     assert_eq!(
         cx.debug_bounds("activity-tool-0-1").unwrap().top(),

@@ -1473,13 +1473,13 @@ mod selection_identity_tests {
                 window.blur();
                 window.focus_next();
             });
-            cx.simulate_keystrokes("enter");
+            crate::cards::press(cx, "enter");
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(view.read_with(cx, |v, _| v.folds.full.contains(&key)));
             assert!(
                 cx.debug_bounds("answer-clip").unwrap().size.height > px(cards::disclosure::CAP)
             );
-            cx.simulate_keystrokes("space");
+            crate::cards::press(cx, "space");
             cx.update(|window, cx| window.draw(cx).clear());
             assert!(!view.read_with(cx, |v, _| v.folds.full.contains(&key)));
             assert_eq!(
@@ -1851,7 +1851,7 @@ mod diff_preview_tests {
             window.focus_next();
             window.focus_next();
         });
-        cx.simulate_keystrokes("enter");
+        crate::cards::press(cx, "enter");
         view.read_with(cx, |view, _| {
             assert!(
                 view.files.visible,
@@ -1860,7 +1860,7 @@ mod diff_preview_tests {
             assert_eq!(view.rows, before);
         });
         view.update(cx, |view, _| view.files.visible = false);
-        cx.simulate_keystrokes("space");
+        crate::cards::press(cx, "space");
         view.read_with(cx, |view, _| {
             assert!(
                 view.files.visible,
@@ -1909,7 +1909,7 @@ mod diff_preview_tests {
             window.blur();
             window.focus_next();
         });
-        cx.simulate_keystrokes("space");
+        crate::cards::press(cx, "space");
         view.read_with(cx, |view, _| {
             assert!(view.files.visible, "Space activates the focused filename");
             assert_eq!(view.rows, before);

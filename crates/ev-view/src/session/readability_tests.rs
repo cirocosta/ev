@@ -776,7 +776,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
             }
             window.focused(cx).expect("disclosure is in the tab order")
         });
-        cx.simulate_keystrokes("enter");
+        crate::cards::press(cx, "enter");
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(
             cx.debug_bounds("readability-selected-row")
@@ -785,7 +785,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
                 .height,
             closed.size.height
         );
-        cx.simulate_keystrokes("space");
+        crate::cards::press(cx, "space");
         cx.update(|window, cx| {
             window.draw(cx).clear();
             assert!(focused.is_focused(window), "disclosure focus is stable");
@@ -797,7 +797,7 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
                 .height,
             opened.size.height
         );
-        cx.simulate_keystrokes("enter");
+        crate::cards::press(cx, "enter");
         cx.update(|window, cx| window.draw(cx).clear());
     }
 }

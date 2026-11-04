@@ -67,7 +67,6 @@ pub(super) fn body(
     ] {
         let Some(text) = text else { continue };
         let click = view.clone();
-        let keyboard = view.clone();
         panel = panel.child(
             link_button(hashed("mcp-section", (key, section)))
                 .debug_selector(move || format!("mcp-section-{section}"))
@@ -76,12 +75,6 @@ pub(super) fn body(
                 .text_xs()
                 .focusable()
                 .tab_index(0)
-                .on_key_down(move |event, _, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        keyboard.update(cx, |v, cx| v.toggle_mcp_section(key, section, cx));
-                    }
-                })
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     click.update(cx, |v, cx| v.toggle_mcp_section(key, section, cx));

@@ -136,8 +136,7 @@ impl ev_gui::RenderOnce for Controls {
     fn render(self, _: &mut ev_gui::Window, cx: &mut ev_gui::App) -> impl IntoElement {
         let Self { key, raw, view } = self;
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
-        let (toggle, keyboard) = (view.clone(), view.clone());
-        let (copy, copy_key) = (view.clone(), view.clone());
+        let (toggle, copy) = (view.clone(), view.clone());
         div()
             .mt_1()
             .min_w_0()
@@ -159,12 +158,6 @@ impl ev_gui::RenderOnce for Controls {
                         cx.stop_propagation();
                         window.focus(&focus);
                     })
-                    .on_key_down(move |event, _, cx| {
-                        if setup_toggle_key(&event.keystroke.key) {
-                            cx.stop_propagation();
-                            keyboard.update(cx, |v, cx| v.toggle_raw(key, cx));
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         toggle.update(cx, |v, cx| v.toggle_raw(key, cx));
@@ -179,12 +172,6 @@ impl ev_gui::RenderOnce for Controls {
                     .text_color(theme::faint())
                     .focusable()
                     .tab_index(0)
-                    .on_key_down(move |event, _, cx| {
-                        if setup_toggle_key(&event.keystroke.key) {
-                            cx.stop_propagation();
-                            copy_key.update(cx, |v, cx| v.copy_browser_original(key, cx));
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         copy.update(cx, |v, cx| v.copy_browser_original(key, cx));

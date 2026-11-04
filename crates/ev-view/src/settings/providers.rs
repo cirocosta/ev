@@ -440,8 +440,6 @@ impl Providers {
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> ev_gui::Stateful<ev_gui::Div> {
-        let f = std::rc::Rc::new(f);
-        let keyboard = f.clone();
         let label = label.into();
         let selector = format!("provider-control-{label}");
         div()
@@ -462,15 +460,6 @@ impl Providers {
                     .border_color(ev_gui::transparent_black())
                     .focus(|s| s.border_color(theme::accent()))
             })
-            .on_key_down(
-                cx.listener(move |this, event: &ev_gui::KeyDownEvent, _, cx| {
-                    if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        keyboard(this, cx);
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                }),
-            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if enabled {
                     f(this, cx);
