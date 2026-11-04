@@ -1407,7 +1407,7 @@ impl Image {
         self.id
     }
 
-    /// Use the GPUI `remove_asset` API to drop this image, if possible.
+    /// Use the ev-gui `remove_asset` API to drop this image, if possible.
     pub fn remove_asset(self: Arc<Self>, cx: &mut App) {
         ImageSource::Image(self).remove_asset(cx);
     }

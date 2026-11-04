@@ -32,7 +32,7 @@ fn draw(cx: &mut VisualTestContext, width: f32) {
 }
 
 fn keys(cx: &mut VisualTestContext, chords: &str) {
-    // simulate_keystrokes sends only key-down; GPUI clicks on release.
+    // simulate_keystrokes sends only key-down; ev-gui clicks on release.
     for chord in chords.split_whitespace() {
         cx.simulate_keystrokes(chord);
         cx.simulate_event(ev_gui::KeyUpEvent {

@@ -1,4 +1,4 @@
-//! One scene layer around an element, so its quads skip GPUI's bounds
+//! One scene layer around an element, so its quads skip ev-gui's bounds
 //! tree.
 
 use ev_gui::{
@@ -6,7 +6,7 @@ use ev_gui::{
     Window,
 };
 
-/// Paints `child` inside one scene layer. GPUI orders each quad drawn
+/// Paints `child` inside one scene layer. ev-gui orders each quad drawn
 /// outside a layer through a bounds tree that grows into a chain as
 /// rows paint top to bottom, so each insert walks every one before it;
 /// inside a layer a quad takes the layer's order. Text still gets an

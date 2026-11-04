@@ -1323,7 +1323,7 @@ fn current_notification(s: &SessionInfo, n: &ev_client::Notification) -> bool {
 }
 
 /// `text` as it fits in `lines` wrapped lines of the card, its last line
-/// cut with an ellipsis when it runs over. GPUI's own ellipsis budgets
+/// cut with an ellipsis when it runs over. ev-gui's own ellipsis budgets
 /// `lines` full widths, which word wrapping never fills, so the clamp
 /// would hide it.
 fn clamp(text: &str, weight: FontWeight, size: f32, lines: usize, cx: &App) -> SharedString {

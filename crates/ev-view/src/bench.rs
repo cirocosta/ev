@@ -4,9 +4,9 @@
 //! allocates more or retires many more instructions. `make view-perf` runs it; `make view-perf-baseline` rewrites
 //! the baseline.
 //!
-//! Render cases draw real views through GPUI's macOS platform in a
+//! Render cases draw real views through ev-gui's macOS platform in a
 //! hidden window: render, layout, prepaint and paint into a scene, with
-//! CoreText shaping text, but without the GPU. GPUI's test platform
+//! CoreText shaping text, but without the GPU. ev-gui's test platform
 //! shapes no text, so it would hide the cost of text.
 //!
 //! A case is a function that returns one [`Sample`] per frame or unit

@@ -23,7 +23,7 @@
 //! until the first element prepaints (nested views render as they are
 //! laid out), `prepaint` until the last element prepaints, `paint` from
 //! the first element's paint to the last's. A build with the `trace`
-//! feature adds GPUI's own spans: `gui draw`, `gui present` (handing
+//! feature adds ev-gui's own spans: `gui draw`, `gui present` (handing
 //! the scene to Metal) and `gui event` (dispatching an input event).
 //! Once a second, the trace reads the GPU time the process used.
 //!
@@ -97,7 +97,7 @@ struct Open {
 }
 
 /// Whether an interval's instructions and cycles go into the trace:
-/// a frame's, its phases' and GPUI's, not each view's.
+/// a frame's, its phases' and ev-gui's, not each view's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Counted {
     Yes,
@@ -127,7 +127,7 @@ struct Trace {
     /// The process's GPU time: where to read it, and the last reading.
     gpu: Option<gpu::Gpu>,
     gpu_ns: Option<u64>,
-    /// GPUI spans entered and not yet left.
+    /// ev-gui spans entered and not yet left.
     #[cfg(feature = "trace")]
     gui: Vec<Open>,
     /// Startup steps printed so far, and the one the next frame ends.
@@ -338,7 +338,7 @@ pub fn frame_end() {
     });
 }
 
-/// GPUI entered one of its spans that a trace shows.
+/// ev-gui entered one of its spans that a trace shows.
 #[cfg(feature = "trace")]
 fn enter_gui(name: &'static CStr) {
     TRACE.with(|t| {
@@ -348,7 +348,7 @@ fn enter_gui(name: &'static CStr) {
     });
 }
 
-/// GPUI left one of its spans.
+/// ev-gui left one of its spans.
 #[cfg(feature = "trace")]
 fn exit_gui(name: &'static CStr) {
     TRACE.with(|t| {

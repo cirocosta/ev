@@ -1,4 +1,4 @@
-//! Shared GPUI controls, text input, assets, and viewer instrumentation.
+//! Shared ev-gui controls, text input, assets, and viewer instrumentation.
 
 #[cfg(feature = "perf")]
 pub mod bench;

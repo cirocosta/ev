@@ -1,5 +1,5 @@
 //! A text box for prompts: many lines that wrap, selection, the
-//! clipboard, and input methods. GPUI ships no text box; this one follows
+//! clipboard, and input methods. ev-gui ships no text box; this one follows
 //! its `examples/input.rs`, extended to wrapped lines.
 
 use std::ops::Range;

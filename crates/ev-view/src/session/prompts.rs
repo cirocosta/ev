@@ -243,7 +243,7 @@ impl SessionView {
     }
 
     fn prompt_tabs(inspector: &Inspector, view: &Entity<Self>) -> AnyElement {
-        // let GPUI focus controls on mouse-down; the panel contains propagation.
+        // let ev-gui focus controls on mouse-down; the panel contains propagation.
         let mut tabs = div().flex().flex_wrap().items_center().gap_2();
         for (index, (page, label)) in [
             (Page::Instructions, "Instructions"),
@@ -497,7 +497,7 @@ impl SessionView {
                         .capture_key_down(move |e, window, cx| {
                             keys.update(cx, |v, cx| v.prompt_key(e, window, cx));
                         })
-                        // GPUI activates focused buttons on release; never let a handled
+                        // ev-gui activates focused buttons on release; never let a handled
                         // press activate the newly focused control a second time.
                         .capture_key_up(|e, _, cx| {
                             if matches!(
@@ -527,7 +527,7 @@ mod tests {
     struct Host(Entity<SessionView>);
 
     fn keys(cx: &mut ev_gui::VisualTestContext, chords: &str) {
-        // GPUI activates focused controls on release, not just key-down.
+        // ev-gui activates focused controls on release, not just key-down.
         for chord in chords.split_whitespace() {
             cx.simulate_keystrokes(chord);
             cx.simulate_event(ev_gui::KeyUpEvent {

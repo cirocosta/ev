@@ -347,7 +347,7 @@ impl BackgroundExecutor {
     }
 
     /// in tests, prevents `run_until_parked` from panicking if there are outstanding tasks.
-    /// This is useful when you are integrating other (non-GPUI) futures, like disk access, that
+    /// This is useful when you are integrating other (non-ev-gui) futures, like disk access, that
     /// do take real async time to run.
     #[cfg(any(test, feature = "test-support"))]
     pub fn allow_parking(&self) {

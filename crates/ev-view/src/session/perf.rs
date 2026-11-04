@@ -1240,7 +1240,7 @@ fn settles(cx: &mut App, answer: &str, windows: usize) -> Vec<Vec<Sample>> {
         .collect()
 }
 
-/// The frames that answer columns ask for, as GPUI would draw them: each
+/// The frames that answer columns ask for, as ev-gui would draw them: each
 /// notifies the transcript's pane, until a frame asks for no more.
 fn asked_frames(cx: &mut App, window: WindowHandle<SessionView>) -> Vec<Sample> {
     let mut frames = Vec::new();

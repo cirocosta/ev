@@ -1,10 +1,10 @@
 //! A diagram's lines and shapes drawn on the CPU, off the main thread, as
-//! images. GPUI draws a path through two window-sized textures (one of
+//! images. ev-gui draws a path through two window-sized textures (one of
 //! them 4x multisampled) that stay allocated once anything used them, about
 //! 100 MB of GPU memory at 2880x1800; images cost only their pixels.
 //!
 //! A scene's consecutive paths make one run, drawn in its place between
-//! the boxes and text that GPUI still draws. A run is cut into tiles on a
+//! the boxes and text that ev-gui still draws. A run is cut into tiles on a
 //! grid of device pixels, and only the tiles in view are made: a diagram
 //! near the input limits is hundreds of millions of pixels. Tiles are made
 //! for one scale and palette, kept in a bounded cache, and made again only
@@ -34,7 +34,7 @@ const AHEAD: f32 = 256.;
 const RECENT: u64 = 64;
 /// Diagrams whose runs are kept, past which they are prepared again.
 const PREPARED: usize = 64;
-/// The miter limit GPUI's strokes use, so corners reach as far.
+/// The miter limit ev-gui's strokes use, so corners reach as far.
 const MITER: f32 = 4.;
 
 /// What a frame draws of a diagram: its tiles, at `per_unit` device pixels
@@ -449,7 +449,7 @@ fn draw(run: &Run, (cx, cy): (i32, i32), per_unit: u32, factor: f32) -> Option<T
     let (width, height) = ((right - x) as u32, (bottom - y) as u32);
     let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
     let to_pixels = tiny_skia::Transform::from_row(unit, 0., 0., unit, -(x as f32), -(y as f32));
-    // the logical scale the scene is drawn at, as GPUI widens hairlines.
+    // the logical scale the scene is drawn at, as ev-gui widens hairlines.
     let scale = unit / factor;
     let cell = [x as f32, y as f32, right as f32, bottom as f32];
     let mut drew = false;

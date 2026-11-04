@@ -104,7 +104,7 @@ pub fn window<V: Render + 'static>(
     .expect("open a window")
 }
 
-/// Draws a frame of `window` as GPUI does for the display: render,
+/// Draws a frame of `window` as ev-gui does for the display: render,
 /// layout, prepaint and paint, then drops the frame's elements.
 pub fn draw(cx: &mut App, window: impl Into<AnyWindowHandle>) -> Sample {
     window

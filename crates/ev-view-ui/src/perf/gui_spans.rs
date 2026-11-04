@@ -1,4 +1,4 @@
-//! GPUI's own spans in a trace: it marks a window's draw, the present
+//! ev-gui's own spans in a trace: it marks a window's draw, the present
 //! that hands the scene to Metal, and each input event's dispatch with
 //! the `profiling` crate, which this build routes to `tracing`. This
 //! subscriber passes those spans on to the trace and ignores the rest.
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tracing_core::span::{Attributes, Id, Record};
 use tracing_core::{Event, Interest, LevelFilter, Metadata, Subscriber};
 
-/// The GPUI spans a trace shows, by the name `profiling` gives them,
+/// The ev-gui spans a trace shows, by the name `profiling` gives them,
 /// with the names the trace uses.
 const SPANS: [(&str, &CStr); 3] = [
     ("draw", c"gui draw"),
@@ -25,7 +25,7 @@ fn in_framework(target: &str) -> bool {
     target.split("::").next() == Some("ev_gui")
 }
 
-/// The name a trace gives a GPUI span, for the spans it shows.
+/// The name a trace gives an ev-gui span, for the spans it shows.
 fn traced(meta: &Metadata<'_>) -> Option<&'static CStr> {
     if !meta.is_span() || !in_framework(meta.target()) {
         return None;
@@ -36,7 +36,7 @@ fn traced(meta: &Metadata<'_>) -> Option<&'static CStr> {
         .map(|(_, traced)| *traced)
 }
 
-/// Routes GPUI's spans to the trace; set once, when tracing is on.
+/// Routes ev-gui's spans to the trace; set once, when tracing is on.
 pub fn install() {
     let dispatch = tracing_core::Dispatch::new(Spans {
         next: AtomicU64::new(1),

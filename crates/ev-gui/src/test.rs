@@ -1,6 +1,6 @@
-//! Test support for GPUI.
+//! Test support for ev-gui.
 //!
-//! GPUI provides first-class support for testing, which includes a macro to run test that rely on having a context,
+//! ev-gui provides first-class support for testing, which includes a macro to run test that rely on having a context,
 //! and a test implementation of the `ForegroundExecutor` and `BackgroundExecutor` which ensure that your tests run
 //! deterministically even in the face of arbitrary parallelism.
 //!
@@ -13,7 +13,7 @@
 //! ## Example
 //!
 //! ```
-//! use gpui;
+//! use ev_gui;
 //!
 //! #[ev_gui::test]
 //! async fn test_example(cx: &TestAppContext) {

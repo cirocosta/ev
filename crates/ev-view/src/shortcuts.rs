@@ -111,7 +111,7 @@ impl Owner {
                 self.active = snapshot.values.clone();
                 self.snapshot = Some(snapshot);
                 self.error = None;
-                // gpui also refreshes all windows here, invalidating cached hint views.
+                // ev-gui also refreshes all windows here, invalidating cached hint views.
                 cx.clear_key_bindings();
                 cx.bind_keys(model::bindings(&self.active));
                 // native menu accelerators snapshot the keymap when menus are installed.
@@ -260,7 +260,7 @@ impl Shortcuts {
         }
     }
 
-    /// interception blocks actions; raw capture supplies the repeat bit GPUI omits there.
+    /// interception blocks actions; raw capture supplies the repeat bit ev-gui omits there.
     pub fn capture_recorded_key(
         &mut self,
         event: &ev_gui::KeyDownEvent,

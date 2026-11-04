@@ -1,6 +1,6 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
-#![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
+#![allow(clippy::type_complexity)] // Not useful, ev-gui makes heavy use of callbacks
 #![allow(clippy::collapsible_else_if)] // False positives in platform specific code
 #![allow(unused_mut)] // False positives in platform specific code
 
@@ -15,7 +15,7 @@ mod asset_cache;
 mod assets;
 mod bounds_tree;
 mod color;
-/// The default colors used by GPUI.
+/// The default colors used by ev-gui.
 mod element;
 mod elements;
 mod executor;
@@ -60,7 +60,7 @@ pub mod private {
 }
 
 mod seal {
-    /// A mechanism for restricting implementations of a trait to only those in GPUI.
+    /// A mechanism for restricting implementations of a trait to only those in ev-gui.
     /// See: <https://predr.ag/blog/definitive-guide-to-sealed-traits-in-rust/>
     pub trait Sealed {}
 }
@@ -114,7 +114,7 @@ pub use window::*;
 use layout_engine::LayoutEngine;
 use std::{any::Any, borrow::BorrowMut, future::Future};
 
-/// The context trait, allows the different contexts in GPUI to be used
+/// The context trait, allows the different contexts in ev-gui to be used
 /// interchangeably for certain operations.
 pub trait AppContext {
     /// The result type for this context, used for async contexts that
@@ -203,7 +203,7 @@ impl<T: 'static> Reservation<T> {
     }
 }
 
-/// This trait is used for the different visual contexts in GPUI that
+/// This trait is used for the different visual contexts in ev-gui that
 /// require a window to be present.
 pub trait VisualContext: AppContext {
     /// Returns the handle of the window associated with this context.
@@ -222,7 +222,7 @@ pub trait VisualContext: AppContext {
         V: Focusable;
 }
 
-/// A trait for tying together the types of a GPUI entity and the events it can
+/// A trait for tying together the types of an ev-gui entity and the events it can
 /// emit.
 pub trait EventEmitter<E: Any>: 'static {}
 
@@ -275,7 +275,7 @@ impl<T> Flatten<T> for Result<T> {
     }
 }
 
-/// Information about the GPU GPUI is running on.
+/// Information about the GPU ev-gui is running on.
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct GpuSpecs {
     /// Whether the GPU is really a fake (like `llvmpipe`) running on the CPU.
