@@ -1,4 +1,7 @@
-.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate-install view view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
+.PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
+	test test-short test-install view view-check view-test view-perf view-perf-baseline \
+	install dev-install local-app-install validate-install workers server-perf server-scale \
+	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
 APPDIR ?= $(HOME)/Applications
@@ -8,8 +11,9 @@ ifeq ($(shell uname -s),Darwin)
 INSTALL_VIEW ?= local-app-install
 endif
 # include component unit tests; Cargo does not run dependency tests.
-VIEW_PACKAGES := -p ev-view -p ev-view-ui -p ev-view-editor -p ev-view-document
-VIEW_EXCLUDES := --exclude ev-view --exclude ev-view-ui --exclude ev-view-editor --exclude ev-view-document
+VIEW_CRATES := ev-view ev-view-ui ev-view-editor ev-view-document
+VIEW_PACKAGES := $(addprefix -p ,$(VIEW_CRATES))
+VIEW_EXCLUDES := $(addprefix --exclude ,$(VIEW_CRATES))
 # release rebuilds the viewer in about 30s; dist trades minutes per build
 # for slightly faster frames, so packaging opts into it, for ev as well.
 VIEW_PROFILE ?= release
@@ -30,21 +34,18 @@ workers:
 fmt:
 	cargo fmt --all
 
-SHFMT ?= shfmt
 SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch
 
-.PHONY: shell-fmt shell-check
 shell-fmt:
-	"$(SHFMT)" -i 4 -w $(SHELL_SCRIPTS)
+	shfmt -i 4 -w $(SHELL_SCRIPTS)
 
 shell-check:
-	"$(SHFMT)" -i 4 -d $(SHELL_SCRIPTS)
+	shfmt -i 4 -d $(SHELL_SCRIPTS)
 
 SWIFTFORMAT ?= swiftformat
 SWIFTFORMAT_VERSION := 0.64.4
 COMPUTER_SWIFT := crates/ev-computer/assets crates/ev-computer/tests/support crates/ev-tools/tests/support/desktop.swift
 
-.PHONY: swift-fmt swift-check swift-format-version
 swift-format-version:
 	@test "$$("$(SWIFTFORMAT)" --version)" = "$(SWIFTFORMAT_VERSION)" || { \
 		echo "use SwiftFormat $(SWIFTFORMAT_VERSION); set SWIFTFORMAT to its executable" >&2; exit 1; }
@@ -86,7 +87,6 @@ validate-install:
 view:
 	cargo build --profile $(VIEW_PROFILE) -p ev-view
 
-.PHONY: local-app-install
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
 local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),$(value APPDIR),$(APPDIR))
 local-app-install: export VIEW_BIN := $(VIEW_BIN)
@@ -114,8 +114,7 @@ view-perf-baseline:
 # fan-out, and listing. Compare runs on the same machine and profile.
 # journals go under EV_PERF_DIR, by default in the target directory: the
 # system temporary directory may be tmpfs, where fsync costs nothing.
-PERF_DIR ?= $(abspath $(CARGO_TARGET_DIR))/perf-scratch
-server-perf server-scale: export EV_PERF_DIR ?= $(PERF_DIR)
+server-perf server-scale: export EV_PERF_DIR ?= $(abspath $(CARGO_TARGET_DIR))/perf-scratch
 server-perf:
 	cargo test --release -p ev-session -p ev-server --features ev-session/perf,ev-server/perf --lib -- --ignored --nocapture --test-threads=1 bench_server_ --skip bench_server_scale
 

@@ -4,7 +4,6 @@ This guide applies to human and agent contributors. Read the
 [viewer overview](docs/ev-view/README.md) for the viewer's crate boundaries;
 [the crate check](scripts/check-crates.sh) enforces the protocol, client,
 viewer, and ev-gui dependency rules. Run commands from the repository root.
-The project is a Rust workspace; Go is not required.
 
 ## Approach a change
 
@@ -119,6 +118,8 @@ Set `SWIFTFORMAT` to a local executable if it is not on `PATH`:
 ```sh
 make swift-fmt swift-check SWIFTFORMAT=/path/to/swiftformat
 ```
+
+`make shell-fmt` and `make shell-check` format the shell scripts with shfmt.
 
 `cargo test -p ev-view` does not run dependency unit tests. Run `make view-test`
 for the complete viewer gate. Follow the one-way viewer dependencies in the
