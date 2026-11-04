@@ -209,17 +209,13 @@ fn searches_give_programs_paths_as_their_text_shows_them() {
         result.text, "a.json\ndeep/b.json",
         "presentation text is unchanged"
     );
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("glob data")
-    };
+    let data = structured(data);
     assert_eq!(
         data,
         serde_json::json!({"matches":["a.json","deep/b.json"],"limited":false})
     );
     let (_, data) = run("grep_files", serde_json::json!({"query":"needle"}));
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("grep data")
-    };
+    let data = structured(data);
     assert_eq!(
         data["matches"],
         serde_json::json!([{"path":"orders/a.json","line":2,"text":"needle here"}])
@@ -272,6 +268,13 @@ fn following_the_hint_of_a_large_window_reads_every_line() {
     assert_eq!(numbers, (1..=3000).collect::<Vec<u64>>());
 }
 
+fn structured(data: ev_tools::codemode::Data) -> serde_json::Value {
+    let ev_tools::codemode::Data::Value(data) = data else {
+        panic!("not a value")
+    };
+    data
+}
+
 #[test]
 fn a_line_over_the_page_budget_still_advances() {
     let directory = tempfile::tempdir().unwrap();
@@ -307,24 +310,18 @@ fn a_search_reports_the_files_it_could_not_search() {
     let note = "[skipped 3 files: over 4 MiB, binary, not UTF-8 or unreadable]";
     let (result, data) = tools.execute_structured(&tree, &off);
     assert_eq!(result.text, format!("no matches\n{note}"));
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("search data")
-    };
+    let data = structured(data);
     assert_eq!(data["skipped"], 3);
     // a deferred search reads the same way.
     let (prepared, data) = tools.prepare_read(&tree).unwrap().execute(&off);
     assert_eq!(prepared.text, result.text);
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("search data")
-    };
+    let data = structured(data);
     assert_eq!(data["skipped"], 3);
     // what was searched and what was not filtered in is not a skip.
     let clean = call("grep_files", json!({"query":"nothing","include":"plain"}));
     let (result, data) = tools.execute_structured(&clean, &off);
     assert_eq!(result.text, "plain:1: nothing here");
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("search data")
-    };
+    let data = structured(data);
     assert!(data.get("skipped").is_none());
 }
 
@@ -343,9 +340,7 @@ fn programs_read_whole_files_while_text_keeps_its_page() {
         arguments: serde_json::json!({"path":"big"}),
     };
     let (result, data) = tools.execute_structured(&call, &AtomicBool::new(false));
-    let ev_tools::codemode::Data::Value(data) = data else {
-        panic!("read data")
-    };
+    let data = structured(data);
     assert_eq!(data["content"], lines.as_str());
     assert_eq!(
         (data["end_line"].as_u64(), data["truncated"].as_bool()),
