@@ -34,7 +34,7 @@ workers:
 fmt:
 	cargo fmt --all
 
-SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch
+SHELL_SCRIPTS := $(wildcard scripts/*.sh scripts/workers/*.sh packaging/macos/*.sh) packaging/macos/ev-launch crates/ev-tools/tests/support/linux-live.sh
 
 shell-fmt:
 	shfmt -i 4 -w $(SHELL_SCRIPTS)
