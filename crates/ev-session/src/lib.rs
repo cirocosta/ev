@@ -1948,7 +1948,7 @@ impl Session {
         if owner.state.turn.is_some() {
             self.end_turn(
                 owner,
-                Some(usage),
+                usage,
                 Some(
                     cause
                         .as_ref()
@@ -2016,10 +2016,9 @@ impl Session {
 }
 
 /// What the open turn's records say it spent: a lower bound, since a call
-/// in flight when the server stopped recorded nothing. `None` when no record
-/// reports usage, which is not a report of zero.
-fn recorded_usage(owner: &Inner) -> Option<ev_protocol::model::Usage> {
-    let mut spent = None::<ev_protocol::model::Usage>;
+/// in flight when the server stopped recorded nothing.
+fn recorded_usage(owner: &Inner) -> ev_protocol::model::Usage {
+    let mut spent = ev_protocol::model::Usage::default();
     for event in owner
         .journal
         .records(0)
@@ -2031,11 +2030,8 @@ fn recorded_usage(owner: &Inner) -> Option<ev_protocol::model::Usage> {
             "compact.attempt" => &event["compact_attempt"]["call"],
             _ => continue,
         };
-        if let Some(usage) = call
-            .get("usage")
-            .and_then(|u| serde_json::from_value(u.clone()).ok())
-        {
-            spent.get_or_insert_default().add(usage);
+        if let Ok(usage) = serde_json::from_value(call["usage"].clone()) {
+            spent.add(usage);
         }
     }
     spent

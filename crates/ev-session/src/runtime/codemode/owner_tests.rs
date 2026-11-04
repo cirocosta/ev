@@ -86,7 +86,12 @@ impl Fixture {
             owner.cancel = None;
             if owner.state.turn.is_some() {
                 self.session
-                    .end_turn(&mut owner, None, Some("fixture stopped"), true)
+                    .end_turn(
+                        &mut owner,
+                        ev_protocol::model::Usage::default(),
+                        Some("fixture stopped"),
+                        true,
+                    )
                     .unwrap();
             }
         }

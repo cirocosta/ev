@@ -208,11 +208,6 @@ fn recovery_keeps_the_usage_its_open_turn_recorded() {
         lock(&session.inner).state.view.usage.input_tokens,
         before.input_tokens + 35
     );
-
-    // nothing reported is not a report of zero.
-    open_turn(&session);
-    session.recover(&mut lock(&session.inner)).unwrap();
-    assert!(last_end(&session).get("usage").is_none());
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
