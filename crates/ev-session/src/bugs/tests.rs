@@ -1,7 +1,7 @@
 use super::*;
 use crate::journal::AppendClass;
 use crate::{Input, new_id};
-use ev_protocol::model::{ToolCall, Usage};
+use ev_protocol::model::ToolCall;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 
@@ -195,7 +195,7 @@ impl Fixture {
                 )
                 .unwrap();
             self.session
-                .end_turn(&mut owner, Usage::default(), None, false)
+                .end_turn(&mut owner, None, None, false)
                 .unwrap();
         }
         id

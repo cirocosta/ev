@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::{Config, Input, Manager};
-use ev_protocol::model::Usage;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
@@ -87,7 +86,7 @@ impl Fixture {
             owner.cancel = None;
             if owner.state.turn.is_some() {
                 self.session
-                    .end_turn(&mut owner, Usage::default(), Some("fixture stopped"), true)
+                    .end_turn(&mut owner, None, Some("fixture stopped"), true)
                     .unwrap();
             }
         }
