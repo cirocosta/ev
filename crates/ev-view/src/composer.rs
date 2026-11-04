@@ -29,6 +29,7 @@ pub enum Mode {
 impl Mode {
     pub fn of(text: &str, planning: bool, goal: bool) -> Self {
         match text.split_whitespace().next() {
+            Some("/search") if text == "/search" => Self::Search,
             Some("/fork") if text.starts_with("/fork") => Self::Fork,
             Some("/goal") if text.starts_with("/goal") => Self::Goal,
             Some("/plan")
@@ -77,7 +78,7 @@ impl Mode {
     }
 
     fn footer_indicator(self) -> Option<AnyElement> {
-        if !matches!(self, Self::Fork | Self::Plan | Self::Goal) {
+        if !matches!(self, Self::Search | Self::Fork | Self::Plan | Self::Goal) {
             return None;
         }
         Some(
@@ -91,7 +92,14 @@ impl Mode {
                 .text_xs()
                 .text_color(self.color())
                 .child(icons::icon(self.icon(), 13., self.color()))
-                .child(format!("{} mode", self.label()))
+                .child(format!(
+                    "{} mode",
+                    if self == Self::Search {
+                        "Search"
+                    } else {
+                        self.label()
+                    }
+                ))
                 .into_any_element(),
         )
     }
@@ -127,24 +135,19 @@ impl Mode {
             .items_start()
             .gap_3()
             .min_w_0()
-            .when(
-                matches!(self, Self::Search | Self::Answer | Self::Comment),
-                |row| {
-                    row.child(
-                        div()
-                            .id("composer-mode-icon")
-                            .debug_selector(|| "composer-mode-icon".into())
-                            .h(px(22.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .tooltip(move |_, cx| {
-                                cx.new(|_| crate::cards::Tip(self.label())).into()
-                            })
-                            .child(icons::icon(self.icon(), 16., self.color())),
-                    )
-                },
-            )
+            .when(matches!(self, Self::Answer | Self::Comment), |row| {
+                row.child(
+                    div()
+                        .id("composer-mode-icon")
+                        .debug_selector(|| "composer-mode-icon".into())
+                        .h(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .tooltip(move |_, cx| cx.new(|_| crate::cards::Tip(self.label())).into())
+                        .child(icons::icon(self.icon(), 16., self.color())),
+                )
+            })
     }
 }
 
@@ -469,6 +472,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &ev_gui::App) -> Option<
             row.children(items.iter().take(MAX_CHIPS).enumerate().map(|(ix, s)| {
                 let view = view.clone();
                 chip(ElementId::Name(format!("chip-{ix}").into()), ix == at)
+                    .debug_selector(move || format!("composer-command-{ix}"))
                     .flex_none()
                     .text_color(if s.pick == crate::commands::Pick::Unavailable {
                         theme::faint()
@@ -895,6 +899,24 @@ fn action_row(stop: Option<AnyElement>, send: ev_gui::Stateful<ev_gui::Div>) -> 
         .child(send)
 }
 
+/// Search keeps the ordinary footer layout without message submission controls.
+pub fn search_footer(
+    model: &str,
+    effort: &str,
+    hint: &str,
+    stop: Option<AnyElement>,
+) -> ev_gui::Div {
+    metadata(
+        &Control::Mine,
+        div()
+            .text_color(theme::muted())
+            .child(format!("{model}  {effort}")),
+        Hint::Text(hint.to_owned().into()),
+        div().flex().items_center().children(stop),
+        Mode::Search.footer_indicator(),
+    )
+}
+
 /// Model settings and context hints stay outside the input outline.
 fn metadata(
     control: &Control,
@@ -1098,6 +1120,10 @@ mod tests {
             voice: crate::session::Here::Off,
         };
         for (text, expected) in [
+            ("/search", Mode::Search),
+            ("/search query", Mode::Compose),
+            ("/search\nquery", Mode::Compose),
+            ("/searching", Mode::Compose),
             ("/fork", Mode::Fork),
             ("/fork\nprompt", Mode::Fork),
             ("/fork\tprompt", Mode::Fork),
@@ -1115,6 +1141,7 @@ mod tests {
                 .unwrap_or_default()
                 .iter()
                 .find_map(|suggestion| match &suggestion.pick {
+                    Pick::Run(Command::Search) => Some(Mode::Search),
                     Pick::Run(Command::Fork) | Pick::With(Command::Fork, _) => Some(Mode::Fork),
                     Pick::Run(Command::Plan) | Pick::With(Command::Plan, _) => Some(Mode::Plan),
                     Pick::Choose(Command::Goal) | Pick::With(Command::Goal, _) => Some(Mode::Goal),
@@ -1181,18 +1208,12 @@ mod tests {
                 let text = cx.debug_bounds("composer-text").unwrap();
                 let icon = cx.debug_bounds("composer-mode-icon");
                 assert_eq!(shell.size.width, px(width));
-                if mode == Mode::Search {
-                    assert!(text.left() > icon.unwrap().right());
-                } else {
-                    assert!(icon.is_none());
-                }
+                assert!(icon.is_none());
                 assert!(text.right() < shell.right());
-                if mode != Mode::Search {
-                    if let Some(bounds) = initial {
-                        assert_eq!((shell, text, icon), bounds);
-                    } else {
-                        initial = Some((shell, text, icon));
-                    }
+                if let Some(bounds) = initial {
+                    assert_eq!((shell, text, icon), bounds);
+                } else {
+                    initial = Some((shell, text, icon));
                 }
             }
             fixture.update(cx, |fixture, cx| {

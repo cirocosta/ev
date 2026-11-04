@@ -102,7 +102,7 @@ impl SessionView {
                 )
             }))
             .children(
-                (self.transcript.state.can_stop() && self.composer_hidden())
+                (self.transcript.state.can_stop() && self.stop_in_header())
                     .then(|| self.stop_button(cx)),
             )
             .children(self.has_file().then(|| {
@@ -424,7 +424,7 @@ impl SessionView {
         let button = |shown: bool| if shown { BUTTON + 4. } else { 0. };
         let fork = self.transcript.state.session.fork.is_some();
         2. * BUTTON
-            + if self.transcript.state.can_stop() && self.composer_hidden() {
+            + if self.transcript.state.can_stop() && self.stop_in_header() {
                 if self.takes().is_some() {
                     176.
                 } else {

@@ -360,6 +360,15 @@ impl SessionView {
             || self.reviewing.composing.is_some()
     }
 
+    pub(super) fn stop_in_header(&self) -> bool {
+        // search replaces the protected draft but still renders a Stop footer.
+        let search_footer = self.feed_search.is_some()
+            && (!self.files.visible || self.presentation.managed)
+            && !self.changing.open
+            && self.draft.is_none();
+        self.composer_hidden() && !search_footer
+    }
+
     /// Puts the cursor in the surface in front, or else the message box.
     pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
         if self.presentation.managed && self.file_focused() {

@@ -23,10 +23,11 @@ pub enum Command {
     Rename,
     Changes,
     Files,
+    Search,
 }
 
 /// Every command, by name, with a line that says what it does.
-const COMMANDS: [(Command, &str, &str); 16] = [
+const COMMANDS: [(Command, &str, &str); 17] = [
     (Command::New, "/new", "Start a session in this directory"),
     (
         Command::Model,
@@ -51,6 +52,7 @@ const COMMANDS: [(Command, &str, &str); 16] = [
     (Command::Timeline, "/timeline", "Show or hide the timeline"),
     (Command::Changes, "/changes", "Show or hide Changes"),
     (Command::Files, "/files", "Browse the workspace files"),
+    (Command::Search, "/search", "Search this chat"),
     (
         Command::Fork,
         "/fork",
@@ -517,6 +519,7 @@ mod tests {
                 "/timeline",
                 "/changes",
                 "/files",
+                "/search",
                 "/rename",
                 "/archive",
                 "/help"
