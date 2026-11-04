@@ -641,7 +641,7 @@ fn identity_attention_and_context_describe_this_session() {
     script.reply(call(
         "context",
         "session_context",
-        json!({"section":"tools","limit":20}),
+        json!({"section":"tools","after":2,"limit":20}),
     ));
     session.submit("client", input("who am i")).unwrap();
     idle_after_turns(&session, 1);
