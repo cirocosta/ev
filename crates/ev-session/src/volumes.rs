@@ -364,7 +364,7 @@ impl Manager {
             if !valid_id(id) {
                 continue;
             }
-            let state = validate_history(&self.capture_lifecycle(id)?)?;
+            let state = self.readable_state(id)?;
             if !state.closed && Path::new(text(&state.session, "cwd")).starts_with(path) {
                 return Ok(Some(id.to_owned()));
             }
