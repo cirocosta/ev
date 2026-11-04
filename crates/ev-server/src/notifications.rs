@@ -8,7 +8,7 @@ use ev_store::notify::{Acted, Settle};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::routes::{Call, Pending, Reply, done, json_response};
+use crate::routes::{Call, Pending, Reply, done};
 use crate::{App, error::ServerError};
 
 pub(crate) struct Queue {
@@ -207,35 +207,11 @@ async fn follow(app: App) -> Result<Response, ServerError> {
         || json!({"type":"ping"}),
     ))
 }
-pub(crate) fn list(call: &Call) -> Reply {
-    Ok(json_response(json!(call.app.notifications.list()?)))
-}
 pub(crate) fn read(call: &Call) -> Reply {
     let request: Read = call.decode(&["ids", "all"])?;
     call.app
         .notifications
         .mark_read(&request.ids, request.all)?;
-    Ok(done())
-}
-/// Marks one notification read; marking it unread is not offered.
-pub(crate) fn mark(call: &Call) -> Reply {
-    #[derive(Deserialize)]
-    struct Mark {
-        read: bool,
-    }
-    let request: Mark = call.decode(&["read"])?;
-    if !request.read {
-        return Err(ServerError::invalid(
-            "a notification can only be marked read",
-        ));
-    }
-    call.app
-        .notifications
-        .mark_read(&[call.param(0).to_owned()], false)?;
-    Ok(done())
-}
-pub(crate) fn dismiss(call: &Call) -> Reply {
-    call.app.notifications.dismiss(call.param(0))?;
     Ok(done())
 }
 /// Runs a notification's action: its own effects, or a command on the

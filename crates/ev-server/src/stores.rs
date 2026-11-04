@@ -20,11 +20,6 @@ pub(crate) fn list_projects(call: &Call) -> Reply {
         call.app.sessions.work_projects()?.list()?
     )))
 }
-pub(crate) fn project(call: &Call) -> Reply {
-    Ok(json_response(json!(
-        call.app.sessions.work_projects()?.get(call.param(0))?
-    )))
-}
 pub(crate) fn put_project(call: &Call) -> Reply {
     #[derive(Deserialize)]
     struct Put {

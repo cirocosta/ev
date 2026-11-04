@@ -254,7 +254,6 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/sessions/{}/skill/image", CLIENT, Empty, Blocking(sessions::skill_image)),
         // projects and memory
         route(M::GET, "/v1/projects", CLIENT, Empty, Blocking(stores::list_projects)),
-        route(M::GET, "/v1/projects/{}", CLIENT, Empty, Blocking(stores::project)),
         route(M::PUT, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::put_project)),
         route(M::DELETE, "/v1/projects/{}", CLIENT, JSON, Blocking(stores::remove_project)),
         memory(route(M::GET, "/v1/memory/facts", CLIENT, Empty, Blocking(stores::facts))),
@@ -282,11 +281,8 @@ fn table() -> Vec<Route> {
         route(M::GET, "/v1/volumes/{}/archive", CLIENT, Empty, Async(volumes::export)),
         route(M::POST, "/v1/volume-sessions", CLIENT, Read(64 << 10), Async(volumes::create_session)),
         // notifications and voice
-        route(M::GET, "/v1/notifications", CLIENT, Empty, Blocking(notifications::list)),
         route(M::GET, "/v1/notifications/events", CLIENT, Empty, Async(notifications::events)),
         route(M::POST, "/v1/notifications/read", CLIENT, JSON, Blocking(notifications::read)),
-        route(M::PATCH, "/v1/notifications/{}", CLIENT, JSON, Blocking(notifications::mark)),
-        route(M::DELETE, "/v1/notifications/{}", CLIENT, Empty, Blocking(notifications::dismiss)),
         route(M::POST, "/v1/notifications/{}/act", CLIENT, JSON, Blocking(notifications::act)),
         route(M::GET, "/v1/voice", LOCAL, Empty, Async(voice::state)),
         route(M::PATCH, "/v1/voice", LOCAL, JSON, Async(voice::control)),
