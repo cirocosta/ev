@@ -1,6 +1,6 @@
 pub mod coordination;
 
-use crate::{Result, Returns, ToolError, ToolResult, cut, resolve};
+use crate::{MAX_OUTPUT, Result, Returns, ToolError, ToolResult, cut, resolve};
 use ev_protocol::{DiffFacts, EditFacts, Facts, Hunk, ReadFacts};
 use serde::Deserialize;
 use std::fmt::Write as _;
@@ -13,6 +13,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const MAX_FILE: u64 = 16 << 20;
 /// From this size a version's hash runs beside the diff on another thread.
 const PARALLEL_HASH: usize = 64 << 10;
+/// The lines of a page leave room for what follows them, so that the cap
+/// on a result never takes a line the hint and facts claim.
+const PAGE_BYTES: usize = MAX_OUTPUT - 128;
+/// The most a line number and its separators add to a line.
+const LINE_HEADER: usize = 24;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Deserialize)]
@@ -138,8 +143,7 @@ fn read_window_inner(
     if start > total {
         output = format!("[the file has {total} lines]");
     } else {
-        let end = start.saturating_add(count - 1).min(total);
-        facts.end = end;
+        let mut end = start.saturating_add(count - 1).min(total);
         let skip = usize::try_from(start - 1).expect("bounded file line index");
         let count = usize::try_from(end - start + 1).expect("bounded page length");
         let from = skip_lines(&text, 0, skip);
@@ -150,8 +154,22 @@ fn read_window_inner(
         let shown = count.min(2000);
         for (offset, line) in text[from..].split_terminator('\n').take(shown).enumerate() {
             let index = start + offset as u64;
+            if returns == Returns::Text && output.len() + line.len() + LINE_HEADER > PAGE_BYTES {
+                if offset > 0 {
+                    end = index - 1;
+                    break;
+                }
+                // a line larger than a page shows its start, then the page
+                // moves past it.
+                let kept = cut(line, PAGE_BYTES - LINE_HEADER);
+                let _ = writeln!(output, "{index}: {kept}");
+                let _ = writeln!(output, "[first {} of {} bytes]", kept.len(), line.len());
+                end = index;
+                break;
+            }
             let _ = writeln!(output, "{index}: {line}");
         }
+        facts.end = end;
         if shown < count {
             let _ = writeln!(output, "[the program read lines {start}-{end}]");
         } else if end < total {

@@ -226,6 +226,66 @@ fn searches_give_programs_paths_as_their_text_shows_them() {
     );
 }
 
+/// The lines a model reads by following each hint from the first page.
+fn follow_hints(tools: &ToolSet, path: &str) -> (Vec<u64>, Vec<String>) {
+    let (mut numbers, mut pages, mut start) = (Vec::new(), Vec::new(), 1);
+    loop {
+        let result = tools.execute(
+            &call(
+                "read_file",
+                serde_json::json!({"path":path,"start_line":start,"line_count":2000}),
+            ),
+            &AtomicBool::new(false),
+        );
+        assert!(!result.failed, "{}", result.text);
+        assert!(result.text.len() <= ev_tools::MAX_OUTPUT);
+        assert!(!result.text.contains("bytes omitted"));
+        let shown: Vec<u64> = result
+            .text
+            .lines()
+            .filter_map(|line| line.split_once(": ")?.0.parse().ok())
+            .collect();
+        let end = result.facts.as_ref().unwrap().read.as_ref().unwrap().end;
+        assert_eq!(shown.last(), Some(&end), "facts name the last line shown");
+        numbers.extend(shown);
+        let next = result
+            .text
+            .split_once("next start_line=")
+            .map(|(_, rest)| rest.trim_end_matches(|c: char| !c.is_ascii_digit()));
+        pages.push(result.text.clone());
+        let Some(next) = next else {
+            return (numbers, pages);
+        };
+        start = next.parse().unwrap();
+    }
+}
+
+#[test]
+fn following_the_hint_of_a_large_window_reads_every_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let lines = (1..=3000).fold(String::new(), |mut out, i| {
+        let _ = writeln!(out, "{i} {}", "x".repeat(100));
+        out
+    });
+    std::fs::write(directory.path().join("wide"), lines).unwrap();
+    let (numbers, _) = follow_hints(&tools(directory.path()), "wide");
+    assert_eq!(numbers, (1..=3000).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_line_over_the_page_budget_still_advances() {
+    let directory = tempfile::tempdir().unwrap();
+    let long = "é".repeat(ev_tools::MAX_OUTPUT);
+    std::fs::write(
+        directory.path().join("long"),
+        format!("first\n{long}\nlast\n"),
+    )
+    .unwrap();
+    let (numbers, pages) = follow_hints(&tools(directory.path()), "long");
+    assert_eq!(numbers, [1, 2, 3]);
+    assert!(pages[1].contains(&format!("of {} bytes]", long.len())));
+}
+
 #[test]
 fn programs_read_whole_files_while_text_keeps_its_page() {
     let directory = tempfile::tempdir().unwrap();
