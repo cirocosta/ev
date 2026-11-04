@@ -1642,9 +1642,6 @@ impl Session {
             AppendClass::Normal,
         )
     }
-    pub fn close(&self, client: &str) -> Result<()> {
-        self.close_with_archive(client, None)
-    }
     fn shutdown(&self) -> Result<()> {
         let mut owner = lock(&self.inner);
         owner.stopping = true;

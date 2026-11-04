@@ -553,8 +553,12 @@ impl Manager {
             return self.archive_pod(&session, operation, client, keep, force);
         }
         let owns_workspace = lock(&session.inner).state.session["workspace"].is_object();
-        if keep || !owns_workspace {
-            return self.archive_keeping(&session, operation, client, keep, owns_workspace);
+        if !owns_workspace {
+            drop(operation);
+            return session.close_archived(client, keep);
+        }
+        if keep {
+            return self.archive_leaving_workspace(&session, operation, client);
         }
         // the header is immutable, so the workspace is still there after close.
         self.archive_removing(&session, id, client, force)
@@ -576,42 +580,38 @@ impl Manager {
         // close first so no tool writes while the pod's workspace comes
         // back; the archive completes only after it has.
         drop(operation);
-        session.close_preflighted(client, None)?;
+        session.close_preflighted(client)?;
         self.finish_pod(session, force)?;
-        session.close_preflighted(client, Some(false))
+        session.close_archived(client, false)
     }
 
-    /// Archive a session whose workspace stays, or that owns none.
-    fn archive_keeping(
+    /// Archive a session and keep the workspace it owns.
+    fn archive_leaving_workspace(
         &self,
         session: &Arc<Session>,
         operation: crate::operations::Operation<'_>,
         client: &str,
-        keep: bool,
-        owns_workspace: bool,
     ) -> Result<()> {
-        if owns_workspace {
-            let (intent, recipe) = {
-                let owner = lock(&session.inner);
-                (
-                    serde_json::from_value::<WorkspaceIntent>(
-                        owner.state.session["workspace"].clone(),
-                    )?,
-                    owner.state.recipe_key().to_owned(),
-                )
-            };
-            if run_project(self.provisioner()?.removal_started(
-                &intent,
-                &recipe,
-                &CancellationToken::new(),
-            ))? {
-                return Err(SessionError::invalid(
-                    "workspace removal already started; retry archive without keep workspace to finish cleanup",
-                ));
-            }
+        let (intent, recipe) = {
+            let owner = lock(&session.inner);
+            (
+                serde_json::from_value::<WorkspaceIntent>(
+                    owner.state.session["workspace"].clone(),
+                )?,
+                owner.state.recipe_key().to_owned(),
+            )
+        };
+        if run_project(self.provisioner()?.removal_started(
+            &intent,
+            &recipe,
+            &CancellationToken::new(),
+        ))? {
+            return Err(SessionError::invalid(
+                "workspace removal already started; retry archive without keep workspace to finish cleanup",
+            ));
         }
         drop(operation);
-        session.close_preflighted(client, Some(keep))
+        session.close_archived(client, true)
     }
 
     /// Close a session and remove the workspace it owns. The caller holds
@@ -623,7 +623,7 @@ impl Manager {
         client: &str,
         force: bool,
     ) -> Result<()> {
-        session.close_preflighted(client, None)?;
+        session.close_preflighted(client)?;
         let (description, recipe, complete) = {
             let owner = lock(&session.inner);
             (
@@ -917,9 +917,9 @@ impl Manager {
 }
 
 impl Session {
-    pub(crate) fn close_with_archive(&self, client: &str, keep: Option<bool>) -> Result<()> {
+    pub fn close(&self, client: &str) -> Result<()> {
         self.preflight_subagent_close()?;
-        self.close_preflighted(client, keep)
+        self.close_preflighted(client)
     }
 
     fn preflight_subagent_close(&self) -> Result<()> {
@@ -1016,27 +1016,34 @@ impl Session {
         ))
     }
 
-    fn close_preflighted(&self, client: &str, keep: Option<bool>) -> Result<()> {
-        let owner = lock(&self.inner);
-        let mut owner = self.settle_close(owner, client)?;
-        if let Some(keep) = keep {
-            match owner.state.archive.as_ref() {
-                Some(archive) if archive["complete"].as_bool() == Some(true) => {
-                    if archive["keep_workspace"].as_bool().unwrap_or(false) != keep {
-                        return Err(SessionError::invalid(
-                            "archive cleanup already completed with a different workspace choice",
-                        ));
-                    }
+    fn close_preflighted(&self, client: &str) -> Result<()> {
+        let owner = self.settle_close(lock(&self.inner), client)?;
+        self.release_closed(owner)
+    }
+
+    /// Close and record the archive complete, with `keep` as its workspace choice.
+    fn close_archived(&self, client: &str, keep: bool) -> Result<()> {
+        let mut owner = self.settle_close(lock(&self.inner), client)?;
+        match owner.state.archive.as_ref() {
+            Some(archive) if archive["complete"].as_bool() == Some(true) => {
+                if archive["keep_workspace"].as_bool().unwrap_or(false) != keep {
+                    return Err(SessionError::invalid(
+                        "archive cleanup already completed with a different workspace choice",
+                    ));
                 }
-                _ => self.append(
-                    &mut owner,
-                    "archive",
-                    "archive",
-                    json!({"keep_workspace":keep,"complete":true}),
-                    AppendClass::Finalization,
-                )?,
             }
+            _ => self.append(
+                &mut owner,
+                "archive",
+                "archive",
+                json!({"keep_workspace":keep,"complete":true}),
+                AppendClass::Finalization,
+            )?,
         }
+        self.release_closed(owner)
+    }
+
+    fn release_closed(&self, mut owner: MutexGuard<'_, Inner>) -> Result<()> {
         owner.subscribers.clear();
         self.summary_changed();
         self.close_resources(owner)
