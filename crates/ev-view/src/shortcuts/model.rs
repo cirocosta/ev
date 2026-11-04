@@ -253,6 +253,7 @@ pub fn effective<'a>(entry: &'a Entry, values: &'a Overrides) -> Option<&'a str>
 }
 
 pub fn canonical(key: &str) -> Result<String, String> {
+    let key = key.trim();
     if key.split_whitespace().count() != 1 {
         return Err("Use one keystroke, not a chord.".into());
     }
