@@ -276,7 +276,12 @@ impl Provider for OversizedCheckpoints {
     fn context_budget(&self) -> Option<(usize, usize)> {
         Some((1 << 20, 20_000))
     }
-    fn compact(&self, _: &Request, _: &AtomicBool) -> std::result::Result<Response, Error> {
+    fn compact(
+        &self,
+        _: &Request,
+        _: &AtomicBool,
+        _: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
         *lock(&self.compactions) += 1;
         Ok(Response {
             message: Message {

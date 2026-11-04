@@ -285,8 +285,13 @@ impl Provider for Measured {
     ) -> Result<Response, Error> {
         self.call(|| self.inner.complete(request, cancel, progress))
     }
-    fn compact(&self, request: &Request, cancel: &AtomicBool) -> Result<Response, Error> {
-        self.call(|| self.inner.compact(request, cancel))
+    fn compact(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error> {
+        self.call(|| self.inner.compact(request, cancel, progress))
     }
     fn context_budget(&self) -> Option<(usize, usize)> {
         self.inner.context_budget()
@@ -503,7 +508,7 @@ mod tests {
         assert_eq!(p.replay_size(&Message::default()), 7);
         let cancel = AtomicBool::new(false);
         let request = Request::default();
-        assert!(p.compact(&request, &cancel).is_err());
+        assert!(p.compact(&request, &cancel, &mut |_| {}).is_err());
         assert!(p.complete(&request, &cancel, &mut |_| {}).is_ok());
         let s = snapshot(900);
         let row = s

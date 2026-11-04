@@ -32,6 +32,7 @@ const COMPRESS_FROM: usize = 32 << 10;
 /// Cleared for the rest of the process once the endpoint refuses a
 /// compressed body and accepts it sent again as it is.
 static COMPRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// How many attempts a provider may answer in one compaction.
 const COMPACTION_MAX_ATTEMPTS: usize = 3;
 
 pub struct Codex {
@@ -212,13 +213,6 @@ impl Codex {
                         ))
                         .with_usage(usage));
                     }
-                    let error = match error {
-                        // it shows no retries, so an outage spends its attempts too.
-                        Error::Transport(_) | Error::Connect(_) if compact => {
-                            Error::Transport(format!("Codex compaction: {error}"))
-                        }
-                        error => error,
-                    };
                     if matches!(&error, Error::Provider { status: 401, .. }) {
                         // the codex cli owns its login; ev cannot refresh it.
                         let error = auth.credentials(true, cancel).err().unwrap_or(error);
@@ -227,13 +221,11 @@ impl Codex {
                     let Some(delay) = retries.next(&error) else {
                         return Err(error.after_attempts(attempt).with_usage(usage));
                     };
-                    if !compact {
-                        progress(Progress::Retry {
-                            attempt: attempt + 1,
-                            delay,
-                            error: error.to_string(),
-                        });
-                    }
+                    progress(Progress::Retry {
+                        attempt: attempt + 1,
+                        delay,
+                        error: error.to_string(),
+                    });
                     metrics.retry_wait += crate::wait_retry(delay, cancel)
                         .await
                         .map_err(|error| error.with_usage(usage))?;
@@ -256,9 +248,14 @@ impl Provider for Codex {
         self.runtime
             .block_on(self.execute(request, cancel, progress, false))
     }
-    fn compact(&self, request: &Request, cancel: &AtomicBool) -> Result<Response, Error> {
+    fn compact(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error> {
         self.runtime
-            .block_on(self.execute(request, cancel, &mut |_| {}, true))
+            .block_on(self.execute(request, cancel, progress, true))
     }
     fn context_budget(&self) -> Option<(usize, usize)> {
         self.budget.or_else(|| {
@@ -562,14 +559,11 @@ impl<'a> Stream<'a> {
             "response.output_text.delta" | "response.refusal.delta" => {
                 let delta = value["delta"].as_str().unwrap_or_default();
                 self.text.push_str(delta);
-                if !self.compact {
-                    (self.progress)(Progress::Text(delta.into()));
-                }
+                (self.progress)(Progress::Text(delta.into()));
             }
             "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
                 self.thinking();
-                if !self.compact
-                    && let Some(delta) = value["delta"].as_str()
+                if let Some(delta) = value["delta"].as_str()
                     && !delta.is_empty()
                 {
                     (self.progress)(Progress::Reasoning(delta.into()));

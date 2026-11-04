@@ -227,7 +227,12 @@ pub trait Provider: Send + Sync {
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Response, Error>;
-    fn compact(&self, _request: &Request, _cancel: &AtomicBool) -> Result<Response, Error> {
+    fn compact(
+        &self,
+        _request: &Request,
+        _cancel: &AtomicBool,
+        _progress: &mut dyn FnMut(Progress),
+    ) -> Result<Response, Error> {
         Err(Error::CompactionUnsupported)
     }
     fn context_budget(&self) -> Option<(usize, usize)> {
