@@ -410,36 +410,23 @@ impl ToolSet {
                 Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
             };
         }
-        let (mut result, data) = match call.name.as_str() {
-            "read_file" => match decode(&call.arguments).and_then(|a| {
-                files::read_window(&self.directory, a, Output::Structured, &self.observations)
-            }) {
-                Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
-                Ok((result, None)) => (result, codemode::Data::FromText),
-                Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
-            },
-            "glob_files" | "grep_files" => {
-                let found = if call.name == "glob_files" {
-                    decode(&call.arguments).and_then(|a| {
-                        search::glob(&self.directory, &a, cancelled, Output::Structured)
-                    })
-                } else {
-                    decode(&call.arguments).and_then(|a| {
-                        search::grep(&self.directory, &a, cancelled, Output::Structured)
-                    })
-                };
-                match found {
-                    Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
-                    Ok((result, None)) => (result, codemode::Data::FromText),
-                    Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
-                }
-            }
-            _ => (
-                self.run(call, cancelled)
-                    .unwrap_or_else(ToolResult::failure),
-                codemode::Data::FromText,
-            ),
-        };
+        let (mut result, data) =
+            match call.name.as_str() {
+                "read_file" => with_data(decode(&call.arguments).and_then(|a| {
+                    files::read_window(&self.directory, a, Output::Structured, &self.observations)
+                })),
+                "glob_files" => with_data(decode(&call.arguments).and_then(|a| {
+                    search::glob(&self.directory, &a, cancelled, Output::Structured)
+                })),
+                "grep_files" => with_data(decode(&call.arguments).and_then(|a| {
+                    search::grep(&self.directory, &a, cancelled, Output::Structured)
+                })),
+                _ => (
+                    self.run(call, cancelled)
+                        .unwrap_or_else(ToolResult::failure),
+                    codemode::Data::FromText,
+                ),
+            };
         // the program reads a capped observation whole.
         if matches!(data, codemode::Data::FromText)
             && !result.failed
@@ -581,6 +568,14 @@ impl ToolSet {
 impl Drop for ToolSet {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+fn with_data(found: Result<(ToolResult, Option<Value>)>) -> (ToolResult, codemode::Data) {
+    match found {
+        Ok((result, Some(data))) => (result, codemode::Data::Value(data)),
+        Ok((result, None)) => (result, codemode::Data::FromText),
+        Err(error) => (ToolResult::failure(error), codemode::Data::FromText),
     }
 }
 
