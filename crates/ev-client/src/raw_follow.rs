@@ -702,5 +702,4 @@ mod admission_tests {
 }
 
 #[cfg(test)]
-#[path = "raw_follow_perf.rs"]
 mod workload_perf;

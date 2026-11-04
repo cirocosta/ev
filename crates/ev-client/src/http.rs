@@ -1473,9 +1473,7 @@ mod gzip_tests {
 }
 
 #[cfg(test)]
-#[path = "http_perf.rs"]
 mod workload_perf;
 
 #[cfg(test)]
-#[path = "http_line_tests.rs"]
 mod line_tests;
