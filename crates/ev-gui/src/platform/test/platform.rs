@@ -223,8 +223,6 @@ impl Platform for TestPlatform {
 
     fn on_app_menu_action(&self, _callback: Box<dyn FnMut(&dyn crate::Action)>) {}
 
-    fn on_will_open_app_menu(&self, _callback: Box<dyn FnMut()>) {}
-
     fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn crate::Action) -> bool>) {}
 
     fn set_cursor_style(&self, style: crate::CursorStyle) {

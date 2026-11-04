@@ -11,11 +11,11 @@ use crate::{
     MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent, MouseUpEvent, Path, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PolychromeSprite, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, Replay, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS,
-    ScaledPixels, Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet,
-    Subscription, TabStopMap, Task, TextStyle, TextStyleRefinement, TransformationMatrix,
-    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions, WindowParams, WindowTextSystem, point, prelude::*, px, size, transparent_black,
+    RenderImageParams, RenderSvgParams, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS, ScaledPixels,
+    Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubscriberSet, Subscription,
+    TabStopMap, Task, TextStyle, TextStyleRefinement, TransformationMatrix, Underline,
+    UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    WindowParams, WindowTextSystem, point, prelude::*, px, size, transparent_black,
 };
 use anyhow::{Context as _, Result, anyhow};
 #[cfg(target_os = "macos")]
@@ -44,7 +44,7 @@ use std::{
         Arc, Weak,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use uuid::Uuid;
 
@@ -872,14 +872,6 @@ pub struct Window {
     /// The focus before it moved during a draw, as a view that takes it
     /// as it renders moves it: its readers draw again once the draw ends.
     focus_moved_while_drawing: Option<Option<FocusId>>,
-    pending_input: Option<PendingInput>,
-    pending_modifier: ModifierState,
-}
-
-#[derive(Clone, Debug, Default)]
-struct ModifierState {
-    modifiers: Modifiers,
-    saw_keystroke: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -888,13 +880,6 @@ pub(crate) enum DrawPhase {
     Prepaint,
     Paint,
     Focus,
-}
-
-#[derive(Default, Debug)]
-struct PendingInput {
-    keystrokes: SmallVec<[Keystroke; 1]>,
-    focus: Option<FocusId>,
-    timer: Option<Task<()>>,
 }
 
 pub(crate) struct ElementStateBox {
@@ -1184,8 +1169,6 @@ impl Window {
             focus: None,
             focus_readers: RefCell::default(),
             focus_moved_while_drawing: None,
-            pending_input: None,
-            pending_modifier: ModifierState::default(),
         })
     }
 
@@ -1338,7 +1321,6 @@ impl Window {
         }
 
         let previous = self.focus.replace(handle.id);
-        self.clear_pending_keystrokes();
         self.focus_changed(previous);
     }
 
@@ -3459,42 +3441,7 @@ impl Window {
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
 
-        let mut keystroke: Option<Keystroke> = None;
-
-        if let Some(event) = event.downcast_ref::<ModifiersChangedEvent>() {
-            if event.modifiers.number_of_modifiers() == 0
-                && self.pending_modifier.modifiers.number_of_modifiers() == 1
-                && !self.pending_modifier.saw_keystroke
-            {
-                let key = match self.pending_modifier.modifiers {
-                    modifiers if modifiers.shift => Some("shift"),
-                    modifiers if modifiers.control => Some("control"),
-                    modifiers if modifiers.alt => Some("alt"),
-                    modifiers if modifiers.platform => Some("platform"),
-                    modifiers if modifiers.function => Some("function"),
-                    _ => None,
-                };
-                if let Some(key) = key {
-                    keystroke = Some(Keystroke {
-                        key: key.to_string(),
-                        key_char: None,
-                        modifiers: Modifiers::default(),
-                    });
-                }
-            }
-
-            if self.pending_modifier.modifiers.number_of_modifiers() == 0
-                && event.modifiers.number_of_modifiers() == 1
-            {
-                self.pending_modifier.saw_keystroke = false
-            }
-            self.pending_modifier.modifiers = event.modifiers
-        } else if let Some(key_down_event) = event.downcast_ref::<KeyDownEvent>() {
-            self.pending_modifier.saw_keystroke = true;
-            keystroke = Some(key_down_event.keystroke.clone());
-        }
-
-        let Some(keystroke) = keystroke else {
+        let Some(key_down) = event.downcast_ref::<KeyDownEvent>() else {
             self.finish_dispatch_key_event(event, dispatch_path, cx);
             return;
         };
@@ -3506,54 +3453,12 @@ impl Window {
             return;
         }
 
-        let mut currently_pending = self.pending_input.take().unwrap_or_default();
-        if currently_pending.focus.is_some() && currently_pending.focus != self.focus {
-            currently_pending = PendingInput::default();
-        }
+        let bindings = self
+            .rendered_frame
+            .dispatch_tree
+            .bindings_for_keystroke(&key_down.keystroke, &dispatch_path);
 
-        let match_result = self.rendered_frame.dispatch_tree.dispatch_key(
-            currently_pending.keystrokes,
-            keystroke,
-            &dispatch_path,
-        );
-
-        if !match_result.to_replay.is_empty() {
-            self.replay_pending_input(match_result.to_replay, cx);
-            cx.propagate_event = true;
-        }
-
-        if !match_result.pending.is_empty() {
-            currently_pending.keystrokes = match_result.pending;
-            currently_pending.focus = self.focus;
-            currently_pending.timer = Some(self.spawn(cx, async move |cx| {
-                cx.background_executor.timer(Duration::from_secs(1)).await;
-                cx.update(move |window, cx| {
-                    let Some(currently_pending) = window
-                        .pending_input
-                        .take()
-                        .filter(|pending| pending.focus == window.focus)
-                    else {
-                        return;
-                    };
-
-                    let node_id = window.focus_node_id_in_rendered_frame(window.focus);
-                    let dispatch_path = window.rendered_frame.dispatch_tree.dispatch_path(node_id);
-
-                    let to_replay = window
-                        .rendered_frame
-                        .dispatch_tree
-                        .flush_dispatch(currently_pending.keystrokes, &dispatch_path);
-
-                    window.replay_pending_input(to_replay, cx)
-                })
-                .log_err();
-            }));
-            self.pending_input = Some(currently_pending);
-            cx.propagate_event = false;
-            return;
-        }
-
-        for binding in match_result.bindings {
+        for binding in bindings {
             self.dispatch_action_on_node(node_id, binding.action.as_ref(), cx);
             if !cx.propagate_event {
                 return;
@@ -3627,41 +3532,6 @@ impl Window {
                 if !cx.propagate_event {
                     return;
                 }
-            }
-        }
-    }
-
-    pub(crate) fn clear_pending_keystrokes(&mut self) {
-        self.pending_input.take();
-    }
-
-    fn replay_pending_input(&mut self, replays: SmallVec<[Replay; 1]>, cx: &mut App) {
-        let node_id = self.focus_node_id_in_rendered_frame(self.focus);
-        let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
-
-        'replay: for replay in replays {
-            let event = KeyDownEvent {
-                keystroke: replay.keystroke.clone(),
-                is_held: false,
-            };
-
-            cx.propagate_event = true;
-            for binding in replay.bindings {
-                self.dispatch_action_on_node(node_id, binding.action.as_ref(), cx);
-                if !cx.propagate_event {
-                    continue 'replay;
-                }
-            }
-
-            self.dispatch_key_down_up_event(&event, &dispatch_path, cx);
-            if !cx.propagate_event {
-                continue 'replay;
-            }
-            if let Some(input) = replay.keystroke.key_char.as_ref().cloned()
-                && let Some(mut input_handler) = self.platform_window.take_input_handler()
-            {
-                input_handler.dispatch_input(&input, self, cx);
-                self.platform_window.set_input_handler(input_handler)
             }
         }
     }
