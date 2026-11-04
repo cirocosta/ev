@@ -433,7 +433,7 @@ impl SessionView {
                 return cards::peer_history(key, text, self.folds.full.contains(&key), view);
             }
             ev_protocol::Note::ForkCreated { fork, .. } => {
-                Some(("Fork created: ", &fork.title, &fork.session, None))
+                Some(("Created fork: ", &fork.title, &fork.session, None))
             }
             ev_protocol::Note::ForkOrigin { origin, .. } => Some((
                 "Forked from ",

@@ -548,15 +548,18 @@ fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
         .child(
             div()
                 .flex_none()
+                .max_w(relative(0.45))
+                .min_w_0()
+                .truncate()
                 .debug_selector(|| "activity-action".into())
                 .child(verb.to_string()),
         );
     if hint.is_empty() {
         return label;
     }
-    let arg = div().ml_1().min_w_0().truncate();
+    let arg = div().ml_1().flex_1().min_w_0().truncate();
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        file_path(hint, color).ml_1()
+        file_path(hint, color).ml_1().flex_1()
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -584,6 +587,12 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             .text_color(color)
             .child(
                 div()
+                    .flex_none()
+                    .mr_1()
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(
+                div()
                     .min_w_0()
                     .truncate()
                     .child(tools::display_hint_in(tool, cwd)),
@@ -609,12 +618,16 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             .child(
                 div()
                     .flex_none()
+                    .max_w(relative(0.45))
+                    .min_w_0()
+                    .truncate()
                     .debug_selector(|| "activity-shell-action".into())
                     .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
             )
             .child(
                 div()
                     .ml_2()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(theme::MONO)
@@ -627,7 +640,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
                 div()
                     .ml_2()
                     .flex_shrink_0()
-                    .max_w(relative(0.65))
+                    .max_w(relative(0.35))
                     .min_w_0()
                     .truncate()
                     .debug_selector(|| "activity-shell-host".into())
@@ -720,16 +733,19 @@ fn activity_label(
             .child(
                 div()
                     .flex_none()
+                    .max_w(relative(0.45))
+                    .min_w_0()
+                    .truncate()
                     .text_color(color)
+                    .debug_selector(|| "activity-action".into())
                     .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
             )
-            .child(session_link(
-                key,
-                view,
-                machine,
-                child.session.clone(),
-                task.to_string(),
-            ))
+            .child(
+                session_link(key, view, machine, child.session.clone(), task.to_string())
+                    .max_w(relative(0.5))
+                    .min_w_0()
+                    .truncate(),
+            )
             .when(!task.trim().is_empty(), |label| {
                 label.child(
                     div()
@@ -792,7 +808,6 @@ fn activity_label(
         .into_any_element()
 }
 
-// the action stays visible while a remote host yields to the trailing status.
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
 /// colors of a diff for changed lines.
 fn details(details: Vec<(String, Tone)>) -> Option<Div> {
@@ -1731,7 +1746,7 @@ fn session_link(
     machine: String,
     session: String,
     task: String,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let name = crate::session::short(&session).to_string();
     session_link_named(key, view, machine, session, task, name)
 }
@@ -1743,7 +1758,7 @@ fn session_link_named(
     session: String,
     task: String,
     name: String,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let identity = format!("{machine} · {session}");
     let mouse = view.clone();
     let link_id = if name == "another session" {
@@ -2044,7 +2059,7 @@ pub fn approval(
         Some(d) if d.approved => ("Approved".to_string(), theme::added()),
         Some(d) if !d.reason.is_empty() => (capitalize(&d.reason), theme::faint()),
         Some(_) => ("Denied".to_string(), theme::danger()),
-        None => ("Waiting for approval".to_string(), theme::accent()),
+        None => ("Requested approval".to_string(), theme::accent()),
     };
     let waiting = decision.is_none() && answer.open;
     let label = display_label.unwrap_or(&approval.tool);
@@ -2207,7 +2222,7 @@ pub fn peer_sent(
         .min_w_0()
         .truncate()
         .text_color(theme::muted())
-        .child("Sent a note to");
+        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string());
     if let Some([recipient]) = recipients.map(Vec::as_slice)
         && let Some(link) = peer_recipient(key, recipient, machine, view)
     {
@@ -2365,7 +2380,7 @@ pub fn peer_mail(
                         .flex()
                         .text_sm()
                         .text_color(theme::muted())
-                        .child("From")
+                        .child("Received a note from")
                         .child(session_link_named(
                             key,
                             view,
@@ -2467,7 +2482,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
                 .child(
                     div()
                         .text_color(theme::muted())
-                        .child("Note from another session"),
+                        .child("Received a note from another session (unverified)"),
                 )
                 .child(format!(
                     "Session {}",
@@ -2499,7 +2514,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
                 .child(text.clone())
                 .into_any_element();
         }
-        Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
+        Note::ForkCreated { fork, .. } => format!("Created fork: {}", fork.title),
         Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => {
             let status = if repair.status == "requested" {
