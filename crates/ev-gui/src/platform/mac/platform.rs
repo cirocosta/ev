@@ -190,12 +190,7 @@ impl MacPlatform {
                 menu.setDelegate_(delegate);
 
                 for item_config in &menu_config.items {
-                    menu.addItem_(Self::create_menu_item(
-                        item_config,
-                        delegate,
-                        actions,
-                        keymap,
-                    ));
+                    menu.addItem_(Self::create_menu_item(item_config, actions, keymap));
                 }
 
                 let menu_item = NSMenuItem::new(nil).autorelease();
@@ -215,7 +210,6 @@ impl MacPlatform {
 
     unsafe fn create_menu_item(
         item: &MenuItem,
-        delegate: id,
         actions: &mut Vec<Box<dyn Action>>,
         keymap: &Keymap,
     ) -> id {
@@ -224,11 +218,7 @@ impl MacPlatform {
         unsafe {
             match item {
                 MenuItem::Separator => NSMenuItem::separatorItem(nil),
-                MenuItem::Action {
-                    name,
-                    action,
-                    os_action,
-                } => {
+                MenuItem::Action { name, action } => {
                     // Note that this is intentionally using earlier bindings, whereas typically
                     // later ones take display precedence. See the discussion on
                     // https://github.com/zed-industries/zed/issues/23621
@@ -243,17 +233,7 @@ impl MacPlatform {
                         })
                         .map(|binding| binding.keystrokes());
 
-                    let selector = match os_action {
-                        Some(crate::OsAction::Cut) => selector("cut:"),
-                        Some(crate::OsAction::Copy) => selector("copy:"),
-                        Some(crate::OsAction::Paste) => selector("paste:"),
-                        Some(crate::OsAction::SelectAll) => selector("selectAll:"),
-                        // "undo:" and "redo:" are always disabled in our case, as
-                        // we don't have a NSTextView/NSTextField to enable them on.
-                        Some(crate::OsAction::Undo) => selector("handleEvGuiMenuItem:"),
-                        Some(crate::OsAction::Redo) => selector("handleEvGuiMenuItem:"),
-                        None => selector("handleEvGuiMenuItem:"),
-                    };
+                    let selector = selector("handleEvGuiMenuItem:");
 
                     let item;
                     if let Some(keystrokes) = keystrokes {
@@ -316,17 +296,6 @@ impl MacPlatform {
                     let tag = actions.len() as NSInteger;
                     let _: () = msg_send![item, setTag: tag];
                     actions.push(action.boxed_clone());
-                    item
-                }
-                MenuItem::Submenu(Menu { name, items }) => {
-                    let item = NSMenuItem::new(nil).autorelease();
-                    let submenu = NSMenu::new(nil).autorelease();
-                    submenu.setDelegate_(delegate);
-                    for item in items {
-                        submenu.addItem_(Self::create_menu_item(item, delegate, actions, keymap));
-                    }
-                    item.setSubmenu_(submenu);
-                    item.setTitle_(ns_string(name));
                     item
                 }
             }
