@@ -376,7 +376,7 @@ mod tests {
             run_within(command, None, Duration::from_secs(10))
         };
         // a program writing past the capture must not die of a closed
-        // pipe; the shell's own writes take SIGPIPE, as a Go CLI's do.
+        // pipe; the shell's own writes take SIGPIPE.
         let chatty = "i=0; while [ $i -lt 20000 ]; do echo 123456789 >&2; i=$((i+1)); done";
         assert_eq!(run(&format!("{chatty}; echo ok")).unwrap(), b"ok\n");
         let error = run("yes x | head -c 200000 >&2; echo final >&2; exit 1").unwrap_err();

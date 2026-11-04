@@ -1535,7 +1535,8 @@ fn zero(v: &Value) -> bool {
         || v.as_bool() == Some(false)
 }
 fn zero_usage(value: &Value) -> bool {
-    // Go emits its zero-valued usage struct on started model calls.
+    // journals from the Go implementation hold a zero-valued usage struct
+    // on started model calls.
     value.is_null()
         || value.as_object().is_some_and(|usage| {
             usage.iter().all(|(key, value)| match key.as_str() {
@@ -2182,7 +2183,8 @@ fn check_finding(f: &Value) -> Result<()> {
 }
 /// Stable identity shared by bug admission and the authoritative fold.
 pub fn bug_report_id(session: &str, request: &Value) -> String {
-    // Go marshals a struct in declaration order, including no empty details.
+    // ids from the Go implementation hash a struct marshalled in declaration
+    // order, with no empty details; this keeps them stable.
     let mut fields = vec![
         format!("\"summary\":{}", go_string(text(request, "summary").trim())),
         format!(
