@@ -86,12 +86,12 @@ pub(crate) use tab_stop::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use test::*;
 pub use text_system::*;
-pub use util::{FutureExt, Timeout, arc_cow::ArcCow};
+pub use util::arc_cow::ArcCow;
 pub use view::*;
 pub use window::*;
 
 use layout_engine::LayoutEngine;
-use std::{any::Any, borrow::BorrowMut, future::Future};
+use std::{any::Any, borrow::BorrowMut};
 
 /// The context trait, allows the different contexts in ev-gui to be used
 /// interchangeably for certain operations.
@@ -107,19 +107,6 @@ pub trait AppContext {
     )]
     fn new<T: 'static>(
         &mut self,
-        build_entity: impl FnOnce(&mut Context<T>) -> T,
-    ) -> Self::Result<Entity<T>>;
-
-    /// Reserve a slot for a entity to be inserted later.
-    /// The returned [Reservation] allows you to obtain the [EntityId] for the future entity.
-    fn reserve_entity<T: 'static>(&mut self) -> Self::Result<Reservation<T>>;
-
-    /// Insert a new entity in the app context based on a [Reservation] previously obtained from [`reserve_entity`].
-    ///
-    /// [`reserve_entity`]: Self::reserve_entity
-    fn insert_entity<T: 'static>(
-        &mut self,
-        reservation: Reservation<T>,
         build_entity: impl FnOnce(&mut Context<T>) -> T,
     ) -> Self::Result<Entity<T>>;
 
@@ -159,27 +146,6 @@ pub trait AppContext {
     ) -> Result<R>
     where
         T: 'static;
-
-    /// Spawn a future on a background thread
-    fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>
-    where
-        R: Send + 'static;
-
-    /// Read a global from this app context
-    fn read_global<G, R>(&self, callback: impl FnOnce(&G, &App) -> R) -> Self::Result<R>
-    where
-        G: Global;
-}
-
-/// Returned by [Context::reserve_entity] to later be passed to [Context::insert_entity].
-/// Allows you to obtain the [EntityId] for a entity before it is created.
-pub struct Reservation<T>(pub(crate) Slot<T>);
-
-impl<T: 'static> Reservation<T> {
-    /// Returns the [EntityId] that will be associated with the entity once it is inserted.
-    pub fn entity_id(&self) -> EntityId {
-        self.0.entity_id()
-    }
 }
 
 /// This trait is used for the different visual contexts in ev-gui that

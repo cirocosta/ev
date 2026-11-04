@@ -1,10 +1,10 @@
 use crate::Refineable;
+use crate::Window;
 use crate::{
-    AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Context, Element, ElementId,
-    Entity, EntityId, GlobalElementId, IntoElement, LayoutId, PaintIndex, Pixels,
-    PrepaintStateIndex, Render, Style, StyleRefinement, TextStyle, WeakEntity,
+    AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Element, ElementId, Entity,
+    EntityId, GlobalElementId, IntoElement, LayoutId, PaintIndex, Pixels, PrepaintStateIndex,
+    Render, Style, StyleRefinement, TextStyle, WeakEntity,
 };
-use crate::{Empty, Window};
 use anyhow::Result;
 use rustc_hash::FxHashSet;
 use std::mem;
@@ -338,14 +338,5 @@ mod any_view {
     ) -> AnyElement {
         let view = view.clone().downcast::<V>().unwrap();
         view.update(cx, |view, cx| view.render(window, cx).into_any_element())
-    }
-}
-
-/// A view that renders nothing
-pub struct EmptyView;
-
-impl Render for EmptyView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        Empty
     }
 }

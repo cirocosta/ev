@@ -16,11 +16,6 @@ pub(crate) struct MacDisplay(pub(crate) CGDirectDisplayID);
 unsafe impl Send for MacDisplay {}
 
 impl MacDisplay {
-    /// Get the screen with the given [`DisplayId`].
-    pub fn find_by_id(id: DisplayId) -> Option<Self> {
-        Self::all().find(|screen| screen.id() == id)
-    }
-
     /// Get the primary screen - the one with the menu bar, and whose bottom left
     /// corner is at the origin of the AppKit coordinate system.
     pub fn primary() -> Self {
