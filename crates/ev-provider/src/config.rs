@@ -365,15 +365,7 @@ impl Store {
     }
     fn overrides(&self, c: &mut Config) -> Vec<String> {
         let mut names = Vec::new();
-        for name in [
-            "EV_PROVIDER",
-            "EV_MODEL",
-            "EV_EFFORT",
-            "EV_ROUTINE_MODEL",
-            "EV_ROUTINES",
-            "EV_JEV",
-            "EV_VOICE",
-        ] {
+        for name in ["EV_PROVIDER", "EV_MODEL", "EV_EFFORT", "EV_ROUTINES"] {
             let Some(value) = self.environment.get(name).filter(|v| !v.is_empty()) else {
                 continue;
             };
@@ -392,19 +384,10 @@ impl Store {
                 }
                 "EV_MODEL" => c.defaults.work.model.clone_from(value),
                 "EV_EFFORT" => c.defaults.work.effort.clone_from(value),
-                "EV_ROUTINE_MODEL" => c.defaults.background.model.clone_from(value),
                 "EV_ROUTINES" if value == "off" => {
                     c.defaults.background.enabled = false;
                     c.defaults.decisions.enabled = false;
                 }
-                "EV_JEV" if value == "on" || value == "off" => {
-                    c.defaults.decisions.enabled = value == "on"
-                        && self
-                            .environment
-                            .get("EV_ROUTINES")
-                            .is_none_or(|v| v != "off");
-                }
-                "EV_VOICE" => c.defaults.realtime.voice.clone_from(value),
                 _ => continue,
             }
             names.push(name.into());
@@ -979,15 +962,12 @@ mod tests {
         assert!(validate(&c).is_err());
     }
     #[test]
-    fn disabled_background_overrides_take_precedence_over_audit_enable() {
+    fn routines_off_disables_background_and_decisions() {
         let temp = Scratch::new();
         let store = Store::new(
             temp.0.clone(),
             temp.0.join("codex"),
-            BTreeMap::from([
-                ("EV_ROUTINES".into(), "off".into()),
-                ("EV_JEV".into(), "on".into()),
-            ]),
+            BTreeMap::from([("EV_ROUTINES".into(), "off".into())]),
         );
         let c = store.effective().unwrap();
         assert!(!c.defaults.background.enabled);

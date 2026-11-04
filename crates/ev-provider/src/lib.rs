@@ -320,33 +320,6 @@ impl Factory {
                 ));
             }
         };
-        let override_name = match captured.adapter.as_str() {
-            "router" => "EV_ROUTER_URL",
-            "openrouter" => "EV_OPENROUTER_URL",
-            _ => "",
-        };
-        let base = if let Some(endpoint) = self
-            .environment
-            .get(override_name)
-            .filter(|s| !s.is_empty())
-        {
-            let url = url::Url::parse(endpoint)
-                .map_err(|_| Error::Protocol("invalid loopback provider override".into()))?;
-            if !config::safe_url(endpoint)
-                || !url.host_str().is_some_and(|s| {
-                    s == "localhost"
-                        || s.parse::<std::net::IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                })
-            {
-                return Err(Error::Protocol(
-                    "provider endpoint override must use a loopback host".into(),
-                ));
-            }
-            endpoint.as_str()
-        } else {
-            base
-        };
         let fallback = if captured.adapter == "router" {
             "zai-org/GLM-5.3-Flash"
         } else {
