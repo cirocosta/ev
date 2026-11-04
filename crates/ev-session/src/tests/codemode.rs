@@ -538,7 +538,7 @@ fn failed_reconciliation_append_keeps_children_and_parent_open() {
         owner.journal.fail_next_write_after(0);
         assert!(
             session
-                .end_turn(&mut owner, Usage::default(), Some("interrupted"), true)
+                .end_turn(&mut owner, None, Some("interrupted"), true)
                 .is_err()
         );
         assert_eq!(owner.state.open_nested_calls().len(), 3);

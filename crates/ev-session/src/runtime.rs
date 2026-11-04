@@ -62,7 +62,7 @@ impl Session {
             if owner.state.turn.as_deref() == Some(id.as_str()) {
                 let _ = self.end_turn(
                     &mut owner,
-                    Usage::default(),
+                    Some(Usage::default()),
                     Some(&error.to_string()),
                     false,
                 );
@@ -81,7 +81,12 @@ impl Session {
             match serde_json::from_value(owner.state.session["settings"].clone()) {
                 Ok(settings) => settings,
                 Err(error) => {
-                    let _ = self.end_turn(owner, Usage::default(), Some(&error.to_string()), false);
+                    let _ = self.end_turn(
+                        owner,
+                        Some(Usage::default()),
+                        Some(&error.to_string()),
+                        false,
+                    );
                     return;
                 }
             };
@@ -133,7 +138,7 @@ impl Session {
         }
         if owner.state.turn.as_deref() == Some(id) && owner.broken.is_none() {
             let interrupted = cancel.load(Ordering::Acquire);
-            let _ = self.end_turn(&mut owner, usage, error, interrupted);
+            let _ = self.end_turn(&mut owner, Some(usage), error, interrupted);
             if owner.broken.is_some() {
                 owner.recovery_usage = usage;
             }
@@ -1295,7 +1300,7 @@ impl Session {
     pub(crate) fn end_turn(
         &self,
         owner: &mut Inner,
-        usage: impl Into<Option<Usage>>,
+        usage: Option<Usage>,
         error: Option<&str>,
         interrupted: bool,
     ) -> Result<()> {
@@ -1375,7 +1380,7 @@ impl Session {
             ""
         };
         let mut end = json!({"id":id,"status":status,"error":error.unwrap_or(""),"reason":reason});
-        if let Some(usage) = usage.into() {
+        if let Some(usage) = usage {
             end["usage"] = json!(usage);
         }
         self.append(
@@ -1636,7 +1641,7 @@ mod compaction_tests {
         assert_eq!(ends.last().unwrap()["thinking"]["truncated"], true);
         assert!(lock(&session.inner).broken.is_none());
         session
-            .end_turn(&mut lock(&session.inner), Usage::default(), None, false)
+            .end_turn(&mut lock(&session.inner), None, None, false)
             .unwrap();
         assert!(lock(&session.inner).state.turn.is_none());
         assert_eq!(
@@ -2041,7 +2046,7 @@ mod compaction_tests {
         {
             let mut owner = lock(&session.inner);
             session
-                .end_turn(&mut owner, usage, Some(&error.to_string()), false)
+                .end_turn(&mut owner, Some(usage), Some(&error.to_string()), false)
                 .unwrap();
             assert_eq!(
                 owner.state.view.compaction_paused.as_deref(),

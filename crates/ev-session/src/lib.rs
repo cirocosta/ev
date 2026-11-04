@@ -1948,7 +1948,7 @@ impl Session {
         if owner.state.turn.is_some() {
             self.end_turn(
                 owner,
-                usage,
+                Some(usage),
                 Some(
                     cause
                         .as_ref()
