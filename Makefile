@@ -1,4 +1,4 @@
-.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-install view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
+.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -106,17 +106,6 @@ local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),
 local-app-install: export VIEW_BIN := $(VIEW_BIN)
 local-app-install: view
 	packaging/macos/install.sh
-
-view-install: view
-	install -d "$(BINDIR)"
-	@set -eu; \
-	stage=$$(mktemp "$(BINDIR)/.ev-view-install.XXXXXX"); \
-	trap 'rm -f "$$stage"' EXIT; \
-	trap 'exit 129' HUP; \
-	trap 'exit 130' INT; \
-	trap 'exit 143' TERM; \
-	install -m 0755 "$(VIEW_BIN)" "$$stage"; \
-	mv -f "$$stage" "$(BINDIR)/ev-view"
 
 view-check:
 	cargo fmt --all --check
