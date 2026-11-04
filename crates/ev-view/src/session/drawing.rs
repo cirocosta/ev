@@ -317,14 +317,7 @@ impl SessionView {
                     .call
                     .and_then(|call| self.children.get(&call))
                     .map_or(&self.machine, |child| &child.machine);
-                let card = div()
-                    .flex()
-                    .flex_col()
-                    .child(cards::peer_sent(key, tool, machine, details, view))
-                    .when(details, |card| {
-                        card.child(self.tool_card(ix, key, tool, view, cx))
-                    })
-                    .into_any_element();
+                let card = cards::peer_sent(key, tool, machine, details, view);
                 if top {
                     self.anchored(ix, whole, card, view)
                 } else {
@@ -2013,6 +2006,9 @@ mod provenance_tests;
 #[cfg(test)]
 #[path = "readability_tests.rs"]
 mod readability_tests;
+
+#[cfg(test)]
+mod peer_sent_tests;
 
 #[cfg(test)]
 mod tail_reveal_tests {
