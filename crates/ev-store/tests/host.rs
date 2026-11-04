@@ -74,16 +74,60 @@ fn oversized_instructions_are_skipped() {
         vec![b'a'; (64 << 10) + 1],
     )
     .unwrap();
+    let discovered = instructions::discover(
+        directory.path(),
+        directory.path().parent().unwrap(),
+        Path::new(""),
+    )
+    .unwrap();
+    assert_eq!(discovered.instruction_sources.len(), 1);
+    let skipped = &discovered.instruction_sources[0];
+    assert!(skipped.path.ends_with("AGENTS.md"));
+    assert!(skipped.text.starts_with("[skipped: "), "{}", skipped.text);
+    // the model reads the warning, not the file.
+    assert!(discovered.instructions.contains(&skipped.path));
+    assert!(!discovered.instructions.contains("aaaa"));
+}
+#[test]
+fn managed_instructions_warn_about_an_oversized_workspace_file() {
+    let directory = private_temp().unwrap();
+    fs::write(
+        directory.path().join("AGENTS.md"),
+        vec![b'a'; (64 << 10) + 1],
+    )
+    .unwrap();
+    let discovered = instructions::discover_managed(directory.path(), Path::new("")).unwrap();
     assert!(
-        instructions::discover(
-            directory.path(),
-            directory.path().parent().unwrap(),
-            Path::new("")
-        )
-        .unwrap()
-        .instruction_sources
-        .is_empty()
+        discovered.instruction_sources[0]
+            .text
+            .starts_with("[skipped: ")
     );
+    assert!(discovered.instructions.contains("Skipped instruction file"));
+}
+#[test]
+fn instructions_past_the_total_bound_warn_and_keep_their_order() {
+    let directory = private_temp().unwrap();
+    let home = directory.path().join("home");
+    let mut cwd = home.clone();
+    let mut files = 0;
+    // five near the per-file limit overflow the total at the fifth.
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        cwd = cwd.join(name);
+        fs::create_dir_all(&cwd).unwrap();
+        fs::write(cwd.join("AGENTS.md"), name.repeat(60 << 10)).unwrap();
+        files += 1;
+    }
+    fs::write(cwd.join("AGENTS.md"), "leaf").unwrap();
+    let discovered = instructions::discover(&cwd, &home, Path::new("")).unwrap();
+    let sources = &discovered.instruction_sources;
+    assert_eq!(sources.len(), files);
+    assert!(sources[3].text.starts_with('d'));
+    // the small leaf would fit; the order stays that of the ancestors.
+    for source in &sources[4..] {
+        assert!(source.text.starts_with("[skipped: "), "{}", source.path);
+        assert!(discovered.instructions.contains(&source.path));
+    }
+    assert!(!discovered.instructions.contains("leaf"));
 }
 #[test]
 fn routine_results_are_durable_and_reject_path_escape() {

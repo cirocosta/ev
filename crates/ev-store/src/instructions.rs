@@ -4,6 +4,7 @@ use crate::{Result, invalid};
 use cap_std::fs::OpenOptionsExt as _;
 use serde::{Deserialize, Serialize};
 use std::{
+    fmt::Write as _,
     fs::OpenOptions,
     io::Read,
     os::unix::fs::OpenOptionsExt,
@@ -67,24 +68,20 @@ pub fn discover_managed(workspace: &Path, config: &Path) -> Result<Discovery> {
         Ok(file) => file.into_std(),
         Err(_) => return Ok(result),
     };
-    if let Ok(text) = read_instruction(file) {
-        append_source(&mut result, &path, &text);
-    }
+    add_source(&mut result, &path, read_instruction(file), &mut false);
     result.instructions = result.instructions.trim().into();
     Ok(result)
 }
 fn read_sources(paths: Vec<PathBuf>) -> Discovery {
     let mut result = Discovery::default();
+    let mut full = false;
     for path in paths {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
             .open(&path);
-        if let Ok(file) = file
-            && let Ok(text) = read_instruction(file)
-            && !append_source(&mut result, &path, &text)
-        {
-            break;
+        if let Ok(file) = file {
+            add_source(&mut result, &path, read_instruction(file), &mut full);
         }
     }
     result.instructions = result.instructions.trim().into();
@@ -103,6 +100,28 @@ fn read_instruction(file: std::fs::File) -> Result<String> {
         return Err(invalid("instruction file exceeds 65536 bytes"));
     }
     String::from_utf8(bytes).map_err(|_| invalid("instruction file is not UTF-8"))
+}
+/// Adds a file's instructions, or says why they are missing: the user reads
+/// the sources and the model the instructions. Past the total bound no later
+/// file is added, even one that would fit.
+fn add_source(result: &mut Discovery, path: &Path, read: Result<String>, full: &mut bool) {
+    let why = match read {
+        Ok(text) if !*full && append_source(result, path, &text) => return,
+        Ok(_) => {
+            *full = true;
+            format!("instructions exceed {MAX_TOTAL} bytes in total")
+        }
+        Err(error) => error.to_string(),
+    };
+    let path = path.to_string_lossy().into_owned();
+    let _ = write!(
+        result.instructions,
+        "Skipped instruction file {path}: {why}\n\n"
+    );
+    result.instruction_sources.push(Source {
+        path,
+        text: format!("[skipped: {why}]"),
+    });
 }
 fn append_source(result: &mut Discovery, path: &Path, text: &str) -> bool {
     if text.is_empty() {
