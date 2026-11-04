@@ -1236,20 +1236,15 @@ impl Session {
         );
         Ok(())
     }
-    pub fn subscribe(self: &Arc<Self>, after: u64, claim: &str) -> Result<Subscription> {
-        self.subscribe_as(after, claim, false)
+    pub fn subscribe(self: &Arc<Self>, after: u64) -> Result<Subscription> {
+        self.subscribe_as(after, false)
     }
     /// Subscribe without keeping the session loaded or counting as
     /// activity: an unload ends the subscription, after its queued frames.
     pub fn subscribe_passive(self: &Arc<Self>, after: u64) -> Result<Subscription> {
-        self.subscribe_as(after, "", true)
+        self.subscribe_as(after, true)
     }
-    fn subscribe_as(
-        self: &Arc<Self>,
-        after: u64,
-        claim: &str,
-        passive: bool,
-    ) -> Result<Subscription> {
+    fn subscribe_as(self: &Arc<Self>, after: u64, passive: bool) -> Result<Subscription> {
         let mut owner = lock(&self.inner);
         // a passive subscriber of a stopping session attaches again once
         // it unloads; a closed session still replays.
@@ -1270,14 +1265,6 @@ impl Session {
         let replay = owner.journal.lines()
             [usize::try_from(after).expect("validated replay cursor")..]
             .to_vec();
-        // a closed session still replays to a claiming viewer, unclaimed.
-        if !claim.is_empty() && claimable(&owner) {
-            claim.clone_into(&mut owner.controller);
-            self.broadcast(
-                &mut owner,
-                frame("control", "control", json!({"client":claim})),
-            );
-        }
         let (sender, receiver) = flume::bounded(1024);
         owner.next_subscriber += 1;
         let id = owner.next_subscriber;

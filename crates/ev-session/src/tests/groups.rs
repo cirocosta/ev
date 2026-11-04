@@ -70,7 +70,7 @@ fn a_group_publishes_each_record_once_in_order_after_one_sync() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let path = manager.path(text(&session.info(), "id"));
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     let size = fs::metadata(&path).unwrap().len();
     {
         let mut owner = lock(&session.inner);
@@ -103,7 +103,7 @@ fn a_refused_record_ends_the_group_after_writing_the_ones_before_it() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let path = manager.path(text(&session.info(), "id"));
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     {
         let mut owner = lock(&session.inner);
         // a second start while the first turn runs is refused, as it would
@@ -156,7 +156,7 @@ fn a_failed_group_sync_holds_the_group_until_repair_writes_it_as_a_unit() {
     let id = text(&session.info(), "id").to_owned();
     let path = manager.path(&id);
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     let durable = fs::read(&path).unwrap();
     {
         let mut owner = lock(&session.inner);
@@ -360,7 +360,7 @@ fn a_write_torn_inside_a_group_is_replaced_by_the_group_on_repair() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
     let path = manager.path(text(&session.info(), "id"));
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     let durable = fs::read(&path).unwrap();
     {
         let mut owner = lock(&session.inner);
@@ -470,7 +470,7 @@ fn the_changed_callback_runs_once_per_record_after_the_group_is_published() {
         )
         .unwrap();
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     *lock(&receiver) = Some(subscription.receiver.clone());
     lock(&calls).clear();
     {
@@ -705,7 +705,7 @@ fn a_read_group_records_its_results_with_one_sync() {
         fs::write(root.join(name), format!("{name}\n")).unwrap();
     }
     let before = lock(&session.inner).state.last_seq;
-    let subscription = session.subscribe(before, "").unwrap();
+    let subscription = session.subscribe(before).unwrap();
     let syncs = lock(&session.inner).journal.syncs;
     session.submit("client", input("read three files")).unwrap();
     done(&session);

@@ -389,7 +389,7 @@ fn fanout(session: &Arc<Session>, name: &str, event: &Arc<Value>) {
         let subscriptions: Vec<_> = (0..subscribers)
             .map(|_| {
                 let after = lock(&session.inner).journal.len() as u64;
-                session.subscribe(after, "").unwrap()
+                session.subscribe(after).unwrap()
             })
             .collect();
         let case = format!("{name} x{subscribers}");

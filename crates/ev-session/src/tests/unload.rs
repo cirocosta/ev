@@ -84,7 +84,7 @@ fn busy_or_recent_sessions_stay_loaded() {
             .is_some_and(|s| text(&s.info(), "status") == "idle")
     });
     // a subscriber keeps it loaded without holding it.
-    let subscription = manager.get(&id).unwrap().subscribe(0, "").unwrap();
+    let subscription = manager.get(&id).unwrap().subscribe(0).unwrap();
     thread::sleep(Duration::from_millis(20));
     assert_eq!(manager.unload_idle(Duration::ZERO).len(), 0);
     drop(subscription);
@@ -168,7 +168,7 @@ fn unloads_racing_subscriptions_keep_subscribers_on_the_loaded_session() {
         let unloads = scope.spawn(|| unloader(&manager, &stop));
         let mut records = before.len();
         for n in 0..200 {
-            let mut subscription = manager.get(&id).unwrap().subscribe(0, "").unwrap();
+            let mut subscription = manager.get(&id).unwrap().subscribe(0).unwrap();
             assert_eq!(subscription.take_replay().unwrap().len(), records);
             // an append while subscribed reaches this subscriber: the
             // session it listens to stays the loaded one.
@@ -422,7 +422,7 @@ fn an_unloaded_session_object_writes_nothing() {
         closed(session.append(&mut owner, "meta", "meta", json!({}), AppendClass::Normal));
         closed(session.repair_storage(&mut owner));
     }
-    closed(session.subscribe(0, "").map(drop));
+    closed(session.subscribe(0).map(drop));
     assert_eq!(fs::read(manager.path(&id)).unwrap(), before);
     // another owner may open the journal.
     drop(Journal::open(&manager.path(&id)).unwrap());
@@ -449,7 +449,7 @@ fn weak_references_upgraded_across_unloads_write_nothing_stale() {
                 Ok(()) => written += 1,
                 Err(error) => assert_eq!(error.code, ErrorCode::Closed, "{error:?}"),
             }
-            if let Err(error) = session.subscribe(0, "") {
+            if let Err(error) = session.subscribe(0) {
                 assert_eq!(error.code, ErrorCode::Closed, "{error:?}");
             }
             drop(session);

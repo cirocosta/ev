@@ -110,9 +110,8 @@ fn environment(app: &crate::App, supplied: Vec<String>) -> Vec<String> {
 pub(crate) fn events(call: Call) -> Pending {
     Box::pin(async move {
         let after = call.after()?;
-        let claim = (call.query("claim") == "1").then_some(call.client);
         let id = call.params.into_iter().next().unwrap_or_default();
-        crate::stream::events(call.app, id, after, claim).await
+        crate::stream::events(call.app, id, after).await
     })
 }
 

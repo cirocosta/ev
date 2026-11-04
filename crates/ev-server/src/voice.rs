@@ -332,7 +332,7 @@ impl VoiceHost for Host {
     }
 }
 fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error> {
-    let mut subscription = session.subscribe(0, "")?;
+    let mut subscription = session.subscribe(0)?;
     let replay = subscription.take_replay()?;
     let mut after = replay
         .last()
@@ -363,7 +363,7 @@ fn local_events(session: Arc<ev_session::Session>) -> Result<TargetEvents, Error
                 }
                 Err(_) if subscription.receiver.is_disconnected() => {
                     drop(subscription);
-                    subscription = match session.subscribe(after, "") {
+                    subscription = match session.subscribe(after) {
                         Ok(subscription) => subscription,
                         Err(error) => {
                             let _ = sender.try_send(Arc::new(

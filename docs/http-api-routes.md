@@ -47,7 +47,7 @@ unknown one 404.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /events?after=N&claim=1` | replay and follow; see [Session events](http-api.md#session-events) |
+| `GET /events?after=N` | replay and follow; see [Session events](http-api.md#session-events) |
 | `POST /claim` | take control; body ignored |
 | `POST /inputs` | ctl; submit `{id, text, mode, review, attachments, voice, resume}`; `mode` is `steer` or `queue` |
 | `DELETE /inputs/{input}` | ctl; withdraw a queued input |

@@ -201,10 +201,8 @@ async fn follow(app: App) -> Result<Response, ServerError> {
         json!({"type":"snapshot","version":initial.version,"notifications":initial.notifications});
     Ok(crate::stream::values(
         app,
-        Vec::new(),
         vec![snapshot],
         crate::stream::Source::Notifications(subscription),
-        || json!({"type":"ping"}),
     ))
 }
 pub(crate) fn read(call: &Call) -> Reply {
