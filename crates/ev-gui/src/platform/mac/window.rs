@@ -1066,17 +1066,6 @@ impl PlatformWindow for MacWindow {
         false
     }
 
-    fn get_title(&self) -> String {
-        unsafe {
-            let title: id = msg_send![self.0.lock().native_window, title];
-            if title.is_null() {
-                "".to_string()
-            } else {
-                title.to_str().to_string()
-            }
-        }
-    }
-
     fn set_app_id(&mut self, _app_id: &str) {}
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {

@@ -351,8 +351,8 @@ impl AsyncWindowContext {
         T: Clone + Into<PromptButton>,
     {
         self.window
-            .update(self, |_, window, cx| {
-                window.prompt(level, message, detail, answers, cx)
+            .update(self, |_, window, _| {
+                window.prompt(level, message, detail, answers)
             })
             .unwrap_or_else(|_| oneshot::channel().1)
     }

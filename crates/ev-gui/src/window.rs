@@ -4061,7 +4061,6 @@ impl Window {
         message: &str,
         detail: Option<&str>,
         answers: &[T],
-        _cx: &mut App,
     ) -> oneshot::Receiver<usize>
     where
         T: Clone + Into<PromptButton>,
@@ -4162,12 +4161,6 @@ impl Window {
     /// This is macOS specific.
     pub fn titlebar_double_click(&self) {
         self.platform_window.titlebar_double_click();
-    }
-
-    /// Gets the window's title at the platform level.
-    /// This is macOS specific.
-    pub fn window_title(&self) -> String {
-        self.platform_window.get_title()
     }
 
     /// For testing: set the current modifier keys state.

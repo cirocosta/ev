@@ -135,8 +135,7 @@ window. `cx.update(|window, cx| ...)` gives you `&mut Window` and
   `simulate_event(event)` for any `InputEvent`, such as a
   `ScrollWheelEvent`. `dispatch_action(action)` sends an action to the
   focused node. Each runs until parked afterwards.
-- Window: `simulate_resize`, `deactivate_window`, `simulate_close`,
-  `window_title`.
+- Window: `simulate_resize`, `deactivate_window`, `simulate_close`.
 - Drawing: `cx.update(|window, cx| window.draw(cx).clear())` draws one
   frame now. `draw(origin, space, |window, cx| element)` lays out, prepaints
   and paints a single element outside any view, then refreshes the window.
