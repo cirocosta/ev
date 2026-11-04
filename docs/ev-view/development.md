@@ -23,7 +23,6 @@ Darwin.
 | Target | What it runs |
 |---|---|
 | `make view` | `cargo build --profile $(VIEW_PROFILE) -p ev-view` |
-| `make view-run` | `cargo run --release -p ev-view` |
 | `make view-install` | `make view`, then installs `ev-view` into `BINDIR` (default `~/.cargo/bin`) through a temporary file and `mv` |
 | `make dev-install` | `make install` with release debug info and incremental builds off |
 

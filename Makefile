@@ -1,4 +1,4 @@
-.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-run view-install view-check view-test view-perf view-perf-baseline server-perf server-scale mermaid mermaid-install macos-app macos-icon macos-test
+.PHONY: workers install dev-install test test-short test-install check check-modules docs-check fmt validate validate-install view view-install view-check view-test view-perf view-perf-baseline server-perf server-scale macos-app macos-icon macos-test
 
 INSTALL_WORKERS ?=
 BINDIR ?= $(HOME)/.cargo/bin
@@ -100,9 +100,6 @@ validate-install: validate
 view:
 	cargo build --profile $(VIEW_PROFILE) -p ev-view
 
-view-run:
-	cargo run --release -p ev-view
-
 .PHONY: local-app-install
 local-app-install: export BINDIR := $(if $(filter environment,$(origin BINDIR)),$(value BINDIR),$(BINDIR))
 local-app-install: export APPDIR := $(if $(filter environment,$(origin APPDIR)),$(value APPDIR),$(APPDIR))
@@ -127,13 +124,6 @@ view-check:
 
 view-test:
 	cargo test $(VIEW_PACKAGES)
-
-mermaid:
-	cargo build --release -p ev-mermaid --bin ev-mermaid
-
-mermaid-install: mermaid
-	install -d "$(BINDIR)"
-	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev-mermaid" "$(BINDIR)/ev-mermaid"
 
 # frame measurements need a quiet macOS GUI session. Preserve the baseline unless
 # an intentional change to expected performance is explained with measurements.

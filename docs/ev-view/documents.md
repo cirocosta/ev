@@ -137,8 +137,8 @@ How a diagram draws
   diagram opens it larger in a modal that Escape closes
   ([session/visuals.rs](../../crates/ev-view/src/session/visuals.rs)).
 
-To check diagrams outside the viewer, `make mermaid` builds the `ev-mermaid`
-CLI ([main.rs](../../crates/ev-mermaid/src/main.rs)) with `validate` and
+To check diagrams outside the viewer, `cargo build --release -p ev-mermaid`
+builds the `ev-mermaid` CLI ([main.rs](../../crates/ev-mermaid/src/main.rs)) with `validate` and
 `convert` subcommands.
 
 ## SVG: bounded untrusted rendering
