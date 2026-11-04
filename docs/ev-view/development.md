@@ -240,7 +240,7 @@ make macos-test   # macOS only: syntax, plist, launcher, and rejected inputs
 [bundle.sh](../../packaging/macos/bundle.sh) script, which refuses to run
 off macOS:
 
-- installs `ev` and `ev-validate` into private staging, never into your
+- installs `ev` into private staging, never into your
   install directory;
 - checks each binary has only the native architecture slice, a deployment
   target of macOS 13.0 or earlier, and no non-system libraries;

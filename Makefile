@@ -1,6 +1,6 @@
 .PHONY: fmt check check-modules docs-check shell-fmt shell-check swift-fmt swift-check swift-format-version \
 	test test-short test-install view view-check view-test view-perf view-perf-baseline \
-	install dev-install local-app-install validate-install workers server-perf server-scale \
+	install dev-install local-app-install workers server-perf server-scale \
 	macos-app macos-icon macos-test
 
 BINDIR ?= $(HOME)/.cargo/bin
@@ -79,11 +79,6 @@ test-short: test-install
 test-install:
 	sh scripts/test-install.sh
 	sh scripts/test-local-app-install.sh
-
-validate-install:
-	cargo build --release -p ev-validate
-	install -d "$(BINDIR)"
-	install -m 0755 "$(CARGO_TARGET_DIR)/release/ev-validate" "$(BINDIR)/ev-validate"
 
 view:
 	cargo build --profile $(VIEW_PROFILE) -p ev-view

@@ -27,27 +27,27 @@ check_binary() {
     fi
 }
 
-# assemble_app APP CLI VALIDATOR VIEWER
+# assemble_app APP CLI VIEWER
 assemble_app() {
-    local app="$1" cli="$2" validator="$3" viewer="$4" binary
+    local app="$1" cli="$2" viewer="$3" binary
     local macos="$app/Contents/MacOS" plist="$app/Contents/Info.plist"
     [ -f packaging/macos/ev.icns ] || fail 'missing packaging/macos/ev.icns; run make macos-icon'
     mkdir -p "$macos" "$app/Contents/Resources"
-    cp "$cli" "$validator" "$viewer" packaging/macos/ev-launch "$macos/"
+    cp "$cli" "$viewer" packaging/macos/ev-launch "$macos/"
     # macOS treats directories in MacOS as nested code, including Linux workers.
     # seal the immutable bundle as resources and expose it beside the CLI.
     if [ -d "$work/bin/ev-workers" ]; then
         cp -R "$work/bin/ev-workers" "$app/Contents/Resources/"
         ln -s ../Resources/ev-workers "$macos/ev-workers"
     fi
-    chmod 755 "$macos/ev" "$macos/ev-validate" "$macos/ev-view" "$macos/ev-launch"
+    chmod 755 "$macos/ev" "$macos/ev-view" "$macos/ev-launch"
     # worker bytes are bound by the manifest; do not re-sign or mutate them.
     cp packaging/macos/Info.plist "$plist"
     cp packaging/macos/ev.icns "$app/Contents/Resources/"
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$plist"
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build" "$plist"
     plutil -lint "$plist"
-    for binary in ev ev-view ev-validate; do
+    for binary in ev ev-view; do
         codesign --force --sign - "$macos/$binary"
     done
     codesign --force --sign - "$app"
@@ -55,7 +55,7 @@ assemble_app() {
 }
 
 main() {
-    local root viewer cli validator binary app archive
+    local root viewer cli binary app archive
     version=${MACOS_VERSION-0.1.0}
     build=${MACOS_BUILD-1}
     check_versions
@@ -70,14 +70,12 @@ main() {
     trap 'rm -rf "$work"' EXIT HUP INT TERM
     # install only into private staging, never into the user install directory.
     make install INSTALL_VIEW= BINDIR="$work/bin"
-    make validate-install BINDIR="$work/bin"
     cli=$work/bin/ev
-    validator=$work/bin/ev-validate
-    for binary in "$cli" "$validator" "$viewer"; do
+    for binary in "$cli" "$viewer"; do
         check_binary "$binary"
     done
     app=$work/ev.app
-    assemble_app "$app" "$cli" "$validator" "$viewer"
+    assemble_app "$app" "$cli" "$viewer"
     archive="ev-$version-macos-$arch.zip"
     ditto -c -k --sequesterRsrc --keepParent "$app" "$work/$archive"
     # replace the previous local bundle only after signing and archiving succeed.

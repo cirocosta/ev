@@ -52,10 +52,7 @@ pub fn fence_closed(block: &str) -> bool {
 /// Infrastructure limits reject the request instead of blaming diagram content.
 pub fn check(request: &Request) -> Result<Response, String> {
     if request.version != VERSION {
-        return Err(
-            "visual validator protocol mismatch; install matching ev and ev-validate binaries"
-                .into(),
-        );
+        return Err("visual validator protocol mismatch".into());
     }
     if request.markdown.len() > MAX_REQUEST {
         return Err("visual validation request exceeds 4 MiB".into());
