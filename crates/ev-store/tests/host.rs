@@ -69,40 +69,28 @@ fn managed_instructions_confine_symlinks_and_never_read_state_ancestors() {
 #[test]
 fn oversized_instructions_are_skipped() {
     let directory = private_temp().unwrap();
-    fs::write(
-        directory.path().join("AGENTS.md"),
-        vec![b'a'; (64 << 10) + 1],
-    )
-    .unwrap();
-    let discovered = instructions::discover(
-        directory.path(),
-        directory.path().parent().unwrap(),
-        Path::new(""),
-    )
-    .unwrap();
-    assert_eq!(discovered.instruction_sources.len(), 1);
-    let skipped = &discovered.instruction_sources[0];
-    assert!(skipped.path.ends_with("AGENTS.md"));
-    assert!(skipped.text.starts_with("[skipped: "), "{}", skipped.text);
-    // the model reads the warning, not the file.
-    assert!(discovered.instructions.contains(&skipped.path));
-    assert!(!discovered.instructions.contains("aaaa"));
-}
-#[test]
-fn managed_instructions_warn_about_an_oversized_workspace_file() {
-    let directory = private_temp().unwrap();
-    fs::write(
-        directory.path().join("AGENTS.md"),
-        vec![b'a'; (64 << 10) + 1],
-    )
-    .unwrap();
-    let discovered = instructions::discover_managed(directory.path(), Path::new("")).unwrap();
-    assert!(
-        discovered.instruction_sources[0]
-            .text
-            .starts_with("[skipped: ")
-    );
-    assert!(discovered.instructions.contains("Skipped instruction file"));
+    let path = directory.path();
+    fs::write(path.join("AGENTS.md"), vec![b'a'; (64 << 10) + 1]).unwrap();
+    for (name, discovered) in [
+        (
+            "discover",
+            instructions::discover(path, path.parent().unwrap(), Path::new("")),
+        ),
+        (
+            "discover_managed",
+            instructions::discover_managed(path, Path::new("")),
+        ),
+    ] {
+        let discovered = discovered.unwrap();
+        assert_eq!(discovered.instruction_sources.len(), 1, "{name}");
+        let skipped = &discovered.instruction_sources[0];
+        assert!(skipped.path.ends_with("AGENTS.md"), "{name}");
+        assert!(skipped.text.starts_with("[skipped: "), "{name}");
+        // the model reads the warning, not the file.
+        let warning = format!("Skipped instruction file {}", skipped.path);
+        assert!(discovered.instructions.contains(&warning), "{name}");
+        assert!(!discovered.instructions.contains("aaaa"), "{name}");
+    }
 }
 #[test]
 fn instructions_past_the_total_bound_warn_and_keep_their_order() {
