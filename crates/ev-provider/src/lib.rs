@@ -828,18 +828,6 @@ pub(crate) fn fault(
 
 #[cfg(test)]
 mod integration_tests;
-/// A name no other test of this run uses: the clock alone can repeat,
-/// since macOS reads it in microseconds.
-#[cfg(test)]
-pub(crate) fn unique() -> String {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    format!(
-        "{}-{}-{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
 
 pub(crate) async fn read_response(
     mut response: reqwest::Response,

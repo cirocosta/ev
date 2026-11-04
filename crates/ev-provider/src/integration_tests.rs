@@ -14,19 +14,6 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 
-struct Scratch(PathBuf);
-impl Scratch {
-    fn new() -> Self {
-        let p = std::env::temp_dir().join(format!("ev-provider-fixture-{}", crate::unique()));
-        fs::create_dir_all(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 fn read_request(stream: &mut TcpStream) -> Vec<u8> {
     // accepted sockets can inherit the listener's nonblocking mode on macOS.
     stream.set_nonblocking(false).unwrap();
@@ -236,10 +223,10 @@ fn credential_echo_is_masked_in_provider_errors() {
 }
 #[test]
 fn codex_cli_login_is_read_only_and_full_output_replays() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let token=format!("a.{}.c",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"exp":chrono::Utc::now().timestamp()+3600,"https://api.openai.com/auth":{"chatgpt_account_id":"account"}})).unwrap()));
     let auth=serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account","refresh_token":"never-rotate"}})).unwrap();
-    auth::replace(&temp.0.join("auth.json"), &auth).unwrap();
+    auth::replace(&temp.path().join("auth.json"), &auth).unwrap();
     let body = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":12,"output_tokens":2}}}),
     );
@@ -247,8 +234,8 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
     let provider = codex::Codex::new(codex::Config {
         model: "m".into(),
         effort: "high".into(),
-        home: temp.0.join("ev"),
-        codex_home: temp.0.clone(),
+        home: temp.path().join("ev"),
+        codex_home: temp.path().to_path_buf(),
         version: "fixture".into(),
     })
     .unwrap()
@@ -267,7 +254,7 @@ fn codex_cli_login_is_read_only_and_full_output_replays() {
     assert_eq!(response.message.text, "done");
     assert_eq!(response.message.phase, "final_answer");
     assert_eq!(response.message.replay.unwrap().provider, "codex-output");
-    assert_eq!(fs::read(temp.0.join("auth.json")).unwrap(), auth);
+    assert_eq!(fs::read(temp.path().join("auth.json")).unwrap(), auth);
     handle.join().unwrap();
 }
 #[derive(Default)]
@@ -298,8 +285,8 @@ impl claude::Host for ClaudeHost {
         Ok(true)
     }
 }
-fn script(temp: &Scratch, body: &str) -> claude::Claude {
-    let path = temp.0.join("claude");
+fn script(temp: &tempfile::TempDir, body: &str) -> claude::Claude {
+    let path = temp.path().join("claude");
     fs::write(&path,format!("#!/bin/sh\nread -r init\nprintf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"ev-initialize\",\"subtype\":\"success\"}}}}'\nread -r input\n{body}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     claude::Claude {
@@ -309,7 +296,7 @@ fn script(temp: &Scratch, body: &str) -> claude::Claude {
 }
 #[test]
 fn claude_handshake_records_approved_tool_and_deduplicates_streamed_text() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let provider = script(
         &temp,
         r#"
@@ -333,7 +320,7 @@ FRAMES
     let usage = provider
         .run(
             &Request::default(),
-            &temp.0,
+            temp.path(),
             &BTreeMap::new(),
             &AtomicBool::new(false),
             &mut host,
@@ -351,7 +338,7 @@ FRAMES
 }
 #[test]
 fn claude_cancellation_reader_unblocks_pending_approval() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let provider = script(
         &temp,
         r#"
@@ -369,7 +356,7 @@ printf '%s\n' '{"type":"result","subtype":"success"}'
     provider
         .run(
             &Request::default(),
-            &temp.0,
+            temp.path(),
             &BTreeMap::new(),
             &AtomicBool::new(false),
             &mut host,
@@ -396,15 +383,15 @@ fn wait_for_marker<T>(marker: &Path, run: &std::thread::ScopedJoinHandle<'_, T>)
 /// How long a Claude run takes to return after `cancel` sets its flag,
 /// while Claude Code is still working on its answer.
 fn claude_cancel_latency(cancel: fn(&AtomicBool)) -> Duration {
-    let temp = Scratch::new();
-    let started = temp.0.join("started");
+    let temp = tempfile::tempdir().unwrap();
+    let started = temp.path().join("started");
     let provider = script(&temp, &format!(": > '{}'\nsleep 30", started.display()));
     let flag = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let caller = scope.spawn(|| {
             let result = provider.run(
                 &Request::default(),
-                &temp.0,
+                temp.path(),
                 &BTreeMap::new(),
                 &flag,
                 &mut ClaudeHost::default(),
@@ -438,8 +425,8 @@ fn a_claude_run_sees_an_unsignalled_cancel_by_the_recheck() {
 /// How long a Claude run takes from start to end when Claude Code writes
 /// `frames` ignored frames at once before its result.
 fn claude_burst(frames: usize) -> Duration {
-    let temp = Scratch::new();
-    let burst = temp.0.join("burst");
+    let temp = tempfile::tempdir().unwrap();
+    let burst = temp.path().join("burst");
     fs::write(&burst, "{\"type\":\"system\"}\n".repeat(frames)).unwrap();
     let provider = script(
         &temp,
@@ -452,7 +439,7 @@ fn claude_burst(frames: usize) -> Duration {
     provider
         .run(
             &Request::default(),
-            &temp.0,
+            temp.path(),
             &BTreeMap::new(),
             &AtomicBool::new(false),
             &mut ClaudeHost::default(),
@@ -475,10 +462,10 @@ fn a_claude_run_takes_a_burst_beyond_its_channel_without_pauses() {
 }
 #[test]
 fn a_cancel_stops_a_reader_waiting_for_room_in_the_channel() {
-    let temp = Scratch::new();
-    let burst = temp.0.join("burst");
+    let temp = tempfile::tempdir().unwrap();
+    let burst = temp.path().join("burst");
     fs::write(&burst, "{\"type\":\"system\"}\n".repeat(1000)).unwrap();
-    let started = temp.0.join("started");
+    let started = temp.path().join("started");
     // the run waits on its host's approval while frames fill the channel.
     let provider = script(
         &temp,
@@ -500,7 +487,7 @@ sleep 30"#,
             };
             let result = provider.run(
                 &Request::default(),
-                &temp.0,
+                temp.path(),
                 &BTreeMap::new(),
                 &flag,
                 &mut host,
@@ -519,7 +506,7 @@ sleep 30"#,
 }
 #[test]
 fn claude_cannot_record_unapproved_native_tool_work() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let provider = script(
         &temp,
         r#"printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"unapproved execution"}]}}'"#,
@@ -529,7 +516,7 @@ fn claude_cannot_record_unapproved_native_tool_work() {
         provider
             .run(
                 &Request::default(),
-                &temp.0,
+                temp.path(),
                 &BTreeMap::new(),
                 &AtomicBool::new(false),
                 &mut host
@@ -696,10 +683,10 @@ fn claude_history_of_a_later_turn_repeats_the_earlier_blocks() {
 
 #[test]
 fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let token=format!("a.{}.c",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&json!({"exp":chrono::Utc::now().timestamp()+3600,"https://api.openai.com/auth":{"chatgpt_account_id":"account"}})).unwrap()));
     auth::replace(
-        &temp.0.join("auth.json"),
+        &temp.path().join("auth.json"),
         &serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account"}}))
             .unwrap(),
     )
@@ -711,8 +698,8 @@ fn failed_completion_preserves_consumed_tokens_for_budget_accounting() {
     let provider = codex::Codex::new(codex::Config {
         model: "m".into(),
         effort: "low".into(),
-        home: temp.0.join("ev"),
-        codex_home: temp.0.clone(),
+        home: temp.path().join("ev"),
+        codex_home: temp.path().to_path_buf(),
         version: "fixture".into(),
     })
     .unwrap()
@@ -767,12 +754,12 @@ fn scoped_output_caps_reach_chat_wire_and_invalid_values_fail_locally() {
     let wire: Value = serde_json::from_slice(&requests[0][split..]).unwrap();
     assert_eq!(wire["max_completion_tokens"], 4096);
     assert!(wire.get("max_tokens").is_none());
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let codex = codex::Codex::new(codex::Config {
         model: "m".into(),
         effort: "low".into(),
-        home: temp.0.join("ev"),
-        codex_home: temp.0.clone(),
+        home: temp.path().join("ev"),
+        codex_home: temp.path().to_path_buf(),
         version: "fixture".into(),
     })
     .unwrap();
@@ -852,7 +839,7 @@ fn malformed_claude_stdout_cancels_a_host_waiting_for_approval() {
             Ok(false)
         }
     }
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let provider = script(
         &temp,
         r#"
@@ -861,7 +848,7 @@ while ! test -f "$WAIT_MARKER"; do sleep 0.005; done
 printf '%s\n' '{invalid json'
 "#,
     );
-    let marker = temp.0.join("waiting");
+    let marker = temp.path().join("waiting");
     let environment =
         BTreeMap::from([("WAIT_MARKER".into(), marker.to_string_lossy().into_owned())]);
     let mut host = WaitingHost { marker };
@@ -870,7 +857,7 @@ printf '%s\n' '{invalid json'
         provider
             .run(
                 &Request::default(),
-                &temp.0,
+                temp.path(),
                 &environment,
                 &AtomicBool::new(false),
                 &mut host
@@ -904,7 +891,7 @@ fn provider_errors_preserve_operator_recovery_hints_without_echoing_keys() {
     }
 }
 
-fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
+fn codex_fixture(temp: &tempfile::TempDir, address: &str) -> codex::Codex {
     let token = format!(
         "a.{}.c",
         URL_SAFE_NO_PAD.encode(
@@ -912,7 +899,7 @@ fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
         )
     );
     auth::replace(
-        &temp.0.join("auth.json"),
+        &temp.path().join("auth.json"),
         &serde_json::to_vec(&json!({"tokens":{"access_token":token,"account_id":"account"}}))
             .unwrap(),
     )
@@ -920,8 +907,8 @@ fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
     codex::Codex::new(codex::Config {
         model: "m".into(),
         effort: "low".into(),
-        home: temp.0.join("ev"),
-        codex_home: temp.0.clone(),
+        home: temp.path().join("ev"),
+        codex_home: temp.path().to_path_buf(),
         version: "fixture".into(),
     })
     .unwrap()
@@ -930,7 +917,7 @@ fn codex_fixture(temp: &Scratch, address: &str) -> codex::Codex {
 }
 #[test]
 fn codex_compresses_large_bodies_and_falls_back_when_refused() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let done = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1}}}),
     );
@@ -981,7 +968,7 @@ fn checkpoint() -> String {
 }
 #[test]
 fn codex_compaction_retries_transient_failure() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let (address, handle, count) = server(vec![
         (503, "{\"error\":{\"message\":\"busy\"}}".into()),
         (200, checkpoint()),
@@ -1000,7 +987,7 @@ fn codex_compaction_retries_transient_failure() {
 }
 #[test]
 fn codex_compaction_exhausts_three_attempts_with_causal_error() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let (address, handle, _) = server(vec![
         (503, "{\"error\":{\"message\":\"still busy\"}}".into());
         3
@@ -1014,7 +1001,7 @@ fn codex_compaction_exhausts_three_attempts_with_causal_error() {
 
 #[test]
 fn codex_compaction_discards_partial_checkpoint_and_accumulates_usage() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let failed = event(
         json!({"type":"response.output_item.done","output_index":0,"item":{"type":"compaction","encrypted_content":"discard"}}),
     ) + &event(
@@ -1043,7 +1030,7 @@ fn codex_compaction_single_attempt_and_malformed_checkpoint_are_terminal() {
             false,
         ),
     ] {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let status = if single_attempt { 503 } else { 200 };
         let (address, handle, _) = server(vec![(status, body)]);
         let error = codex_fixture(&temp, &address)
@@ -1065,9 +1052,10 @@ fn codex_compaction_single_attempt_and_malformed_checkpoint_are_terminal() {
 }
 #[test]
 fn codex_streamed_context_error_redacts_credentials_and_keeps_request_id() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
-    let auth: Value = serde_json::from_slice(&fs::read(temp.0.join("auth.json")).unwrap()).unwrap();
+    let auth: Value =
+        serde_json::from_slice(&fs::read(temp.path().join("auth.json")).unwrap()).unwrap();
     let token = auth["tokens"]["access_token"].as_str().unwrap();
     let body = event(json!({"type":"response.output_text.delta","delta":"partial"}))
         + &event(
@@ -1098,10 +1086,10 @@ fn codex_terminal_stream_failures_keep_header_request_ids() {
             json!({"type":"response.completed","response":{"output":[{"type":"function_call","call_id":"call","name":"read","arguments":"not-json"}]}}),
         ),
     ] {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let provider = codex_fixture(&temp, "http://127.0.0.1:1/responses");
         let auth: Value =
-            serde_json::from_slice(&fs::read(temp.0.join("auth.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(temp.path().join("auth.json")).unwrap()).unwrap();
         let token = auth["tokens"]["access_token"].as_str().unwrap().to_owned();
         let id = format!("req-123-{token}");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1131,7 +1119,7 @@ fn codex_symbolic_stream_failures_retry_after_output() {
         "internal_server_error",
         "rate_limit_exceeded",
     ] {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let failed = event(json!({"type":"response.output_text.delta","delta":"discard"}))
             + &event(
                 json!({"type":"response.failed","response":{"error":{"code":code,"message":"temporary"}}}),
@@ -1156,7 +1144,7 @@ fn codex_symbolic_stream_failures_retry_after_output() {
 
 #[test]
 fn codex_completion_retries_after_output() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let body = event(json!({"type":"response.output_text.delta","delta":"started"}));
     let done = event(
         json!({"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
@@ -1182,7 +1170,7 @@ fn codex_compaction_idle_timeout_bounds_headers_stream_and_error_body() {
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
         "HTTP/1.1 503 Busy\r\nContent-Length: 1000\r\n\r\n",
     ] {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/responses", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -1213,7 +1201,7 @@ fn codex_compaction_idle_timeout_bounds_headers_stream_and_error_body() {
 }
 #[test]
 fn codex_compaction_read_timeout_resets_on_heartbeats() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/responses", listener.local_addr().unwrap());
     let handle = std::thread::spawn(move || {
@@ -1252,7 +1240,7 @@ fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\n\r\n",
         "HTTP/1.1 503 Busy\r\nRetry-After: 10\r\nContent-Length: 0\r\n\r\n",
     ] {
-        let temp = Scratch::new();
+        let temp = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}/responses", listener.local_addr().unwrap());
         let flag = Arc::new(AtomicBool::new(false));
@@ -1293,7 +1281,7 @@ fn codex_compaction_cancellation_interrupts_headers_stream_and_backoff() {
 
 #[test]
 fn claude_passes_explicit_model_and_effort() {
-    let temp = Scratch::new();
+    let temp = tempfile::tempdir().unwrap();
     let mut provider = script(
         &temp,
         r#"
@@ -1313,13 +1301,13 @@ printf '%s\n' '{"type":"result","subtype":"success"}'
         provider
             .run(
                 &Request::default(),
-                &temp.0,
+                temp.path(),
                 &BTreeMap::new(),
                 &AtomicBool::new(false),
                 &mut ClaudeHost::default(),
             )
             .unwrap();
-        let args = fs::read_to_string(temp.0.join("args")).unwrap();
+        let args = fs::read_to_string(temp.path().join("args")).unwrap();
         assert!(args.contains(&format!("--model\n{model}\n")), "{args}");
         assert!(args.contains(&format!("--effort\n{effort}\n")), "{args}");
     }

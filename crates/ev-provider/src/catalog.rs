@@ -249,28 +249,19 @@ mod tests {
     }
     #[test]
     fn native_compaction_limits_are_capped_by_model_window() {
-        let home = std::env::temp_dir().join(format!(
-            "ev-catalog-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&home).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
         std::fs::write(home.join("models.json"),br#"[{"id":"gpt-6.1-sol","context_tokens":100000,"auto_compact_tokens":99000},{"id":"custom","context_tokens":100000,"auto_compact_tokens":99000}]"#).unwrap();
         assert_eq!(
-            budget(&home, "codex", "codex", "gpt-6.1-sol"),
+            budget(home, "codex", "codex", "gpt-6.1-sol"),
             (100_000, 90_000)
         );
-        assert_eq!(budget(&home, "codex", "codex", "custom"), (100_000, 73_446));
-        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(budget(home, "codex", "codex", "custom"), (100_000, 73_446));
     }
     #[test]
     fn custom_instances_keep_compaction_overrides_with_live_model_windows() {
-        let home = std::env::temp_dir().join(format!(
-            "ev-budgets-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&home).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
         std::fs::write(
             home.join("models-team.json"),
             br#"[{"id":"gpt-6.1-sol","context_tokens":100000,"auto_compact_tokens":25000}]"#,
@@ -282,18 +273,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            budget(&home, "team", "codex", "gpt-6.1-sol"),
+            budget(home, "team", "codex", "gpt-6.1-sol"),
             (100_000, 25_000)
         );
         assert_eq!(
-            budget_with_window(&home, "openrouter", "openrouter", "live-custom", 2_000_000),
+            budget_with_window(home, "openrouter", "openrouter", "live-custom", 2_000_000),
             (2_000_000, 70000)
         );
         assert_eq!(
-            describe(&home, "team", "codex", "gpt-6.1-sol").auto_compact_tokens,
+            describe(home, "team", "codex", "gpt-6.1-sol").auto_compact_tokens,
             25000
         );
-        std::fs::remove_dir_all(home).unwrap();
     }
 }
 
@@ -408,37 +398,29 @@ mod live_tests {
     }
     #[test]
     fn partial_overrides_overlay_live_metadata_without_hiding_unset_fields() {
-        let home = std::env::temp_dir().join(format!(
-            "ev-live-overlay-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&home).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
         std::fs::write(home.join("models-team.json"),br#"[{"id":"new","auto_compact_tokens":70000},{"id":"explicit","context_tokens":900000,"vision":false}]"#).unwrap();
         let (base,server)=fixture(vec![(200,serde_json::json!({"data":[{"id":"new","context_length":2_000_000,"architecture":{"input_modalities":["text","image"]}}]}).to_string())]);
         let cancel = AtomicBool::new(false);
-        let metadata = describe_remote(&home, "team", "openrouter", "new", &base, &cancel).unwrap();
+        let metadata = describe_remote(home, "team", "openrouter", "new", &base, &cancel).unwrap();
         assert_eq!(metadata.context_tokens, 2_000_000);
         assert_eq!(metadata.vision, Some(true));
         assert_eq!(metadata.auto_compact_tokens, 70_000);
         assert_eq!(
-            budget_with_window(&home, "team", "openrouter", "new", metadata.context_tokens),
+            budget_with_window(home, "team", "openrouter", "new", metadata.context_tokens),
             (2_000_000, 70_000)
         );
         let explicit =
-            describe_remote(&home, "team", "openrouter", "explicit", &base, &cancel).unwrap();
+            describe_remote(home, "team", "openrouter", "explicit", &base, &cancel).unwrap();
         assert_eq!(explicit.context_tokens, 900_000);
         assert_eq!(explicit.vision, Some(false));
         assert_eq!(server.join().unwrap().len(), 1);
-        std::fs::remove_dir_all(home).unwrap();
     }
     #[test]
     fn custom_chat_instance_named_codex_uses_its_own_overrides() {
-        let home = std::env::temp_dir().join(format!(
-            "ev-custom-models-{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        std::fs::create_dir_all(&home).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
         std::fs::write(
             home.join("models.json"),
             br#"[{"id":"shared","context_tokens":100000}]"#,
@@ -449,9 +431,8 @@ mod live_tests {
             br#"[{"id":"shared","context_tokens":700000,"vision":false}]"#,
         )
         .unwrap();
-        let model = describe(&home, "codex", "chat", "shared");
+        let model = describe(home, "codex", "chat", "shared");
         assert_eq!(model.context_tokens, 700_000);
         assert_eq!(model.vision, Some(false));
-        std::fs::remove_dir_all(home).unwrap();
     }
 }

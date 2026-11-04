@@ -222,33 +222,20 @@ fn claims(token: &str) -> Result<(DateTime<Utc>, String), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Scratch(PathBuf);
-    impl Scratch {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("ev-auth-{}", crate::unique()));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
     fn jwt(expires: i64, account: &str) -> String {
         format!("a.{}.c",URL_SAFE_NO_PAD.encode(serde_json::to_vec(&serde_json::json!({"exp":expires,"https://api.openai.com/auth":{"chatgpt_account_id":account}})).unwrap()))
     }
     #[test]
     fn rejected_external_login_is_never_refreshed_or_modified() {
-        let scratch = Scratch::new();
+        let scratch = tempfile::tempdir().unwrap();
         let auth = CodexAuth {
-            codex_home: scratch.0.clone(),
+            codex_home: scratch.path().to_path_buf(),
         };
         let bytes=serde_json::to_vec(&serde_json::json!({"tokens":{"access_token":jwt(Utc::now().timestamp()+3600,"acct"),"refresh_token":"must-not-send","account_id":"acct"}})).unwrap();
-        replace(&scratch.0.join("auth.json"), &bytes).unwrap();
+        replace(&scratch.path().join("auth.json"), &bytes).unwrap();
         let cancel = AtomicBool::new(false);
         assert_eq!(auth.credentials(false, &cancel).unwrap().account, "acct");
         assert!(auth.credentials(true, &cancel).is_err());
-        assert_eq!(fs::read(scratch.0.join("auth.json")).unwrap(), bytes);
+        assert_eq!(fs::read(scratch.path().join("auth.json")).unwrap(), bytes);
     }
 }
