@@ -149,8 +149,11 @@ static LIVE: OnceLock<Mutex<BTreeMap<String, Live>>> = OnceLock::new();
 /// How long a fetched listing serves before it is fetched again.
 const REFRESH: Duration = Duration::from_hours(1);
 /// How long before another fetch after a failure, which may have cost a turn
-/// its whole timeout, or for a model the listing lacks.
+/// its whole timeout.
 const RETRY: Duration = Duration::from_secs(60);
+/// How long before another fetch for a model a good listing lacks. It may never
+/// be listed, and each look holds a turn for the fetch.
+const MISSING: Duration = Duration::from_mins(10);
 struct Live {
     /// The last listing fetched. A failed fetch keeps it: the fallback's
     /// smaller window would compact a large model's session far too early.
@@ -224,7 +227,7 @@ pub fn describe_remote(
         refresh_at: now,
         retry_at: now,
     });
-    live.retry_at = now + RETRY;
+    live.retry_at = now + if fetched.is_some() { MISSING } else { RETRY };
     live.refresh_at = now + if fetched.is_some() { REFRESH } else { RETRY };
     if let Some(fetched) = fetched {
         live.models = fetched;
@@ -388,7 +391,7 @@ mod live_tests {
         assert_eq!(requests.len(), 1);
         assert!(!requests[0].to_ascii_lowercase().contains("authorization:"));
     }
-    /// As if the listing of `base` were old, or just its short wait had passed.
+    /// As if the listing of `base` were old, or just its retry wait had passed.
     fn age(base: &str, stale: bool) {
         let mut cache = crate::lock(LIVE.get().unwrap());
         let live = cache.get_mut(base).unwrap();
@@ -439,7 +442,7 @@ mod live_tests {
         assert_eq!(server.join().unwrap().len(), 4);
     }
     #[test]
-    fn a_model_the_listing_lacks_is_looked_for_again_after_the_short_wait() {
+    fn a_model_the_listing_lacks_is_looked_for_again_after_its_wait() {
         let (base, server) = fixture(vec![
             (200, listing(&[("old", 900_000)])),
             (200, listing(&[("old", 900_000), ("new", 700_000)])),
@@ -459,6 +462,8 @@ mod live_tests {
         };
         assert_eq!(window("old"), 900_000);
         assert_eq!(window("new"), 128_000);
+        let wait = crate::lock(LIVE.get().unwrap())[&base].retry_at - Instant::now();
+        assert!(wait > Duration::from_mins(9), "{wait:?}");
         age(&base, false);
         // a model it has does not start a fetch, however often it is asked for.
         assert_eq!(window("old"), 900_000);
