@@ -467,8 +467,8 @@ pub(crate) fn shared() -> Result<&'static Shared, Error> {
         codex,
     }))
 }
-/// How long after its first failure a call may start another attempt: a bound
-/// for runs no one is watching. An interrupt ends the wait sooner.
+/// How long a call waits out failed connections: a bound for runs no one is
+/// watching. An interrupt ends the wait sooner.
 const RETRY_BUDGET: Duration = Duration::from_secs(600);
 /// The longest wait between attempts after a transport failure.
 const TRANSPORT_MAX_DELAY: Duration = Duration::from_secs(30);
@@ -533,28 +533,20 @@ impl Retries {
         if self.limit <= 1 {
             return None;
         }
-        let attempt = if let Error::Connect(_) = error {
+        if let Error::Connect(_) = error {
             self.unsent += 1;
-            self.unsent
-        } else {
-            self.sent += 1;
-            if self.sent >= self.limit {
-                return None;
-            }
-            self.sent
-        };
-        let delay = retry_delay(attempt, error)?;
-        let started = *self.started.get_or_insert_with(Instant::now);
-        (started.elapsed() + delay < RETRY_BUDGET).then(|| jitter(delay))
+            let delay = retry_delay(self.unsent, error)?;
+            let started = *self.started.get_or_insert_with(Instant::now);
+            return (started.elapsed() + delay < RETRY_BUDGET).then_some(delay);
+        }
+        // this attempt connected, so any outage is over.
+        self.started = None;
+        self.sent += 1;
+        if self.sent >= self.limit {
+            return None;
+        }
+        retry_delay(self.sent, error)
     }
-}
-/// `delay` plus up to a quarter, so parallel agents do not retry together.
-/// Only ever longer, so it does not cut short a provider's capped hint.
-fn jitter(delay: Duration) -> Duration {
-    let spread = u64::try_from((delay / 4).as_millis()).unwrap_or(u64::MAX);
-    let random =
-        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), ());
-    delay + Duration::from_millis(random % spread.saturating_add(1))
 }
 pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
     if let Error::Transport(_) | Error::Connect(_) = error {
@@ -770,11 +762,13 @@ mod retry_tests {
         let s = Duration::from_secs;
         assert!(waits[0] < Duration::from_millis(251), "{waits:?}");
         assert!(waits[11] >= s(30) && waits[11] <= s(38), "{waits:?}");
-        // sent attempts after an outage still have their own count.
-        assert!(outage.next(&provider(503, "", None)).is_some());
         // the budget ends the outage, whatever it counted.
         outage.started = Instant::now().checked_sub(RETRY_BUDGET);
         assert_eq!(outage.next(&connect()), None);
+        // sent attempts have their own count, however long the call took.
+        assert!(outage.next(&provider(503, "", None)).is_some());
+        // and one that connected ended that outage.
+        assert!(outage.next(&connect()).is_some());
         let single = Request {
             single_attempt: true,
             ..Request::default()
