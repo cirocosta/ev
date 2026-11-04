@@ -432,7 +432,10 @@ fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut ev_gui::TestApp
 fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut terminal = Terminal::new("printf exact".into(), Rc::new(|_| {}), Rc::new(|_| {}));
-        terminal.set_metadata(Some("Hypothesis: exact bytes\nExpected: exact".into()));
+        terminal.set_metadata(
+            Some("Hypothesis: exact bytes\nExpected: exact".into()),
+            true,
+        );
         terminal
     });
     cx.update(|window, cx| window.draw(cx).clear());
@@ -447,4 +450,23 @@ fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestApp
             Some("Hypothesis: exact bytes\nExpected: exact")
         );
     });
+}
+
+#[test]
+fn action_titles_preserve_process_evidence_and_experiment_identity() {
+    let mut terminal = Terminal::new("cargo test".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+    assert_eq!(terminal.action_title(), "Requested command cargo test");
+    terminal.tail.observed = true;
+    assert_eq!(terminal.action_title(), "Observed command cargo test");
+    terminal.tail.running = Some(true);
+    assert_eq!(terminal.action_title(), "Started cargo test");
+    assert_eq!(terminal.tail.status(), "Running when last observed");
+    terminal.tail.completed = true;
+    terminal.tail.exit = Some(1);
+    assert_eq!(terminal.action_title(), "Ran cargo test");
+    assert_eq!(terminal.tail.status(), "Failed · exit 1");
+    terminal.collapsed = false;
+    assert_eq!(terminal.action_title(), "Ran cargo test");
+    terminal.set_metadata(None, true);
+    assert_eq!(terminal.action_title(), "Ran experiment: cargo test");
 }
