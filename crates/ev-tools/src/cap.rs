@@ -4,8 +4,8 @@ use serde_json::Value;
 
 /// A shell observation within [`MAX_OUTPUT`], its output cut rather than
 /// its JSON, so that viewers still read it as an observation; `None` when
-/// `text` is not one. `written` is the bytes the command wrote, when known.
-pub(crate) fn cap_observation(text: &str, written: Option<u64>) -> Option<String> {
+/// `text` is not one. `written` is the bytes the command wrote.
+fn cap_observation(text: &str, written: u64) -> Option<String> {
     let mut observation: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
     let output = observation.get_mut("output")?.take();
     let output = output.as_str()?;
@@ -26,17 +26,23 @@ pub(crate) fn cap_observation(text: &str, written: Option<u64>) -> Option<String
 
 pub(crate) fn cap(mut result: ToolResult) -> ToolResult {
     if result.text.len() > MAX_OUTPUT {
-        let shell = result.facts.as_ref().and_then(|f| f.shell.as_ref());
-        result.text = shell
-            .and_then(|s| cap_observation(&result.text, Some(s.output_bytes)))
-            .unwrap_or_else(|| cap_at(&result.text, MAX_OUTPUT));
-        if let Some(f) = &mut result.facts
-            && let Some(s) = &mut f.shell
-        {
-            s.truncated = true;
-        }
+        let full = std::mem::take(&mut result.text);
+        cap_text(&mut result, &full);
     }
     result
+}
+
+/// Sets the result's text to `full` within [`MAX_OUTPUT`]. Only a shell
+/// observation carries shell facts: `shell list` has none and is not one.
+pub(crate) fn cap_text(result: &mut ToolResult, full: &str) {
+    let shell = result.facts.as_mut().and_then(|f| f.shell.as_mut());
+    result.text = shell
+        .as_ref()
+        .and_then(|s| cap_observation(full, s.output_bytes))
+        .unwrap_or_else(|| cap_at(full, MAX_OUTPUT));
+    if let Some(s) = shell {
+        s.truncated = true;
+    }
 }
 
 pub fn cap_at(text: &str, limit: usize) -> String {
@@ -62,7 +68,7 @@ pub fn cap_at(text: &str, limit: usize) -> String {
 /// keeps at least half of each end. The shell may already have dropped
 /// output; the omission counts against `written`, the bytes the command
 /// wrote, as both kept ends lie within what the shell kept of each end.
-fn cap_output(text: &str, limit: usize, written: Option<u64>) -> String {
+fn cap_output(text: &str, limit: usize, written: u64) -> String {
     if text.len() <= limit || limit < 64 {
         return cap_at(text, limit);
     }
@@ -80,7 +86,7 @@ fn cap_output(text: &str, limit: usize, written: Option<u64>) -> String {
         tail = &tail[end + 1..];
     }
     let kept = (head.len() + tail.len()) as u64;
-    let omitted = written.unwrap_or(text.len() as u64).saturating_sub(kept);
+    let omitted = written.saturating_sub(kept);
     let gap = if head.ends_with('\n') { "" } else { "\n" };
     format!("{head}{gap}[{omitted} bytes omitted]\n{tail}")
 }
