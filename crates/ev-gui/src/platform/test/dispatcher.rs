@@ -1,4 +1,5 @@
 use crate::PlatformDispatcher;
+use crate::util::post_inc;
 use async_task::Runnable;
 use backtrace::Backtrace;
 use parking::Unparker;
@@ -14,7 +15,6 @@ use std::{
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-use util::post_inc;
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 struct TestDispatcherId(usize);

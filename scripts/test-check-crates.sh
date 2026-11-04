@@ -16,9 +16,9 @@ fi
 case "$3" in
     ev-protocol) deps='ev-protocol' ;;
     ev-client) deps='ev-client ev-protocol' ;;
-    ev-view-ui) deps='ev-view-ui ev-protocol ev-mermaid ev-gui ev-gui-util' ;;
+    ev-view-ui) deps='ev-view-ui ev-protocol ev-mermaid ev-gui' ;;
     ev-view-editor) deps='ev-view-editor ev-view-ui ev-protocol ev-mermaid ev-gui' ;;
-    ev-gui) deps='ev-gui ev-gui-util' ;;
+    ev-gui) deps='ev-gui' ;;
     ev-view-document) deps='ev-view-document ev-view-editor ev-view-ui ev-client ev-protocol ev-mermaid ev-visuals ev-validate' ;;
     *) exit 91 ;;
 esac

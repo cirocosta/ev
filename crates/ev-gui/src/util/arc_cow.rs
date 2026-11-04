@@ -6,8 +6,11 @@ use std::{
     sync::Arc,
 };
 
+/// A value either borrowed or shared through an [`Arc`].
 pub enum ArcCow<'a, T: ?Sized> {
+    /// A borrowed value.
     Borrowed(&'a T),
+    /// A shared value.
     Owned(Arc<T>),
 }
 

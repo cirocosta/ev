@@ -56,7 +56,6 @@ strum = { version = "0.27.2", features = ["derive"] }
 sum_tree = { path = "../ev-gui-sum-tree", package = "ev-gui-sum-tree" }
 thiserror = { version = "2.0.12" }
 usvg = { version = "0.45.0", default-features = false }
-util = { path = "../ev-gui-util", package = "ev-gui-util" }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 waker-fn = { version = "1.2.0" }
 

@@ -1,9 +1,9 @@
+use crate::util::ResultExt;
 use crate::{
     App, Bounds, Element, GlobalElementId, Hitbox, InteractiveElement, Interactivity, IntoElement,
     LayoutId, Pixels, Point, Radians, SharedString, Size, StyleRefinement, Styled,
     TransformationMatrix, Window, geometry::Negate as _, point, px, radians, size,
 };
-use util::ResultExt;
 
 /// An SVG element.
 pub struct Svg {
