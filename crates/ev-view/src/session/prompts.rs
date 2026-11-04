@@ -1,5 +1,4 @@
 //! Recorded instructions, never reconstructed from the current workspace.
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use ev_gui::{
@@ -7,7 +6,7 @@ use ev_gui::{
     ListState, ParentElement, SharedString, StyledText, Window, anchored, deferred, div, list,
     point, prelude::*, px,
 };
-use ev_protocol::{Entry, InstructionSource, Prompt};
+use ev_protocol::{Entry, InstructionSource, Prompt, Turn};
 
 use super::SessionView;
 use crate::{selection, theme};
@@ -19,8 +18,10 @@ pub(crate) enum Page {
     Tools,
 }
 
+type Record = (u64, ev_protocol::Time, std::sync::Arc<Prompt>);
+
 pub(super) struct Inspector {
-    records: Vec<(u64, ev_protocol::Time, std::sync::Arc<Prompt>)>,
+    records: Vec<Record>,
     selected: usize,
     sources: String,
     page: Page,
@@ -115,6 +116,32 @@ fn sources_text(
     text
 }
 
+/// What a turn's requests were prepared with. An unchanged prompt is recorded
+/// only once, by an earlier turn, so the turn's first request sent that one if
+/// no record of its own came before its first reply. With no reply and no
+/// record, a turn that ended may have sent nothing.
+fn revisions(prompts: &[Record], turn: &Turn) -> Vec<Record> {
+    let mut records: Vec<_> = prompts
+        .iter()
+        .filter(|(_, _, prompt)| prompt.turn == turn.id)
+        .cloned()
+        .collect();
+    let replied = turn.calls.first().map(|call| call.time);
+    let inherited = match records.first() {
+        Some((_, time, _)) => replied.is_some_and(|replied| replied < *time),
+        None => replied.is_some() || turn.end.is_none(),
+    };
+    if inherited {
+        // at, not before, its start: an earlier turn's record may share the
+        // timestamp, a later turn's cannot come before this turn's start.
+        let earlier = prompts
+            .iter()
+            .rfind(|(_, time, prompt)| *time <= turn.start && prompt.turn != turn.id);
+        records.splice(0..0, earlier.cloned());
+    }
+    records
+}
+
 impl SessionView {
     /// Opens a turn's recorded revisions, or the first turn from setup.
     pub(crate) fn inspect_prompt(
@@ -125,36 +152,16 @@ impl SessionView {
         cx: &mut Context<Self>,
     ) {
         let turn = entry.and_then(|entry| match self.transcript.entries.get(entry) {
-            Some(Entry::Turn(turn)) => Some(turn.id.as_str()),
+            Some(Entry::Turn(turn)) => Some(turn),
             _ => None,
         });
-        let turn = turn.or_else(|| self.transcript.turns().next().map(|turn| turn.id.as_str()));
+        let turn = turn.or_else(|| self.transcript.turns().next());
         let turn_number = self
             .transcript
             .turns()
-            .position(|candidate| Some(candidate.id.as_str()) == turn)
+            .position(|candidate| turn.is_some_and(|turn| turn.id == candidate.id))
             .map_or(0, |n| n + 1);
-        let prompts = &self.transcript.prompts;
-        let mut records = prompts
-            .iter()
-            .filter(|(_, _, prompt)| Some(prompt.turn.as_str()) == turn)
-            .cloned()
-            .collect::<Vec<_>>();
-        // an unchanged prompt is recorded only once, by an earlier turn.
-        if records.is_empty() {
-            let earlier: HashSet<&str> = self
-                .transcript
-                .turns()
-                .take(turn_number.saturating_sub(1))
-                .map(|turn| turn.id.as_str())
-                .collect();
-            records.extend(
-                prompts
-                    .iter()
-                    .rfind(|(_, _, prompt)| earlier.contains(prompt.turn.as_str()))
-                    .cloned(),
-            );
-        }
+        let records = turn.map_or_else(Vec::new, |turn| revisions(&self.transcript.prompts, turn));
         let (instructions, instruction_sources) = self.transcript.instructions();
         let (_, skills) = self.transcript.skills();
         let sources = sources_text(instruction_sources, instructions, skills);
@@ -557,11 +564,37 @@ mod tests {
         }
     }
 
-    fn fixture(cx: &mut ev_gui::TestAppContext, exact: &str) -> Entity<SessionView> {
-        use serde_json::json;
+    fn view_of(
+        cx: &mut ev_gui::TestAppContext,
+        events: Vec<serde_json::Value>,
+    ) -> Entity<SessionView> {
         cx.new(|cx| {
             let mut view = crate::session::closed_view("machine", "session", cx);
-            let events = [
+            let batch = events
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut event)| {
+                    event["seq"] = (i as u64 + 1).into();
+                    if event.get("time").is_none() {
+                        event["time"] = "2026-10-19T00:00:00Z".into();
+                    }
+                    crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(
+                        serde_json::from_value(event).unwrap(),
+                    )))
+                })
+                .collect();
+            view.apply(batch, cx);
+            view.editor
+                .update(cx, |editor, cx| editor.set_text("retained draft", cx));
+            view
+        })
+    }
+
+    fn fixture(cx: &mut ev_gui::TestAppContext, exact: &str) -> Entity<SessionView> {
+        use serde_json::json;
+        view_of(
+            cx,
+            vec![
                 json!({"type":"session", "session":{"id":"session", "cwd":"/w",
                     "settings":{"model":"m", "permissions":"full-access"}}}),
                 json!({"type":"turn.start", "turn_start":{"id":"old"}}),
@@ -572,17 +605,133 @@ mod tests {
                 json!({"type":"prompt", "prompt":{"turn":"new", "scope":"system", "instructions":"different current capture"}}),
                 json!({"type":"turn.end", "turn_end":{"id":"new", "status":"completed"}}),
                 json!({"type":"turn.start", "turn_start":{"id":"unchanged"}}),
-            ];
-            let batch = events.into_iter().enumerate().map(|(i, mut event)| {
-                event["seq"] = (i as u64 + 1).into();
-                event["time"] = "2026-10-19T00:00:00Z".into();
-                crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(
-                    serde_json::from_value(event).unwrap())))
-            }).collect();
-            view.apply(batch, cx);
-            view.editor.update(cx, |editor, cx| editor.set_text("retained draft", cx));
-            view
+            ],
+        )
+    }
+
+    /// What the inspector offers for turn `id` of a log whose events each
+    /// happen a second after the one before.
+    fn shown(
+        cx: &mut ev_gui::TestAppContext,
+        id: &str,
+        events: Vec<serde_json::Value>,
+    ) -> Vec<String> {
+        let session = serde_json::json!({"type":"session", "session":{"id":"session", "cwd":"/w",
+            "settings":{"model":"m", "permissions":"full-access"}}});
+        let events = std::iter::once(session)
+            .chain(events)
+            .enumerate()
+            .map(|(i, mut event)| {
+                event["time"] = format!("2026-10-19T00:00:{i:02}Z").into();
+                event
+            })
+            .collect();
+        let view = view_of(cx, events);
+        let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                let entry = view
+                    .transcript
+                    .entries
+                    .iter()
+                    .position(|entry| matches!(entry, Entry::Turn(turn) if turn.id == id))
+                    .unwrap();
+                view.inspect_prompt(Some(entry), Page::Instructions, window, cx);
+                let inspector = view.prompt_inspector.as_ref().unwrap();
+                inspector
+                    .records
+                    .iter()
+                    .map(|(_, _, prompt)| prompt.instructions.clone())
+                    .collect()
+            })
         })
+    }
+
+    fn start(id: &str) -> serde_json::Value {
+        serde_json::json!({"type":"turn.start", "turn_start":{"id":id}})
+    }
+    fn prompt(turn: &str, scope: &str, instructions: &str) -> serde_json::Value {
+        serde_json::json!({"type":"prompt", "prompt":{"turn":turn, "scope":scope, "instructions":instructions}})
+    }
+    fn reply() -> serde_json::Value {
+        serde_json::json!({"type":"message", "message":{"role":"assistant", "text":"reply"}})
+    }
+    fn end(id: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({"type":"turn.end", "turn_end":{"id":id, "status":status}})
+    }
+
+    #[ev_gui::test]
+    fn a_capture_after_the_first_reply_keeps_the_opening_prompt(cx: &mut ev_gui::TestAppContext) {
+        let shown = shown(
+            cx,
+            "later",
+            vec![
+                start("first"),
+                prompt("first", "system", "opening"),
+                reply(),
+                end("first", "completed"),
+                start("later"),
+                reply(),
+                prompt("later", "diagram", "repair"),
+                end("later", "completed"),
+            ],
+        );
+        assert_eq!(shown, ["opening", "repair"]);
+    }
+
+    #[ev_gui::test]
+    fn a_capture_before_the_first_reply_is_the_opening_prompt(cx: &mut ev_gui::TestAppContext) {
+        let shown = shown(
+            cx,
+            "later",
+            vec![
+                start("first"),
+                prompt("first", "system", "earlier"),
+                reply(),
+                end("first", "completed"),
+                start("later"),
+                prompt("later", "system", "opening"),
+                reply(),
+                prompt("later", "system", "selected a tool"),
+                end("later", "completed"),
+            ],
+        );
+        assert_eq!(shown, ["opening", "selected a tool"]);
+    }
+
+    #[ev_gui::test]
+    fn a_replied_turn_with_no_capture_shows_the_earlier_prompt(cx: &mut ev_gui::TestAppContext) {
+        let shown = shown(
+            cx,
+            "later",
+            vec![
+                start("first"),
+                prompt("first", "system", "opening"),
+                reply(),
+                end("first", "completed"),
+                start("later"),
+                reply(),
+                end("later", "completed"),
+            ],
+        );
+        assert_eq!(shown, ["opening"]);
+    }
+
+    #[ev_gui::test]
+    fn a_turn_with_no_reply_is_not_shown_an_earlier_prompt(cx: &mut ev_gui::TestAppContext) {
+        let shown = shown(
+            cx,
+            "failed",
+            vec![
+                start("first"),
+                prompt("first", "system", "earlier"),
+                reply(),
+                end("first", "completed"),
+                start("failed"),
+                end("failed", "failed"),
+            ],
+        );
+        assert_eq!(shown, [] as [&str; 0]);
     }
 
     #[ev_gui::test]
