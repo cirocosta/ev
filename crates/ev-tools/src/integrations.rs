@@ -1,6 +1,6 @@
 //! Adapters bind real integrations to the same tool admission boundary.
 use crate::{Result, ToolError, ToolExtension, ToolResult, spec};
-use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
+use ev_protocol::model::{Attachment, Message, ToolCall, ToolSpec};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -216,6 +216,37 @@ impl McpTools {
     pub fn new(config: ev_mcp::Config, environment: BTreeMap<String, String>) -> Self {
         Self {
             manager: Mutex::new(ev_mcp::Manager::new(config, environment)),
+        }
+    }
+    /// Offer again what a session's messages, in log order, selected and the
+    /// servers still allow. Only a success replies with the selected schema.
+    /// Decoding the log is left to sessions with an MCP server.
+    pub fn restore(&self, messages: impl Iterator<Item = Message>) {
+        let Ok(mut manager) = self.manager.lock() else {
+            return;
+        };
+        if !manager.available() {
+            return;
+        }
+        let mut calls = BTreeMap::new();
+        for message in messages {
+            // the request behind a reply took in the selections before it.
+            if message.role == "assistant" {
+                manager.promote();
+            }
+            for call in &message.tool_calls {
+                if call.name == "mcp_select_tool"
+                    && let Ok(select) = crate::decode::<Select>(&call.arguments)
+                {
+                    calls.insert(call.id.clone(), select);
+                }
+            }
+            if let Some(select) = calls.remove(&message.tool_call_id)
+                && let Ok(spec) = serde_json::from_str(&message.text)
+            {
+                // a refused selection is the model's to make again.
+                let _ = manager.restore(&select.server, &select.tool, spec);
+            }
         }
     }
 }

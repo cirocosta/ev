@@ -200,6 +200,29 @@ impl Manager {
             remote: remote.into(),
             spec: spec.clone(),
         };
+        self.admit(selection)?;
+        Ok(spec)
+    }
+    /// Select again what the session's log records, without connecting: the
+    /// first call checks the schema against the server, as every call does.
+    pub fn restore(&mut self, server: &str, remote: &str, spec: ToolDefinition) -> Result<()> {
+        self.load()?;
+        let peer = self
+            .peers
+            .get(server)
+            .ok_or_else(|| err("MCP server unavailable or not trusted"))?;
+        if spec.name != tool_name(server, remote) {
+            return Err(err("MCP selection does not name its tool"));
+        }
+        let selection = Selection {
+            entry: peer.entry.clone(),
+            remote: remote.into(),
+            spec,
+        };
+        self.admit(selection)
+    }
+    fn admit(&mut self, selection: Selection) -> Result<()> {
+        let spec = &selection.spec;
         let mut all: Vec<_> = self
             .active
             .iter()
@@ -207,19 +230,25 @@ impl Manager {
             .map(|s| &s.spec)
             .filter(|s| s.name != spec.name)
             .collect();
-        all.push(&spec);
+        all.push(spec);
         if serde_json::to_vec(&all)?.len() > 256 << 10 {
             return Err(err("MCP selected schema limit exceeded"));
         }
-        self.pending.retain(|s| s.spec.name != spec.name);
+        self.pending.retain(|s| s.spec.name != selection.spec.name);
         self.pending.push(selection);
-        Ok(spec)
+        Ok(())
     }
     /// Call only when constructing the next model request, after current calls settle.
     pub fn definitions(&mut self) -> Vec<ToolDefinition> {
         if self.closed {
             return Vec::new();
         }
+        self.promote();
+        self.active.iter().map(|s| s.spec.clone()).collect()
+    }
+    /// The selections so far take their place in the tool list, as they do
+    /// for a model request.
+    pub fn promote(&mut self) {
         for selection in self.pending.drain(..) {
             match self
                 .active
@@ -235,7 +264,6 @@ impl Manager {
             let peers = &self.peers;
             self.active.retain(|s| peers.contains_key(&s.entry.name));
         }
-        self.active.iter().map(|s| s.spec.clone()).collect()
     }
     pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
         if self.closed {
@@ -717,6 +745,67 @@ done
         manager.renew();
         assert!(!manager.available());
         assert_eq!(names(&mut manager), Vec::<String>::new());
+        manager.close();
+    }
+    #[test]
+    fn a_restored_selection_connects_only_for_its_first_call() {
+        let (dir, config) = fixture();
+        let server = stdio_server(dir.path());
+        let script = dir.path().join("server.sh");
+        let body = fs::read_to_string(&script).unwrap();
+        let started = dir.path().join("started");
+        fs::write(&script, format!("touch {}\n{body}", started.display())).unwrap();
+        config.save("local", server).unwrap();
+        let off = AtomicBool::new(false);
+        let spec = |parameters: Value| ToolDefinition {
+            name: "mcp__local__echo".into(),
+            description: "Echo useful text".into(),
+            parameters,
+        };
+        let schema = json!({"type":"object","properties":{"text":{"type":"string"}}});
+        let mut manager = Manager::new(config, BTreeMap::new());
+        manager
+            .restore("local", "echo", spec(schema.clone()))
+            .unwrap();
+        // what the log says only binds a server and tool of that name.
+        assert!(manager.restore("gone", "echo", spec(schema)).is_err());
+        assert!(
+            manager
+                .restore("local", "other", spec(json!({"type":"object"})))
+                .is_err()
+        );
+        assert_eq!(manager.definitions().len(), 1);
+        assert!(!started.exists(), "restoring must not start a server");
+        assert_eq!(
+            manager
+                .call("mcp__local__echo", &json!({}), &off)
+                .unwrap()
+                .text,
+            "observed"
+        );
+        assert!(started.exists());
+        manager.close();
+    }
+    #[test]
+    fn a_restored_selection_keeps_the_schema_limit_and_a_stale_schema_is_refused() {
+        let (dir, config) = fixture();
+        config.save("local", stdio_server(dir.path())).unwrap();
+        let off = AtomicBool::new(false);
+        let mut manager = Manager::new(config, BTreeMap::new());
+        let large = |name: &str| ToolDefinition {
+            name: format!("mcp__local__{name}"),
+            description: "x".repeat(130 << 10),
+            parameters: json!({"type":"object"}),
+        };
+        manager.restore("local", "first", large("first")).unwrap();
+        let error = manager.restore("local", "second", large("second"));
+        assert!(error.unwrap_err().to_string().contains("schema limit"));
+        assert_eq!(manager.definitions().len(), 1);
+        // the server decides at the call: it no longer offers this tool.
+        let error = manager
+            .call("mcp__local__first", &json!({}), &off)
+            .unwrap_err();
+        assert!(error.to_string().contains("schema changed"), "{error}");
         manager.close();
     }
     #[test]
