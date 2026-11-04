@@ -109,7 +109,7 @@ the call, and returns:
   `App::update`, so effects flush when the call returns.
 - `WeakEntity::update(cx, ..)` flattens both failures (entity released,
   app released) into one `Result<R>`.
-- `as_mut` always fails: a `GpuiBorrow` cannot outlive the call.
+- `as_mut` always fails: a `EntityBorrow` cannot outlive the call.
 - `update_window` uses `try_borrow_mut`, so a reentrant call returns an
   error instead of panicking.
 

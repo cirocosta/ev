@@ -467,7 +467,7 @@ fn invalid_or_busy_owner_disables_recording_and_mutations(cx: &mut TestAppContex
 }
 
 #[test]
-fn canonical_keys_roundtrip_through_gpui_and_preferences() {
+fn canonical_keys_roundtrip_through_gui_and_preferences() {
     for (input, expected) in [
         ("shift-cmd-u", "cmd-shift-u"),
         ("CMD-SHIFT-K", "cmd-shift-k"),

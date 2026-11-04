@@ -1497,11 +1497,11 @@ impl AppContext for App {
         })
     }
 
-    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> GpuiBorrow<'a, T>
+    fn as_mut<'a, T>(&'a mut self, handle: &Entity<T>) -> EntityBorrow<'a, T>
     where
         T: 'static,
     {
-        GpuiBorrow::new(handle.clone(), self)
+        EntityBorrow::new(handle.clone(), self)
     }
 
     fn read_entity<T, R>(
@@ -1700,12 +1700,12 @@ impl HttpClient for NullHttpClient {
 }
 
 /// A mutable reference to an entity owned by GPUI
-pub struct GpuiBorrow<'a, T> {
+pub struct EntityBorrow<'a, T> {
     inner: Option<Lease<T>>,
     app: &'a mut App,
 }
 
-impl<'a, T: 'static> GpuiBorrow<'a, T> {
+impl<'a, T: 'static> EntityBorrow<'a, T> {
     fn new(inner: Entity<T>, app: &'a mut App) -> Self {
         app.start_update();
         let lease = app.entities.lease(&inner);
@@ -1716,19 +1716,19 @@ impl<'a, T: 'static> GpuiBorrow<'a, T> {
     }
 }
 
-impl<'a, T: 'static> std::borrow::Borrow<T> for GpuiBorrow<'a, T> {
+impl<'a, T: 'static> std::borrow::Borrow<T> for EntityBorrow<'a, T> {
     fn borrow(&self) -> &T {
         self.inner.as_ref().unwrap().borrow()
     }
 }
 
-impl<'a, T: 'static> std::borrow::BorrowMut<T> for GpuiBorrow<'a, T> {
+impl<'a, T: 'static> std::borrow::BorrowMut<T> for EntityBorrow<'a, T> {
     fn borrow_mut(&mut self) -> &mut T {
         self.inner.as_mut().unwrap().borrow_mut()
     }
 }
 
-impl<'a, T: 'static> std::ops::Deref for GpuiBorrow<'a, T> {
+impl<'a, T: 'static> std::ops::Deref for EntityBorrow<'a, T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
@@ -1736,13 +1736,13 @@ impl<'a, T: 'static> std::ops::Deref for GpuiBorrow<'a, T> {
     }
 }
 
-impl<'a, T: 'static> std::ops::DerefMut for GpuiBorrow<'a, T> {
+impl<'a, T: 'static> std::ops::DerefMut for EntityBorrow<'a, T> {
     fn deref_mut(&mut self) -> &mut T {
         self.inner.as_mut().unwrap()
     }
 }
 
-impl<'a, T> Drop for GpuiBorrow<'a, T> {
+impl<'a, T> Drop for EntityBorrow<'a, T> {
     fn drop(&mut self) {
         let lease = self.inner.take().unwrap();
         self.app.notify(lease.id);
@@ -1861,7 +1861,7 @@ mod test {
     }
 
     #[test]
-    fn test_gpui_borrow() {
+    fn test_entity_borrow() {
         let cx = TestAppContext::single();
         let observation_count = Rc::new(RefCell::new(0));
 

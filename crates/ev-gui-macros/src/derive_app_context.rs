@@ -56,7 +56,7 @@ pub fn derive_app_context(input: TokenStream) -> TokenStream {
             fn as_mut<'y, 'z, T>(
                 &'y mut self,
                 handle: &'z ev_gui::Entity<T>,
-            ) -> Self::Result<ev_gui::GpuiBorrow<'y, T>>
+            ) -> Self::Result<ev_gui::EntityBorrow<'y, T>>
             where
                 T: 'static,
             {
