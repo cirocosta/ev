@@ -2209,7 +2209,7 @@ pub fn peer_sent(
     key: Key,
     tool: &ToolCallItem,
     machine: &str,
-    details: bool,
+    expanded: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let recipients = tool
@@ -2219,28 +2219,15 @@ pub fn peer_sent(
         .and_then(serde_json::Value::as_array);
     let mut header = div()
         .flex()
-        .text_sm()
+        .flex_1()
+        .min_w_0()
+        .truncate()
         .text_color(theme::muted())
-        .child("To");
+        .child("Sent a note to");
     if let Some([recipient]) = recipients.map(Vec::as_slice)
-        && let Some(session) = recipient
-            .get("session")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
+        && let Some(link) = peer_recipient(key, recipient, machine, view)
     {
-        let route = recipient
-            .get("machine")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(machine);
-        header = header.child(session_link_named(
-            key,
-            view,
-            route.to_owned(),
-            session.to_owned(),
-            String::new(),
-            "another session".into(),
-        ));
+        header = header.child(link);
     } else {
         header = header.child(format!(" {} sessions", recipients.map_or(0, Vec::len)));
     }
@@ -2257,7 +2244,101 @@ pub fn peer_sent(
         .next()
         .unwrap_or("Delivery outcome unknown.")
         .to_owned();
-    let compact_status = if status.starts_with("Accepted -") {
+    let compact_status = peer_delivery_label(&status);
+    let toggle = view.clone();
+    let keyboard = view.clone();
+    let line = call_line(hashed("peer-sent", key))
+        .debug_selector(|| "peer-sent-row".into())
+        .focusable()
+        .tab_index(0)
+        .on_click(move |_, _, cx| {
+            toggle.update(cx, |v, cx| v.toggle_full(key, cx));
+        })
+        .on_key_down(move |event, _, cx| {
+            if setup_toggle_key(&event.keystroke.key) {
+                cx.stop_propagation();
+                keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
+            }
+        })
+        .child(chevron(expanded))
+        .child(mark(
+            &tools::status(&tool.call, tool.result.as_ref()),
+            tool_icon("session_send"),
+        ))
+        .child(header)
+        .child(
+            div()
+                .ml_3()
+                .flex_none()
+                .text_sm()
+                .text_color(theme::muted())
+                .child(compact_status),
+        );
+    let mut card = div().id(hashed("peer-note", key)).child(line);
+    if expanded {
+        if let Some(recipients) = recipients.filter(|recipients| recipients.len() > 1) {
+            for (index, recipient) in recipients.iter().enumerate() {
+                if let Some(link) = peer_recipient(key, recipient, machine, view) {
+                    card = card.child(
+                        div()
+                            .id(("peer-recipient", index))
+                            .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                            .child(link),
+                    );
+                }
+            }
+        }
+        if compact_status != "Accepted" {
+            card = card.child(
+                div()
+                    .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                    .text_sm()
+                    .text_color(theme::muted())
+                    .child(status),
+            );
+        }
+        card = card.child(
+            div()
+                .debug_selector(|| "peer-sent-body".into())
+                .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                .py_1()
+                .text_size(px(theme::ACTIVITY_TEXT))
+                .text_color(theme::muted())
+                .child(body),
+        );
+    }
+    card.into_any_element()
+}
+
+fn peer_recipient(
+    key: Key,
+    recipient: &serde_json::Value,
+    machine: &str,
+    view: &Entity<SessionView>,
+) -> Option<AnyElement> {
+    let session = recipient
+        .get("session")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let route = recipient
+        .get("machine")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(machine);
+    Some(
+        session_link(
+            key,
+            view,
+            route.to_owned(),
+            session.to_owned(),
+            String::new(),
+        )
+        .into_any_element(),
+    )
+}
+
+fn peer_delivery_label(status: &str) -> &'static str {
+    if status.starts_with("Accepted -") {
         "Accepted"
     } else if status.starts_with("Accepted 0 ") {
         "Unknown"
@@ -2269,41 +2350,7 @@ pub fn peer_sent(
         "Not sent"
     } else {
         "Unknown"
-    };
-    let toggle = view.clone();
-    let card = div()
-        .max_w(relative(0.9))
-        .px_3p5()
-        .py_2p5()
-        .rounded(px(8.))
-        .bg(theme::bubble())
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div().flex().justify_between().gap_2().child(header).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::muted())
-                            .child(compact_status),
-                    )
-                    .child(
-                        link_button(hashed("peer-details", key))
-                            .text_sm()
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |v, cx| v.toggle_full(key, cx));
-                            })
-                            .child(if details { "Hide" } else { "Details" }),
-                    ),
-            ),
-        )
-        .child(peer_preview(&body, details));
-    div().flex().items_start().child(card).into_any_element()
+    }
 }
 
 pub fn peer_mail(
