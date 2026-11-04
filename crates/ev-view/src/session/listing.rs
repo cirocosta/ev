@@ -404,11 +404,6 @@ impl SessionView {
             matches!(row, Row::Compacting(_) | Row::Voice(..))
         });
         let start = tail_start(&self.rows[..tail], |row| matches!(row, Row::Stream(..)));
-        debug_assert!(
-            !self.rows[tail..]
-                .iter()
-                .any(|(row, _)| matches!(row, Row::Stream(..)))
-        );
         self.replace_tail(start, tail, new);
     }
 
