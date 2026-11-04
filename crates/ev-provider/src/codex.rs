@@ -783,6 +783,9 @@ fn usage(value: &Value) -> Usage {
         cached_input_tokens: value["input_tokens_details"]["cached_tokens"]
             .as_i64()
             .unwrap_or_default(),
+        cache_write_tokens: value["input_tokens_details"]["cache_write_tokens"]
+            .as_i64()
+            .unwrap_or_default(),
         reasoning_tokens: value["output_tokens_details"]["reasoning_tokens"]
             .as_i64()
             .unwrap_or_default(),
@@ -936,6 +939,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn usage_reads_cache_writes() {
+        let reported = usage(
+            &json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":6}}),
+        );
+        assert_eq!(reported.cached_input_tokens, 4);
+        assert_eq!(reported.cache_write_tokens, 6);
+        let absent = usage(&json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":4}}));
+        assert_eq!(absent.cache_write_tokens, 0);
+    }
     #[test]
     fn streamed_failures_carry_retry_advice_or_none() {
         let advice = json!({"retry-after":"7"});
