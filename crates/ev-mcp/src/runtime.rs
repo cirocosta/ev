@@ -243,12 +243,6 @@ impl Manager {
         if self.closed {
             return Vec::new();
         }
-        self.promote();
-        self.active.iter().map(|s| s.spec.clone()).collect()
-    }
-    /// The selections so far take their place in the tool list, as they do
-    /// for a model request.
-    pub fn promote(&mut self) {
         for selection in self.pending.drain(..) {
             match self
                 .active
@@ -264,6 +258,7 @@ impl Manager {
             let peers = &self.peers;
             self.active.retain(|s| peers.contains_key(&s.entry.name));
         }
+        self.active.iter().map(|s| s.spec.clone()).collect()
     }
     pub fn lookup(&self, name: &str) -> Option<(&str, &str)> {
         if self.closed {
