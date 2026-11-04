@@ -1403,7 +1403,7 @@ fn model_cannot_execute_host_tool_that_was_not_offered() {
 }
 
 #[test]
-fn prompt_sync_failure_prevents_provider_dispatch_and_prompt_dedup_is_per_turn() {
+fn prompt_sync_failure_prevents_provider_dispatch_and_an_unchanged_prompt_is_recorded_once() {
     let script = Script::new(vec![]);
     let (root, manager, session) = fixture(&script);
     {
@@ -1436,12 +1436,26 @@ fn prompt_sync_failure_prevents_provider_dispatch_and_prompt_dedup_is_per_turn()
         .into_iter()
         .filter(|event| event["type"] == "prompt")
         .collect();
-    assert_eq!(prompts.len(), 2);
-    assert_ne!(prompts[0]["prompt"]["turn"], prompts[1]["prompt"]["turn"]);
+    assert_eq!(prompts.len(), 1);
     assert_eq!(
-        prompts[1]["prompt"]["tools"],
+        prompts[0]["prompt"]["tools"],
         json!(lock(&script.requests)[0].tools)
     );
+    // a later turn records only a prompt that changed.
+    let mut changed = lock(&script.requests)[0].clone();
+    changed.instructions.push_str(" changed");
+    session
+        .append(
+            &mut lock(&session.inner),
+            "turn.start",
+            "turn_start",
+            json!({"id":"changed"}),
+            AppendClass::Normal,
+        )
+        .unwrap();
+    session.capture_prompt(&changed, "system").unwrap();
+    let last = session.events().pop().unwrap();
+    assert_eq!(last["prompt"]["turn"], "changed");
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
