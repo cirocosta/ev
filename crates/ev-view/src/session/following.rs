@@ -15,7 +15,7 @@ use super::{Connection, Key, Named, OpenSession, SessionView};
 use crate::feed::Followed;
 use crate::markdown::Growing;
 use crate::memory;
-use crate::subagent::{Child, linked_machine, owned_linked_machine};
+use crate::subagent::{Child, linked_machine};
 use crate::summary;
 use crate::timeline;
 
@@ -642,7 +642,7 @@ impl SessionView {
             .into_iter()
             .map(|(_, link)| {
                 (
-                    owned_linked_machine(link.machine, &self.machine),
+                    linked_machine(&link.machine, &self.machine).to_owned(),
                     link.session,
                 )
             })
@@ -693,7 +693,7 @@ impl SessionView {
         let mut changed = self.children.len() != followed;
         self.retain_call_caches(|key| key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c)));
         for (call, link) in wanted {
-            let machine = owned_linked_machine(link.machine, &self.machine);
+            let machine = linked_machine(&link.machine, &self.machine).to_owned();
             let client = if machine == self.machine {
                 Some(self.client.clone())
             } else {
