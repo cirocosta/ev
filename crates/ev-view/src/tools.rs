@@ -10,6 +10,8 @@ use crate::diff::{self, Diff};
 
 mod activity_view;
 mod browser;
+mod labels;
+pub use labels::call_verb;
 pub(crate) mod mcp;
 mod program;
 mod sessions;
@@ -163,6 +165,16 @@ pub fn display_hint_in(item: &ToolCallItem, cwd: &str) -> String {
                 .unwrap_or_else(|| "a tool".into())
         }
         name if name.starts_with("mcp__") => display_name(item),
+        "session_read" => format!(
+            "session {}",
+            argument(&item.call, "session")
+                .chars()
+                .take(12)
+                .collect::<String>()
+        ),
+        "session_attention" => String::new(),
+        "session_context" => display_atom(argument(&item.call, "section")),
+        "report_bug" => display_atom(argument(&item.call, "summary")),
         "edit_file" | "write_file" => {
             let label = hint_in(&item.call, cwd);
             if let Some(line) = item
@@ -546,23 +558,6 @@ fn computer_hint(call: &ToolCall) -> String {
     }
 }
 
-fn computer_verb(action: &str) -> &'static str {
-    match action {
-        "diagnostics" => "Checked desktop permissions",
-        "windows" => "Listed windows",
-        "screenshot" => "Took screenshot",
-        "focus" => "Focused window",
-        "move" => "Moved pointer",
-        "click" => "Clicked",
-        "drag" => "Dragged",
-        "scroll" => "Scrolled",
-        "press" => "Pressed keys",
-        "type" => "Typed text",
-        "bounds" => "Resized window",
-        _ => "Used computer",
-    }
-}
-
 /// Questions stay readable even when a skipped call never opens a form.
 pub fn ask_count(call: &ToolCall) -> usize {
     call.arguments
@@ -677,36 +672,6 @@ fn browser_hint(call: &ToolCall) -> String {
             _ => String::new(),
         },
         _ => arg("selector").to_string(),
-    }
-}
-
-/// What a browser call did, by its action; reads of one element name it.
-fn browser_verb(action: &str, element: bool) -> &'static str {
-    match action {
-        "open" => "Opened",
-        "snapshot" if element => "Inspected",
-        "read" if element => "Read",
-        "snapshot" => "Inspected page",
-        "click" => "Clicked",
-        "fill" => "Filled",
-        "select" => "Selected in",
-        "press" => "Pressed",
-        "scroll" => "Scrolled",
-        "wait" => "Waited for",
-        "read" => "Read page",
-        "screenshot" => "Took screenshot",
-        "tabs" => "Listed tabs",
-        "tab_new" => "Opened tab",
-        "tab_switch" => "Switched to",
-        "tab_close" => "Closed tab",
-        "viewport" => "Resized viewport",
-        "back" => "Went back",
-        "forward" => "Went forward",
-        "reload" => "Reloaded",
-        "console" => "Read console",
-        "errors" => "Read page errors",
-        "close" => "Closed browser",
-        _ => "browser",
     }
 }
 
@@ -1162,94 +1127,6 @@ pub fn group_changes(calls: &[&ToolCallItem]) -> (u64, u64) {
     })
 }
 
-/// What a call did, as a past-tense verb; a write that made a new file
-/// created it.
-pub fn call_verb<'a>(call: &'a ToolCall, result: Option<&ToolResult>) -> &'a str {
-    let created = result
-        .and_then(facts)
-        .and_then(|f| f.edit.as_ref())
-        .is_some_and(|e| e.created);
-    if created {
-        return "Created";
-    }
-    if call.name == "session_send" {
-        return match result {
-            None => "Sending a note to",
-            Some(result) if result.failed || result.interrupted || result.skipped => {
-                "Send a note to"
-            }
-            Some(_) => "Sent a note to",
-        };
-    }
-    if call.name == "subagent" {
-        if result.is_some_and(|r| r.failed || r.interrupted || r.skipped) {
-            return match (argument(call, "action"), argument(call, "task").is_empty()) {
-                ("models", _) => "List agent models",
-                ("stop", _) => "Stop",
-                (_, true) => "Wait for",
-                _ => "Start agent",
-            };
-        }
-        return match (
-            argument(call, "action"),
-            argument(call, "task").is_empty(),
-            result.is_some(),
-        ) {
-            ("models", _, false) => "Listing agent models",
-            ("models", _, true) => "Listed agent models",
-            ("stop", _, false) => "Stopping",
-            ("stop", _, true) => "Stopped",
-            (_, true, false) => "Waiting for",
-            (_, true, true) => "Waited for",
-            (_, false, false) => "Starting agent",
-            (_, false, true) => "Started agent",
-        };
-    }
-    if call.name == "memory" {
-        return memory_verb(argument(call, "action"), result);
-    }
-    if call.name == "skill" {
-        return skill_verb(call, result);
-    }
-    if call.name == "browser" {
-        return browser_verb(
-            argument(call, "action"),
-            !argument(call, "selector").is_empty(),
-        );
-    }
-    if call.name == "computer" {
-        return computer_verb(argument(call, "action"));
-    }
-    verb(&call.name)
-}
-
-fn skill_verb(call: &ToolCall, result: Option<&ToolResult>) -> &'static str {
-    let resource = !argument(call, "resource").is_empty();
-    match (resource, result) {
-        (true, None) => "Reading skill resource",
-        (true, Some(_)) => "Read skill resource",
-        (false, None) => "Loading skill",
-        (false, Some(r)) if r.failed || r.interrupted => "Load skill",
-        (false, Some(_)) => "Loaded skill",
-    }
-}
-
-/// Memory completion wording requires a successful result.
-fn memory_verb(action: &str, result: Option<&ToolResult>) -> &'static str {
-    let (pending, attempt, done) = match action {
-        "add" => ("Remembering", "Remember", "Remembered"),
-        "update" => ("Updating memory", "Update memory", "Updated memory"),
-        "forget" => ("Forgetting memory", "Forget memory", "Forgot"),
-        "search" => ("Searching memory", "Search memory", "Searched memory"),
-        _ => return "Memory action",
-    };
-    match result {
-        None => pending,
-        Some(_) if succeeded(result).is_some() => done,
-        Some(_) => attempt,
-    }
-}
-
 /// What a call did, as a past-tense verb.
 pub fn verb(name: &str) -> &str {
     match name {
@@ -1306,13 +1183,13 @@ mod tests {
                 &call("subagent", json!({"action":"stop","session":id})),
                 None
             ),
-            "Stopping"
+            "Requesting stop for agent"
         );
         let task = call(
             "subagent",
             json!({"task":"Review these changes. ".repeat(100)}),
         );
-        assert_eq!(call_verb(&task, None), "Starting agent");
+        assert_eq!(call_verb(&task, None), "Scheduling agent");
         assert!(hint(&task).chars().count() <= 96);
         assert!(exact_hint(&task).len() > hint(&task).len());
     }
@@ -1555,11 +1432,14 @@ mod tests {
         );
         assert_eq!(
             call_verb(&skill, Some(&result("not found", true))),
-            "Load skill"
+            "Attempted to load skill"
         );
         let mut interrupted = result("interrupted", false);
         interrupted.interrupted = true;
-        assert_eq!(call_verb(&skill, Some(&interrupted)), "Load skill");
+        assert_eq!(
+            call_verb(&skill, Some(&interrupted)),
+            "Attempted to load skill"
+        );
         let resource = call("skill", json!({"resource": "guide.md"}));
         assert_eq!(call_verb(&resource, None), "Reading skill resource");
         assert_eq!(
@@ -1707,9 +1587,9 @@ mod tests {
     #[test]
     fn mcp_calls_read_like_other_calls() {
         for (name, verb_text) in [
-            ("mcp_search", "Searched tools"),
-            ("mcp_select_tool", "Selected"),
-            ("mcp__work__run", "Called"),
+            ("mcp_search", "Searching tools"),
+            ("mcp_select_tool", "Selecting"),
+            ("mcp__work__run", "Calling"),
         ] {
             let mut item = mcp_item("run", json!({}));
             item.call.name = name.into();
@@ -2083,28 +1963,28 @@ mod tests {
             (json!({"action":"screenshot"}), "Took screenshot"),
             (
                 json!({"action":"click", "x":120, "y":80}),
-                "Clicked at 120, 80",
+                "Requested click at 120, 80",
             ),
             (
                 json!({"action":"press", "key":"Cmd+Shift+p"}),
-                "Pressed keys Cmd+Shift+p",
+                "Requested keys Cmd+Shift+p",
             ),
             (
                 json!({"action":"scroll", "direction":"down", "amount":600}),
-                "Scrolled down",
+                "Requested scroll down",
             ),
             (
                 json!({"action":"drag", "x":1, "y":2, "to_x":3, "to_y":4}),
-                "Dragged from 1, 2 to 3, 4",
+                "Requested drag from 1, 2 to 3, 4",
             ),
             (
                 json!({"action":"move", "x":1.5, "y":2}),
-                "Moved pointer at 1.5, 2",
+                "Requested pointer move at 1.5, 2",
             ),
-            (json!({"action":"focus"}), "Focused window"),
+            (json!({"action":"focus"}), "Requested window focus"),
             (
                 json!({"action":"bounds", "width":800, "height":600}),
-                "Resized window 800×600",
+                "Requested window resize 800×600",
             ),
             (json!({"action":"windows"}), "Listed windows"),
             (
@@ -2113,11 +1993,14 @@ mod tests {
             ),
             (
                 json!({"action":"type", "text":"private typed text"}),
-                "Typed text",
+                "Requested text entry",
             ),
             (json!({"action":"unknown"}), "Used computer"),
             (json!({}), "Used computer"),
-            (json!({"action":"click", "x":"bad", "y":80}), "Clicked"),
+            (
+                json!({"action":"click", "x":"bad", "y":80}),
+                "Requested click",
+            ),
         ];
         for (mut args, expected) in cases {
             args["window"] = json!("opaque-window-handle");
@@ -2128,7 +2011,11 @@ mod tests {
                 result: None,
                 child: None,
             };
-            let line = format!("{} {}", call_verb(&c, None), display_hint(&item));
+            let line = format!(
+                "{} {}",
+                call_verb(&c, Some(&result("ok", false))),
+                display_hint(&item)
+            );
             assert_eq!(line.trim(), expected);
             assert_eq!(c.arguments, args);
             assert_eq!(
@@ -2145,7 +2032,7 @@ mod tests {
     fn browser_calls_read_as_verb_lines() {
         let line = |args: serde_json::Value| {
             let c = call("browser", args);
-            format!("{} {}", call_verb(&c, None), hint(&c))
+            format!("{} {}", call_verb(&c, Some(&result("ok", false))), hint(&c))
                 .trim()
                 .to_string()
         };
@@ -2283,18 +2170,23 @@ mod tests {
     #[test]
     fn feed_metadata_memory_verbs_require_success() {
         for (action, pending, attempt, done) in [
-            ("add", "Remembering", "Remember", "Remembered"),
+            ("add", "Remembering", "Attempted to remember", "Remembered"),
             (
                 "update",
                 "Updating memory",
-                "Update memory",
+                "Attempted to update memory",
                 "Updated memory",
             ),
-            ("forget", "Forgetting memory", "Forget memory", "Forgot"),
+            (
+                "forget",
+                "Removing memory",
+                "Attempted to remove memory",
+                "Removed memory",
+            ),
             (
                 "search",
                 "Searching memory",
-                "Search memory",
+                "Attempted to search memory",
                 "Searched memory",
             ),
         ] {
@@ -2307,7 +2199,11 @@ mod tests {
                 result.skipped = outcome == "skipped";
                 assert_eq!(
                     call_verb(&call, Some(&result)),
-                    attempt,
+                    if outcome == "skipped" {
+                        format!("Skipped {}", pending.to_lowercase())
+                    } else {
+                        attempt.to_owned()
+                    },
                     "{action} {outcome}"
                 );
             }

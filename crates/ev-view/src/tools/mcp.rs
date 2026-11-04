@@ -86,12 +86,18 @@ fn issue_key(key: &str) -> bool {
 }
 
 /// known Jira operations can name their target even without a semantic result.
-pub(crate) fn issue_label(call: &ToolCall, preview: Option<&Preview>) -> Option<String> {
-    let verb = match call.name.as_str() {
-        "mcp__atlassian__getJiraIssue" => "Read",
-        "mcp__atlassian__editJiraIssue" => "Update",
-        _ => return None,
-    };
+pub(crate) fn issue_label(
+    call: &ToolCall,
+    result: Option<&ToolResult>,
+    preview: Option<&Preview>,
+) -> Option<String> {
+    if !matches!(
+        call.name.as_str(),
+        "mcp__atlassian__getJiraIssue" | "mcp__atlassian__editJiraIssue"
+    ) {
+        return None;
+    }
+    let verb = super::call_verb(call, result);
     let mut target = None;
     for argument in ["issueIdOrKey", "key"] {
         if let Some(value) = call.arguments.get(argument) {
@@ -204,7 +210,7 @@ mod tests {
     }
     #[test]
     fn jira_labels_are_known_operations_with_valid_targets_only() {
-        for (method, verb) in [("getJiraIssue", "Read"), ("editJiraIssue", "Update")] {
+        for (method, verb) in [("getJiraIssue", "Reading"), ("editJiraIssue", "Updating")] {
             for field in ["issueIdOrKey", "key"] {
                 for target in ["TEST-12", "12345"] {
                     let call = ToolCall {
@@ -213,7 +219,7 @@ mod tests {
                         arguments: json!({field:target}),
                     };
                     assert_eq!(
-                        issue_label(&call, None),
+                        issue_label(&call, None, None),
                         Some(format!("{verb} issue {target} · atlassian"))
                     );
                 }
@@ -234,7 +240,7 @@ mod tests {
                 name: name.into(),
                 arguments: args,
             };
-            assert_eq!(issue_label(&call, None), None);
+            assert_eq!(issue_label(&call, None, None), None);
         }
         for target in [
             "",
@@ -251,7 +257,7 @@ mod tests {
                 name: "mcp__atlassian__getJiraIssue".into(),
                 arguments: json!({"key":target}),
             };
-            assert_eq!(issue_label(&call, None), None, "{target:?}");
+            assert_eq!(issue_label(&call, None, None), None, "{target:?}");
         }
         let call = ToolCall {
             id: "s".into(),
@@ -265,8 +271,8 @@ mod tests {
             description: None,
         };
         assert_eq!(
-            issue_label(&call, Some(&preview)),
-            Some("Read issue TEST-1 · atlassian".into())
+            issue_label(&call, None, Some(&preview)),
+            Some("Reading issue TEST-1 · atlassian".into())
         );
     }
 
