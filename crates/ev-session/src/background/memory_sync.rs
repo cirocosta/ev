@@ -71,6 +71,7 @@ impl Background {
             .build()?;
         runtime.block_on(async {
             let client = reqwest::Client::builder()
+                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(self.config.memory_sync_timeout)
                 .build()
@@ -199,7 +200,7 @@ impl Background {
                 break;
             };
             if bytes.len() + chunk.len() > 16 << 20 {
-                return Err(SessionError::invalid("memory peer response exceeds16 MiB"));
+                return Err(SessionError::invalid("memory peer response exceeds 16 MiB"));
             }
             bytes.extend_from_slice(&chunk);
         }
