@@ -1849,7 +1849,6 @@ dependencies = [
  "ev-gui-layout",
  "ev-gui-macros",
  "ev-gui-refineable",
- "ev-gui-semantic-version",
  "ev-gui-sum-tree",
  "ev-gui-util",
  "foreign-types",
@@ -1940,14 +1939,6 @@ name = "ev-gui-refineable"
 version = "0.1.0"
 dependencies = [
  "ev-gui-derive-refineable",
-]
-
-[[package]]
-name = "ev-gui-semantic-version"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
 ]
 
 [[package]]

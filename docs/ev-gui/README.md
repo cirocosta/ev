@@ -59,7 +59,6 @@ vendored code unchanged: it still writes `collections::` or `util::`.
 | `ev-gui-sum-tree` | `sum_tree` | the B-tree used by `list` and `tab_stop` |
 | `ev-gui-util` | `util` | shared helpers such as `ResultExt`, `defer`, `post_inc` |
 | `ev-gui-http-client` | `http_client` | the `HttpClient` trait, used by `img` for URLs |
-| `ev-gui-semantic-version` | `semantic_version` | `SemanticVersion`, e.g. for macOS version checks |
 
 ## The mental model
 
