@@ -1156,9 +1156,12 @@ impl Window {
     }
 }
 
+/// Whether a dispatched input event propagates and retains its default behavior.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DispatchEventResult {
+pub struct DispatchEventResult {
+    /// Whether the event should propagate beyond the window's handlers.
     pub propagate: bool,
+    /// Whether a handler prevented the event's default behavior.
     pub default_prevented: bool,
 }
 
