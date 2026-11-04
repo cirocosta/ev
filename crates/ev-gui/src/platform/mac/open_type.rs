@@ -1,12 +1,9 @@
 #![allow(unused, non_upper_case_globals)]
 
-use crate::{FontFallbacks, FontFeatures};
+use crate::FontFeatures;
 use cocoa::appkit::CGFloat;
 use core_foundation::{
-    array::{
-        CFArray, CFArrayAppendArray, CFArrayAppendValue, CFArrayCreateMutable, CFArrayGetCount,
-        CFArrayGetValueAtIndex, CFArrayRef, CFMutableArrayRef, kCFTypeArrayCallBacks,
-    },
+    array::{CFArrayAppendValue, CFArrayCreateMutable, CFMutableArrayRef, kCFTypeArrayCallBacks},
     base::{CFRelease, TCFType, kCFAllocatorDefault},
     dictionary::{
         CFDictionaryCreate, kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
@@ -14,36 +11,21 @@ use core_foundation::{
     number::CFNumber,
     string::{CFString, CFStringRef},
 };
-use core_foundation_sys::locale::CFLocaleCopyPreferredLanguages;
 use core_graphics::{display::CFDictionary, geometry::CGAffineTransform};
 use core_text::{
-    font::{CTFont, CTFontRef, cascade_list_for_languages},
+    font::{CTFont, CTFontRef},
     font_descriptor::{
-        CTFontDescriptor, CTFontDescriptorCopyAttributes, CTFontDescriptorCreateCopyWithFeature,
-        CTFontDescriptorCreateWithAttributes, CTFontDescriptorCreateWithNameAndSize,
-        CTFontDescriptorRef, kCTFontCascadeListAttribute, kCTFontFeatureSettingsAttribute,
+        CTFontDescriptor, CTFontDescriptorCreateWithAttributes, CTFontDescriptorRef,
+        kCTFontFeatureSettingsAttribute,
     },
 };
 use font_kit::font::Font as FontKitFont;
 use std::ptr;
 
-pub fn apply_features_and_fallbacks(
-    font: &mut FontKitFont,
-    features: &FontFeatures,
-    fallbacks: Option<&FontFallbacks>,
-) -> anyhow::Result<()> {
+pub fn apply_features(font: &mut FontKitFont, features: &FontFeatures) -> anyhow::Result<()> {
     unsafe {
-        let mut keys = vec![kCTFontFeatureSettingsAttribute];
-        let mut values = vec![generate_feature_array(features)];
-        if let Some(fallbacks) = fallbacks
-            && !fallbacks.fallback_list().is_empty()
-        {
-            keys.push(kCTFontCascadeListAttribute);
-            values.push(generate_fallback_array(
-                fallbacks,
-                font.native_font().as_concrete_TypeRef(),
-            ));
-        }
+        let keys = [kCTFontFeatureSettingsAttribute];
+        let values = [generate_feature_array(features)];
         let attrs = CFDictionaryCreate(
             kCFAllocatorDefault,
             keys.as_ptr() as _,
@@ -93,42 +75,6 @@ fn generate_feature_array(features: &FontFeatures) -> CFMutableArrayRef {
     }
 }
 
-fn generate_fallback_array(fallbacks: &FontFallbacks, font_ref: CTFontRef) -> CFMutableArrayRef {
-    unsafe {
-        let fallback_array = CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
-        for user_fallback in fallbacks.fallback_list() {
-            let name = CFString::from(user_fallback.as_str());
-            let fallback_desc =
-                CTFontDescriptorCreateWithNameAndSize(name.as_concrete_TypeRef(), 0.0);
-            CFArrayAppendValue(fallback_array, fallback_desc as _);
-            CFRelease(fallback_desc as _);
-        }
-        append_system_fallbacks(fallback_array, font_ref);
-        fallback_array
-    }
-}
-
-fn append_system_fallbacks(fallback_array: CFMutableArrayRef, font_ref: CTFontRef) {
-    unsafe {
-        let preferred_languages: CFArray<CFString> =
-            CFArray::wrap_under_create_rule(CFLocaleCopyPreferredLanguages());
-
-        let default_fallbacks = CTFontCopyDefaultCascadeListForLanguages(
-            font_ref,
-            preferred_languages.as_concrete_TypeRef(),
-        );
-        let default_fallbacks: CFArray<CTFontDescriptor> =
-            CFArray::wrap_under_create_rule(default_fallbacks);
-
-        default_fallbacks
-            .iter()
-            .filter(|desc| desc.font_path().is_some())
-            .map(|desc| {
-                CFArrayAppendValue(fallback_array, desc.as_concrete_TypeRef() as _);
-            });
-    }
-}
-
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
     static kCTFontOpenTypeFeatureTag: CFStringRef;
@@ -140,8 +86,4 @@ unsafe extern "C" {
         matrix: *const CGAffineTransform,
         attributes: CTFontDescriptorRef,
     ) -> CTFontRef;
-    fn CTFontCopyDefaultCascadeListForLanguages(
-        font: CTFontRef,
-        languagePrefList: CFArrayRef,
-    ) -> CFArrayRef;
 }

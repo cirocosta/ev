@@ -336,7 +336,6 @@ mod tests {
                 font: Font {
                     family: "Dummy".into(),
                     features: FontFeatures::default(),
-                    fallbacks: None,
                     weight: FontWeight::default(),
                     style: FontStyle::Normal,
                 },
