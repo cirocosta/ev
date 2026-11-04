@@ -502,8 +502,6 @@ fn expand(
     hidden: usize,
     on_click: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> ev_gui::Stateful<Div> {
-    let keyboard = Rc::new(on_click);
-    let click = keyboard.clone();
     cards::clickable(id)
         .debug_selector(|| "diff-expand".into())
         .h(px(24.))
@@ -517,13 +515,7 @@ fn expand(
         .focusable()
         .tab_index(0)
         .focus(|link| link.bg(theme::selected()))
-        .on_key_down(move |event, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard(window, cx);
-            }
-        })
-        .on_click(move |_, window, cx| click(window, cx))
+        .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             crate::icons::icon(crate::icons::Icon::ChevronDown, 12., theme::muted())
                 .mr(px(MARKER - 12.)),
@@ -761,9 +753,9 @@ mod tests {
                 window.draw(cx).clear();
                 window.focus_next();
             });
-            cx.simulate_keystrokes("enter");
+            crate::cards::press(cx, "enter");
             assert_eq!(activated.get(), 1);
-            cx.simulate_keystrokes("space");
+            crate::cards::press(cx, "space");
             assert_eq!(activated.get(), 2);
         }
     }

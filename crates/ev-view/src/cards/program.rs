@@ -151,7 +151,6 @@ fn controls(
             .map(|r| r.text.clone())
             .unwrap_or_default()
     };
-    let copy_key = copy.clone();
     let mut controls = div()
         .min_h(px(24.))
         .flex_wrap()
@@ -187,12 +186,6 @@ fn controls(
     }
     controls.child(div().flex_1()).child(
         action(hashed("program-copy", key), "program-copy")
-            .on_key_down(move |event, _, cx| {
-                if activation(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy_key.clone()));
-                }
-            })
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -213,18 +206,11 @@ impl ev_gui::RenderOnce for FullSource {
         let Self { key, full, view } = self;
         // list rows are replaced when their height changes; focus belongs to the call.
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
-        let keyboard = view.clone();
         action(hashed("program-full-source", key), "program-full-source")
             .track_focus(&focus)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 window.focus(&focus);
-            })
-            .on_key_down(move |event, _, cx| {
-                if activation(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
-                }
             })
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -232,10 +218,6 @@ impl ev_gui::RenderOnce for FullSource {
             })
             .child(if full { "Fold source" } else { "Full source" })
     }
-}
-
-fn activation(key: &str) -> bool {
-    matches!(key, "enter" | "space")
 }
 
 fn action(id: ElementId, selector: &'static str) -> Stateful<Div> {
@@ -253,26 +235,13 @@ fn action(id: ElementId, selector: &'static str) -> Stateful<Div> {
         .tab_index(0)
         .focus(|d| d.bg(theme::selected()))
         .on_key_down(ev_view_ui::controls::tab_navigation)
-        .capture_key_up(|event, window, cx| {
-            if activation(&event.keystroke.key) {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        })
 }
 
 fn control(key: Key, id: &'static str, view: &Entity<SessionView>, source: bool) -> Stateful<Div> {
     let click = view.clone();
-    let keyboard = view.clone();
     action(hashed(id, key), id)
         .when(id == "program-open-source", |button| {
             button.debug_selector(move || format!("program-open-source-{}-{}", key.entry, key.item))
-        })
-        .on_key_down(move |event, _, cx| {
-            if activation(&event.keystroke.key) {
-                cx.stop_propagation();
-                keyboard.update(cx, |v, cx| v.inspect_program(key, source, cx));
-            }
         })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();

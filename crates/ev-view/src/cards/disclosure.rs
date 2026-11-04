@@ -1,5 +1,5 @@
 //! A natural-height Markdown subtree, clipped without truncating its source.
-use super::{hashed, link_button, setup_toggle_key};
+use super::{hashed, link_button};
 use crate::session::{Key, SessionView};
 use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, IntoElement, LayoutId,
@@ -106,18 +106,11 @@ impl Element for Disclosure {
         } else if overflow.get() {
             let key = self.key;
             let mouse = self.view.clone();
-            let keyboard = self.view.clone();
             body = body.child(
                 link_button(hashed("answer-more", key))
                     .debug_selector(|| "answer-more".into())
                     .track_focus(&focus)
                     .tab_index(0)
-                    .on_key_down(move |event, _, cx| {
-                        if setup_toggle_key(&event.keystroke.key) {
-                            cx.stop_propagation();
-                            keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         mouse.update(cx, |v, cx| v.toggle_full(key, cx));

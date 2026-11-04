@@ -48,19 +48,12 @@ fn header(
     view: &Entity<SessionView>,
 ) -> Stateful<Div> {
     let toggle = view.clone();
-    let keyboard = view.clone();
     call_line(hashed("change", key))
         .debug_selector(move || format!("activity-tool-{}-{}", key.entry, key.item))
         .focusable()
         .tab_index(0)
         .focus(|header| header.bg(theme::hover()))
         .on_click(move |_, _, cx| toggle.update(cx, |view, cx| view.toggle(key, cx)))
-        .on_key_down(move |event, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard.update(cx, |view, cx| view.toggle(key, cx));
-            }
-        })
         .child(chevron(expanded))
         .child(mark(status, tool_icon(&tool.call.name)))
         .children(tools::changed_file(tool).map(|(path, line)| {
@@ -87,9 +80,7 @@ fn header(
 
 fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) -> Stateful<Div> {
     let path = path.to_owned();
-    let keyboard_path = path.clone();
     let click = view.clone();
-    let keyboard = view.clone();
     clickable(hashed("change-open", key))
         .debug_selector(|| "diff-open-editor".into())
         .min_w_0()
@@ -104,13 +95,5 @@ fn open_button(key: Key, path: &str, line: usize, view: &Entity<SessionView>) ->
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             click.update(cx, |view, cx| view.open_card_file(key, &path, line, cx));
-        })
-        .on_key_down(move |event, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard.update(cx, |view, cx| {
-                    view.open_card_file(key, &keyboard_path, line, cx);
-                });
-            }
         })
 }

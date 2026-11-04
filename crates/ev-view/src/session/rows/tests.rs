@@ -2001,9 +2001,9 @@ mod setup_tests {
             window.draw(cx).clear();
             window.focus_next();
         });
-        visual.simulate_keystrokes("enter");
+        crate::cards::press(visual, "enter");
         view.update(visual, |v, _| assert!(v.folds.setup.contains(&0)));
-        visual.simulate_keystrokes("space");
+        crate::cards::press(visual, "space");
         view.update(visual, |v, _| assert!(!v.folds.setup.contains(&0)));
     }
 }

@@ -255,7 +255,6 @@ fn draw_transcript(
 
 fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
     let latest = entity.clone();
-    let latest_keys = entity.clone();
     div()
         .absolute()
         .bottom_3()
@@ -284,15 +283,6 @@ fn latest_control(entity: &Entity<SessionView>) -> AnyElement {
                         .focusable()
                         .tab_index(0)
                         .focus(|button| button.border_color(crate::theme::accent()))
-                        .on_key_down(move |event, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                latest_keys.update(cx, |view, cx| {
-                                    view.jump_to_latest();
-                                    view.panes.redraw_transcript(cx);
-                                });
-                            }
-                        })
                         .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })

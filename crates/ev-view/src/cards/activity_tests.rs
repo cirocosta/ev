@@ -174,8 +174,8 @@ fn subagent_name_navigates_by_mouse_and_keyboard_without_consuming_disclosure(
         });
         navigation.update(cx, |_, cx| cx.notify());
         draw(cx);
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("space");
+        crate::cards::press(cx, "enter");
+        crate::cards::press(cx, "space");
         assert_eq!(
             opened.borrow().len(),
             3,
@@ -266,8 +266,8 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
         });
         navigation.update(cx, |_, cx| cx.notify());
         draw(cx);
-        cx.simulate_keystrokes("enter");
-        cx.simulate_keystrokes("space");
+        crate::cards::press(cx, "enter");
+        crate::cards::press(cx, "space");
         assert_eq!(
             opened.borrow().len(),
             3,

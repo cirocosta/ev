@@ -61,10 +61,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn key(cx: &mut VisualTestContext, key: &str) {
-    cx.simulate_keystrokes(key);
-    cx.simulate_event(ev_gui::KeyUpEvent {
-        keystroke: ev_gui::Keystroke::parse(key).unwrap(),
-    });
+    crate::cards::press(cx, key);
     settle(cx);
 }
 

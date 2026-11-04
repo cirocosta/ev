@@ -972,7 +972,6 @@ impl SessionView {
 
     fn preview_caption(&self, preview: &Preview, view: &Entity<Self>) -> AnyElement {
         let dismiss = view.clone();
-        let dismiss_keys = view.clone();
         div()
             .w_full()
             .flex()
@@ -1014,12 +1013,6 @@ impl SessionView {
                         .hover(|button| button.bg(theme::hover()).text_color(theme::text()))
                         .focusable()
                         .tab_index(0)
-                        .on_key_down(move |event, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                dismiss_keys.update(cx, |v, cx| v.close_preview(window, cx));
-                            }
-                        })
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             dismiss.update(cx, |v, cx| v.close_preview(window, cx));

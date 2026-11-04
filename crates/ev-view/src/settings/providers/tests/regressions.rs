@@ -188,7 +188,8 @@ fn header_tab_enters_providers_and_defaults(cx: &mut ev_gui::TestAppContext) {
         }
         cx.update(|w, cx| assert!(settings.read(cx).controls[0].is_focused(w)));
         // reverse traversal wraps from the first header to Reload, Discard, then Save.
-        cx.simulate_keystrokes("shift-tab shift-tab shift-tab enter");
+        cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        crate::cards::press(cx, "enter");
         cx.run_until_parked();
         let requests = fixture.requests.lock().unwrap();
         assert_eq!(requests.len(), before + 1, "keyboard must activate Save");

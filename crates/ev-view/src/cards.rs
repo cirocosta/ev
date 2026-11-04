@@ -475,6 +475,15 @@ thread_local! {
     static RENDERED_MARKS: std::cell::RefCell<Option<Vec<(Icon, Icon, ev_gui::Hsla)>>> = const { std::cell::RefCell::new(None) };
 }
 
+// a real press: ev-gui clicks a focused control on the release.
+#[cfg(test)]
+pub(crate) fn press(cx: &mut ev_gui::VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(key);
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse(key).unwrap(),
+    });
+}
+
 #[cfg(test)]
 pub(crate) fn capture_rendered_marks() {
     RENDERED_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
@@ -752,7 +761,6 @@ fn activity_label(
         return label.into_any_element();
     };
     let path = path.to_owned();
-    let keyboard_path = path.clone();
     let line = tool
         .call
         .arguments
@@ -761,7 +769,6 @@ fn activity_label(
         .and_then(|line| usize::try_from(line).ok())
         .unwrap_or(1);
     let click = view.clone();
-    let keyboard = view.clone();
     clickable(hashed("read-open", key))
         .debug_selector(|| "read-open-editor".into())
         .flex_1()
@@ -772,14 +779,6 @@ fn activity_label(
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             click.update(cx, |view, cx| view.open_card_file(key, &path, line, cx));
-        })
-        .on_key_down(move |event, _, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard.update(cx, |view, cx| {
-                    view.open_card_file(key, &keyboard_path, line, cx);
-                });
-            }
         })
         .child(label)
         .into_any_element()
@@ -1115,7 +1114,7 @@ fn machine_body(
     raw: bool,
     view: &Entity<SessionView>,
 ) -> Div {
-    let (toggle, keyboard) = (view.clone(), view.clone());
+    let toggle = view.clone();
     div()
         .ml(px(DISCLOSURE_WIDTH + MARK_WIDTH))
         .py_1()
@@ -1173,12 +1172,6 @@ fn machine_body(
                     .text_color(theme::faint())
                     .focusable()
                     .tab_index(0)
-                    .on_key_down(move |event, _, cx| {
-                        if setup_toggle_key(&event.keystroke.key) {
-                            cx.stop_propagation();
-                            keyboard.update(cx, |v, cx| v.toggle_raw(key, cx));
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         toggle.update(cx, |v, cx| v.toggle_raw(key, cx));
@@ -1199,8 +1192,7 @@ fn skill_tool(
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let (location, resource) = (location.to_string(), resource.to_string());
-    let keyboard = (location.clone(), resource.clone());
-    let (click, focus) = (view.clone(), view.clone());
+    let click = view.clone();
     let id = tool.call.id.clone();
     let name = link_button(hashed("skill-file", key))
         .min_w_0()
@@ -1210,14 +1202,6 @@ fn skill_tool(
         .debug_selector(move || format!("skill-call-{id}"))
         .on_click(move |_, _, cx| {
             click.update(cx, |v, cx| v.open_skill_file(key, &location, &resource, cx));
-        })
-        .on_key_down(move |event, _, cx| {
-            if setup_toggle_key(&event.keystroke.key) {
-                cx.stop_propagation();
-                focus.update(cx, |v, cx| {
-                    v.open_skill_file(key, &keyboard.0, &keyboard.1, cx);
-                });
-            }
         })
         .child(tools::display_hint(tool));
     div()
@@ -1258,15 +1242,6 @@ fn mcp_copy_controls(key: Key, has_result: bool, view: &Entity<SessionView>) -> 
                     .text_xs()
                     .focusable()
                     .tab_index(0)
-                    .on_key_down({
-                        let view = view.clone();
-                        move |event, _, cx| {
-                            if setup_toggle_key(&event.keystroke.key) {
-                                cx.stop_propagation();
-                                view.update(cx, |v, cx| v.copy_mcp_original(key, arguments, cx));
-                            }
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         view.update(cx, |v, cx| v.copy_mcp_original(key, arguments, cx));
@@ -1786,9 +1761,6 @@ fn session_link_named(
     name: String,
 ) -> impl IntoElement {
     let identity = format!("{machine} · {session}");
-    let keyboard = view.clone();
-    let keyboard_machine = machine.clone();
-    let keyboard_session = session.clone();
     let mouse = view.clone();
     let link_id = if name == "another session" {
         "peer-name"
@@ -1812,17 +1784,6 @@ fn session_link_named(
         .focusable()
         .tab_index(0)
         .focus(|link| link.bg(theme::selected()))
-        .on_key_down(move |event, _, cx| {
-            if setup_toggle_key(&event.keystroke.key) {
-                cx.stop_propagation();
-                keyboard.update(cx, |_, cx| {
-                    cx.emit(crate::session::OpenSession {
-                        machine: keyboard_machine.clone(),
-                        session: keyboard_session.clone(),
-                    });
-                });
-            }
-        })
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             mouse.update(cx, |_, cx| {
@@ -1935,8 +1896,6 @@ fn output_footer(
     full: bool,
     toggle: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> Stateful<Div> {
-    let keyboard = std::rc::Rc::new(toggle);
-    let click = keyboard.clone();
     clickable(hashed("all-output", row))
         .debug_selector(move || {
             if full {
@@ -1955,13 +1914,7 @@ fn output_footer(
         .focusable()
         .tab_index(0)
         .focus(|button| button.bg(theme::selected()))
-        .on_key_down(move |event, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard(window, cx);
-            }
-        })
-        .on_click(move |_, window, cx| click(window, cx))
+        .on_click(move |_, window, cx| toggle(window, cx))
         .child(icons::icon(Icon::ChevronDown, 12., theme::muted()).mr_1())
         .child(if full {
             "Show less"
@@ -2815,7 +2768,6 @@ pub fn setup(
     open: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
-    let keyboard_view = view.clone();
     let view = view.clone();
     let color = if setup.failed {
         theme::danger()
@@ -2829,12 +2781,6 @@ pub fn setup(
         .focusable()
         .tab_index(0)
         .focus(|s| s.bg(theme::hover()))
-        .on_key_down(move |event, _, cx| {
-            if setup_toggle_key(&event.keystroke.key) {
-                cx.stop_propagation();
-                keyboard_view.update(cx, |v, cx| v.toggle_setup(entry, cx));
-            }
-        })
         .on_click(move |_, _, cx| view.update(cx, |v, cx| v.toggle_setup(entry, cx)))
         .child(mark(&Status::Done, Icon::ListChecks))
         .child(div().text_color(color).child("Session setup"))
@@ -2847,10 +2793,6 @@ pub fn setup(
         .children(duration.map(|text| div().ml_2().text_color(theme::faint()).child(text)))
         .child(disclosure(open))
         .into_any_element()
-}
-
-fn setup_toggle_key(key: &str) -> bool {
-    matches!(key, "enter" | "space")
 }
 
 fn setup_detail(label: &'static str, value: &str) -> Option<Div> {

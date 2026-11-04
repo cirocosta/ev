@@ -73,17 +73,10 @@ pub(super) fn body(
         }))
         .when(result.rows.len() > result.preview_rows, |details| {
             let mouse = view.clone();
-            let keyboard = view.clone();
             details.child(
                 link_button(hashed("sessions-more", key))
                     .focusable()
                     .tab_index(0)
-                    .on_key_down(move |event, _, cx| {
-                        if setup_toggle_key(&event.keystroke.key) {
-                            cx.stop_propagation();
-                            keyboard.update(cx, |v, cx| v.toggle_full(key, cx));
-                        }
-                    })
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         mouse.update(cx, |v, cx| v.toggle_full(key, cx));
@@ -116,19 +109,12 @@ impl ev_gui::RenderOnce for Original {
     fn render(self, _: &mut ev_gui::Window, cx: &mut ev_gui::App) -> impl IntoElement {
         let Self { key, raw, view } = self;
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
-        let keyboard = view.clone();
         link_button(hashed("sessions-raw", key))
             .flex()
             .items_center()
             .gap_1()
             .track_focus(&focus)
             .tab_index(0)
-            .on_key_down(move |event, _, cx| {
-                if setup_toggle_key(&event.keystroke.key) {
-                    cx.stop_propagation();
-                    keyboard.update(cx, |v, cx| v.toggle_raw(key, cx));
-                }
-            })
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 view.update(cx, |v, cx| v.toggle_raw(key, cx));

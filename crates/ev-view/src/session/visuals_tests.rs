@@ -1227,7 +1227,7 @@ fn latest_control_stays_on_the_reading_edge_and_supports_keyboard(cx: &mut TestA
             window.blur();
             window.focus_next();
         });
-        cx.simulate_keystrokes("enter");
+        crate::cards::press(cx, "enter");
         draw(cx);
         view.read_with(cx, |view, _| {
             assert!(view.at_tail.get(), "keyboard performs a one-shot jump");
@@ -1413,7 +1413,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
                 window.blur();
                 window.focus_next();
             });
-            cx.simulate_keystrokes("enter");
+            crate::cards::press(cx, "enter");
         } else {
             cx.simulate_click(jump.center(), Modifiers::default());
         }
