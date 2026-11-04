@@ -57,7 +57,7 @@ pub struct Query {
 
 impl Query {
     pub fn new(text: &str) -> Self {
-        let end = floor_boundary(text, text.len().min(QUERY_BYTES));
+        let end = text.floor_char_boundary(QUERY_BYTES);
         Self {
             text: text[..end].to_owned(),
             capped: end < text.len(),
@@ -169,27 +169,13 @@ pub fn excerpt<'a>(source: &'a str, hit: &Range<usize>) -> Option<Excerpt<'a>> {
         return None;
     }
     let context = (EXCERPT_BYTES - hit.len()) / 2;
-    let start = ceil_boundary(source, hit.start.saturating_sub(context));
-    let end = floor_boundary(source, source.len().min(start + EXCERPT_BYTES));
+    let start = source.ceil_char_boundary(hit.start.saturating_sub(context));
+    let end = source.floor_char_boundary(start + EXCERPT_BYTES);
     Some(Excerpt {
         text: &source[start..end],
         source: start..end,
         hit: hit.start - start..hit.end - start,
     })
-}
-
-fn floor_boundary(text: &str, mut at: usize) -> usize {
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
-    at
-}
-
-fn ceil_boundary(text: &str, mut at: usize) -> usize {
-    while !text.is_char_boundary(at) {
-        at += 1;
-    }
-    at
 }
 
 /// Runs only on the worker; returned strings are display text, not markup.
@@ -364,8 +350,8 @@ fn scan_leaf(
         if cancelled() {
             return None;
         }
-        let end = floor_boundary(&text.text, text.text.len().min(cursor + SCAN_BYTES));
-        let window_end = ceil_boundary(&text.text, text.text.len().min(end + query.len() - 1));
+        let end = text.text.floor_char_boundary(cursor + SCAN_BYTES);
+        let window_end = text.text.ceil_char_boundary(end + query.len() - 1);
         let mut from = cursor.max(next_match);
         while let Some(offset) = text.text[from..window_end].find(query.as_str()) {
             let start = from + offset;

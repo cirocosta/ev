@@ -294,10 +294,7 @@ pub(super) fn parse(source: &str) -> Option<Vec<Block>> {
 // CommonMark ends raw HTML blocks at blank lines. Capture a closed, split
 // table as one unit rather than interpreting its middle as Markdown.
 pub(super) fn split_table_end(source: &str, first_end: usize) -> Option<usize> {
-    let mut limit = source.len().min(MAX_BYTES);
-    while !source.is_char_boundary(limit) {
-        limit -= 1;
-    }
+    let limit = source.floor_char_boundary(MAX_BYTES);
     let mut rest = source[..limit].trim_start_matches(whitespace);
     let Token::Tag(first) = token(&mut rest)? else {
         return None;

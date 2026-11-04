@@ -1083,10 +1083,7 @@ fn stream_frames(
     let mut offset = 0;
     let mut frames = Vec::new();
     while offset < answer.len() {
-        let mut end = (offset + STREAM_BYTES).min(answer.len());
-        while !answer.is_char_boundary(end) {
-            end += 1;
-        }
+        let end = answer.ceil_char_boundary(offset + STREAM_BYTES);
         let event: Event = serde_json::from_value(json!({
             "time": last.to_rfc3339(),
             "type": "text",
@@ -1474,10 +1471,7 @@ fn stream_markdown(sections: usize) -> Vec<Sample> {
     let mut times = Vec::new();
     let mut end = 0;
     while end < answer.len() {
-        end = (end + FRAME_BYTES).min(answer.len());
-        while !answer.is_char_boundary(end) {
-            end += 1;
-        }
+        end = answer.ceil_char_boundary(end + FRAME_BYTES);
         let start = Timer::start();
         growing.update(&answer[..end]);
         black_box(growing.parts());
@@ -1510,10 +1504,7 @@ fn table_stream(_: &mut App) -> Vec<Sample> {
     let mut times = Vec::new();
     let mut end = 0;
     while end < answer.len() {
-        end = (end + FRAME_BYTES).min(answer.len());
-        while !answer.is_char_boundary(end) {
-            end += 1;
-        }
+        end = answer.ceil_char_boundary(end + FRAME_BYTES);
         let start = Timer::start();
         growing.update(&answer[..end]);
         for part in growing.parts() {
@@ -2327,10 +2318,7 @@ fn refs_stream(_: &mut App) -> Vec<Sample> {
     let mut times = Vec::new();
     let mut end = 0;
     while end < answer.len() {
-        end = (end + FRAME_BYTES).min(answer.len());
-        while !answer.is_char_boundary(end) {
-            end += 1;
-        }
+        end = answer.ceil_char_boundary(end + FRAME_BYTES);
         let start = Timer::start();
         growing.update(&answer[..end]);
         black_box(growing.parts());
@@ -2769,10 +2757,7 @@ fn subagent_stream(cx: &mut App) -> Vec<Sample> {
     let frames = (0..120)
         .map(|i| {
             let n = i % calls.len();
-            let mut end = (offsets[n] + STREAM_BYTES).min(answer.len());
-            while !answer.is_char_boundary(end) {
-                end += 1;
-            }
+            let end = answer.ceil_char_boundary(offsets[n] + STREAM_BYTES);
             let text: Event = serde_json::from_value(json!({
                 "time": last.to_rfc3339(), "type": "text",
                 "text": {"turn": turn, "offset": offsets[n], "delta": &answer[offsets[n]..end]},

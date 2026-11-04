@@ -146,10 +146,7 @@ fn reads_as_scalar(text: &str) -> bool {
 
 #[must_use]
 pub fn parse(source: &str) -> Frontmatter {
-    let mut end = source.len().min(SOURCE_BYTES);
-    while !source.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = source.floor_char_boundary(SOURCE_BYTES);
     Frontmatter {
         source: source[..end].to_owned(),
         fields: parse_fields(source),

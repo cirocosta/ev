@@ -704,10 +704,7 @@ fn boundary(text: &str, byte: usize) -> usize {
     if byte >= text.len() {
         return text.len();
     }
-    let mut at = byte;
-    while !text.is_char_boundary(at) {
-        at -= 1;
-    }
+    let at = text.floor_char_boundary(byte);
     let mut cursor = GraphemeCursor::new(at, text.len(), true);
     if cursor.is_boundary(text, 0).unwrap_or(false) {
         at
@@ -1198,20 +1195,14 @@ fn display_range(text: &str, range: Range<usize>) -> Range<usize> {
     if range.is_empty() || range.start >= text.len() {
         return 0..0;
     }
-    let mut start_byte = range.start;
-    while !text.is_char_boundary(start_byte) {
-        start_byte -= 1;
-    }
+    let start_byte = text.floor_char_boundary(range.start);
     let mut start = unicode_segmentation::GraphemeCursor::new(start_byte, text.len(), true);
     let from = if start.is_boundary(text, 0).unwrap_or(false) {
         start_byte
     } else {
         start.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
     };
-    let mut end = range.end.min(text.len());
-    while !text.is_char_boundary(end) {
-        end += 1;
-    }
+    let end = text.ceil_char_boundary(range.end);
     let mut finish = unicode_segmentation::GraphemeCursor::new(end, text.len(), true);
     let to = if finish.is_boundary(text, 0).unwrap_or(false) {
         end

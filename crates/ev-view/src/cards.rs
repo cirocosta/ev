@@ -1989,10 +1989,7 @@ fn cap(text: &str) -> String {
     if text.len() <= EXPANDED_CHARS {
         return text.to_string();
     }
-    let mut end = EXPANDED_CHARS;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(EXPANDED_CHARS);
     let rest = text[end..].chars().count();
     format!("{}\n... {rest} more characters", &text[..end])
 }
