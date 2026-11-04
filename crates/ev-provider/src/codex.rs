@@ -538,10 +538,9 @@ impl<'a> Stream<'a> {
         Ok(())
     }
     fn consume(&mut self, data: &[u8]) -> Result<bool, Error> {
-        // a lost terminal event ends the stream, and that attempt is retried.
-        let Ok(mut value) = serde_json::from_slice::<Value>(data) else {
-            return Ok(false);
-        };
+        // skipping one could truncate text or damage a tool's arguments.
+        let mut value: Value = serde_json::from_slice(data)
+            .map_err(|_| Error::Transport("Codex sent an unreadable stream event".into()))?;
         let kind = value["type"]
             .as_str()
             .ok_or_else(|| Error::Protocol("missing Codex event type".into()))?;
