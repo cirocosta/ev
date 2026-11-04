@@ -2,13 +2,17 @@
 
 import argparse
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
+
+LINE_LIMIT = 300
 
 
-def anchors(tokens):
+def anchors(tokens: list[Token]) -> set[str]:
     used = set()
     for index, token in enumerate(tokens):
         if token.type != "heading_open":
@@ -29,7 +33,7 @@ def anchors(tokens):
     return used
 
 
-def links(tokens):
+def links(tokens: list[Token]) -> Iterator[tuple[int, str]]:
     for token in tokens:
         if token.type != "inline":
             continue
@@ -41,13 +45,48 @@ def links(tokens):
                 yield number, child.attrGet("src")
 
 
-def check(root):
+def link_error(
+    root: Path,
+    document: Path,
+    destination: str,
+    anchors_of: Callable[[Path], set[str]],
+) -> str | None:
+    parsed = urlsplit(destination)
+    if parsed.scheme or parsed.netloc:
+        return None
+    path = unquote(parsed.path)
+    if path.startswith("/"):
+        target = root / path.lstrip("/")
+    elif path:
+        target = document.parent / path
+    else:
+        target = document
+    target = target.resolve()
+    if not target.is_relative_to(root) or not target.exists():
+        return f"missing local target {destination}"
+    if (
+        parsed.fragment
+        and target.suffix == ".md"
+        and unquote(parsed.fragment) not in anchors_of(target)
+    ):
+        return f"missing heading {destination}"
+    return None
+
+
+def check(root: Path) -> list[str]:
     root = root.resolve()
+    parser = MarkdownIt("commonmark")
+    cached_anchors: dict[Path, set[str]] = {}
+
+    def anchors_of(target: Path) -> set[str]:
+        if target not in cached_anchors:
+            text = target.read_text(encoding="utf-8")
+            cached_anchors[target] = anchors(parser.parse(text))
+        return cached_anchors[target]
+
     documents = sorted((root / "docs").rglob("*.md"))
     documents.extend(root / name for name in ["README.md", "CONTRIBUTING.md"])
     errors = []
-    cached_anchors = {}
-    parser = MarkdownIt("commonmark")
     if not (root / "docs" / "README.md").is_file():
         errors.append("docs/README.md:1: missing documentation index")
     for document in documents:
@@ -57,34 +96,17 @@ def check(root):
             continue
         text = document.read_text(encoding="utf-8")
         count = len(text.splitlines())
-        if count > 300:
-            errors.append(f"{name}:301: {count} lines; limit is 300")
+        if count > LINE_LIMIT:
+            errors.append(
+                f"{name}:{LINE_LIMIT + 1}: {count} lines; limit is {LINE_LIMIT}"
+            )
         for number, destination in links(parser.parse(text)):
-            parsed = urlsplit(destination)
-            if parsed.scheme or parsed.netloc:
-                continue
-            path = unquote(parsed.path)
-            if path.startswith("/"):
-                target = root / path.lstrip("/")
-            elif path:
-                target = document.parent / path
-            else:
-                target = document
-            target = target.resolve()
-            if not target.is_relative_to(root) or not target.exists():
-                errors.append(f"{name}:{number}: missing local target {destination}")
-                continue
-            if parsed.fragment and target.suffix == ".md":
-                if target not in cached_anchors:
-                    cached_anchors[target] = anchors(
-                        parser.parse(target.read_text(encoding="utf-8"))
-                    )
-                if unquote(parsed.fragment) not in cached_anchors[target]:
-                    errors.append(f"{name}:{number}: missing heading {destination}")
+            if error := link_error(root, document, destination, anchors_of):
+                errors.append(f"{name}:{number}: {error}")
     return errors
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parent.parent
