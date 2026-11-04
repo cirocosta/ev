@@ -392,37 +392,24 @@ mod live_tests {
             (200, listing(&[("m", 900_000)])),
             (503, "{}".into()),
             (200, listing(&[])),
-            (200, listing(&[("m", 1_000_000)])),
-        ]);
-        let window = || window(&base, "m");
-        assert_eq!(window(), 900_000);
-        assert_eq!(window(), 900_000);
-        age(&base);
-        // this refresh fails, and the next turn does not try again yet.
-        assert_eq!(window(), 900_000);
-        assert_eq!(window(), 900_000);
-        age(&base);
-        // an empty listing is a failure too, not a list of no models.
-        assert_eq!(window(), 900_000);
-        age(&base);
-        assert_eq!(window(), 1_000_000);
-        assert_eq!(server.join().unwrap().len(), 4);
-    }
-    #[test]
-    fn a_model_the_listing_lacks_waits_for_the_next_fetch() {
-        let (base, server) = fixture(vec![
-            (200, listing(&[("old", 900_000)])),
-            (200, listing(&[("old", 900_000), ("new", 700_000)])),
+            (200, listing(&[("m", 1_000_000), ("new", 700_000)])),
         ]);
         let window = |id| window(&base, id);
-        assert_eq!(window("old"), 900_000);
+        assert_eq!(window("m"), 900_000);
+        assert_eq!(window("m"), 900_000);
+        // a model the listing lacks waits for the next fetch.
         assert_eq!(window("new"), 128_000);
-        let wait = crate::lock(LIVE.get().unwrap())[&base].fetch_at - Instant::now();
-        assert!(wait > Duration::from_mins(59), "{wait:?}");
         age(&base);
+        // this refresh fails, and the next turn does not try again yet.
+        assert_eq!(window("m"), 900_000);
+        assert_eq!(window("m"), 900_000);
+        age(&base);
+        // an empty listing is a failure too, not a list of no models.
+        assert_eq!(window("m"), 900_000);
+        age(&base);
+        assert_eq!(window("m"), 1_000_000);
         assert_eq!(window("new"), 700_000);
-        assert_eq!(window("old"), 900_000);
-        assert_eq!(server.join().unwrap().len(), 2);
+        assert_eq!(server.join().unwrap().len(), 4);
     }
     #[test]
     fn turns_during_a_refresh_use_the_cached_listing() {

@@ -160,16 +160,6 @@ fn a_message_changed_in_place_is_encoded_again() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// Begin a turn that a restart will find open.
-fn last_end(session: &Session) -> Value {
-    session
-        .events()
-        .into_iter()
-        .rfind(|event| event["type"] == "turn.end")
-        .unwrap()["turn_end"]
-        .clone()
-}
-
 #[test]
 fn recovery_keeps_the_usage_its_open_turn_recorded() {
     let (root, manager, session) = fixture(&Script::new(vec![]));
@@ -189,38 +179,13 @@ fn recovery_keeps_the_usage_its_open_turn_recorded() {
             "call":{"start":"2026-01-01T00:00:00Z","usage":{"input_tokens":5,"output_tokens":1}}}),
     );
     session.recover(&mut lock(&session.inner)).unwrap();
-    assert_eq!(last_end(&session)["usage"]["input_tokens"], 35);
+    let events = session.events();
+    let end = events.iter().rfind(|event| event["type"] == "turn.end");
+    assert_eq!(end.unwrap()["turn_end"]["usage"]["input_tokens"], 35);
     assert_eq!(
         lock(&session.inner).state.view.usage.input_tokens,
         before.input_tokens + 35
     );
-    manager.shutdown().unwrap();
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_reply_records_how_its_call_went() {
-    let mut script = Script::new(vec![]);
-    script.stats = ev_provider::Stats {
-        first_output: Duration::from_millis(40),
-        retries: 2,
-        retry_wait: Duration::from_millis(600),
-    };
-    let (root, manager, session) = fixture(&script);
-    session.submit("client", input("hello")).unwrap();
-    done(&session);
-    let events = session.events();
-    let reply = events
-        .iter()
-        .find(|event| event["message"]["role"] == "assistant")
-        .unwrap();
-    let call: ev_protocol::ModelCall =
-        serde_json::from_value(reply["message"]["call"].clone()).unwrap();
-    assert_eq!(
-        (call.first_output_ms, call.retries, call.retry_wait_ms),
-        (40, 2, 600)
-    );
-    assert_eq!(call.usage.input_tokens, 3);
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }

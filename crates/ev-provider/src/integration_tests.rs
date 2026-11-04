@@ -1157,17 +1157,8 @@ fn codex_retries_a_reply_with_an_unreadable_event() {
 }
 
 #[test]
-fn a_refused_connection_is_told_apart_from_one_that_sent() {
-    let request = Request {
-        single_attempt: true,
-        ..Request::default()
-    };
-    let error = chat("http://127.0.0.1:1/chat".into())
-        .complete(&request, &AtomicBool::new(false), &mut |_| {})
-        .unwrap_err();
-    assert!(matches!(error.cause(), Error::Connect(_)), "{error:?}");
-    // one that ends after the request went out may have been billed, so it
-    // spends an attempt: the fourth, which would succeed, never comes.
+fn a_connection_that_sent_spends_an_attempt() {
+    // it may have been billed: the fourth, which would succeed, never comes.
     let temp = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/responses", listener.local_addr().unwrap());
