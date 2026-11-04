@@ -8,7 +8,7 @@ use serde::ser::SerializeMap as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::hash::Hasher as _;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long one listing answers requests while its generations stand.
@@ -196,25 +196,6 @@ impl Serialize for Decorated<'_> {
         let Some(object) = self.info.as_object() else {
             return self.info.serialize(serializer);
         };
-        if !sorted_keys() {
-            // an ordered object replaces a key in place and appends a new
-            // one; the copy set repo, then jev.
-            let mut map = serializer.serialize_map(None)?;
-            for (key, value) in object {
-                let given = match key.as_str() {
-                    "jev" => self.jev,
-                    "repo" => self.repo,
-                    _ => None,
-                };
-                map.serialize_entry(key, given.unwrap_or(value))?;
-            }
-            for (name, given) in [("repo", self.repo), ("jev", self.jev)] {
-                if let Some(given) = given.filter(|_| !object.contains_key(name)) {
-                    map.serialize_entry(name, given)?;
-                }
-            }
-            return map.end();
-        }
         // a sorted `Value` object keeps its keys sorted; these are too.
         let mut set = [("jev", self.jev), ("repo", self.repo)]
             .into_iter()
@@ -236,18 +217,6 @@ impl Serialize for Decorated<'_> {
         }
         map.end()
     }
-}
-/// Whether a `Value` object iterates its keys sorted, rather than in
-/// insertion order: `serde_json`'s `preserve_order` feature, which another
-/// crate in the build may turn on, decides it.
-fn sorted_keys() -> bool {
-    static SORTED: LazyLock<bool> = LazyLock::new(|| {
-        let mut map = serde_json::Map::new();
-        map.insert("b".into(), Value::Null);
-        map.insert("a".into(), Value::Null);
-        map.keys().next().is_some_and(|key| key == "a")
-    });
-    *SORTED
 }
 /// The decorated summaries, and when the same sessions could list
 /// differently by time alone: what `listing` keeps up, built afresh, which

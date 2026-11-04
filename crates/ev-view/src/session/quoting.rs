@@ -324,7 +324,7 @@ mod tests {
         let tool = completed_tool();
         assert_eq!(
             mcp_original(&tool, true).as_deref(),
-            Some("{\"query\":\"private\\n東京\",\"limit\":7}")
+            Some("{\"limit\":7,\"query\":\"private\\n東京\"}")
         );
         assert_eq!(mcp_original(&tool, false), Some(original_result()));
     }
