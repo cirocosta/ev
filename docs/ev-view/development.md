@@ -12,7 +12,7 @@ viewer's source. Read CONTRIBUTING first for repository-wide rules.
 The viewer is a macOS app. Its UI framework, `ev-gui` (see
 [ev-gui](../ev-gui/README.md)), has two platforms: the macOS backend and a
 headless test platform. Outside macOS, `current_platform` panics with
-"nanogpui runs only on macOS; use the test platform elsewhere"
+"ev-gui runs only on macOS; use the test platform elsewhere"
 ([platform.rs](../../crates/ev-gui/src/platform.rs)). So on Linux you can
 build the viewer crates and run their tests, but you cannot open a window.
 The Makefile reflects this: `make install` adds the local app only on

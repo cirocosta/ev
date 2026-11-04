@@ -40,8 +40,8 @@ The choice is made by `cfg` gates, then by which constructor runs:
 - `mod mac` compiles only with `#[cfg(target_os = "macos")]`;
   `mod test` only with `#[cfg(any(test, feature = "test-support"))]`.
 - `current_platform(headless)` returns `MacPlatform::new(headless)` on
-  macOS. On any other OS it panics with "nanogpui runs only on macOS;
-  use the test platform elsewhere" (nanogpui was the fork's name).
+  macOS. On any other OS it panics with "ev-gui runs only on macOS;
+  use the test platform elsewhere".
 - `Application::new()` and `Application::headless()` in
   [app.rs](../../crates/ev-gui/src/app.rs) call `current_platform`.
   Headless mode still uses `MacPlatform`; its `run` calls the launch

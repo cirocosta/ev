@@ -60,11 +60,11 @@ pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
     Rc::new(MacPlatform::new(headless))
 }
 
-/// nanogpui has no windowing platform but macOS's; elsewhere it serves
+/// ev-gui has no windowing platform but macOS's; elsewhere it serves
 /// tests, which run on the test platform.
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn current_platform(_headless: bool) -> Rc<dyn Platform> {
-    panic!("nanogpui runs only on macOS; use the test platform elsewhere")
+    panic!("ev-gui runs only on macOS; use the test platform elsewhere")
 }
 
 pub(crate) trait Platform: 'static {

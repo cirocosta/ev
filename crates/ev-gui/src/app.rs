@@ -127,7 +127,7 @@ impl Application {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         #[cfg(any(test, feature = "test-support"))]
-        log::info!("GPUI was compiled in test mode");
+        log::info!("ev-gui was compiled in test mode");
 
         Self(App::new_app(
             current_platform(false),
