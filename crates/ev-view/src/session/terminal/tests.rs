@@ -1,7 +1,7 @@
 use super::*;
 use crate::feed::Followed;
 use ev_client::Signal;
-use gpui::{TestAppContext, VisualTestContext, px};
+use ev_gui::{TestAppContext, VisualTestContext, px};
 
 fn events() -> Vec<ev_protocol::Event> {
     include_str!("../../../../ev-protocol/tests/fixtures/continuous-shell.jsonl")
@@ -65,7 +65,7 @@ fn recorded_process_rows_hide_empty_polls_but_keep_narration_tests_and_errors() 
     assert_eq!(rows.iter().filter(|row| matches!(row, Row::Item(e, i) if matches!(&transcript.entries[*e], Entry::Turn(turn) if matches!(turn.items[*i], Item::Assistant { .. })))).count(), 3);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn child_reset_evicts_only_that_childs_terminal_resources(cx: &mut TestAppContext) {
     let (_tx, rx) = async_channel::unbounded();
     let view = cx.new(|cx| {
@@ -112,7 +112,7 @@ fn child_reset_evicts_only_that_childs_terminal_resources(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_calls(
     cx: &mut TestAppContext,
 ) {
@@ -127,7 +127,7 @@ fn later_turn_updates_the_cached_origin_and_originals_and_search_reveal_exact_ca
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1100.), px(1000.)));
+    cx.simulate_resize(ev_gui::size(px(1100.), px(1000.)));
     let all = events();
     let boundary = all
         .iter()
@@ -228,7 +228,7 @@ fn assert_search_exposes_originals(view: &Entity<SessionView>, cx: &mut VisualTe
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppContext) {
     let (_tx, rx) = async_channel::unbounded();
     let view = cx.new(|cx| {
@@ -279,7 +279,7 @@ fn cross_turn_poll_retains_history_shapes_and_reader_offset(cx: &mut TestAppCont
         for (_, shape) in &mut view.rows { *shape ^= 0xdead_beef; }
         let before = view.rows.clone();
         view.at_tail.set(false);
-        let top = gpui::ListOffset { item_ix: origin_ix, offset_in_item: px(17.) };
+        let top = ev_gui::ListOffset { item_ix: origin_ix, offset_in_item: px(17.) };
         view.list.scroll_to(top);
         view.apply(batch(vec![result]), cx);
         let after = view.list.logical_scroll_top();

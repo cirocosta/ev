@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use ev_gui::{TestAppContext, VisualTestContext};
 
 fn fact(id: &str, level: &str, scope: &str) -> Fact {
     Fact {
@@ -63,7 +63,7 @@ fn click(cx: &mut VisualTestContext, key: &GroupKey, control: &str) {
     let bounds = cx
         .debug_bounds(key.id(control).leak())
         .expect("visible group control");
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn moved_facts_use_current_ownership_and_forgotten_facts_use_recalled_ownership(
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn group_controls_are_independent_and_survive_live_updates(cx: &mut TestAppContext) {
     let facts: Vec<_> = ["a", "b"]
         .into_iter()
@@ -185,7 +185,7 @@ fn group_controls_are_independent_and_survive_live_updates(cx: &mut TestAppConte
     view.read_with(cx, |p, _| assert_eq!(visible(p).len(), 6));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn editing_a_hidden_row_survives_fewer_collapse_and_live_reorder(cx: &mut TestAppContext) {
     let facts: Vec<_> = (0..5)
         .map(|i| fact(&format!("a{i}"), LEVEL_PROJECT, "a"))
@@ -266,13 +266,13 @@ fn more_counts_hidden_facts_not_already_visible_mutation_feedback() {
 
 fn release(cx: &mut VisualTestContext, key: &str) {
     cx.simulate_keystrokes(key);
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse(key).unwrap(),
     });
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn sidebar_controls_support_tab_enter_and_space(cx: &mut TestAppContext) {
     let facts = (0..7)
         .map(|i| fact(&format!("a{i}"), LEVEL_PROJECT, "a"))
@@ -291,7 +291,7 @@ fn sidebar_controls_support_tab_enter_and_space(cx: &mut TestAppContext) {
     view.read_with(cx, |p, _| assert_eq!(visible(p).len(), 3));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn successful_add_and_move_reveal_the_result_not_the_entire_group(cx: &mut TestAppContext) {
     for level in [LEVEL_SESSION, LEVEL_MACHINE] {
         let facts: Vec<_> = (0..6).map(|i| fact(&format!("f{i}"), level, "s")).collect();
@@ -334,7 +334,7 @@ fn successful_add_and_move_reveal_the_result_not_the_entire_group(cx: &mut TestA
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn narrow_sidebar_keeps_group_controls_within_its_width(cx: &mut TestAppContext) {
     let key = GroupKey::Project("github.com/very-long-owner/very-long-project-name".into());
     let scope = match &key {
@@ -345,7 +345,7 @@ fn narrow_sidebar_keeps_group_controls_within_its_width(cx: &mut TestAppContext)
         .map(|i| fact(&format!("a{i}"), LEVEL_PROJECT, scope))
         .collect();
     let (_, cx) = cx.add_window_view(|_, _| panel(facts));
-    cx.simulate_resize(gpui::size(px(240.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(240.), px(800.)));
     click(cx, &key, "more");
     cx.update(|window, cx| window.draw(cx).clear());
     let header = cx.debug_bounds(key.id("group").leak()).unwrap();
@@ -379,7 +379,7 @@ fn closing_groups_keeps_panel_errors_undo_and_add_reachable() {
     assert_eq!(visible(&panel), Vec::<String>::new());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn large_groups_render_only_prefixes_and_sparse_feedback(cx: &mut TestAppContext) {
     let facts: Vec<_> = (0..10_000)
         .flat_map(|i| {

@@ -1,11 +1,11 @@
 //! Deterministic synthetic memory sidebar; no server or stored memories are read.
 
 use ev_client::{Client, Endpoint, MemoryList};
-use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse};
-use gpui::{
+use ev_gui::{
     Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled, TitlebarOptions, Window,
     WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
+use ev_protocol::{Fact, LEVEL_MACHINE, LEVEL_PROJECT, LEVEL_SESSION, MemoryUse};
 
 use super::{MemoryPanel, Scope};
 use crate::theme;
@@ -17,9 +17,9 @@ pub(crate) fn open() {
         crate::layout::init(cx);
         crate::shortcuts::init(cx);
         cx.on_action(|_: &crate::Quit, cx| cx.quit());
-        cx.set_menus(vec![gpui::Menu {
+        cx.set_menus(vec![ev_gui::Menu {
             name: "Synthetic memory sidebar".into(),
-            items: vec![gpui::MenuItem::action("Quit", crate::Quit)],
+            items: vec![ev_gui::MenuItem::action("Quit", crate::Quit)],
         }]);
         cx.open_window(
             WindowOptions {

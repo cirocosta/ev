@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ev_client::Client;
-use ev_protocol::{Input, Streamed, Transcript};
-use gpui::{
+use ev_gui::{
     AnyElement, AnyView, Context, DragMoveEvent, Entity, EventEmitter, ExternalPaths, IntoElement,
     ListAlignment, ListState, ParentElement, Pixels, Render, Styled, Subscription, Task, Window,
     div, prelude::*, px,
 };
+use ev_protocol::{Input, Streamed, Transcript};
 
 const TRANSCRIPT_BOTTOM_PADDING: f32 = 24.;
 
@@ -28,13 +28,13 @@ use crate::summary;
 use crate::theme;
 use crate::timeline;
 
-gpui::actions!(
+ev_gui::actions!(
     ev_view,
     [ToggleChanges, ToggleFilePreview, OpenExplorer, FindFeed]
 );
 
-pub fn search_bindings() -> Vec<gpui::KeyBinding> {
-    vec![gpui::KeyBinding::new("cmd-f", FindFeed, None)]
+pub fn search_bindings() -> Vec<ev_gui::KeyBinding> {
+    vec![ev_gui::KeyBinding::new("cmd-f", FindFeed, None)]
 }
 
 /// Asks the window to open another session, such as a subagent's.
@@ -149,7 +149,7 @@ pub struct SessionView {
     scroll_intent_generation: Cell<u64>,
     latest_jump: Cell<Option<(u64, u8)>>,
     feed_search: Option<search_ui::State>,
-    feed_focus: gpui::FocusHandle,
+    feed_focus: ev_gui::FocusHandle,
     search_follow: Rc<Cell<bool>>,
     search_restore: Option<(search_ui::Reading, u64)>,
     search_generation: u64,
@@ -358,7 +358,7 @@ impl SessionView {
     }
 
     /// Puts the cursor in the surface in front, or else the message box.
-    pub fn focus_box(&self, window: &mut Window, cx: &gpui::App) {
+    pub fn focus_box(&self, window: &mut Window, cx: &ev_gui::App) {
         if let Some(preview) = &self.diagram_preview {
             preview.focus.focus(window);
             return;
@@ -376,21 +376,22 @@ impl SessionView {
             return;
         }
         if self.commenting() {
-            gpui::Focusable::focus_handle(self.reviewing.comment_editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(self.reviewing.comment_editor.read(cx), cx)
+                .focus(window);
         } else if self.changing.open {
             self.changing.focus.focus(window);
         } else if let Some(draft) = &self.draft {
             draft.focus(window, cx);
         } else if let Some(search) = &self.feed_search {
             if search.editing {
-                gpui::Focusable::focus_handle(search.editor.read(cx), cx).focus(window);
+                ev_gui::Focusable::focus_handle(search.editor.read(cx), cx).focus(window);
             } else {
                 self.feed_focus.focus(window);
             }
         } else if self.answering() {
-            gpui::Focusable::focus_handle(self.asking.editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(self.asking.editor.read(cx), cx).focus(window);
         } else {
-            gpui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(self.editor.read(cx), cx).focus(window);
         }
     }
 
@@ -631,7 +632,7 @@ impl SessionView {
         Some(self.inspector_shell(body, view, width))
     }
 
-    fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    fn session_actions(frame: ev_gui::Div, cx: &mut Context<Self>) -> ev_gui::Div {
         frame
             .on_action(cx.listener(|view, _: &OpenExplorer, window, cx| {
                 view.toggle_explorer(window, cx);

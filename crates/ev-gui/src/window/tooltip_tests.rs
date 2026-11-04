@@ -1,5 +1,5 @@
 use crate::{
-    self as gpui, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseExitEvent,
+    self as ev_gui, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseExitEvent,
     ParentElement as _, PlatformWindow as _, Render, StatefulInteractiveElement as _, Styled as _,
     TestAppContext, VisualTestContext, Window, div, point, px,
 };
@@ -98,7 +98,7 @@ fn show(cx: &mut VisualTestContext) {
     assert!(visible(cx), "tooltip appeared after 500 ms");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_follows_current_owner_bounds_without_mouse_input(cx: &mut TestAppContext) {
     let (owner, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -119,7 +119,7 @@ fn tooltip_follows_current_owner_bounds_without_mouse_input(cx: &mut TestAppCont
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_disappears_with_owner(cx: &mut TestAppContext) {
     let (owner, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -131,7 +131,7 @@ fn tooltip_disappears_with_owner(cx: &mut TestAppContext) {
     assert!(!visible(cx));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_disappears_when_owner_is_hidden(cx: &mut TestAppContext) {
     let (owner, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -143,7 +143,7 @@ fn tooltip_disappears_when_owner_is_hidden(cx: &mut TestAppContext) {
     assert!(!visible(cx));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_disappears_when_owner_is_clipped(cx: &mut TestAppContext) {
     let (owner, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -155,7 +155,7 @@ fn tooltip_disappears_when_owner_is_clipped(cx: &mut TestAppContext) {
     assert!(!visible(cx));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn hoverable_tooltip_keeps_body_hover_and_hide_delay(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Owner {
         hoverable: true,
@@ -184,7 +184,7 @@ fn hoverable_tooltip_keeps_body_hover_and_hide_delay(cx: &mut TestAppContext) {
     assert!(!visible(cx), "hoverable tooltip hides after its delay");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_rechecks_stationary_screen_pointer_after_window_move(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -205,7 +205,7 @@ fn tooltip_rechecks_stationary_screen_pointer_after_window_move(cx: &mut TestApp
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_mouse_exit_updates_position_and_draws_dismissal(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Owner::default());
     show(cx);
@@ -222,7 +222,7 @@ fn tooltip_mouse_exit_updates_position_and_draws_dismissal(cx: &mut TestAppConte
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_resize_keeps_current_hover_but_dismisses_reflowed_owner(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Owner {
         wrap_on_resize: true,
@@ -302,7 +302,7 @@ fn overlay(
     draw(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_cached_owner_deferred_occlusion(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -332,7 +332,7 @@ fn tooltip_cached_owner_deferred_occlusion(cx: &mut TestAppContext) {
     assert!(!visible(cx), "query edit must not resurrect tooltip");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_cached_owner_rehover_waits_for_new_show_delay(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -376,7 +376,7 @@ fn tooltip_cached_owner_rehover_waits_for_new_show_delay(cx: &mut TestAppContext
     assert!(visible(cx), "new tooltip appears at exactly 500 ms");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_pending_transient_occlusion_cancels_timer(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -418,7 +418,7 @@ fn tooltip_pending_transient_occlusion_cancels_timer(cx: &mut TestAppContext) {
     assert_eq!(builds.get(), 1);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_scroll_eligible_owner_is_not_hovered(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -451,7 +451,7 @@ fn tooltip_scroll_eligible_owner_is_not_hovered(cx: &mut TestAppContext) {
     assert!(!visible(cx), "scroll eligibility is not tooltip hover");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_nonblocking_and_away_overlays_preserve_hover(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -480,7 +480,7 @@ fn tooltip_nonblocking_and_away_overlays_preserve_hover(cx: &mut TestAppContext)
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_pending_removed_hidden_clipped_owner_cancels(cx: &mut TestAppContext) {
     let (owner, cx) = cx.add_window_view(|_, _| Owner::default());
     let builds = owner.read_with(cx, |owner, _| owner.builds.clone());
@@ -517,7 +517,7 @@ fn tooltip_pending_removed_hidden_clipped_owner_cancels(cx: &mut TestAppContext)
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_interactive_body_survives_cached_and_fresh_owner_frames(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner {
@@ -679,7 +679,7 @@ impl Render for RetryScene {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_failed_fresh_prepaint_then_cached_owner_uses_committed_snapshot(
     cx: &mut TestAppContext,
 ) {
@@ -699,7 +699,7 @@ fn tooltip_failed_fresh_prepaint_then_cached_owner_uses_committed_snapshot(
     assert!(visible(cx));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_failed_fresh_prepaint_then_fresh_owner_uses_committed_snapshot(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, _| RetryScene::default());
     show(cx);
@@ -714,7 +714,7 @@ fn tooltip_failed_fresh_prepaint_then_fresh_owner_uses_committed_snapshot(cx: &m
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_away_overlay_preserves_pending_hover(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, cx| OcclusionScene {
         owner: cx.new(|_| Owner::default()),
@@ -736,7 +736,7 @@ fn tooltip_away_overlay_preserves_pending_hover(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tooltip_failed_fresh_prepaint_does_not_cancel_cached_pending_owner(cx: &mut TestAppContext) {
     let (scene, cx) = cx.add_window_view(|_, _| RetryScene::default());
     let builds = scene.read_with(cx, |scene, _| scene.builds.clone());

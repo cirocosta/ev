@@ -26,7 +26,7 @@ pub struct Providers {
     status: String,
     confirm_reload: bool,
     defaults: bool,
-    scroll: gpui::ScrollHandle,
+    scroll: ev_gui::ScrollHandle,
     subscriptions: Vec<Subscription>,
     key_subscription: Option<Subscription>,
 }
@@ -49,7 +49,7 @@ impl Providers {
             status: "Waiting for machine discovery.".into(),
             confirm_reload: false,
             defaults: false,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: ev_gui::ScrollHandle::new(),
             subscriptions: Vec::new(),
             key_subscription: None,
         };
@@ -434,12 +434,12 @@ impl Providers {
         .detach();
     }
     fn button(
-        id: impl Into<gpui::ElementId>,
+        id: impl Into<ev_gui::ElementId>,
         label: impl Into<String>,
         enabled: bool,
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         let f = std::rc::Rc::new(f);
         let keyboard = f.clone();
         let label = label.into();
@@ -459,16 +459,18 @@ impl Providers {
                 s.focusable()
                     .tab_index(0)
                     .border_1()
-                    .border_color(gpui::transparent_black())
+                    .border_color(ev_gui::transparent_black())
                     .focus(|s| s.border_color(theme::accent()))
             })
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    keyboard(this, cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
+            .on_key_down(
+                cx.listener(move |this, event: &ev_gui::KeyDownEvent, _, cx| {
+                    if enabled && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        keyboard(this, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if enabled {
                     f(this, cx);
@@ -477,7 +479,7 @@ impl Providers {
             }))
             .child(label)
     }
-    fn field(&self, index: usize, label: &str) -> gpui::Div {
+    fn field(&self, index: usize, label: &str) -> ev_gui::Div {
         div()
             .flex()
             .flex_col()
@@ -491,7 +493,7 @@ impl Providers {
                     .child(self.fields[index].clone()),
             )
     }
-    fn machines(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn machines(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .flex()
             .flex_wrap()
@@ -509,7 +511,7 @@ impl Providers {
                 .when(i == self.selected, |s| s.bg(theme::selected()))
             }))
     }
-    fn connections(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn connections(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut body = div().flex().flex_col().gap_3();
         if !self.manage() {
             body=body.child("Connections and login are read-only remotely. Manage them on this machine; Defaults remain editable.");
@@ -596,7 +598,7 @@ impl Providers {
         }
         body
     }
-    fn connection_editor(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn connection_editor(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut body = div().flex().flex_col().gap_3();
         if let Some(c) = self.connection.and_then(|i| self.draft.connections.get(i)) {
             body = body
@@ -661,7 +663,7 @@ impl Providers {
         }
         body
     }
-    fn defaults_body(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn defaults_body(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut body = div().w_full().max_w(px(840.)).flex().flex_col().gap_4();
         let editable = !self.busy && self.snapshot.as_ref().is_some_and(|s| s.can_set_defaults);
         for (i, (name, capability)) in ROLES.iter().enumerate() {
@@ -708,7 +710,7 @@ impl Providers {
         values: &[&str],
         editable: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> ev_gui::Div {
         div()
             .flex()
             .flex_wrap()
@@ -733,7 +735,7 @@ impl Providers {
                 )
             }))
     }
-    fn role_model(&self, i: usize, editable: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn role_model(&self, i: usize, editable: bool, cx: &mut Context<Self>) -> ev_gui::Div {
         let a = self.draft.defaults.roles()[i];
         let mut row = div().flex().flex_col().gap_2();
         row = row.child(self.field(i * 4, "Model ID"));
@@ -789,7 +791,7 @@ impl Providers {
         capability: &str,
         editable: bool,
         cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    ) -> ev_gui::Div {
         let a = self.draft.defaults.roles()[i];
         let mut header = div().flex().items_center().gap_2().child(
             div()
@@ -890,7 +892,7 @@ impl Providers {
 }
 impl Render for Providers {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&gpui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().flex().flex_col()
+        div().id("provider-settings").capture_key_down(cx.listener(|_,event:&ev_gui::KeyDownEvent,window,cx| ev_view_ui::controls::tab_navigation(event,window,cx))).debug_selector(||"provider-settings".into()).flex_1().min_h_0().flex().flex_col()
             .child(div().id("provider-settings-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px_8().py_3().flex().flex_col().gap_3()
                 .child(self.machines(cx))
                 .child("Machine-owned settings apply to new work. Existing sessions retain their model; running tasks are unchanged.")
@@ -908,8 +910,8 @@ mod tests {
     use super::*;
     #[path = "regressions.rs"]
     mod regressions;
-    #[gpui::test]
-    fn remote_connections_are_readonly_and_defaults_editable(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn remote_connections_are_readonly_and_defaults_editable(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.machines = vec![Server {
@@ -934,8 +936,8 @@ mod tests {
             assert!(p.snapshot.as_ref().unwrap().can_set_defaults);
         });
     }
-    #[gpui::test]
-    fn unsent_keys_and_drafts_guard_close(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn unsent_keys_and_drafts_guard_close(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.accept(api::Snapshot::default(), cx);
@@ -958,8 +960,8 @@ mod tests {
             build: String::new(),
         }
     }
-    #[gpui::test]
-    fn machine_switch_keeps_dirty_draft_and_fences_old_responses(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn machine_switch_keeps_dirty_draft_and_fences_old_responses(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.machines = vec![server("local", true), server("remote", false)];
@@ -991,8 +993,8 @@ mod tests {
             assert!(p.status.contains("offline"), "{}", p.status);
         });
     }
-    #[gpui::test]
-    fn auth_submission_clears_key_before_request_finishes(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn auth_submission_clears_key_before_request_finishes(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.machines = vec![server("local", true)];
@@ -1015,8 +1017,8 @@ mod tests {
             assert!(!format!("{:?}", p.draft).contains("test-secret"));
         });
     }
-    #[gpui::test]
-    fn invalid_budget_stays_dirty_and_blocks_tab_discard(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn invalid_budget_stays_dirty_and_blocks_tab_discard(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.accept(api::Snapshot::default(), cx);
@@ -1030,8 +1032,8 @@ mod tests {
             assert!(p.status.contains("whole-number"));
         });
     }
-    #[gpui::test]
-    fn provider_draft_guards_window_close_and_explicit_discard(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn provider_draft_guards_window_close_and_explicit_discard(cx: &mut ev_gui::TestAppContext) {
         let (settings, cx) = cx.add_window_view(Settings::embedded);
         cx.run_until_parked();
         settings.update(cx, |s, cx| {
@@ -1046,8 +1048,8 @@ mod tests {
             assert!(!s.providers.read(cx).blocked(cx));
         });
     }
-    #[gpui::test]
-    fn conflict_keeps_draft_and_snapshot_revision(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn conflict_keeps_draft_and_snapshot_revision(cx: &mut ev_gui::TestAppContext) {
         let panel = cx.new(Providers::new);
         panel.update(cx, |p, cx| {
             p.accept(
@@ -1073,8 +1075,8 @@ mod tests {
             assert!(p.status.contains("Your edits are kept"));
         });
     }
-    #[gpui::test]
-    fn remote_render_hides_key_controls_and_filters_functionality(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn remote_render_hides_key_controls_and_filters_functionality(cx: &mut ev_gui::TestAppContext) {
         let (panel, cx) = cx.add_window_view(|_, cx| Providers::new(cx));
         panel.update(cx, |p, cx| {
             p.machines = vec![server("remote", false)];

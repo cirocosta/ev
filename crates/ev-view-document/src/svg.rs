@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use gpui::{
+use ev_gui::{
     App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
 };
@@ -188,7 +188,7 @@ impl RenderOnce for Visual {
                 }
                 .child(
                     img(raster.image.clone())
-                        .object_fit(gpui::ObjectFit::Contain)
+                        .object_fit(ev_gui::ObjectFit::Contain)
                         .absolute()
                         .size_full(),
                 );
@@ -218,7 +218,7 @@ impl RenderOnce for Visual {
                 .text_color(theme::muted())
                 .debug_selector(|| "svg-error".into())
                 .child("SVG could not render")
-                .child(gpui::SharedString::from(reason))
+                .child(ev_gui::SharedString::from(reason))
                 .child("Select Source to inspect the original SVG.")
                 .into_any_element(),
         }

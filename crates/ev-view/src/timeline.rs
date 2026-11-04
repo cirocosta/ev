@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, Div, Entity, Hsla, IntoElement, MouseButton, ParentElement, Pixels,
     Point, Rgba, ScrollWheelEvent, SharedString, Styled, TextRun, Window, anchored, canvas,
     deferred, div, fill, outline, point, prelude::*, px, relative, size,
@@ -18,10 +18,10 @@ mod navigation;
 pub(crate) use navigation::interactions;
 
 #[derive(Clone)]
-pub struct Resizing(pub gpui::WeakEntity<SessionView>);
-impl gpui::Render for Resizing {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        gpui::Empty
+pub struct Resizing(pub ev_gui::WeakEntity<SessionView>);
+impl ev_gui::Render for Resizing {
+    fn render(&mut self, _: &mut Window, _: &mut ev_gui::Context<Self>) -> impl IntoElement {
+        ev_gui::Empty
     }
 }
 
@@ -196,7 +196,7 @@ impl Panel {
 }
 
 impl SessionView {
-    fn panel_hover(&mut self, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
+    fn panel_hover(&mut self, at: Point<Pixels>, cx: &mut ev_gui::Context<Self>) {
         if self.panel.gesture.is_some() {
             return;
         }
@@ -215,7 +215,7 @@ impl SessionView {
         model: &Model,
         at: Point<Pixels>,
         twice: bool,
-        cx: &mut gpui::Context<Self>,
+        cx: &mut ev_gui::Context<Self>,
     ) {
         match self.panel.hit(model, at) {
             Some(Hover::Span(id) | Hover::Marker(id)) => {
@@ -242,7 +242,7 @@ impl SessionView {
         cx.notify();
     }
 
-    fn panel_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut gpui::Context<Self>) {
+    fn panel_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut ev_gui::Context<Self>) {
         if self.panel.gesture.is_some() {
             return;
         }
@@ -264,7 +264,7 @@ impl SessionView {
         }
     }
 
-    fn panel_back(&mut self, all: bool, cx: &mut gpui::Context<Self>) {
+    fn panel_back(&mut self, all: bool, cx: &mut ev_gui::Context<Self>) {
         self.panel.gesture = None;
         if all {
             self.panel.zoom.clear();
@@ -280,7 +280,7 @@ impl SessionView {
         cx.notify();
     }
 
-    fn panel_mode(&mut self, graph: bool, cx: &mut gpui::Context<Self>) {
+    fn panel_mode(&mut self, graph: bool, cx: &mut ev_gui::Context<Self>) {
         self.panel.gesture = None;
         self.panel.graph = graph;
         self.panel.hover = None;
@@ -288,13 +288,13 @@ impl SessionView {
         cx.notify();
     }
 
-    fn panel_zoom_selected(&mut self, cx: &mut gpui::Context<Self>) {
+    fn panel_zoom_selected(&mut self, cx: &mut ev_gui::Context<Self>) {
         if let Some(model) = self.flame_model() {
             self.panel_zoom_in(&model.chart, cx);
         }
     }
 
-    fn panel_zoom_in(&mut self, chart: &Chart, cx: &mut gpui::Context<Self>) {
+    fn panel_zoom_in(&mut self, chart: &Chart, cx: &mut ev_gui::Context<Self>) {
         if let Some(i) = chart
             .spans
             .iter()
@@ -317,7 +317,7 @@ impl SessionView {
         }
     }
 
-    fn panel_source(&mut self, cx: &mut gpui::Context<Self>) {
+    fn panel_source(&mut self, cx: &mut ev_gui::Context<Self>) {
         let Some(id) = self.panel.selected else {
             return;
         };
@@ -831,7 +831,7 @@ fn paint_span(
     }
     window.paint_quad(quad);
     if hovered {
-        let mut edge = outline(rect, Hsla::from(theme::muted()), gpui::BorderStyle::Solid);
+        let mut edge = outline(rect, Hsla::from(theme::muted()), ev_gui::BorderStyle::Solid);
         edge.corner_radii = px(3.).into();
         window.paint_quad(edge);
     }
@@ -863,7 +863,7 @@ fn paint_label(rect: Bounds<Pixels>, label: &str, color: Rgba, window: &mut Wind
     let text = short(label, chars);
     let run = TextRun {
         len: text.len(),
-        font: gpui::font(theme::SANS),
+        font: ev_gui::font(theme::SANS),
         color: color.into(),
         background_color: None,
         underline: None,
@@ -967,7 +967,7 @@ fn paint_chart(
                     } else {
                         theme::fade(theme::muted(), 0.5)
                     }),
-                    gpui::BorderStyle::Solid,
+                    ev_gui::BorderStyle::Solid,
                 ));
             }
             if let Some(call) = &span.call {
@@ -1041,7 +1041,7 @@ fn paint_markers(
                 } else {
                     theme::fade(theme::muted(), 0.5)
                 }),
-                gpui::BorderStyle::Solid,
+                ev_gui::BorderStyle::Solid,
             ));
         }
     }
@@ -1107,10 +1107,10 @@ fn paint_streaming(b: Bounds<Pixels>, row: usize, (x0, x1): (f32, f32), window: 
         ),
         theme::fade(theme::raised(), 0.35),
     );
-    quad.corner_radii = gpui::Corners {
+    quad.corner_radii = ev_gui::Corners {
         top_right: px(3.),
         bottom_right: px(3.),
-        ..gpui::Corners::default()
+        ..ev_gui::Corners::default()
     };
     window.paint_quad(quad);
 }
@@ -1272,11 +1272,11 @@ fn paint_graph(
 mod tests {
     use super::*;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn resizing_active_brush_cancels_preview_without_committing_history(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
-        fn draw(cx: &mut gpui::VisualTestContext) {
+        fn draw(cx: &mut ev_gui::VisualTestContext) {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
@@ -1307,17 +1307,17 @@ mod tests {
         let b = cx.debug_bounds("flame-surface").unwrap();
         let from = b.origin + point(b.size.width * 0.1, px(9.));
         let to = b.origin + point(b.size.width * 0.4, px(9.));
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         let history = view.read_with(cx, |v, _| v.panel.zoom.clone());
         assert_eq!(history.len(), 1);
         let b = cx.debug_bounds("flame-surface").unwrap();
         let from = b.origin + point(b.size.width * 0.2, px(9.));
         let to = b.origin + point(b.size.width * 0.8, px(9.));
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         view.read_with(cx, |v, _| {
             assert!(v.panel.gesture.as_ref().unwrap().preview.is_some());
@@ -1325,8 +1325,8 @@ mod tests {
         cx.simulate_resize(size(px(580.), px(620.)));
         draw(cx);
         let at = cx.debug_bounds("flame-scroll").unwrap().center();
-        cx.simulate_mouse_move(at, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(at, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         view.read_with(cx, |v, _| {
             assert!(v.panel.gesture.is_none());

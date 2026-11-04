@@ -1,7 +1,7 @@
 //! Session navigation and compact controls, with details in the inspector.
 
 use ev_client::LABEL_BLOCKED;
-use gpui::{
+use ev_gui::{
     Context, Div, Entity, InteractiveElement, ParentElement, Stateful, Styled, div, prelude::*,
 };
 
@@ -129,7 +129,7 @@ impl SessionView {
                         )
                         .relative()
                         .child(
-                            gpui::canvas(
+                            ev_gui::canvas(
                                 move |bounds, _, _| measure_fold.set(Some(bounds)),
                                 |_, (), _, _| {},
                             )
@@ -201,9 +201,9 @@ impl SessionView {
 
     fn folding_menu(
         state: FoldingMenu,
-        trigger: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+        trigger: std::rc::Rc<std::cell::Cell<Option<ev_gui::Bounds<ev_gui::Pixels>>>>,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         let FoldingMenu {
             target,
             turn,
@@ -215,7 +215,7 @@ impl SessionView {
             .id("folding-menu")
             .debug_selector(|| "folding-menu".into())
             .occlude()
-            .w(gpui::px(320.))
+            .w(ev_gui::px(320.))
             .py_1()
             .rounded_md()
             .bg(theme::raised())
@@ -225,7 +225,7 @@ impl SessionView {
             .text_sm()
             .text_color(theme::text())
             .on_mouse_down_out(
-                cx.listener(move |view, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(move |view, event: &ev_gui::MouseDownEvent, _, cx| {
                     // the trigger owns its toggle; do not close then reopen on the same click.
                     if !trigger
                         .get()
@@ -259,7 +259,7 @@ impl SessionView {
                 (_, false) => "turns-expand-all",
             };
             if scope == "turns" {
-                menu = menu.child(div().my_1().h(gpui::px(1.)).bg(theme::border()));
+                menu = menu.child(div().my_1().h(ev_gui::px(1.)).bg(theme::border()));
             }
             let enabled = state.total > 0;
             menu = menu.child(
@@ -291,9 +291,9 @@ impl SessionView {
                     .child(state.content(scope, format!("{action} {label}"))),
             );
         }
-        gpui::deferred(
-            gpui::anchored()
-                .snap_to_window_with_margin(gpui::px(8.))
+        ev_gui::deferred(
+            ev_gui::anchored()
+                .snap_to_window_with_margin(ev_gui::px(8.))
                 .child(menu),
         )
         .with_priority(2)
@@ -461,11 +461,11 @@ impl SessionView {
         let label = self.changes_label();
         let comma = label.find(',').unwrap();
         let end = label.len();
-        let tint = |color: gpui::Rgba| gpui::HighlightStyle {
+        let tint = |color: ev_gui::Rgba| ev_gui::HighlightStyle {
             color: Some(color.into()),
             ..Default::default()
         };
-        let text = gpui::StyledText::new(label).with_highlights([
+        let text = ev_gui::StyledText::new(label).with_highlights([
             (0..comma, tint(theme::added())),
             (comma + 1..end, tint(theme::removed())),
         ]);
@@ -474,8 +474,8 @@ impl SessionView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(gpui::px(self.changes_button_width()))
-                .h(gpui::px(21.))
+                .w(ev_gui::px(self.changes_button_width()))
+                .h(ev_gui::px(21.))
                 .rounded_md()
                 .font_family(theme::MONO)
                 .text_xs()
@@ -576,13 +576,13 @@ mod tests {
     use super::*;
     use crate::session::Key;
     use crate::session::rows::inspected_tool_view;
-    use gpui::px;
+    use ev_gui::px;
     use serde_json::json;
 
     struct Header(Entity<SessionView>);
 
-    impl gpui::Render for Header {
-        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    impl ev_gui::Render for Header {
+        fn render(&mut self, _: &mut ev_gui::Window, cx: &mut Context<Self>) -> impl IntoElement {
             let bar = self.0.update(cx, |view, cx| {
                 view.bar("A long session title ".repeat(20), 500., cx)
             });
@@ -590,12 +590,12 @@ mod tests {
         }
     }
 
-    fn exercise_folding_menu(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+    fn exercise_folding_menu(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
         let folding = cx.debug_bounds("fold-all").unwrap().center();
         view.update(cx, |view, cx| view.fold_all(false, cx));
         let (before, target) =
             view.read_with(cx, |view, _| (view.folds.clone(), view.visible_turn()));
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("folding-menu").is_some());
         for (collapse, expand) in [
@@ -617,28 +617,28 @@ mod tests {
             assert_eq!(view.folding_menu.map(|menu| menu.target), Some(target));
         });
         let empty_groups = cx.debug_bounds("groups-expand-all").unwrap().center();
-        cx.simulate_click(empty_groups, gpui::Modifiers::default());
+        cx.simulate_click(empty_groups, ev_gui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.folding_menu.is_none()));
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         let collapse = cx.debug_bounds("turns-collapse-all").unwrap().center();
-        cx.simulate_click(collapse, gpui::Modifiers::default());
+        cx.simulate_click(collapse, ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(view.folds.open.is_empty());
             assert!(view.folding_menu.is_none());
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("turns-collapse-all").is_none());
         let expand = cx.debug_bounds("turns-expand-all").unwrap().center();
-        cx.simulate_click(expand, gpui::Modifiers::default());
+        cx.simulate_click(expand, ev_gui::Modifiers::default());
         assert!(view.read_with(cx, |view, _| view.folds.open.contains(&0)));
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         view.update(cx, |view, cx| {
             view.escape(cx);
             assert!(view.folding_menu.is_none());
@@ -650,7 +650,10 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    fn exercise_mixed_and_empty_menu(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+    fn exercise_mixed_and_empty_menu(
+        view: &Entity<SessionView>,
+        cx: &mut ev_gui::VisualTestContext,
+    ) {
         // a narrow header must leave the label, icon and partial-state badge readable.
         let saved = view.update(cx, |view, cx| {
             let saved = (view.transcript.clone(), view.folds.clone());
@@ -682,7 +685,7 @@ mod tests {
             "open menu keeps its snapshot"
         );
         let collapse = cx.debug_bounds("groups-collapse-all").unwrap().center();
-        cx.simulate_click(collapse, gpui::Modifiers::default());
+        cx.simulate_click(collapse, ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| {
             assert!(view.folding_menu.is_none());
             assert!(
@@ -693,14 +696,14 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let folding = cx.debug_bounds("fold-all").unwrap().center();
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("groups-expand-all").is_some());
         assert!(cx.debug_bounds("groups-collapse-all").is_none());
         let expand = cx.debug_bounds("groups-expand-all").unwrap().center();
-        cx.simulate_click(expand, gpui::Modifiers::default());
+        cx.simulate_click(expand, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(folding, gpui::Modifiers::default());
+        cx.simulate_click(folding, ev_gui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("groups-collapse-all").is_some());
         assert!(cx.debug_bounds("groups-expand-all").is_none());
@@ -718,7 +721,7 @@ mod tests {
             "turns-expand-all",
         ] {
             let empty = cx.debug_bounds(id).unwrap().center();
-            cx.simulate_click(empty, gpui::Modifiers::default());
+            cx.simulate_click(empty, ev_gui::Modifiers::default());
             assert!(view.read_with(cx, |view, _| view.folding_menu.is_some()));
         }
         view.update(cx, |view, cx| {
@@ -729,7 +732,7 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    fn assert_mixed_menu_bounds(cx: &mut gpui::VisualTestContext) {
+    fn assert_mixed_menu_bounds(cx: &mut ev_gui::VisualTestContext) {
         for (id, icon, label, mixed) in [
             (
                 "groups-collapse-turn",
@@ -783,8 +786,8 @@ mod tests {
         assert!(!expanded.mixed());
     }
 
-    #[gpui::test]
-    fn icon_controls_leave_room_for_navigation_while_running(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn icon_controls_leave_room_for_navigation_while_running(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             let mut panes = crate::layout::Panes::default();
             panes.inspector_open = false;
@@ -869,19 +872,21 @@ mod tests {
             exercise_mixed_and_empty_menu(&view, cx);
             let timeline = cx.debug_bounds("timeline-toggle").unwrap().center();
             for expected in [true, false] {
-                cx.simulate_click(timeline, gpui::Modifiers::default());
+                cx.simulate_click(timeline, ev_gui::Modifiers::default());
                 assert_eq!(view.read_with(cx, |view, _| view.strip.open), expected);
             }
             let changes = cx.debug_bounds("changes-toggle").unwrap().center();
             for expected in [true, false] {
-                cx.simulate_click(changes, gpui::Modifiers::default());
+                cx.simulate_click(changes, ev_gui::Modifiers::default());
                 assert_eq!(view.read_with(cx, |view, _| view.changing.open), expected);
             }
         }
     }
 
-    #[gpui::test]
-    fn change_totals_follow_session_edits_without_opening_the_pane(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn change_totals_follow_session_edits_without_opening_the_pane(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let mut view = SessionView::with_feed(
@@ -920,7 +925,7 @@ mod tests {
     }
 
     fn with_background(mut check: impl FnMut(&mut SessionView, &mut Context<SessionView>)) {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = ev_client::Client::new(

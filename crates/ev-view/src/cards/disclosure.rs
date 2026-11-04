@@ -1,7 +1,7 @@
 //! A natural-height Markdown subtree, clipped without truncating its source.
 use super::{hashed, link_button, setup_toggle_key};
 use crate::session::{Key, SessionView};
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, IntoElement, LayoutId,
     ParentElement, Pixels, Styled, Window, div, prelude::*, px,
 };
@@ -57,7 +57,7 @@ impl Element for Disclosure {
     ) -> (LayoutId, ()) {
         let (overflow, focus) = window.with_element_state(
             id.expect("disclosure has an id"),
-            |state: Option<(Rc<Cell<bool>>, gpui::FocusHandle)>, _| {
+            |state: Option<(Rc<Cell<bool>>, ev_gui::FocusHandle)>, _| {
                 let state =
                     state.unwrap_or_else(|| (Rc::default(), cx.focus_handle().tab_stop(true)));
                 (state.clone(), state)
@@ -206,7 +206,7 @@ impl Element for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext};
+    use ev_gui::{Context, Render, TestAppContext};
     struct Preview {
         view: Entity<SessionView>,
         text: String,
@@ -228,7 +228,7 @@ mod tests {
             ))
         }
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn rendered_markdown_caps_real_geometry_and_keeps_the_footer(cx: &mut TestAppContext) {
         let view = cx.new(|cx| {
             let (_, rx) = async_channel::unbounded();

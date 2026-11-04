@@ -8,7 +8,7 @@ mod view;
 #[cfg(all(test, feature = "perf"))]
 mod workload_perf;
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable as _, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Styled, Window, div, prelude::*, px,
 };
@@ -27,7 +27,7 @@ pub(super) enum Target {
     /// Slash commands only prefill the composer; they never run on selection.
     Command(&'static str),
     File(String),
-    Action(std::rc::Rc<dyn gpui::Action>),
+    Action(std::rc::Rc<dyn ev_gui::Action>),
     Machine(String),
 }
 
@@ -104,12 +104,12 @@ impl Item {
         match &self.target {
             Target::Action(action) => {
                 let common = [
-                    gpui::Action::name(&super::OpenFilePicker),
-                    gpui::Action::name(&crate::session::ToggleChanges),
-                    gpui::Action::name(&super::NextNeedingYou),
-                    gpui::Action::name(&crate::settings::OpenSettings),
+                    ev_gui::Action::name(&super::OpenFilePicker),
+                    ev_gui::Action::name(&crate::session::ToggleChanges),
+                    ev_gui::Action::name(&super::NextNeedingYou),
+                    ev_gui::Action::name(&crate::settings::OpenSettings),
                 ];
-                if action.name() == gpui::Action::name(&crate::Quit) {
+                if action.name() == ev_gui::Action::name(&crate::Quit) {
                     return usize::MAX;
                 }
                 common
@@ -137,7 +137,7 @@ impl Item {
 pub(super) enum State {
     Closed,
     Wanted(Mode),
-    Open(Entity<Palette>, #[allow(dead_code)] gpui::Subscription),
+    Open(Entity<Palette>, #[allow(dead_code)] ev_gui::Subscription),
 }
 
 impl State {
@@ -235,8 +235,8 @@ pub(super) struct Palette {
     query: Entity<Editor>,
     context: Option<Key>,
     files: Files,
-    scroll: gpui::UniformListScrollHandle,
-    _subscriptions: [gpui::Subscription; 2],
+    scroll: ev_gui::UniformListScrollHandle,
+    _subscriptions: [ev_gui::Subscription; 2],
 }
 
 impl EventEmitter<PaletteEvent> for Palette {}
@@ -292,7 +292,7 @@ impl Palette {
             query,
             context: None,
             files: Files::NotRequested,
-            scroll: gpui::UniformListScrollHandle::new(),
+            scroll: ev_gui::UniformListScrollHandle::new(),
             _subscriptions: [keys, typed],
         };
         palette.filter("");
@@ -460,9 +460,9 @@ impl Palette {
     fn reveal(&self) {
         if let Some(selected) = self.selected {
             self.scroll
-                .scroll_to_item(selected, gpui::ScrollStrategy::Center);
+                .scroll_to_item(selected, ev_gui::ScrollStrategy::Center);
         } else {
-            self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+            self.scroll.scroll_to_item(0, ev_gui::ScrollStrategy::Top);
         }
     }
 
@@ -786,7 +786,7 @@ impl Root {
             return None;
         };
         Some(
-            gpui::deferred(div().absolute().inset_0().child(palette.clone()))
+            ev_gui::deferred(div().absolute().inset_0().child(palette.clone()))
                 .with_priority(5)
                 .into_any_element(),
         )
@@ -811,7 +811,7 @@ fn file_item(path: String) -> Item {
 impl Root {
     /// Types into the palette through the editor, as a key press does.
     pub(super) fn type_palette(&self, key: &str, window: &mut Window, cx: &mut App) {
-        use gpui::EntityInputHandler as _;
+        use ev_gui::EntityInputHandler as _;
         if let State::Open(palette, _) = &self.palette {
             let query = palette.read(cx).query.clone();
             query.update(cx, |editor, cx| {

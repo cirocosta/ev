@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
+use ev_gui::{Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext};
 
 fn image() -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(
@@ -51,8 +51,8 @@ struct Overlay(Entity<Editor>);
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::deferred(
-            gpui::anchored().position(point(px(0.), px(0.))).child(
+        ev_gui::deferred(
+            ev_gui::anchored().position(point(px(0.), px(0.))).child(
                 div()
                     .w(window.viewport_size().width)
                     .h(window.viewport_size().height)
@@ -62,7 +62,7 @@ impl Render for Overlay {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppContext) {
     let (overlay, cx) = cx.add_window_view(|window, cx| {
         let editor = cx.new(|cx| {
@@ -104,7 +104,7 @@ fn image_stays_inside_viewport_across_wide_and_narrow_resizes(cx: &mut TestAppCo
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn real_drag_tools_history_and_outside_release(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     stroke(&editor, cx);
@@ -136,7 +136,7 @@ fn real_drag_tools_history_and_outside_release(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.redo, vec![]));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn escape_space_and_key_up_never_accidentally_save(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -167,7 +167,7 @@ fn escape_space_and_key_up_never_accidentally_save(cx: &mut TestAppContext) {
     assert_eq!(*events.borrow(), [false]);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn save_freezes_duplicate_done_failure_keeps_marks_and_cancel_works(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     stroke(&editor, cx);
@@ -199,7 +199,7 @@ fn save_freezes_duplicate_done_failure_keeps_marks_and_cancel_works(cx: &mut Tes
     assert_eq!(*events.borrow(), [1, 1, 0]);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn resize_cancels_live_stroke_and_history_is_bounded(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let (start, _) = points(&editor, cx);
@@ -244,7 +244,7 @@ fn resize_cancels_live_stroke_and_history_is_bounded(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn focus_loss_discards_live_stroke_and_clicks_make_no_marks(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     let (start, end) = points(&editor, cx);
@@ -265,7 +265,7 @@ fn focus_loss_discards_live_stroke_and_clicks_make_no_marks(cx: &mut TestAppCont
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn letterbox_rejects_starts_and_edge_strokes_clamp_to_image(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     cx.simulate_resize(size(px(700.), px(700.)));
@@ -297,7 +297,7 @@ fn letterbox_rejects_starts_and_edge_strokes_clamp_to_image(cx: &mut TestAppCont
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn toolbar_swatches_tools_and_disabled_history(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     click(cx, "annotation-Undo");
@@ -314,7 +314,7 @@ fn toolbar_swatches_tools_and_disabled_history(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.shapes.len(), 1));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn empty_apply_stays_idle_including_after_undo(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     editor.update(cx, |editor, cx| {
@@ -335,7 +335,7 @@ fn empty_apply_stays_idle_including_after_undo(cx: &mut TestAppContext) {
 /// Overlapping shapes draw their paths in a batch or two: the GPU ends
 /// its main pass for each batch of paths, so a frame of many shapes must
 /// not alternate paths with other primitives.
-#[gpui::test]
+#[ev_gui::test]
 fn many_shapes_draw_in_few_path_batches(cx: &mut TestAppContext) {
     let (editor, cx) = setup(cx);
     editor.update(cx, |editor, cx| {

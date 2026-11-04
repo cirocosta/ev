@@ -1,5 +1,5 @@
 use super::{Page, Root, starting::Plan};
-use gpui::{AppContext as _, Context};
+use ev_gui::{AppContext as _, Context};
 
 impl Root {
     pub(super) fn project_receives(&self, key: &str, machine: Option<&str>) -> bool {

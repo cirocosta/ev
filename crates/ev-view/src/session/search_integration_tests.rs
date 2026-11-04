@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use ev_gui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ impl Render for Host {
                     .update(cx, |view, cx| view.find_feed(action, window, cx));
             }))
             .size_full()
-            .when_some(self.1, gpui::Styled::h)
+            .when_some(self.1, ev_gui::Styled::h)
             .overflow_hidden()
             .child(self.0.clone())
     }
@@ -60,11 +60,11 @@ fn session_sized(
         ] { apply(&mut view, cx, event); }
         view.editor.update(cx, |editor, cx| editor.set_text("Draft first line\nsecond line", cx));
         view.at_tail.set(false);
-        view.list.scroll_to(gpui::ListOffset::default());
+        view.list.scroll_to(ev_gui::ListOffset::default());
         view
     });
     let (_, cx) = cx.add_window_view(|_, _| Host(view.clone(), height));
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(700.)));
     cx.update(|window, cx| view.read(cx).focus_box(window, cx));
     frame(cx);
     (view, cx)
@@ -104,7 +104,7 @@ fn find(view: &Entity<SessionView>, cx: &mut VisualTestContext, query: &str) {
     settle(view, cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn deferred_search_reveal_yields_to_new_scroll_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     find(&view, cx, "allocations");
@@ -135,7 +135,7 @@ fn deferred_search_reveal_yields_to_new_scroll_intent(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_native_navigation_reveals_folded_tool_and_preserves_draft(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let original = view.read_with(cx, |view, _| view.editor.entity_id());
@@ -185,7 +185,7 @@ fn feed_search_native_navigation_reveals_folded_tool_and_preserves_draft(cx: &mu
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_cancel_edit_restores_decorated_committed_match(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     find(&view, cx, "allocations");
@@ -229,7 +229,7 @@ fn feed_search_cancel_edit_restores_decorated_committed_match(cx: &mut TestAppCo
     assert!(cx.debug_bounds("search-tool-window").is_some());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_exit_restores_folds_and_does_not_capture_temporary_reading(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let before = view.read_with(cx, |view, _| {
@@ -261,7 +261,7 @@ fn feed_search_exit_restores_folds_and_does_not_capture_temporary_reading(cx: &m
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_live_append_keeps_the_reading_position_and_match(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     find(&view, cx, "allocations");
@@ -304,7 +304,7 @@ fn feed_search_live_append_keeps_the_reading_position_and_match(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_ordinary_composer_focus_does_not_pause_following(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     view.update(cx, |view, cx| {
@@ -360,7 +360,7 @@ fn feed_search_generated_continuation_payload_is_not_visible_prose() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_reveals_a_deep_warmed_answer_block(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let source = format!(
@@ -411,7 +411,7 @@ fn feed_search_reveals_a_deep_warmed_answer_block(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_reveals_original_tool_text_past_normal_caps(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let source = format!(
@@ -454,7 +454,7 @@ fn feed_search_reveals_original_tool_text_past_normal_caps(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_keeps_a_stream_occurrence_when_the_message_lands(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let text = "Streaming allocations one.\n\nAnother allocations two.";
@@ -510,7 +510,7 @@ fn feed_search_keeps_a_stream_occurrence_when_the_message_lands(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_caps_query_input_before_layout(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     find(&view, cx, &"x".repeat(5000));
@@ -529,7 +529,7 @@ fn feed_search_caps_query_input_before_layout(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_live_updates_do_not_cancel_a_pending_reading_restore(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     find(&view, cx, "allocations");
@@ -561,7 +561,7 @@ fn feed_search_live_updates_do_not_cancel_a_pending_reading_restore(cx: &mut Tes
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_review_payload_keeps_literal_backticks_and_reveals_the_hit(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let text = format!(
@@ -592,7 +592,7 @@ fn feed_search_review_payload_keeps_literal_backticks_and_reveals_the_hit(cx: &m
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_warmed_diagram_source_keeps_leaf_ids_and_restores_copy(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let source = format!(
@@ -616,7 +616,7 @@ fn feed_search_warmed_diagram_source_keeps_leaf_ids_and_restores_copy(cx: &mut T
         apply(view, cx, json!({"type":"turn.end","turn_end":{"id":"diagram-copy","status":"done"}}));
         view.folds.open.insert(2); view.folds.sources.insert((key, hash)); view.relayout(false);
         let row = view.rows.iter().position(|(row, _)| *row == super::Row::Item(2,1)).unwrap();
-        view.list.scroll_to(gpui::ListOffset { item_ix: row, offset_in_item: px(0.) }); cx.notify();
+        view.list.scroll_to(ev_gui::ListOffset { item_ix: row, offset_in_item: px(0.) }); cx.notify();
     });
     settle(&view, cx);
     cx.update(|window, cx| {
@@ -647,7 +647,7 @@ fn feed_search_warmed_diagram_source_keeps_leaf_ids_and_restores_copy(cx: &mut T
     assert_eq!(crate::selection::drawn(&id).unwrap(), before);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn feed_search_centers_in_the_pane_not_the_whole_window(cx: &mut TestAppContext) {
     let (view, cx) = session_sized(cx, Some(px(320.)));
     let source = format!(
@@ -683,7 +683,7 @@ fn feed_search_centers_in_the_pane_not_the_whole_window(cx: &mut TestAppContext)
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn files_shortcut_leaves_search_before_toggling_files(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     cx.update(|_, cx| crate::shortcuts::init(cx));
@@ -702,7 +702,7 @@ fn files_shortcut_leaves_search_before_toggling_files(cx: &mut TestAppContext) {
             let view = view.read(cx);
             assert!(view.feed_search.is_none(), "Cmd-E must leave search");
             assert_eq!(view.editor.read(cx).text(), original);
-            assert!(gpui::Focusable::focus_handle(&view.editor, cx).is_focused(window));
+            assert!(ev_gui::Focusable::focus_handle(&view.editor, cx).is_focused(window));
             assert_eq!(crate::layout::Panes::of(cx).inspector_open, before);
         });
     }

@@ -1,7 +1,7 @@
 use super::*;
-use gpui::TestAppContext;
+use ev_gui::TestAppContext;
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_line_keys_select_yank_and_delete(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("one\ntwo\nthree".into(), 1, cx));
@@ -17,7 +17,7 @@ fn visual_line_keys_select_yank_and_delete(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "one\ntwo\nthree"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_block_copy_is_not_a_contiguous_slice(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) =
@@ -29,7 +29,7 @@ fn visual_block_copy_is_not_a_contiguous_slice(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abcd\nefh\nijkl"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn linewise_change_keeps_a_line_for_inserted_text(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) =
@@ -47,7 +47,7 @@ fn linewise_change_keeps_a_line_for_inserted_text(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ctrl_e_scrolls_one_row_and_only_moves_a_cursor_that_would_leave_view(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ab\ncd\nef\ngh".into(), 1, cx));
@@ -66,7 +66,7 @@ fn ctrl_e_scrolls_one_row_and_only_moves_a_cursor_that_would_leave_view(cx: &mut
     editor.read_with(cx, |editor, _| assert_eq!(editor.first_line, 2));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn scrolling_onto_a_short_row_does_not_select_its_newline(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abcd\nx\nend".into(), 1, cx));
@@ -75,7 +75,7 @@ fn scrolling_onto_a_short_row_does_not_select_its_newline(cx: &mut TestAppContex
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abcd\n\nend"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn block_change_repeats_typing_and_undoes_as_one_step(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc\ndef".into(), 1, cx));
@@ -88,7 +88,7 @@ fn block_change_repeats_typing_and_undoes_as_one_step(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abc\ndef"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_highlights_clip_to_rows_and_keep_the_active_cursor(cx: &mut TestAppContext) {
     let (editor, cx) =
         cx.add_window_view(|_, cx| FileEditor::new("abcd\nefgh\nijkl\nmnop".into(), 1, cx));
@@ -140,7 +140,7 @@ fn visual_highlights_clip_to_rows_and_keep_the_active_cursor(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn scroll_keys_do_not_modify_insert_mode_or_move_visible_cursor(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a\nb\nc".into(), 1, cx));
@@ -157,7 +157,7 @@ fn scroll_keys_do_not_modify_insert_mode_or_move_visible_cursor(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn finishing_block_change_emits_the_replicated_edit(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};
 
@@ -181,7 +181,7 @@ fn finishing_block_change_emits_the_replicated_edit(cx: &mut TestAppContext) {
     assert_eq!(changes.get(), before + 1);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ctrl_e_preserves_block_columns_across_tabs(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abcd\n\txy".into(), 1, cx));
@@ -190,7 +190,7 @@ fn ctrl_e_preserves_block_columns_across_tabs(cx: &mut TestAppContext) {
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "b\n\t");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn linewise_delete_removes_a_final_empty_row(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("one\r\n".into(), 1, cx));
@@ -201,7 +201,7 @@ fn linewise_delete_removes_a_final_empty_row(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "one\r\n"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_case_input_routes_once_without_clipboard_changes(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ß AB\r\nİ".into(), 1, cx));
@@ -230,7 +230,7 @@ fn visual_case_input_routes_once_without_clipboard_changes(cx: &mut TestAppConte
     editor.read_with(cx, |e, _| assert_eq!(e.text(), "ß AB\r\nİ"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn visual_gq_routes_keys_and_input_without_yanking(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let original = format!("\t{}\r\n\tmore  words\r\nend", "a".repeat(76));
@@ -254,7 +254,7 @@ fn visual_gq_routes_keys_and_input_without_yanking(cx: &mut TestAppContext) {
     editor.read_with(cx, |e, _| assert_eq!(e.text(), expected));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn join_viewport_keys_and_native_input(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) =

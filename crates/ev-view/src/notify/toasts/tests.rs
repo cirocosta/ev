@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AppContext, TestAppContext, VisualTestContext, size};
+use ev_gui::{AppContext, TestAppContext, VisualTestContext, size};
 
 fn question(prompt: &str, labels: &[&str]) -> Notification {
     let mut n = crate::notify::fixture(1).remove(0);
@@ -35,8 +35,8 @@ fn keys(cx: &mut VisualTestContext, chords: &str) {
     // simulate_keystrokes sends only key-down; GPUI clicks on release.
     for chord in chords.split_whitespace() {
         cx.simulate_keystrokes(chord);
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(chord).unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse(chord).unwrap(),
         });
     }
 }
@@ -58,7 +58,7 @@ fn show(
     (inbox, cx)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn question_text_opens_session_and_keeps_draft_without_preview(cx: &mut TestAppContext) {
     for keyboard in [false, true] {
         let mut n = question("Which store?", &["Local", "Remote"]);
@@ -76,27 +76,27 @@ fn question_text_opens_session_and_keeps_draft_without_preview(cx: &mut TestAppC
         });
         let key = ("mac".into(), "question".into());
         let option = cx.debug_bounds("toast/mac/question/1").unwrap();
-        cx.simulate_click(option.center(), gpui::Modifiers::default());
+        cx.simulate_click(option.center(), ev_gui::Modifiers::default());
         assert!(events.borrow().is_empty());
         let text = cx
             .debug_bounds("toast-question/mac/question")
             .expect("actual question text");
-        cx.simulate_mouse_move(text.center(), None, gpui::Modifiers::default());
+        cx.simulate_mouse_move(text.center(), None, ev_gui::Modifiers::default());
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(600));
         cx.run_until_parked();
         assert!(cx.debug_bounds("context-trigger").is_none());
         assert!(cx.debug_bounds("context-panel").is_none());
         cx.simulate_click(
-            gpui::point(option.right() - px(2.), text.center().y),
-            gpui::Modifiers::default(),
+            ev_gui::point(option.right() - px(2.), text.center().y),
+            ev_gui::Modifiers::default(),
         );
         assert!(events.borrow().is_empty(), "blank space must not navigate");
         inbox.update(cx, |inbox, _| inbox.open = true);
         if keyboard {
             keys(cx, "shift-tab shift-tab enter");
         } else {
-            cx.simulate_click(text.center(), gpui::Modifiers::default());
+            cx.simulate_click(text.center(), ev_gui::Modifiers::default());
         }
         assert_eq!(
             *events.borrow(),
@@ -113,7 +113,7 @@ fn question_text_opens_session_and_keeps_draft_without_preview(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppContext) {
     let mut note = question("Store?", &["A", "B"]);
     let second = note.question.as_ref().unwrap().questions[0].clone();
@@ -121,7 +121,7 @@ fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppCon
     let (inbox, cx) = show(cx, vec![note]);
     let key = ("mac".into(), "question".into());
     let first = cx.debug_bounds("toast/mac/question/0").unwrap().center();
-    cx.simulate_click(first, gpui::Modifiers::default());
+    cx.simulate_click(first, ev_gui::Modifiers::default());
     draw(cx, 1000.);
     // replacing context under the same ID must discard the old draft and snapshot.
     inbox.update(cx, |inbox, cx| {
@@ -139,13 +139,13 @@ fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppCon
     // a fresh render shares the replacement projection across options and navigation.
     draw(cx, 1000.);
     let other = cx.debug_bounds("toast/mac/question/1").unwrap().center();
-    cx.simulate_click(other, gpui::Modifiers::default());
+    cx.simulate_click(other, ev_gui::Modifiers::default());
     draw(cx, 1000.);
     let next = cx
         .debug_bounds("toast-next-answer/mac/question")
         .unwrap()
         .center();
-    cx.simulate_click(next, gpui::Modifiers::default());
+    cx.simulate_click(next, ev_gui::Modifiers::default());
     inbox.read_with(cx, |inbox, _| {
         let response = &inbox.answers[&key];
         assert_eq!(
@@ -157,7 +157,7 @@ fn same_id_replacement_redraw_uses_the_new_question_snapshot(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn question_width_follows_content_and_viewport(cx: &mut TestAppContext) {
     let (_, short) = show(cx, vec![question("Which store?", &["Local", "Remote"])]);
     let compact = short.debug_bounds("notification-toast").unwrap().size.width;
@@ -201,7 +201,7 @@ fn question_width_follows_content_and_viewport(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn mixed_toasts_keep_their_own_widths(cx: &mut TestAppContext) {
     let mut ordinary = crate::notify::fixture(1).remove(0);
     ordinary.id = "ordinary".into();
@@ -216,7 +216,7 @@ fn mixed_toasts_keep_their_own_widths(cx: &mut TestAppContext) {
     assert_eq!(ordinary.right(), question.right());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn keyboard_choices_and_steps_preserve_width_and_do_not_navigate(cx: &mut TestAppContext) {
     let mut n = question("Which store?", &["Local", "Remote"]);
     let q = n.question.as_mut().unwrap();
@@ -231,7 +231,7 @@ fn keyboard_choices_and_steps_preserve_width_and_do_not_navigate(cx: &mut TestAp
         "the first step should already accommodate the longer later step"
     );
     let option = cx.debug_bounds("toast/mac/question/0").unwrap();
-    cx.simulate_click(option.center(), gpui::Modifiers::default());
+    cx.simulate_click(option.center(), ev_gui::Modifiers::default());
     assert!(
         cx.update(|window, cx| window.focused(cx).is_some()),
         "click should focus the option"
@@ -281,7 +281,7 @@ fn keyboard_choices_and_steps_preserve_width_and_do_not_navigate(cx: &mut TestAp
         width
     );
     let back = cx.debug_bounds("toast-back-answer/mac/question").unwrap();
-    cx.simulate_click(back.center(), gpui::Modifiers::default());
+    cx.simulate_click(back.center(), ev_gui::Modifiers::default());
     draw(cx, 1000.);
     inbox.read_with(cx, |inbox, _| {
         assert_eq!(
@@ -300,7 +300,7 @@ fn keyboard_choices_and_steps_preserve_width_and_do_not_navigate(cx: &mut TestAp
 
 struct Backdrop {
     toasts: Entity<Toasts>,
-    scroll: gpui::ScrollHandle,
+    scroll: ev_gui::ScrollHandle,
     clicks: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
@@ -323,12 +323,12 @@ impl Render for Backdrop {
     }
 }
 
-fn wheel(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, delta: f32) {
-    cx.simulate_event(gpui::ScrollWheelEvent {
+fn wheel(cx: &mut VisualTestContext, position: ev_gui::Point<ev_gui::Pixels>, delta: f32) {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(delta))),
-        modifiers: gpui::Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(px(0.), px(delta))),
+        modifiers: ev_gui::Modifiers::default(),
+        touch_phase: ev_gui::TouchPhase::Moved,
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -336,7 +336,7 @@ fn wheel(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, delta:
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppContext) {
     for overflowing in [false, true] {
         let mut ordinary = crate::notify::fixture(1).remove(0);
@@ -365,7 +365,7 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
             toasts.raise(("mac".into(), "ordinary".into()), cx);
             toasts.raise(("mac".into(), "question".into()), cx);
         });
-        let scroll = gpui::ScrollHandle::new();
+        let scroll = ev_gui::ScrollHandle::new();
         let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| Backdrop {
             toasts,
@@ -377,8 +377,8 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
         cx.update(|window, cx| window.draw(cx).clear());
         let stack = cx.debug_bounds("toasts").unwrap();
         let ordinary = cx.debug_bounds("toast-card/ordinary").unwrap();
-        let gutter = gpui::point(stack.left() + px(4.), ordinary.center().y);
-        cx.simulate_click(gutter, gpui::Modifiers::default());
+        let gutter = ev_gui::point(stack.left() + px(4.), ordinary.center().y);
+        cx.simulate_click(gutter, ev_gui::Modifiers::default());
         assert_eq!(clicks.get(), 1, "the gutter must not capture clicks");
         wheel(cx, gutter, -50.);
         assert_eq!(
@@ -387,7 +387,7 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
             "the stack owns wheel input in its gutter"
         );
         wheel(cx, gutter, 50.);
-        cx.simulate_click(ordinary.center(), gpui::Modifiers::default());
+        cx.simulate_click(ordinary.center(), ev_gui::Modifiers::default());
         assert_eq!(clicks.get(), 1, "the card must block the pane below");
         // The scroll region owns wheels even in a gutter and at either limit.
         // A click on the ordinary card closes it, so redraw before measuring.
@@ -398,7 +398,7 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
         let stack = cx.debug_bounds("toasts").unwrap();
         let question = cx.debug_bounds("toast-card/question").unwrap();
         let before = question.top();
-        let position = gpui::point(stack.center().x, stack.top() + px(10.));
+        let position = ev_gui::point(stack.center().x, stack.top() + px(10.));
         wheel(cx, position, -300.);
         assert_eq!(scroll.offset().y, px(0.), "wheel escaped through a card");
         if overflowing {
@@ -411,18 +411,18 @@ fn stack_isolates_wheels_but_transparent_gutters_pass_clicks(cx: &mut TestAppCon
         wheel(cx, position, -300.);
         assert_eq!(scroll.offset().y, px(0.), "wheel escaped at the limit");
         // Outside the stack, the underlying pane still scrolls normally.
-        wheel(cx, gpui::point(px(20.), px(100.)), -100.);
+        wheel(cx, ev_gui::point(px(20.), px(100.)), -100.);
         assert!(scroll.offset().y < px(0.));
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn completed_question_toast_opens_its_session(cx: &mut TestAppContext) {
     let mut n = question("Which store?", &["Local", "Remote"]);
     n.done = "Answered".into();
     let (inbox, cx) = show(cx, vec![n]);
     let card = cx.debug_bounds("notification-toast").unwrap();
-    cx.simulate_click(card.center(), gpui::Modifiers::default());
+    cx.simulate_click(card.center(), ev_gui::Modifiers::default());
     inbox.read_with(cx, |inbox, _| {
         assert!(inbox.get(&("mac".into(), "question".into())).unwrap().read);
     });

@@ -1,7 +1,7 @@
 //! Layout and interaction regressions against production browser cards.
 
 use super::*;
-use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
+use ev_gui::{Context, Render, TestAppContext, VisualTestContext, Window};
 use serde_json::json;
 use std::fmt::Write as _;
 
@@ -75,7 +75,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn browser_long_fields_stay_inside_the_card_at_narrow_and_wide_widths(cx: &mut TestAppContext) {
     let view = session(cx);
     for width in [360., 720.] {
@@ -84,7 +84,7 @@ fn browser_long_fields_stay_inside_the_card_at_narrow_and_wide_widths(cx: &mut T
             width,
             long: true,
         });
-        cx.simulate_resize(gpui::size(px(800.), px(6000.)));
+        cx.simulate_resize(ev_gui::size(px(800.), px(6000.)));
         draw(cx);
         let host = cx.debug_bounds("browser-test-host").unwrap();
         assert_eq!(host.size.width, px(width));
@@ -125,7 +125,7 @@ fn browser_long_fields_stay_inside_the_card_at_narrow_and_wide_widths(cx: &mut T
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn browser_fields_copy_independently_and_keep_selection_across_redraws(cx: &mut TestAppContext) {
     let view = session(cx);
     let (_, cx) = cx.add_window_view(|_, _| Browser {
@@ -143,11 +143,11 @@ fn browser_fields_copy_independently_and_keep_selection_across_redraws(cx: &mut 
         ("browser-name-0", "Search"),
     ] {
         let bounds = cx.debug_bounds(selector).expect(selector);
-        let from = gpui::point(bounds.left(), bounds.center().y);
-        let to = gpui::point(bounds.right(), bounds.center().y);
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        let from = ev_gui::point(bounds.left(), bounds.center().y);
+        let to = ev_gui::point(bounds.right(), bounds.center().y);
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         draw(cx);
         draw(cx);
         cx.simulate_keystrokes("cmd-c");
@@ -253,23 +253,23 @@ fn browser_conversation(cx: &mut TestAppContext) -> (Entity<SessionView>, String
     (view, raw)
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn browser_raw_disclosure_keeps_keyboard_focus_and_does_not_expand_all_output(
     cx: &mut TestAppContext,
 ) {
     let (view, raw) = browser_conversation(cx);
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view.clone()));
-    cx.simulate_resize(gpui::size(px(720.), px(12000.)));
+    cx.simulate_resize(ev_gui::size(px(720.), px(12000.)));
     settle(cx);
     let copy = cx.debug_bounds("browser-copy-original").unwrap();
-    cx.simulate_click(copy.center(), gpui::Modifiers::default());
+    cx.simulate_click(copy.center(), ev_gui::Modifiers::default());
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
         Some(raw)
     );
     let folded = cx.debug_bounds("activity-tool-0-1").unwrap().top();
     let disclosure = cx.debug_bounds("browser-raw").unwrap();
-    cx.simulate_click(disclosure.center(), gpui::Modifiers::default());
+    cx.simulate_click(disclosure.center(), ev_gui::Modifiers::default());
     settle(cx);
     let opened = cx.debug_bounds("activity-tool-0-1").unwrap().top();
     assert!(

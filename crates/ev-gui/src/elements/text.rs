@@ -915,7 +915,7 @@ impl IntoElement for InteractiveText {
 #[cfg(test)]
 mod reveal_tests {
     use crate::{
-        self as gpui, Context, IntoElement, ParentElement as _, Render, Reveal, TestAppContext,
+        self as ev_gui, Context, IntoElement, ParentElement as _, Render, Reveal, TestAppContext,
         Window, div,
     };
     use std::rc::Rc;
@@ -931,7 +931,7 @@ mod reveal_tests {
     /// A glyph of a line takes when its byte of the text appeared, by the
     /// line's start in the text; one that finished fading, or of text
     /// without a reveal, shows whole; the window presents until the fades end.
-    #[gpui::test]
+    #[ev_gui::test]
     fn glyphs_take_when_their_bytes_appeared(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         cx.update(|window, _| {

@@ -1,6 +1,6 @@
 use super::super::attaching::Upload;
 use super::*;
-use gpui::{TestAppContext, VisualTestContext, point, px};
+use ev_gui::{TestAppContext, VisualTestContext, point, px};
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -53,7 +53,7 @@ fn setup(
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
     (view, cx)
 }
 
@@ -214,7 +214,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
 }
 
@@ -245,16 +245,20 @@ fn stroke(cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds("preview-image").unwrap();
     let start = bounds.origin + point(bounds.size.width * 0.2, bounds.size.height * 0.2);
     let end = bounds.origin + point(bounds.size.width * 0.8, bounds.size.height * 0.8);
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(
+        start,
+        ev_gui::MouseButton::Left,
+        ev_gui::Modifiers::default(),
+    );
     for fraction in [0.25, 0.5, 0.75, 1.] {
         cx.simulate_mouse_move(
             start + (end - start) * fraction,
-            Some(gpui::MouseButton::Left),
-            gpui::Modifiers::default(),
+            Some(ev_gui::MouseButton::Left),
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
     }
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, ev_gui::Modifiers::default());
     cx.run_until_parked();
 }
 
@@ -263,7 +267,7 @@ fn arm(view: &mut SessionView, save_id: u64) {
     view.attaching.markup.as_mut().unwrap().saving = Some(save_id);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn annotation_tools_stay_in_preview_and_empty_apply_does_not_upload(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -294,7 +298,7 @@ async fn annotation_tools_stay_in_preview_and_empty_apply_does_not_upload(cx: &m
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn save_uploads_marked_png_and_replaces_only_the_pending_target(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -353,7 +357,7 @@ async fn save_uploads_marked_png_and_replaces_only_the_pending_target(cx: &mut T
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut TestAppContext) {
     let (client, requests) = server(true);
     let (view, cx) = setup(cx, client);
@@ -396,7 +400,7 @@ async fn failed_upload_keeps_original_and_the_same_editable_markup(cx: &mut Test
     assert_eq!(first, second, "retry must retain the actual marks");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn canceled_save_cannot_replace_a_reopened_editor(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -420,7 +424,7 @@ async fn canceled_save_cannot_replace_a_reopened_editor(cx: &mut TestAppContext)
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn removed_target_refuses_completion(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -441,7 +445,7 @@ async fn removed_target_refuses_completion(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -471,7 +475,7 @@ async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn viewing_an_image_is_not_work_until_it_is_marked(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -492,7 +496,7 @@ async fn viewing_an_image_is_not_work_until_it_is_marked(cx: &mut TestAppContext
     view.read_with(cx, |v, cx| assert!(!v.has_local_work(cx)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -525,7 +529,7 @@ async fn markup_blocks_send_queue_take_and_slash_without_touching_draft(cx: &mut
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn composer_focus_request_keeps_keys_in_the_visible_annotation(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -538,7 +542,7 @@ async fn composer_focus_request_keeps_keys_in_the_visible_annotation(cx: &mut Te
     view.read_with(cx, |v, _| assert!(v.attaching.markup.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn child_mouse_moves_reuse_the_transcript_pane(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -560,7 +564,7 @@ async fn child_mouse_moves_reuse_the_transcript_pane(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn remote_child_source_saves_to_the_displaying_parent(cx: &mut TestAppContext) {
     let (parent, parent_requests) = server(false);
     let (remote, remote_requests) = server(false);
@@ -621,17 +625,17 @@ async fn remote_child_source_saves_to_the_displaying_parent(cx: &mut TestAppCont
     assert_eq!(original.reference, "remote-original");
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn integrated_overlay_tracks_the_viewport_after_resize(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
     open_pending(&view, cx).await;
     for (width, height) in [(1200., 800.), (900., 600.), (400., 500.)] {
-        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.simulate_resize(ev_gui::size(px(width), px(height)));
         cx.run_until_parked();
         let overlay = cx.debug_bounds("preview").unwrap();
         assert_eq!(overlay.origin, point(px(0.), px(0.)));
-        assert_eq!(overlay.size, gpui::size(px(width), px(height)));
+        assert_eq!(overlay.size, ev_gui::size(px(width), px(height)));
         let done = cx.debug_bounds("annotation-Apply").unwrap();
         assert!(overlay.contains(&done.origin) && done.bottom() <= overlay.bottom());
         let cancel = cx.debug_bounds("annotation-Cancel").unwrap();
@@ -667,7 +671,7 @@ fn assert_search(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn cancel_annotation_preserves_search_and_closes_preview(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -685,7 +689,7 @@ async fn cancel_annotation_preserves_search_and_closes_preview(cx: &mut TestAppC
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn done_annotation_leaves_search_and_exposes_attachment(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -704,7 +708,7 @@ async fn done_annotation_leaves_search_and_exposes_attachment(cx: &mut TestAppCo
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn failed_annotation_preserves_search_and_preview(cx: &mut TestAppContext) {
     let (client, _requests) = server(true);
     let (view, cx) = setup(cx, client);
@@ -724,7 +728,7 @@ async fn failed_annotation_preserves_search_and_preview(cx: &mut TestAppContext)
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn removed_annotation_target_preserves_search(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -785,17 +789,17 @@ async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: 
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn markup_blocks_direct_pane_entrypoints_without_search(cx: &mut TestAppContext) {
     annotation_blocks_pane_entrypoints(cx, false).await;
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn markup_blocks_direct_pane_entrypoints_with_search(cx: &mut TestAppContext) {
     annotation_blocks_pane_entrypoints(cx, true).await;
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
     let (view, cx) = setup(
         cx,
@@ -818,7 +822,7 @@ fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
     let (view, cx) = setup(
         cx,
@@ -838,7 +842,7 @@ fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn decoded_upload_becomes_editable_without_reopening(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -896,11 +900,11 @@ async fn decoded_upload_becomes_editable_without_reopening(cx: &mut TestAppConte
     wait_for(&view, cx, |v| v.attaching.preview.is_none()).await;
 }
 
-#[gpui::test]
+#[ev_gui::test]
 async fn initial_annotation_apply_stays_local_and_submits_marked_bytes(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = cx.add_window_view(|_, cx| SessionView::empty("local".into(), client, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
     let dir = std::env::temp_dir().join(format!("ev-annotation-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("local.png");

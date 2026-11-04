@@ -1,12 +1,12 @@
 //! Recorded instructions, never reconstructed from the current workspace.
 use std::rc::Rc;
 
-use ev_protocol::{Entry, InstructionSource, Prompt};
-use gpui::{
+use ev_gui::{
     AnyElement, ClipboardItem, Context, ElementId, Entity, FocusHandle, IntoElement, ListAlignment,
     ListState, ParentElement, SharedString, StyledText, Window, anchored, deferred, div, list,
     point, prelude::*, px,
 };
+use ev_protocol::{Entry, InstructionSource, Prompt};
 
 use super::SessionView;
 use crate::{selection, theme};
@@ -199,7 +199,7 @@ impl SessionView {
 
     fn prompt_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -364,7 +364,7 @@ impl SessionView {
             .shadow_lg()
             .text_size(px(theme::SMALL))
             .text_color(theme::text())
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .px_5()
@@ -493,7 +493,7 @@ impl SessionView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(gpui::black().opacity(0.35))
+                        .bg(ev_gui::black().opacity(0.35))
                         .capture_key_down(move |e, window, cx| {
                             keys.update(cx, |v, cx| v.prompt_key(e, window, cx));
                         })
@@ -507,7 +507,7 @@ impl SessionView {
                                 cx.stop_propagation();
                             }
                         })
-                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        .on_mouse_down(ev_gui::MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
                             outside.update(cx, |v, cx| v.close_prompt(window, cx));
                         })
@@ -526,23 +526,23 @@ mod tests {
 
     struct Host(Entity<SessionView>);
 
-    fn keys(cx: &mut gpui::VisualTestContext, chords: &str) {
+    fn keys(cx: &mut ev_gui::VisualTestContext, chords: &str) {
         // GPUI activates focused controls on release, not just key-down.
         for chord in chords.split_whitespace() {
             cx.simulate_keystrokes(chord);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(chord).unwrap(),
+            cx.simulate_event(ev_gui::KeyUpEvent {
+                keystroke: ev_gui::Keystroke::parse(chord).unwrap(),
             });
         }
     }
 
-    impl gpui::Render for Host {
+    impl ev_gui::Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
         }
     }
 
-    fn fixture(cx: &mut gpui::TestAppContext, exact: &str) -> Entity<SessionView> {
+    fn fixture(cx: &mut ev_gui::TestAppContext, exact: &str) -> Entity<SessionView> {
         use serde_json::json;
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -572,13 +572,13 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn old_capture_copy_and_modal_keyboard_restore_draft(cx: &mut gpui::TestAppContext) {
-        use gpui::Focusable;
+    #[ev_gui::test]
+    fn old_capture_copy_and_modal_keyboard_restore_draft(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::Focusable;
         let exact = "old captured instructions\n".repeat(1200);
         let view = fixture(cx, &exact);
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.editor.read(cx).focus_handle(cx).focus(window);
@@ -635,7 +635,7 @@ mod tests {
         });
     }
 
-    fn open_old_prompt(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+    fn open_old_prompt(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 let entry = view
@@ -651,11 +651,11 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    #[gpui::test]
-    fn mouse_focus_handoff_drives_inspector_keyboard_actions(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn mouse_focus_handoff_drives_inspector_keyboard_actions(cx: &mut ev_gui::TestAppContext) {
         let view = fixture(cx, "exact recorded instructions");
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         open_old_prompt(&view, cx);
         for (selector, index) in [
             ("Sources", 1),
@@ -666,7 +666,7 @@ mod tests {
             ("Instructions", 0),
         ] {
             let bounds = cx.debug_bounds(selector).expect(selector);
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
             cx.update(|window, cx| {
                 view.read_with(cx, |view, cx| {
                     let inspector = view.prompt_inspector.as_ref().unwrap();
@@ -678,24 +678,24 @@ mod tests {
         }
         // a mouse-selected tab must be the starting point for keyboard traversal.
         let bounds = cx.debug_bounds("Sources").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         keys(cx, "tab enter");
         view.read_with(cx, |view, _| {
             assert!(view.prompt_inspector.as_ref().unwrap().page == Page::Tools);
         });
         let bounds = cx.debug_bounds("copy-prompt").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         keys(cx, "tab enter");
         view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_none()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn narrow_multi_revision_inspector_keeps_controls_visible_and_clickable(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let view = fixture(cx, "exact recorded instructions");
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
-        cx.simulate_resize(gpui::size(px(320.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(320.), px(800.)));
         open_old_prompt(&view, cx);
         let panel = cx.debug_bounds("prompt-inspector").unwrap();
         for selector in [
@@ -726,12 +726,12 @@ mod tests {
             ("Next", 1, "exact recorded instructions"),
         ] {
             let bounds = cx.debug_bounds(selector).unwrap();
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
             view.read_with(cx, |view, _| {
                 assert_eq!(view.prompt_inspector.as_ref().unwrap().selected, selected);
             });
             let copy = cx.debug_bounds("copy-prompt").unwrap();
-            cx.simulate_click(copy.center(), gpui::Modifiers::default());
+            cx.simulate_click(copy.center(), ev_gui::Modifiers::default());
             cx.update(|_, cx| {
                 assert_eq!(
                     cx.read_from_clipboard().and_then(|item| item.text()),
@@ -740,7 +740,7 @@ mod tests {
             });
         }
         let bounds = cx.debug_bounds("copy-prompt").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
@@ -748,7 +748,7 @@ mod tests {
             );
         });
         let bounds = cx.debug_bounds("close-prompt").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.read_with(cx, |view, _| assert!(view.prompt_inspector.is_none()));
     }
 

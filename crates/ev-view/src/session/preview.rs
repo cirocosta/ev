@@ -2,11 +2,11 @@
 
 #![cfg(feature = "perf")]
 
-use ev_protocol::{Entry, Item};
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
+use ev_protocol::{Entry, Item};
 
 use super::{Key, SessionView, perf};
 use crate::theme;
@@ -70,9 +70,9 @@ fn session(cx: &mut App, busy: bool) -> Entity<SessionView> {
     view
 }
 
-fn scroll_top(view: &mut SessionView, cx: &mut gpui::Context<SessionView>) {
+fn scroll_top(view: &mut SessionView, cx: &mut ev_gui::Context<SessionView>) {
     view.at_tail.set(false);
-    view.list.scroll_to(gpui::ListOffset {
+    view.list.scroll_to(ev_gui::ListOffset {
         item_ix: 0,
         offset_in_item: px(0.),
     });

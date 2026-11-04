@@ -2,7 +2,7 @@
 //! session view caches its own parts), the sidebar's resizable edge,
 //! and the layers drawn over them.
 
-use gpui::{
+use ev_gui::{
     AnyElement, AnyView, Context, DragMoveEvent, Entity, IntoElement, ParentElement, Render,
     StyleRefinement, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
@@ -32,7 +32,7 @@ impl Render for Root {
         let width = crate::layout::Panes::sidebar_width(cx);
         let mut style = StyleRefinement::default();
         style.size.width = Some(px(width).into());
-        style.size.height = Some(gpui::relative(1.).into());
+        style.size.height = Some(ev_gui::relative(1.).into());
         style.flex_shrink = Some(0.);
         let sidebar = AnyView::from(self.sidebar_view.clone()).cached(style);
         let menu = self.menu(cx);
@@ -111,7 +111,7 @@ impl Render for Root {
 }
 
 impl Root {
-    fn frame_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    fn frame_actions(&self, frame: ev_gui::Div, cx: &mut Context<Self>) -> ev_gui::Div {
         let frame = frame.when(!self.archive_review_visible(cx), |frame| {
             Self::session_actions(frame, cx)
         });
@@ -119,7 +119,7 @@ impl Root {
         self.recovery_actions(frame, cx)
     }
 
-    fn recovery_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    fn recovery_actions(&self, frame: ev_gui::Div, cx: &mut Context<Self>) -> ev_gui::Div {
         if !self.recovery_open() {
             return frame;
         }
@@ -150,7 +150,7 @@ impl Root {
         )
     }
 
-    fn session_actions(frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    fn session_actions(frame: ev_gui::Div, cx: &mut Context<Self>) -> ev_gui::Div {
         frame
             // the session view takes it while it holds the focus.
             .on_action(
@@ -212,7 +212,7 @@ impl Root {
         }
     }
 
-    fn connection_actions(&self, frame: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+    fn connection_actions(&self, frame: ev_gui::Div, cx: &mut Context<Self>) -> ev_gui::Div {
         if self.connection.is_none() && self.connection_selection.is_none() {
             return frame;
         }
@@ -319,7 +319,12 @@ impl Root {
 
     /// Esc on a page that does not take it itself, such as a machine or
     /// the project catalog, closes it.
-    fn page_escape(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn page_escape(
+        &mut self,
+        event: &ev_gui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keys = &event.keystroke;
         if self.connection.is_some() {
             return;
@@ -397,7 +402,7 @@ fn phase_mark(first: bool) -> impl IntoElement {
     } else {
         (crate::perf::prepaint_end, crate::perf::frame_end)
     };
-    gpui::canvas(move |_, _, _| prepaint(), move |_, (), _, _| paint())
+    ev_gui::canvas(move |_, _, _| prepaint(), move |_, (), _, _| paint())
         .absolute()
         .size_0()
 }
@@ -406,14 +411,14 @@ fn phase_mark(first: bool) -> impl IntoElement {
 /// when it changes, not on each frame of the sidebar's dots.
 fn cached(view: AnyView) -> AnyElement {
     let mut style = StyleRefinement::default();
-    style.size.width = Some(gpui::relative(1.).into());
-    style.size.height = Some(gpui::relative(1.).into());
+    style.size.width = Some(ev_gui::relative(1.).into());
+    style.size.height = Some(ev_gui::relative(1.).into());
     view.cached(style).into_any_element()
 }
 
 /// The pane beside the sidebar. Each page's top bar leaves room for the
 /// window's controls itself while the sidebar is hidden.
-pub(super) fn main_pane(view: AnyElement) -> gpui::Div {
+pub(super) fn main_pane(view: AnyElement) -> ev_gui::Div {
     div()
         .debug_selector(|| "main-page".into())
         .flex_1()
@@ -447,7 +452,7 @@ struct SidebarEdge {
 
 impl Render for SidebarEdge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+        ev_gui::Empty
     }
 }
 
@@ -503,8 +508,8 @@ impl Render for Part {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn readonly_paragraph_reserves_wrapped_height_before_notice(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn readonly_paragraph_reserves_wrapped_height_before_notice(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (_, cx) = cx.add_window_view(|_, cx| {
             let mut root = Root::with_feed(
@@ -529,7 +534,7 @@ mod tests {
         });
         cx.update(|_, cx| crate::layout::Panes::drag_sidebar_to(0., 0., cx));
         for width in [1100., 1600., 2400., 810., 500., 360.] {
-            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(900.)));
             cx.update(|window, cx| window.draw(cx).clear());
             let summary = cx.debug_bounds("archive-summary").unwrap();
             let notice = cx.debug_bounds("archive-notice").unwrap();
@@ -541,7 +546,7 @@ mod tests {
         }
         // the normal frame also leaves a narrower review beside the sidebar.
         cx.update(|_, cx| crate::layout::Panes::drag_sidebar_to(280., 280., cx));
-        cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(1100.), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let summary = cx.debug_bounds("archive-summary").unwrap();
         let notice = cx.debug_bounds("archive-notice").unwrap();
@@ -549,8 +554,8 @@ mod tests {
         assert!(summary.bottom() <= notice.top());
     }
 
-    #[gpui::test]
-    fn archive_review_does_not_route_shortcuts_to_hidden_session(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_review_does_not_route_shortcuts_to_hidden_session(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let key = ("mac".into(), format!("{:032x}", 5));
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -593,8 +598,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn command_brackets_select_adjacent_tabs_and_wrap(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn command_brackets_select_adjacent_tabs_and_wrap(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let keys: Vec<super::super::Key> = (5..8)
             .map(|id| ("mac".into(), format!("{id:032x}")))
@@ -651,8 +656,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn command_brackets_cross_panes_in_visual_tab_order(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn command_brackets_cross_panes_in_visual_tab_order(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let keys: Vec<super::super::Key> = (5..9)
             .map(|id| ("mac".into(), format!("{id:032x}")))
@@ -749,8 +754,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn files_shortcut_dispatches_from_root_focus(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn files_shortcut_dispatches_from_root_focus(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = Root::with_feed(
@@ -777,8 +782,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn pane_shortcuts_dispatch_with_real_root_focus(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn pane_shortcuts_dispatch_with_real_root_focus(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
             let root = Root::with_feed(

@@ -1,4 +1,4 @@
-use gpui::Context;
+use ev_gui::Context;
 
 use super::Root;
 use super::starting::Plan;
@@ -7,10 +7,14 @@ use super::starting::Plan;
 pub(super) enum Drag {
     Session(super::Key),
 }
-impl gpui::Render for Drag {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-        use gpui::{ParentElement as _, Styled as _};
-        gpui::div()
+impl ev_gui::Render for Drag {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut Context<Self>,
+    ) -> impl ev_gui::IntoElement {
+        use ev_gui::{ParentElement as _, Styled as _};
+        ev_gui::div()
             .px_2()
             .py_1()
             .bg(crate::theme::raised())
@@ -151,13 +155,13 @@ impl Root {
 mod tests {
     use super::*;
     use ev_client::Client;
-    use gpui::{AppContext as _, TestAppContext};
+    use ev_gui::{AppContext as _, TestAppContext};
 
     fn drag_root(
         cx: &mut TestAppContext,
         client: Option<Client>,
         with_session: bool,
-    ) -> (gpui::Entity<Root>, &mut gpui::VisualTestContext) {
+    ) -> (ev_gui::Entity<Root>, &mut ev_gui::VisualTestContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = Root::with_feed(
@@ -186,7 +190,7 @@ mod tests {
             }
             root
         });
-        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
         root.update(cx, |root, cx| {
             root.place_projects();
             cx.notify();
@@ -195,7 +199,7 @@ mod tests {
         (root, cx)
     }
 
-    fn draw_drag(cx: &mut gpui::VisualTestContext) {
+    fn draw_drag(cx: &mut ev_gui::VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
@@ -205,25 +209,25 @@ mod tests {
 
     const DRAG_SESSION: &str = "mac/00000000000000000000000000000005";
 
-    fn drag_between(cx: &mut gpui::VisualTestContext, from: &'static str, to: &'static str) {
+    fn drag_between(cx: &mut ev_gui::VisualTestContext, from: &'static str, to: &'static str) {
         let from = cx.debug_bounds(from).expect("drag source visible").center();
         let to = cx.debug_bounds(to).expect("drop target visible").center();
-        let modifiers = gpui::Modifiers::default();
+        let modifiers = ev_gui::Modifiers::default();
         cx.simulate_mouse_move(from, None, modifiers);
-        cx.simulate_mouse_down(from, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, modifiers);
         cx.simulate_mouse_move(
-            from + gpui::point(gpui::px(12.), gpui::px(0.)),
-            Some(gpui::MouseButton::Left),
+            from + ev_gui::point(ev_gui::px(12.), ev_gui::px(0.)),
+            Some(ev_gui::MouseButton::Left),
             modifiers,
         );
         draw_drag(cx);
-        cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
         draw_drag(cx);
-        cx.simulate_mouse_up(to, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
         draw_drag(cx);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn sidebar_session_drag_to_archive_opens_review_without_archiving(cx: &mut TestAppContext) {
         let (root, cx) = drag_root(cx, None, true);
         let id = format!("{:032x}", 5);
@@ -235,7 +239,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn selected_project_menu_requires_archive_scope_confirmation(cx: &mut TestAppContext) {
         let project = ev_client::WorkProject {
             archived: false,
@@ -258,7 +262,7 @@ mod tests {
                 .debug_bounds(selector)
                 .expect("project archive control")
                 .center();
-            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.simulate_click(at, ev_gui::Modifiers::default());
             draw_drag(cx);
         }
         root.read_with(cx, |root, cx| {
@@ -280,7 +284,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn filtered_session_menu_posts_identity_without_moving_files(cx: &mut TestAppContext) {
         let project_id = "f".repeat(32);
         let (client, requests) = super::super::archive_review::tests::stub(vec![(
@@ -304,7 +308,7 @@ mod tests {
             .debug_bounds("move-project/ffffffffffffffffffffffffffffffff")
             .unwrap()
             .center();
-        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_click(at, ev_gui::Modifiers::default());
         draw_drag(cx);
         root.read_with(cx, |root, _| {
             let session = root.listed(&("mac".into(), id)).unwrap();
@@ -318,21 +322,21 @@ mod tests {
         assert_eq!(requests[0]["request_id"].as_str().unwrap().len(), 32);
     }
 
-    fn open_move_picker(root: &gpui::Entity<Root>, cx: &mut gpui::VisualTestContext) {
+    fn open_move_picker(root: &ev_gui::Entity<Root>, cx: &mut ev_gui::VisualTestContext) {
         let at = cx.debug_bounds(DRAG_SESSION).unwrap().center();
-        cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
-        cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_down(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
         draw_drag(cx);
         assert!(root.read_with(cx, |root, _| root.menu.is_some()));
         let at = cx
             .debug_bounds("session-menu-move-project")
             .unwrap()
             .center();
-        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_click(at, ev_gui::Modifiers::default());
         draw_drag(cx);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn session_menu_moves_project_without_moving_files(cx: &mut TestAppContext) {
         let project_id = "f".repeat(32);
         let (client, requests) = super::super::archive_review::tests::stub(vec![(
@@ -345,7 +349,7 @@ mod tests {
             .debug_bounds("move-project/ffffffffffffffffffffffffffffffff")
             .unwrap()
             .center();
-        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_click(at, ev_gui::Modifiers::default());
         draw_drag(cx);
         root.read_with(cx, |root, _| {
             let session = root.listed(&("mac".into(), format!("{:032x}", 5))).unwrap();
@@ -359,7 +363,7 @@ mod tests {
         assert_eq!(requests[0]["expected_revision"], 0);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn move_picker_filters_catalog_and_revalidates_stale_selection(cx: &mut TestAppContext) {
         let (root, cx) = drag_root(cx, None, true);
         let key = ("mac".into(), format!("{:032x}", 5));
@@ -395,7 +399,7 @@ mod tests {
                 .unwrap()[0]
                 .archived = true;
         });
-        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.simulate_click(at, ev_gui::Modifiers::default());
         draw_drag(cx);
         root.update(cx, |root, cx| {
             assert!(root.project_moves.is_empty());
@@ -423,7 +427,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn move_picker_requires_root_normal_session_and_excludes_current(cx: &mut TestAppContext) {
         let (root, cx) = drag_root(cx, None, true);
         let key = ("mac".into(), format!("{:032x}", 5));
@@ -452,7 +456,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn move_retry_keeps_exact_identity_and_refuses_switch(cx: &mut TestAppContext) {
         let (client, requests) = super::super::archive_review::tests::stub(vec![
             (500, serde_json::json!({})),
@@ -510,7 +514,7 @@ mod tests {
         assert_eq!(requests[1], serde_json::to_value(request).unwrap());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn late_duplicate_move_response_cannot_erase_newer_retry_identity(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -543,7 +547,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn general_group_routes_to_retained_prompt_without_setup(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -627,7 +631,7 @@ mod tests {
         (client, task)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn composer_new_posts_same_cwd_and_settings_with_or_without_catalog(cx: &mut TestAppContext) {
         let (client, task) = cwd_server(3);
         let (tx, rx) = async_channel::bounded(1);
@@ -698,7 +702,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn project_and_general_starts_defer_all_provisioning(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {

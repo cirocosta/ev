@@ -1,6 +1,6 @@
 //! Safe local editing state. Nothing here can resume or submit a turn.
 use super::SessionView;
-use gpui::{Context, ListOffset, px};
+use ev_gui::{Context, ListOffset, px};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -68,7 +68,7 @@ impl SessionView {
         cx.notify();
     }
 
-    pub(crate) fn capture_local(&self, cx: &gpui::App) -> (LocalState, String) {
+    pub(crate) fn capture_local(&self, cx: &ev_gui::App) -> (LocalState, String) {
         let top = self.list.logical_scroll_top();
         let (attachments, interrupted_uploads) = self.attaching.capture();
         let mut local = self
@@ -159,7 +159,7 @@ impl SessionView {
 
 #[cfg(test)]
 impl SessionView {
-    pub(crate) fn transcript_render_count(&self, cx: &gpui::App) -> usize {
+    pub(crate) fn transcript_render_count(&self, cx: &ev_gui::App) -> usize {
         self.panes.transcript_renders(cx)
     }
 
@@ -180,7 +180,7 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use ev_gui::{AppContext as _, TestAppContext};
     #[test]
     fn restoration_preserves_text_refs_and_interrupted_uploads_without_sending() {
         let mut cx = TestAppContext::single();

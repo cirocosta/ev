@@ -15,7 +15,7 @@ ev-voice = { path = "../ev-voice" }
 ev-provider = { path = "../ev-provider" }
 ev-mermaid.workspace = true
 ev-protocol.workspace = true
-gpui.workspace = true
+ev-gui.workspace = true
 # decodes, scales, and encodes attachments; gpui already depends on it.
 image = "0.25"
 # the global allocator; ev-view perf counts allocations around it.
@@ -33,7 +33,7 @@ ev-view-document = { path = "../ev-view-document", features = ["test-support"] }
 ev-view-editor = { path = "../ev-view-editor", features = ["test-support"] }
 ev-view-ui = { path = "../ev-view-ui", features = ["test-support"] }
 # a headless window for the idle and breathing checks
-gpui = { workspace = true, features = ["test-support"] }
+ev-gui = { workspace = true, features = ["test-support"] }
 
 [features]
 # the `ev-view perf` command, which make view-perf runs.

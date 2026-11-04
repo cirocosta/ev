@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::FxHashSet;
 
-use gpui::{Context, KeyDownEvent, ListOffset, Window, px};
+use ev_gui::{Context, KeyDownEvent, ListOffset, Window, px};
 
 use super::Root;
 use super::empty::Facts;

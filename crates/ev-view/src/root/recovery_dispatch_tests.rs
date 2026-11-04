@@ -1,6 +1,6 @@
 //! Loopback only: positive controls prove that the obscured actions have real effects.
 use super::{Root, recovery_tests::setup_with_client};
-use gpui::TestAppContext;
+use ev_gui::TestAppContext;
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -108,13 +108,13 @@ impl Drop for Mock {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_blocks_paste_bound_send_and_explicit_send(cx: &mut TestAppContext) {
     let mock = Mock::new();
     let (root, cx) = setup_with_client(cx, Some(mock.client.clone()));
     root.update(cx, Root::show_recovery_drafts);
     cx.run_until_parked();
-    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into())));
+    cx.update(|_, cx| cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("pasted".into())));
     cx.simulate_keystrokes("cmd-v enter cmd-enter");
     // Even stale descendant focus cannot bypass the action capture phase.
     cx.update(|window, cx| {
@@ -148,7 +148,7 @@ fn recovery_blocks_paste_bound_send_and_explicit_send(cx: &mut TestAppContext) {
     assert!(mock.writes()[0].contains("/inputs "));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_blocks_file_save_and_restores_actual_editor_focus(cx: &mut TestAppContext) {
     let mock = Mock::new();
     let (root, cx) = setup_with_client(cx, Some(mock.client.clone()));

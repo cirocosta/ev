@@ -12,7 +12,7 @@ use ev_client::{
     Client, Endpoint, VOICE_ERROR, VOICE_LIVE, VOICE_MUTED, VoiceAction, VoiceFrame, VoiceLine,
     VoiceRequest, VoiceSignal, VoiceState,
 };
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use ev_gui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 
 mod bar;
 mod meter;
@@ -22,7 +22,7 @@ pub mod perf;
 pub use bar::{Bar, bar, delegation, inspector_line, quiet_button, sidebar_mark, spoken};
 pub use meter::{Levels, Meter, mic_slot, slot};
 
-gpui::actions!(ev_view, [ToggleVoice]);
+ev_gui::actions!(ev_view, [ToggleVoice]);
 
 /// The window's voice, for the views that show it.
 pub struct VoiceHub(pub Entity<Voice>);
@@ -567,7 +567,7 @@ mod tests {
         }
     }
 
-    fn frame(cx: &mut gpui::TestAppContext, hub: &Entity<Voice>, frame: VoiceFrame) {
+    fn frame(cx: &mut ev_gui::TestAppContext, hub: &Entity<Voice>, frame: VoiceFrame) {
         hub.update(cx, |v, cx| v.signal(VoiceSignal::Frame(frame), cx));
     }
 
@@ -583,8 +583,8 @@ mod tests {
     /// Partial lines replace each other; the final one leaves the lines
     /// and is told as spoken on the voice's session. Speech from the
     /// speaker reads as speaking until a pause.
-    #[gpui::test]
-    fn lines_and_levels_follow_the_frames(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn lines_and_levels_follow_the_frames(cx: &mut ev_gui::TestAppContext) {
         let hub = cx.new(Voice::offline);
         let spoken = Rc::new(std::cell::RefCell::new(Vec::new()));
         let heard = spoken.clone();

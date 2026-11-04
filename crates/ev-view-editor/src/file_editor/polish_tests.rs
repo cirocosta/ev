@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Modifiers, ScrollDelta, TestAppContext};
+use ev_gui::{Modifiers, ScrollDelta, TestAppContext};
 
 struct LargeType(Entity<FileEditor>);
 
@@ -13,7 +13,7 @@ impl Render for LargeType {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn code_metrics_do_not_inherit_surrounding_type(cx: &mut TestAppContext) {
     let editor = cx.new(|cx| FileEditor::new("a\t😀z\n".repeat(100), 1, cx));
     let (_, cx) = cx.add_window_view(|_, _| LargeType(editor.clone()));
@@ -26,7 +26,7 @@ fn code_metrics_do_not_inherit_surrounding_type(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn footer_clicks_do_not_start_selection_or_move_the_cursor(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("one\ntwo".into(), 1, cx));
     for text in ["one\ntwo", ""] {
@@ -45,7 +45,7 @@ fn footer_clicks_do_not_start_selection_or_move_the_cursor(cx: &mut TestAppConte
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn a_drag_released_over_the_footer_stops_selecting(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("one\ntwo".into(), 1, cx));
     cx.run_until_parked();
@@ -60,7 +60,7 @@ fn a_drag_released_over_the_footer_stops_selecting(cx: &mut TestAppContext) {
     editor.read_with(cx, |editor, _| assert!(!editor.selecting));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn compact_type_keeps_scrolled_unicode_hit_testing_aligned(cx: &mut TestAppContext) {
     let row = format!("{}\t😀z\n", "a".repeat(80));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(row.repeat(100), 1, cx));
@@ -86,7 +86,7 @@ fn compact_type_keeps_scrolled_unicode_hit_testing_aligned(cx: &mut TestAppConte
     editor.read_with(cx, |editor, _| assert_eq!(editor.cursor(), target));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn footer_keeps_command_feedback_and_unicode_position(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("a😀e\u{301}".into(), 1, cx));
     editor.update(cx, |editor, cx| {
@@ -101,7 +101,7 @@ fn footer_keeps_command_feedback_and_unicode_position(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn narrow_footer_labels_do_not_overlap(cx: &mut TestAppContext) {
     let text = format!("{}{}", "x\n".repeat(99_999), "a".repeat(10_000));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 100_000, cx));
@@ -145,10 +145,13 @@ fn footer_halves_stay_apart_and_inside() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn current_row_paints_below_selection_and_ime_underlines(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("hello\nworld".into(), 1, cx));
-    for appearance in [gpui::WindowAppearance::Light, gpui::WindowAppearance::Dark] {
+    for appearance in [
+        ev_gui::WindowAppearance::Light,
+        ev_gui::WindowAppearance::Dark,
+    ] {
         cx.update(|window, cx| {
             theme::set_appearance(appearance);
             editor.update(cx, |editor, _| {
@@ -170,11 +173,11 @@ fn current_row_paints_below_selection_and_ime_underlines(cx: &mut TestAppContext
             assert_eq!(quads[0].bounds.size.width, px(400.) - GUTTER);
             assert_eq!(
                 quads[0].background,
-                gpui::Background::from(gpui::Hsla::from(theme::hover()).opacity(0.45))
+                ev_gui::Background::from(ev_gui::Hsla::from(theme::hover()).opacity(0.45))
             );
             assert_eq!(
                 quads[1].background,
-                gpui::Background::from(gpui::Hsla::from(theme::link()).opacity(0.25))
+                ev_gui::Background::from(ev_gui::Hsla::from(theme::link()).opacity(0.25))
             );
             assert_eq!(quads[2].bounds.size.height, px(1.));
         });

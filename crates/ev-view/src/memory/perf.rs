@@ -4,8 +4,8 @@
 //! list draws the facts in view.
 
 use ev_client::{MemoryList, Proposal};
+use ev_gui::{App, AppContext as _, Entity};
 use ev_protocol::{Fact, LEVEL_PROJECT};
-use gpui::{App, AppContext as _, Entity};
 
 use super::{MemoryPanel, ProjectMemory, Scope};
 use crate::bench::{self, Case, Sample};

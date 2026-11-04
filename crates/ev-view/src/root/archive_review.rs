@@ -3,7 +3,7 @@ use super::card::Act;
 use super::{Key, Root};
 use crate::archive_review::{Review, ReviewEvent};
 use ev_client::{ArchiveReview, Client};
-use gpui::{AppContext as _, Context, Entity, Focusable as _};
+use ev_gui::{AppContext as _, Context, Entity, Focusable as _};
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -122,7 +122,7 @@ impl Root {
         }
     }
 
-    pub(super) fn archive_review_visible(&self, cx: &gpui::App) -> bool {
+    pub(super) fn archive_review_visible(&self, cx: &ev_gui::App) -> bool {
         self.archive_review.as_ref().is_some_and(|view| {
             let view = view.read(cx);
             !view.direct || !view.working()
@@ -586,8 +586,8 @@ pub(super) mod tests {
         (client, task, received)
     }
 
-    #[gpui::test]
-    fn archive_control_conflict_arms_takeover_retry(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_control_conflict_arms_takeover_retry(cx: &mut ev_gui::TestAppContext) {
         let session = super::super::fixture::session(5);
         let key = (String::from("mac"), session.id.clone());
         let (client, task) = stub(vec![
@@ -644,8 +644,8 @@ pub(super) mod tests {
         root.update(cx, |root, _| assert!(root.archive_review.is_none()));
     }
 
-    #[gpui::test]
-    fn archive_takeover_retry_skips_completed_descendants(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_takeover_retry_skips_completed_descendants(cx: &mut ev_gui::TestAppContext) {
         let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
         let (leaf, child, owner) = (key(8), key(7), key(5));
         let (client, task, requests) = stub_with_requests(vec![
@@ -715,8 +715,8 @@ pub(super) mod tests {
         root.update(cx, |root, _| assert!(root.archive_review.is_none()));
     }
 
-    #[gpui::test]
-    fn archive_action_submits_without_opening_review(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_action_submits_without_opening_review(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -754,9 +754,9 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn direct_archive_keeps_navigation_available_without_replacing_worker(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
         let (_, rx) = async_channel::bounded(1);
@@ -799,8 +799,8 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn direct_archive_completion_keeps_settings_open(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn direct_archive_completion_keeps_settings_open(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -834,8 +834,8 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn slash_archive_closes_last_tab_without_opening_review(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn slash_archive_closes_last_tab_without_opening_review(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -867,9 +867,9 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn direct_archive_closes_tree_tabs_and_selects_most_recent_survivor(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
@@ -931,8 +931,8 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn direct_archive_dirty_workspace_opens_blocker_without_force(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn direct_archive_dirty_workspace_opens_blocker_without_force(cx: &mut ev_gui::TestAppContext) {
         let owner = super::super::fixture::session(5);
         let key = (String::from("mac"), owner.id.clone());
         let (client, task) = stub(vec![
@@ -982,8 +982,10 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn partial_archive_closes_completed_tabs_before_retry_or_cancel(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn partial_archive_closes_completed_tabs_before_retry_or_cancel(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         for retry in [false, true] {
             let owner = super::super::fixture::session(5);
             let key = |id| (String::from("mac"), super::super::fixture::session(id).id);
@@ -1083,8 +1085,8 @@ pub(super) mod tests {
         assert_eq!(task.join().unwrap().len(), 2);
     }
 
-    #[gpui::test]
-    fn cleanup_confirmation_does_not_claim_or_rewrite_archive(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn cleanup_confirmation_does_not_claim_or_rewrite_archive(cx: &mut ev_gui::TestAppContext) {
         let (client, task) = stub(vec![(200, serde_json::json!({}))]);
         let key = ("mac".into(), "a".repeat(32));
         let outcome = Target {
@@ -1134,8 +1136,8 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn archive_flag_cannot_confirm_failed_resource_cleanup(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_flag_cannot_confirm_failed_resource_cleanup(cx: &mut ev_gui::TestAppContext) {
         let stored = serde_json::json!({"id":"a".repeat(32),"cwd":"/tmp","status":"closed",
             "updated":"2026-10-23T12:00:00Z","archive":{"complete":true,"keep_workspace":false}});
         let (client, task) = stub(vec![
@@ -1223,8 +1225,8 @@ pub(super) mod tests {
         assert!(bodies[1].get("review").is_none());
     }
 
-    #[gpui::test]
-    fn inspection_targets_dirty_workspace_and_discards_review(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn inspection_targets_dirty_workspace_and_discards_review(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(
@@ -1253,8 +1255,8 @@ pub(super) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn confirmed_approval_survives_cancellation_before_feed(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn confirmed_approval_survives_cancellation_before_feed(cx: &mut ev_gui::TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             Root::with_feed(

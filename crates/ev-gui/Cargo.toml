@@ -8,8 +8,6 @@ publish = false
 build = "build.rs"
 
 [lib]
-name = "gpui"
-path = "src/gpui.rs"
 doctest = false
 
 [features]

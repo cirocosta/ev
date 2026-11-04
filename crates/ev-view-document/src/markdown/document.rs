@@ -1,5 +1,5 @@
 //! File previews read like documents without changing conversation typography.
-use gpui::{FontWeight, ParentElement, Styled, div, px};
+use ev_gui::{FontWeight, ParentElement, Styled, div, px};
 
 use super::{Block, Diagrams};
 use crate::theme;
@@ -38,7 +38,7 @@ pub fn space_before(block: &Block, previous: Option<&Block>) -> f32 {
     }
 }
 
-pub(super) fn heading(level: u8, inline: &super::Inline, diagrams: &Diagrams) -> gpui::Div {
+pub(super) fn heading(level: u8, inline: &super::Inline, diagrams: &Diagrams) -> ev_gui::Div {
     div()
         .font_family(SERIF)
         .font_weight(if level < 5 {
@@ -48,7 +48,7 @@ pub(super) fn heading(level: u8, inline: &super::Inline, diagrams: &Diagrams) ->
         })
         .text_color(theme::text())
         .text_size(px(heading_size(level)))
-        .line_height(gpui::relative(1.25))
+        .line_height(ev_gui::relative(1.25))
         .child(super::render_inline(inline, diagrams))
 }
 

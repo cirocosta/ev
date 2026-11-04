@@ -1,5 +1,5 @@
 use crate::session::SessionView;
-use gpui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use ev_gui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
@@ -8,7 +8,7 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
-fn populate(view: &mut SessionView, cx: &mut gpui::Context<SessionView>) {
+fn populate(view: &mut SessionView, cx: &mut ev_gui::Context<SessionView>) {
     let events = include_str!("../../../ev-protocol/tests/fixtures/timeline-study.jsonl")
         .lines()
         .map(|line| {
@@ -75,7 +75,7 @@ fn controls_inside_panel(cx: &mut VisualTestContext) {
     }
 }
 
-fn usable_panel(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+fn usable_panel(cx: &mut VisualTestContext) -> ev_gui::Bounds<ev_gui::Pixels> {
     let panel = cx.debug_bounds("flame-panel").unwrap();
     let viewport = cx.debug_bounds("flame-scroll").unwrap();
     let grip = cx.debug_bounds("flame-resize").unwrap();
@@ -114,7 +114,7 @@ fn usable_panel(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     panel
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tall_default_timeline_stays_capped_above_composer(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     view.update(cx, |v, cx| {
@@ -163,7 +163,7 @@ fn tall_default_timeline_stays_capped_above_composer(cx: &mut TestAppContext) {
     controls_inside_panel(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -218,28 +218,28 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
         assert_eq!(view.read_with(cx, |v, _| v.panel.range()), Some(selected));
     }
     let grip = cx.debug_bounds("flame-resize").unwrap().center();
-    cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(grip, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(
         grip + point(px(0.), px(10.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
     let to = grip + point(px(0.), px(100.));
-    cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     let grown = usable_panel(cx);
     assert!(grown.size.height >= natural.size.height + px(90.));
     controls_inside_panel(cx);
     let grip = cx.debug_bounds("flame-resize").unwrap().center();
-    cx.simulate_event(gpui::MouseDownEvent {
+    cx.simulate_event(ev_gui::MouseDownEvent {
         button: MouseButton::Left,
         position: grip,
         click_count: 2,
         ..Default::default()
     });
-    cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(grip, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     assert_eq!(usable_panel(cx), natural);
     controls_inside_panel(cx);
@@ -252,7 +252,7 @@ fn tiny_wrapped_header_grows_and_resets_to_natural_height(cx: &mut TestAppContex
     controls_inside_panel(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     cx.simulate_resize(size(px(1120.), px(620.)));
@@ -310,7 +310,7 @@ fn narrow_header_preserves_pointer_actions_and_absolute_range(cx: &mut TestAppCo
     assert!(view.read_with(cx, |v, _| v.panel.range()).is_none());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -330,9 +330,9 @@ fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     let overview = cx.debug_bounds("flame-surface").unwrap();
     let from = overview.origin + point(overview.size.width * 0.1, overview.size.height / 2.);
     let to = overview.origin + point(overview.size.width * 0.4, overview.size.height / 2.);
-    cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     let selected = view.read_with(cx, |v, _| v.panel.range().unwrap());
     assert!(
@@ -341,19 +341,19 @@ fn brush_selects_real_time_and_survives_mode_switch(cx: &mut TestAppContext) {
     );
     assert!(selected.1 > selected.0);
     let button = cx.debug_bounds("flame-graph").unwrap().center();
-    cx.simulate_click(button, gpui::Modifiers::default());
+    cx.simulate_click(button, ev_gui::Modifiers::default());
     draw(cx);
     view.read_with(cx, |v, _| {
         assert!(v.panel.graph);
         assert_eq!(v.panel.range(), Some(selected));
     });
     let button = cx.debug_bounds("flame-all").unwrap().center();
-    cx.simulate_click(button, gpui::Modifiers::default());
+    cx.simulate_click(button, ev_gui::Modifiers::default());
     draw(cx);
     view.read_with(cx, |v, _| assert!(v.panel.range().is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -373,15 +373,15 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
     let before = cx.debug_bounds("flame-panel").unwrap();
     let grip = cx.debug_bounds("flame-resize").unwrap().center();
     let to = grip + point(px(0.), px(140.));
-    cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(grip, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(
         grip + point(px(0.), px(10.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
-    cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     let after = cx.debug_bounds("flame-panel").unwrap();
     assert!(
@@ -390,13 +390,13 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
     );
     assert!(after.bottom() < px(1100.));
     let grip = cx.debug_bounds("flame-resize").unwrap().center();
-    cx.simulate_event(gpui::MouseDownEvent {
+    cx.simulate_event(ev_gui::MouseDownEvent {
         button: MouseButton::Left,
         position: grip,
         click_count: 2,
         ..Default::default()
     });
-    cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(grip, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     assert_eq!(
         cx.debug_bounds("flame-panel").unwrap().size.height,
@@ -412,7 +412,7 @@ fn bottom_divider_grows_panel_without_consuming_composer(cx: &mut TestAppContext
     assert!(panel.bottom() < px(500.), "composer retains usable room");
 }
 
-fn setup(cx: &mut TestAppContext) -> (gpui::Entity<SessionView>, &mut VisualTestContext) {
+fn setup(cx: &mut TestAppContext) -> (ev_gui::Entity<SessionView>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
         let (_tx, rx) = async_channel::unbounded();
@@ -433,35 +433,35 @@ fn setup(cx: &mut TestAppContext) -> (gpui::Entity<SessionView>, &mut VisualTest
 
 fn drag(
     cx: &mut VisualTestContext,
-    from: gpui::Point<gpui::Pixels>,
-    to: gpui::Point<gpui::Pixels>,
+    from: ev_gui::Point<ev_gui::Pixels>,
+    to: ev_gui::Point<ev_gui::Pixels>,
 ) {
-    cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
 }
 
 fn button(cx: &mut VisualTestContext, selector: &'static str) {
     let at = cx.debug_bounds(selector).unwrap().center();
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     draw(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn nested_reverse_brush_commits_on_release_and_back_restores_the_range(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let b = cx.debug_bounds("flame-surface").unwrap();
     let at = |fraction| b.origin + point(b.size.width * fraction, px(9.));
     assert!(cx.debug_bounds("flame-all").is_none());
-    cx.simulate_mouse_down(at(0.1), MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_move(at(0.4), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(at(0.1), MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_move(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_none(),
         "preview does not change the viewport"
     );
-    cx.simulate_mouse_up(at(0.5), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(at(0.5), MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     let first = view.read_with(cx, |v, _| v.panel.range().unwrap());
     drag(cx, at(0.8), at(0.2));
@@ -469,15 +469,15 @@ fn nested_reverse_brush_commits_on_release_and_back_restores_the_range(cx: &mut 
     assert!(nested.0 > first.0 && nested.1 < first.1);
     button(cx, "flame-back");
     assert_eq!(view.read_with(cx, |v, _| v.panel.range()), Some(first));
-    cx.simulate_mouse_down(at(0.2), MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_move(at(0.6), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(at(0.2), MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_move(at(0.6), MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_up(
         point(px(-20.), px(-20.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     let released = view.read_with(cx, |v, _| v.panel.range());
-    cx.simulate_mouse_move(at(0.7), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(at(0.7), MouseButton::Left, ev_gui::Modifiers::default());
     assert_eq!(view.read_with(cx, |v, _| v.panel.range()), released);
     button(cx, "flame-back");
     assert_eq!(
@@ -487,7 +487,7 @@ fn nested_reverse_brush_commits_on_release_and_back_restores_the_range(cx: &mut 
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn durable_growth_mid_brush_does_not_change_the_gesture_clock(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let b = cx.debug_bounds("flame-surface").unwrap();
@@ -497,7 +497,7 @@ fn durable_growth_mid_brush_does_not_change_the_gesture_clock(cx: &mut TestAppCo
         model.chart.time_at(model.chart.length * 0.1),
         model.chart.time_at(model.chart.length * 0.4),
     );
-    cx.simulate_mouse_down(at(0.1), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(at(0.1), MouseButton::Left, ev_gui::Modifiers::default());
     view.update(cx,|v,cx| {
         let seq=v.transcript.state.last_seq;
         let values=[
@@ -512,8 +512,8 @@ fn durable_growth_mid_brush_does_not_change_the_gesture_clock(cx: &mut TestAppCo
         v.apply(batch,cx);
     });
     draw(cx);
-    cx.simulate_mouse_move(at(0.4), MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(at(0.4), MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(at(0.4), MouseButton::Left, ev_gui::Modifiers::default());
     let actual = view.read_with(cx, |v, _| v.panel.range().unwrap());
     assert!(
         (actual.0 - expected.0).abs() <= 1 && (actual.1 - expected.1).abs() <= 1,
@@ -521,7 +521,7 @@ fn durable_growth_mid_brush_does_not_change_the_gesture_clock(cx: &mut TestAppCo
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let model = view.read_with(cx, |v, _| v.flame_model().unwrap());
@@ -540,7 +540,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
             px(span.row as f32 * crate::timeline::ROW + crate::timeline::ROW / 2.),
         );
     let before = view.read_with(cx, |v, _| v.list.logical_scroll_top());
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     draw(cx);
     let after = view.read_with(cx, |v, _| v.list.logical_scroll_top());
     assert_eq!(
@@ -559,7 +559,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
     let b = cx.debug_bounds("flame-surface").unwrap();
     cx.simulate_click(
         b.origin + point(b.size.width / 2., px(30.)),
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
     button(cx, "flame-chart");
@@ -569,7 +569,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
     cx.simulate_mouse_move(
         surface.origin + point(px(10.), px(9.)),
         None,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     view.read_with(cx, |v, _| {
         assert!(v.panel.range().is_none());
@@ -583,7 +583,7 @@ fn source_navigation_is_explicit_and_back_resets_graph_drilldown(cx: &mut TestAp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     view.update(cx, |v, cx| {
@@ -619,7 +619,7 @@ fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
             b.size.width * (f64::midpoint(span.start, span.end) / model.chart.length) as f32,
             px(span.row as f32 * crate::timeline::ROW + crate::timeline::ROW / 2.),
         );
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     draw(cx);
     button(cx, "flame-source");
     view.read_with(cx, |v, _| {
@@ -633,7 +633,7 @@ fn approval_source_button_reveals_the_recorded_wait(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn initially_empty_timeline_keeps_full_width_during_incremental_replay(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -669,7 +669,7 @@ fn initially_empty_timeline_keeps_full_width_during_incremental_replay(cx: &mut 
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     assert!(
@@ -678,16 +678,16 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
     );
     let b = cx.debug_bounds("flame-surface").unwrap();
     let from = b.origin + point(b.size.width * 0.1, px(9.));
-    cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(
         from + point(px(2.), px(0.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     cx.simulate_mouse_up(
         from + point(px(2.), px(0.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
     assert!(view.read_with(cx, |v, _| v.panel.range()).is_none());
@@ -696,14 +696,14 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
             .detail(&v.flame_model().unwrap(), |span| span.label.to_string())
             .unwrap()
     });
-    cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
     cx.simulate_mouse_move(
         from + point(px(40.), px(0.)),
         MouseButton::Left,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
-    cx.simulate_mouse_move(from, MouseButton::Left, gpui::Modifiers::default());
-    cx.simulate_mouse_up(from, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_move(from, MouseButton::Left, ev_gui::Modifiers::default());
+    cx.simulate_mouse_up(from, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_some(),
@@ -722,13 +722,13 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
         view.read_with(cx, |v, _| v.panel.range()).is_none(),
         "exactly one history entry was committed"
     );
-    cx.simulate_event(gpui::MouseDownEvent {
+    cx.simulate_event(ev_gui::MouseDownEvent {
         button: MouseButton::Left,
         position: from,
         click_count: 2,
         ..Default::default()
     });
-    cx.simulate_mouse_up(from, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(from, MouseButton::Left, ev_gui::Modifiers::default());
     draw(cx);
     assert!(
         view.read_with(cx, |v, _| v.panel.range()).is_some(),
@@ -736,7 +736,7 @@ fn chart_click_and_out_and_back_brush_are_distinct_transactions(cx: &mut TestApp
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn popover_stays_in_small_window_and_graph_drag_is_not_a_time_brush(cx: &mut TestAppContext) {
     let (_, cx) = setup(cx);
     cx.simulate_resize(size(px(620.), px(620.)));
@@ -744,7 +744,7 @@ fn popover_stays_in_small_window_and_graph_drag_is_not_a_time_brush(cx: &mut Tes
     let b = cx.debug_bounds("flame-surface").unwrap();
     cx.simulate_click(
         b.origin + point(b.size.width * 0.1, px(9.)),
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
     let popup = cx.debug_bounds("flame-popover").unwrap();
@@ -763,7 +763,7 @@ fn popover_stays_in_small_window_and_graph_drag_is_not_a_time_brush(cx: &mut Tes
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let model = view.read_with(cx, |v, _| v.flame_model().unwrap());
@@ -781,7 +781,7 @@ fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestA
             b.size.width * (f64::midpoint(span.start, span.end) / model.chart.length) as f32,
             px(span.row as f32 * crate::timeline::ROW + 9.),
         );
-    cx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(at, MouseButton::Left, ev_gui::Modifiers::default());
     view.update(cx,|v,cx| {
         let seq=v.transcript.state.last_seq;
         let batch=[serde_json::json!({"type":"turn.start","time":"2026-11-02T10:10:00Z","turn_start":{"id":"growth"}}),serde_json::json!({"type":"turn.end","time":"2026-11-02T10:15:00Z","turn_end":{"id":"growth","status":"done"}})].into_iter().enumerate().map(|(i,mut value)| {
@@ -791,7 +791,7 @@ fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestA
         v.apply(batch,cx);
     });
     draw(cx);
-    cx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Left, ev_gui::Modifiers::default());
     let actual = view.read_with(cx, |v, _| {
         v.panel
             .detail(&v.flame_model().unwrap(), |s| format!("{:?}", s.id))
@@ -799,7 +799,7 @@ fn click_release_uses_the_operation_visible_before_durable_growth(cx: &mut TestA
     assert_eq!(actual, Some(expected));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     view.update(cx, |v, cx| {
@@ -839,7 +839,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
     let heading_y = model.chart.process_heading.unwrap() as f32 * crate::timeline::ROW + 9.;
     cx.simulate_click(
         b.origin + point(px(30.), px(heading_y)),
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     draw(cx);
     view.read_with(cx, |v, _| {
@@ -857,7 +857,7 @@ fn process_heading_is_quiet_and_lifecycle_marker_zooms(cx: &mut TestAppContext) 
             b.size.width * (marker.at / model.chart.length) as f32,
             px(marker.row as f32 * crate::timeline::ROW + 9.),
         );
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     draw(cx);
     view.read_with(cx, |v, _| {
         assert!(

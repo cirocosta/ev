@@ -1,7 +1,7 @@
 //! ephemeral literal search, with one coalescing worker per open editor.
 use super::FileEditor;
 use crate::editor::{Editor, EditorEvent};
-use gpui::{AppContext, Context, Entity, Focusable, Subscription, Task, Window};
+use ev_gui::{AppContext, Context, Entity, Focusable, Subscription, Task, Window};
 use std::{
     ops::Range,
     sync::{
@@ -15,9 +15,9 @@ use std::{
 struct Origin {
     cursor: usize,
     first_line: usize,
-    offset: gpui::Pixels,
+    offset: ev_gui::Pixels,
     horizontal: usize,
-    horizontal_rest: gpui::Pixels,
+    horizontal_rest: ev_gui::Pixels,
 }
 
 struct Request {
@@ -199,7 +199,7 @@ impl FileEditor {
         self.request_search(cx);
     }
 
-    pub fn find_is_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub fn find_is_focused(&self, window: &Window, cx: &ev_gui::App) -> bool {
         self.focus.is_focused(window)
             || self
                 .search
@@ -615,13 +615,13 @@ impl FileEditor {
 }
 
 impl FileEditor {
-    pub(super) fn search_quads(&self, shaped: &super::Shaped) -> Vec<gpui::PaintQuad> {
-        use gpui::{Bounds, Hsla, fill, point, px, size};
+    pub(super) fn search_quads(&self, shaped: &super::Shaped) -> Vec<ev_gui::PaintQuad> {
+        use ev_gui::{Bounds, Hsla, fill, point, px, size};
         let mut quads = Vec::new();
         if !self.search.visible {
             return quads;
         }
-        let tint = gpui::rgb(if crate::theme::is_dark() {
+        let tint = ev_gui::rgb(if crate::theme::is_dark() {
             0x00e6_b450
         } else {
             0x0099_6000
@@ -700,9 +700,9 @@ fn mapped_range(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[gpui::test]
-    fn stale_results_cannot_jump_after_cancel_edit_or_replace(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
+    #[ev_gui::test]
+    fn stale_results_cannot_jump_after_cancel_edit_or_replace(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext as _;
         let editor = cx.new(|cx| FileEditor::new("one one".into(), 1, cx));
         editor.update(cx, |editor, cx| {
             editor.begin_search(cx);
@@ -749,8 +749,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn bar_pending_query_navigation_keeps_all_moves(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn bar_pending_query_navigation_keeps_all_moves(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit hit".into(), 1, cx));
         editor.update(cx, FileEditor::ensure_find_bar);
         let bar = editor.read_with(cx, |editor, _| editor.search.bar.clone().unwrap());
@@ -772,8 +772,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn bar_pending_opposite_moves_and_close(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn bar_pending_opposite_moves_and_close(cx: &mut ev_gui::TestAppContext) {
         for (query_event, close, expected) in [(true, false, 4), (false, false, 0), (true, true, 2)]
         {
             let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
@@ -811,8 +811,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn prompt_steps_wait_for_inflight_results(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn prompt_steps_wait_for_inflight_results(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
         editor.update(cx, |editor, cx| {
             editor.begin_search(cx);
@@ -834,8 +834,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn empty_prompt_navigation_does_not_leak_to_committed_query(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn empty_prompt_navigation_does_not_leak_to_committed_query(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
         editor.update(cx, |editor, cx| {
             editor.search.committed = "hit".into();
@@ -854,8 +854,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn closing_bar_discards_pending_prompt_navigation(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn closing_bar_discards_pending_prompt_navigation(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
         editor.update(cx, |editor, cx| {
             editor.begin_search(cx);
@@ -880,8 +880,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn many_pending_prompt_moves_are_bounded(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn many_pending_prompt_moves_are_bounded(cx: &mut ev_gui::TestAppContext) {
         let editor = cx.new(|cx| FileEditor::new("hit hit hit".into(), 1, cx));
         editor.update(cx, |editor, cx| {
             editor.begin_search(cx);

@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use ev_client::{Client, Notification, NotifySignal};
-use gpui::{Context, EventEmitter, Rgba, Task};
+use ev_gui::{Context, EventEmitter, Rgba, Task};
 
 use crate::feed;
 use crate::icons::Icon;
@@ -663,9 +663,9 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    #[gpui::test]
-    fn unread_counts_machine_slots_and_local_feedback(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn unread_counts_machine_slots_and_local_feedback(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         inbox.update(cx, |inbox, cx| {
             assert_eq!(inbox.unread(), 0);
@@ -710,9 +710,9 @@ pub(crate) mod tests {
         });
     }
 
-    #[gpui::test]
-    fn local_feedback_raises_and_reads_without_a_server(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn local_feedback_raises_and_reads_without_a_server(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let observed = events.clone();
@@ -768,9 +768,9 @@ pub(crate) mod tests {
         );
     }
 
-    #[gpui::test]
-    fn local_news_stays_quiet_and_repeats_move_up(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn local_news_stays_quiet_and_repeats_move_up(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         let raised = std::rc::Rc::new(std::cell::Cell::new(0));
         let count = raised.clone();
@@ -806,9 +806,9 @@ pub(crate) mod tests {
         assert_eq!(raised.get(), 8, "every report raises a toast");
     }
 
-    #[gpui::test]
-    fn local_history_survives_feed_changes_and_is_bounded(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn local_history_survives_feed_changes_and_is_bounded(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         inbox.update(cx, |inbox, cx| {
             for i in 0..105 {
@@ -837,10 +837,10 @@ pub(crate) mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    #[gpui::test]
-    fn sound_follows_news_and_focus_without_opening_audio(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn sound_follows_news_and_focus_without_opening_audio(cx: &mut ev_gui::TestAppContext) {
         use crate::sound::{self, Cue};
-        use gpui::AppContext;
+        use ev_gui::AppContext;
         let inbox = cx.new(|_| Inbox::new());
         let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let recorded = heard.clone();

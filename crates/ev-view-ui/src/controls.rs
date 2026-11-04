@@ -4,7 +4,7 @@ use crate::{
     icons::{self, Icon},
     theme,
 };
-use gpui::{Div, ElementId, IntoElement, MouseButton, Stateful, div, prelude::*, px};
+use ev_gui::{Div, ElementId, IntoElement, MouseButton, Stateful, div, prelude::*, px};
 
 /// A row that clicks: it takes the press, so that a click never starts a
 /// window drag in the bar above.
@@ -16,7 +16,11 @@ pub fn clickable(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 /// Moves focus on tab or shift-tab, and keeps the key from anything behind.
-pub fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+pub fn tab_navigation(
+    event: &ev_gui::KeyDownEvent,
+    window: &mut ev_gui::Window,
+    cx: &mut ev_gui::App,
+) {
     if event.keystroke.key == "tab" {
         if event.keystroke.modifiers.shift {
             window.focus_prev();
@@ -29,9 +33,9 @@ pub fn tab_navigation(event: &gpui::KeyDownEvent, window: &mut gpui::Window, cx:
 
 /// [`tab_navigation`], unless another modifier makes it a different shortcut.
 pub fn plain_tab_navigation(
-    event: &gpui::KeyDownEvent,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
+    event: &ev_gui::KeyDownEvent,
+    window: &mut ev_gui::Window,
+    cx: &mut ev_gui::App,
 ) {
     let modifiers = event.keystroke.modifiers;
     if !modifiers.platform && !modifiers.control && !modifiers.alt {
@@ -46,7 +50,7 @@ pub fn panel_toggle(id: &'static str, icon: Icon, open: bool) -> Stateful<Div> {
 }
 
 /// A quiet icon button, as the panel toggles draw it.
-pub fn icon_button(id: &'static str, icon: Icon, color: gpui::Rgba) -> Stateful<Div> {
+pub fn icon_button(id: &'static str, icon: Icon, color: ev_gui::Rgba) -> Stateful<Div> {
     clickable(id)
         .flex()
         .items_center()
@@ -61,8 +65,12 @@ pub fn icon_button(id: &'static str, icon: Icon, color: gpui::Rgba) -> Stateful<
 /// A small label that names a control on hover.
 pub struct Tip(pub &'static str);
 
-impl gpui::Render for Tip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+impl ev_gui::Render for Tip {
+    fn render(
+        &mut self,
+        _: &mut ev_gui::Window,
+        _: &mut ev_gui::Context<Self>,
+    ) -> impl IntoElement {
         div()
             .px_2()
             .py_1()
@@ -98,7 +106,7 @@ pub fn button(id: impl Into<ElementId>, primary: bool) -> Stateful<Div> {
         .gap_1p5()
         .rounded(px(8.))
         .text_size(px(13.))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .font_weight(ev_gui::FontWeight::MEDIUM)
         .when(primary, |b| {
             b.bg(theme::text())
                 .text_color(theme::ground())

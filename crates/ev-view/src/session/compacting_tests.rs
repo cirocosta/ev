@@ -20,7 +20,7 @@ fn event(view: &mut SessionView, cx: &mut Context<SessionView>, mut value: Value
 }
 
 fn with_session(check: impl FnOnce(&mut SessionView, &mut Context<SessionView>)) {
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = Client::new(
@@ -309,8 +309,8 @@ impl Render for Feed {
     }
 }
 
-#[gpui::test]
-fn compaction_draws_in_the_reading_column_without_animation(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn compaction_draws_in_the_reading_column_without_animation(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let mut view = SessionView::with_feed(
@@ -355,7 +355,7 @@ fn compaction_preserves_position_regardless_of_latest_hint() {
     for follow in [false, true] {
         with_session(|view, cx| {
             view.at_tail.set(follow);
-            let top = gpui::ListOffset {
+            let top = ev_gui::ListOffset {
                 item_ix: 0,
                 offset_in_item: px(5.),
             };
@@ -493,8 +493,8 @@ fn folded_compaction_failure_keeps_wrapped_recovery_row() {
     });
 }
 
-#[gpui::test]
-fn recovery_error_wraps_in_a_narrow_column(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn recovery_error_wraps_in_a_narrow_column(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let mut view = SessionView::with_feed("test".into(), "s".into(), crate::bench_client(), crate::subagent::Clients::default(), rx, cx);
@@ -506,7 +506,7 @@ fn recovery_error_wraps_in_a_narrow_column(cx: &mut gpui::TestAppContext) {
         view
     });
     let (_, cx) = cx.add_window_view(|_, _| Feed(view.clone()));
-    cx.simulate_resize(gpui::size(px(380.), px(700.)));
+    cx.simulate_resize(ev_gui::size(px(380.), px(700.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let error = cx
         .debug_bounds("compaction-error")
@@ -522,7 +522,7 @@ fn recovery_error_wraps_in_a_narrow_column(cx: &mut gpui::TestAppContext) {
 
 #[test]
 fn failed_recovery_leaves_draft_and_attachments_untouched() {
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     let attachment = ev_protocol::Attachment {
         name: "draft.png".into(),
         ..Default::default()

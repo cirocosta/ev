@@ -128,7 +128,7 @@ mod tests {
 
     use super::*;
 
-    #[gpui::test]
+    #[ev_gui::test]
     async fn test_with_timeout(cx: &mut TestAppContext) {
         Task::ready(())
             .with_timeout(Duration::from_secs(1), &cx.executor())

@@ -12,8 +12,8 @@ fn observation(output: &str) -> ShellObservation {
     }
 }
 
-#[gpui::test]
-fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| {
         Terminal::new(
             "a long synthetic command".into(),
@@ -26,7 +26,7 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
         view.tail.running = Some(true);
         view.act(Action::Collapse, cx);
     });
-    cx.simulate_resize(gpui::size(px(320.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(320.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let bounds = cx.debug_bounds("process-terminal").unwrap();
     let title = cx.debug_bounds("terminal-title").unwrap();
@@ -43,26 +43,26 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut gpui::TestAppConte
     }
 }
 
-#[gpui::test]
-fn terminal_header_and_chevron_each_toggle_once(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn terminal_header_and_chevron_each_toggle_once(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
     cx.update(|window, cx| window.draw(cx).clear());
     let title = cx.debug_bounds("terminal-title").unwrap();
-    cx.simulate_click(title.center(), gpui::Modifiers::default());
+    cx.simulate_click(title.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |view, _| assert!(!view.collapsed));
     cx.update(|window, cx| window.draw(cx).clear());
     let chevron = cx.debug_bounds("collapse-terminal").unwrap();
-    cx.simulate_click(chevron.center(), gpui::Modifiers::default());
+    cx.simulate_click(chevron.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |view, _| assert!(view.collapsed));
     cx.update(|window, cx| window.draw(cx).clear());
     let status = cx.debug_bounds("terminal-status").unwrap();
-    cx.simulate_click(status.center(), gpui::Modifiers::default());
+    cx.simulate_click(status.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |view, _| assert!(!view.collapsed));
 }
 
-#[gpui::test]
-fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -70,7 +70,7 @@ fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut gpui::TestApp
     assert!(cx.debug_bounds("terminal-output").is_none());
     assert!(cx.debug_bounds("terminal-icon").is_some());
     let toggle = cx.debug_bounds("collapse-terminal").unwrap();
-    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
     let mut process = ShellProcess {
         origin: (0, 0),
         id: "p1".into(),
@@ -127,8 +127,8 @@ fn truncated_suffix_never_joins_a_previous_partial_line() {
     assert_eq!(tail.text, format!("previous partial{GAP}retained suffix"));
 }
 
-#[gpui::test]
-fn replay_regression_resets_output_and_completion(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn replay_regression_resets_output_and_completion(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
     let mut done = observation("old output");
@@ -193,8 +193,8 @@ fn successful_terminal_uses_existing_timing_and_keeps_failure_details() {
     assert_eq!(terminal.timing.as_deref(), Some("12ms"));
 }
 
-#[gpui::test]
-fn suffix_sync_preserves_preview_and_callbacks(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn suffix_sync_preserves_preview_and_callbacks(cx: &mut ev_gui::TestAppContext) {
     let copied = Rc::new(Cell::new(0));
     let originals = Rc::new(Cell::new(0));
     let (view, cx) = cx.add_window_view(|_, _| {
@@ -235,13 +235,13 @@ fn suffix_sync_preserves_preview_and_callbacks(cx: &mut gpui::TestAppContext) {
     assert_eq!(cx.debug_bounds("terminal-command").unwrap(), command_bounds);
     assert_eq!(cx.debug_bounds("terminal-output").unwrap(), output_bounds);
     let collapse = cx.debug_bounds("collapse-terminal").unwrap();
-    cx.simulate_click(collapse.center(), gpui::Modifiers::default());
+    cx.simulate_click(collapse.center(), ev_gui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear());
     view.read_with(cx, |view, _| assert!(view.collapsed));
     cx.simulate_keystrokes("enter");
     view.read_with(cx, |view, _| assert!(view.collapsed));
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     view.read_with(cx, |view, _| assert!(!view.collapsed));
     process
@@ -272,8 +272,8 @@ fn preview_bounds_lines_and_utf8_bytes() {
     assert_eq!(preview(&boundary).len(), PREVIEW_BYTES - 1);
 }
 
-#[gpui::test]
-fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
         cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
     let process = ShellProcess {
@@ -289,7 +289,7 @@ fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut gpui::TestAppC
     cx.update(|window, cx| window.draw(cx).clear());
     let preview_height = cx.debug_bounds("terminal-output").unwrap().size.height;
     let expand = cx.debug_bounds("expand-terminal").unwrap();
-    cx.simulate_click(expand.center(), gpui::Modifiers::default());
+    cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear());
     let expanded_height = cx.debug_bounds("terminal-output").unwrap().size.height;
     assert!(expanded_height > preview_height);
@@ -317,8 +317,8 @@ fn appended_completion_remains_explicitly_hidden_until_expansion() {
     assert!(tail.text.ends_with("distinctive failure\n"));
 }
 
-#[gpui::test]
-fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut ev_gui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| {
         Terminal::new(
             "git status --short; ".repeat(80),
@@ -326,7 +326,7 @@ fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut gpui::TestAppCon
             Rc::new(|_| {}),
         )
     });
-    cx.simulate_resize(gpui::size(px(640.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(640.), px(800.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let surface = cx.debug_bounds("process-terminal").unwrap();
     let disclosure = cx.debug_bounds("collapse-terminal").unwrap();
@@ -360,8 +360,8 @@ fn command_titles_are_single_line_previews() {
     }
 }
 
-#[gpui::test]
-fn terminal_actions_only_appear_inside_expansion(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn terminal_actions_only_appear_inside_expansion(cx: &mut ev_gui::TestAppContext) {
     let copied = Rc::new(Cell::new(0));
     let originals = Rc::new(Cell::new(0));
     let (view, cx) = cx.add_window_view(|_, _| {
@@ -384,7 +384,7 @@ fn terminal_actions_only_appear_inside_expansion(cx: &mut gpui::TestAppContext) 
         let control = cx.debug_bounds(id).unwrap();
         let output = cx.debug_bounds("terminal-output").unwrap();
         assert!(control.top() >= output.bottom());
-        cx.simulate_click(control.center(), gpui::Modifiers::default());
+        cx.simulate_click(control.center(), ev_gui::Modifiers::default());
     }
     assert_eq!(copied.get(), 1);
     assert_eq!(originals.get(), 1);
@@ -393,8 +393,8 @@ fn terminal_actions_only_appear_inside_expansion(cx: &mut gpui::TestAppContext) 
     });
 }
 
-#[gpui::test]
-fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut ev_gui::TestAppContext) {
     let copied = Rc::new(Cell::new(0));
     let originals = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view(|_, _| {
@@ -408,28 +408,28 @@ fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut gpui::TestAppCo
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let toggle = cx.debug_bounds("collapse-terminal").unwrap();
-    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
     cx.update(|window, cx| window.draw(cx).clear());
     cx.simulate_keystrokes("tab enter");
     assert_eq!(copied.get(), 0);
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     assert_eq!(copied.get(), 1);
     cx.simulate_keystrokes("tab space");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("space").unwrap(),
     });
     assert_eq!(originals.get(), 1);
     cx.simulate_keystrokes("shift-tab enter");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     assert_eq!(copied.get(), 2);
 }
 
-#[gpui::test]
-fn experiment_details_only_show_in_the_expanded_surface(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut terminal = Terminal::new("printf exact".into(), Rc::new(|_| {}), Rc::new(|_| {}));
         terminal.set_metadata(Some("Hypothesis: exact bytes\nExpected: exact".into()));

@@ -7,11 +7,11 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use ev_protocol::DiffFacts;
-use gpui::{
+use ev_gui::{
     AnyElement, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
+use ev_protocol::DiffFacts;
 
 use crate::border;
 use crate::cards;
@@ -414,8 +414,8 @@ fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
             .border_l_1()
             .border_color(theme::border())
             .overflow_hidden()
-            .when(edge.first, gpui::Styled::mt_1)
-            .when(edge.last, gpui::Styled::mb_2)
+            .when(edge.first, ev_gui::Styled::mt_1)
+            .when(edge.last, ev_gui::Styled::mb_2)
             .child(body),
     )
 }
@@ -424,7 +424,7 @@ fn frame(edge: Edge, body: impl IntoElement) -> impl IntoElement {
 /// on it, whether it is in a commented range, and the cards under it.
 #[derive(Default)]
 pub struct Extra {
-    pub button: Option<gpui::Stateful<Div>>,
+    pub button: Option<ev_gui::Stateful<Div>>,
     pub selected: bool,
     pub below: Vec<AnyElement>,
     /// Says when the pointer comes and goes, for a `button` built only
@@ -491,7 +491,7 @@ pub fn show_all(
     id: ElementId,
     hidden: usize,
     edge: Edge,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_click: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> AnyElement {
     frame(edge, expand(diff, id, hidden, on_click)).into_any_element()
 }
@@ -500,8 +500,8 @@ fn expand(
     diff: &Diff,
     id: ElementId,
     hidden: usize,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<Div> {
+    on_click: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
+) -> ev_gui::Stateful<Div> {
     let keyboard = Rc::new(on_click);
     let click = keyboard.clone();
     cards::clickable(id)
@@ -541,7 +541,7 @@ pub fn block(
     diff: &Rc<Diff>,
     id: &str,
     full: bool,
-    on_expand: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_expand: impl Fn(&mut ev_gui::Window, &mut ev_gui::App) + 'static,
 ) -> AnyElement {
     let (count, hidden) = shown(diff, full);
     let lines = (0..count).map(|ix| {
@@ -576,7 +576,7 @@ pub fn block(
 /// with the wheel, scrolls the code of every row.
 fn sideways(
     diff: &Rc<Diff>,
-) -> impl Fn(&gpui::ScrollWheelEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+) -> impl Fn(&ev_gui::ScrollWheelEvent, &mut ev_gui::Window, &mut ev_gui::App) + 'static {
     let diff = Rc::clone(diff);
     move |e, window, cx| {
         let delta = e.delta.pixel_delta(px(LINE));
@@ -682,11 +682,11 @@ mod tests {
 
     struct FooterPreview(Rc<Diff>);
 
-    impl gpui::Render for FooterPreview {
+    impl ev_gui::Render for FooterPreview {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             div().child(show_all(
                 &self.0,
@@ -701,8 +701,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn expansion_text_aligns_with_code(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn expansion_text_aligns_with_code(cx: &mut ev_gui::TestAppContext) {
         for digits in [0, 1, 3, 5] {
             let mut diff = from_texts("old", "new");
             diff.digits = digits;
@@ -724,15 +724,16 @@ mod tests {
 
     struct FooterAction(Rc<Diff>, bool, Rc<Cell<usize>>);
 
-    impl gpui::Render for FooterAction {
+    impl ev_gui::Render for FooterAction {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             let activated = self.2.clone();
-            let on_expand =
-                move |_: &mut gpui::Window, _: &mut gpui::App| activated.set(activated.get() + 1);
+            let on_expand = move |_: &mut ev_gui::Window, _: &mut ev_gui::App| {
+                activated.set(activated.get() + 1);
+            };
             if self.1 {
                 block(&self.0, "child-footer", false, on_expand)
             } else {
@@ -750,8 +751,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn row_and_child_footers_activate_from_the_keyboard(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn row_and_child_footers_activate_from_the_keyboard(cx: &mut ev_gui::TestAppContext) {
         for child in [false, true] {
             let diff = Rc::new(from_texts("", &"added\n".repeat(34)));
             let activated = Rc::new(Cell::new(0));

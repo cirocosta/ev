@@ -3,7 +3,7 @@ use super::{
     Shared,
     model::{CATALOG, Overrides, effective},
 };
-use gpui::{App, SharedString};
+use ev_gui::{App, SharedString};
 use std::borrow::Cow;
 
 pub fn key(id: &str, cx: &App) -> Option<Cow<'static, str>> {
@@ -249,8 +249,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn missing_global_uses_defaults_without_initializing(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn missing_global_uses_defaults_without_initializing(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             assert!(!cx.has_global::<Shared>());
             assert_eq!(
@@ -260,11 +260,11 @@ mod tests {
             assert!(!cx.has_global::<Shared>());
         });
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn dictation_hints_stay_fixed_while_normal_hints_follow_overrides(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
-        use gpui::AppContext as _;
+        use ev_gui::AppContext as _;
         cx.update(|cx| {
             let owner = cx.new(|_| super::super::Owner {
                 active: Overrides::from([

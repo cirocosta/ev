@@ -17,7 +17,7 @@ ev-client = { path = "crates/ev-client" }
 ev-mermaid = { path = "crates/ev-mermaid" }
 ev-protocol = { path = "crates/ev-protocol" }
 pulldown-cmark = { version = "0.13", default-features = false }
-gpui = { path = "crates/ev-gui", package = "ev-gui", features = ["runtime_shaders"] }
+ev-gui = { path = "crates/ev-gui", features = ["runtime_shaders"] }
 unicode-segmentation = "1"
 
 [workspace.lints.rust]

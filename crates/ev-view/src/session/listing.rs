@@ -2,8 +2,8 @@
 //! the reader's folds change, measuring only the rows that changed, and
 //! keeping the reader's place.
 
+use ev_gui::{Context, ListOffset, Pixels, px};
 use ev_protocol::{Entry, Item, Transcript};
-use gpui::{Context, ListOffset, Pixels, px};
 
 #[cfg(test)]
 use super::rows::shape;

@@ -1,10 +1,10 @@
 //! process presentation stays subordinate to the transcript's shell index.
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use ev_protocol::{Entry, Item, ShellProcess, Transcript};
-use gpui::{
+use ev_gui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, IntoElement, div, prelude::*,
 };
+use ev_protocol::{Entry, Item, ShellProcess, Transcript};
 
 use super::{
     Key, SessionView,
@@ -260,7 +260,7 @@ impl SessionView {
                             .tab_index(0)
                             .cursor_pointer()
                             .text_color(crate::theme::link())
-                            .text_size(gpui::px(12.))
+                            .text_size(ev_gui::px(12.))
                             .on_click(move |_, _, cx| {
                                 back.update(cx, |view, cx| {
                                     view.folds.shells.remove(&origin);
@@ -277,7 +277,7 @@ impl SessionView {
                             .tab_index(0)
                             .cursor_pointer()
                             .text_color(crate::theme::muted())
-                            .text_size(gpui::px(12.))
+                            .text_size(ev_gui::px(12.))
                             .on_click(move |_, _, cx| {
                                 let session = copy.read(cx);
                                 if let Some(Entry::Turn(turn)) = session

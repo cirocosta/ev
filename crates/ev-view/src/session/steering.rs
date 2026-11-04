@@ -3,7 +3,7 @@
 //! that claims control first when the call says so.
 
 use ev_client::Client;
-use gpui::{Context, Task};
+use ev_gui::{Context, Task};
 
 use super::SessionView;
 use crate::cards;

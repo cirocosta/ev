@@ -6,7 +6,7 @@ mod store;
 pub(crate) mod tests;
 
 use crate::editor::Editor;
-use gpui::{
+use ev_gui::{
     App, Context, Entity, FocusHandle, Focusable, Global, Subscription, Window, div, prelude::*,
 };
 #[cfg(test)]
@@ -25,7 +25,7 @@ struct Owner {
 
 /// The application actions with the keys that run them now, for the
 /// palette; composer bindings stay in the box.
-pub fn actions(cx: &App) -> Vec<(&'static str, String, Box<dyn gpui::Action>)> {
+pub fn actions(cx: &App) -> Vec<(&'static str, String, Box<dyn ev_gui::Action>)> {
     model::CATALOG
         .iter()
         .filter(|entry| !entry.composer && entry.id != "app.palette")
@@ -146,7 +146,7 @@ pub struct Shortcuts {
     intercepted: bool,
     _subscriptions: Vec<Subscription>,
     #[cfg(test)]
-    child_bounds: std::rc::Rc<std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>>>,
+    child_bounds: std::rc::Rc<std::cell::RefCell<Vec<ev_gui::Bounds<ev_gui::Pixels>>>>,
 }
 
 impl Shortcuts {
@@ -263,7 +263,7 @@ impl Shortcuts {
     /// interception blocks actions; raw capture supplies the repeat bit GPUI omits there.
     pub fn capture_recorded_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
         if !std::mem::take(&mut self.intercepted) {
@@ -280,7 +280,7 @@ impl Shortcuts {
         true
     }
 
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &ev_gui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.capture_recorded_key(event, cx) || event.is_held {
             cx.stop_propagation();
             return;
@@ -324,14 +324,14 @@ impl Shortcuts {
         name: String,
         label: &str,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         let enabled = self.enabled(id, cx);
         div()
-            .id(gpui::SharedString::from(name))
+            .id(ev_gui::SharedString::from(name))
             .track_focus(&self.controls[id])
             .px_2()
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(ev_gui::transparent_black())
             .focus(|s| s.border_color(crate::theme::accent()))
             .text_color(if enabled {
                 crate::theme::text()

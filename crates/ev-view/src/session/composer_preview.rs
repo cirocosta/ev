@@ -1,6 +1,6 @@
 //! Offline native preview of the production composers (`perf` only).
 
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, px, size,
 };

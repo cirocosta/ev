@@ -1,13 +1,13 @@
 //! Deterministic completion order at the recovery-specific presentation boundary.
 use super::*;
 use crate::root::recovery_tests::setup;
-use gpui::TestAppContext;
+use ev_gui::TestAppContext;
 
 fn key(id: u64) -> Key {
     ("mac".into(), format!("{id:032x}"))
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_late_read_preserves_text_without_closing_reopened_panel(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -49,7 +49,7 @@ fn recovery_late_read_preserves_text_without_closing_reopened_panel(cx: &mut Tes
     cx.update(|window, _| assert!(focus.is_focused(window)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_late_read_after_close_does_not_select_or_steal_focus(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -85,7 +85,7 @@ fn recovery_late_read_after_close_does_not_select_or_steal_focus(cx: &mut TestAp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_close_never_overrides_newer_modal_or_focus_owner(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -103,7 +103,7 @@ fn recovery_close_never_overrides_newer_modal_or_focus_owner(cx: &mut TestAppCon
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_close_rejects_unmounted_return_handle(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -126,7 +126,7 @@ fn recovery_close_rejects_unmounted_return_handle(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_matching_read_selects_and_requests_recovered_composer(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -156,7 +156,7 @@ fn recovery_matching_read_selects_and_requests_recovered_composer(cx: &mut TestA
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_completion_does_not_override_a_newer_plain_focus_owner(cx: &mut TestAppContext) {
     let (root, cx) = setup(cx);
     root.update(cx, Root::show_recovery_drafts);
@@ -187,9 +187,9 @@ fn recovery_completion_does_not_override_a_newer_plain_focus_owner(cx: &mut Test
     cx.update(|window, cx| assert!(root.read(cx).focus.is_focused(window)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_close_after_prior_file_editor_unmount_uses_mounted_composer(cx: &mut TestAppContext) {
-    use gpui::Focusable as _;
+    use ev_gui::Focusable as _;
     let (root, cx) = setup(cx);
     let session = root.read_with(cx, |root, _| root.session.clone().unwrap());
     session.update(cx, |view, cx| {
@@ -223,8 +223,8 @@ fn recovery_close_after_prior_file_editor_unmount_uses_mounted_composer(cx: &mut
     cx.update(|window, cx| assert!(!root.read(cx).focus.contains(&prior, window)));
     // Reacquire the recovery surface through its dimmer, then explicitly close.
     cx.simulate_click(
-        gpui::point(gpui::px(5.), gpui::px(200.)),
-        gpui::Modifiers::default(),
+        ev_gui::point(ev_gui::px(5.), ev_gui::px(200.)),
+        ev_gui::Modifiers::default(),
     );
     cx.simulate_keystrokes("cmd-alt-shift-r");
     cx.run_until_parked();
@@ -239,7 +239,7 @@ fn recovery_close_after_prior_file_editor_unmount_uses_mounted_composer(cx: &mut
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn recovery_completed_discard_preserves_a_newer_confirmation_in_same_opening(
     cx: &mut TestAppContext,
 ) {

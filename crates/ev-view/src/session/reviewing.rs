@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use ev_gui::{AppContext as _, Context, Entity, Window};
 use ev_protocol::Comment;
-use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::SessionView;
 use super::rows::{DiffLine, DiffRow, Row, TestRow};
@@ -45,7 +45,7 @@ pub struct Reviewing {
     pub comment_editor: Entity<Editor>,
     /// The anchor under the pointer, the only one with a comment button.
     pub hovered: Rc<Cell<Option<Spot>>>,
-    _events: [gpui::Subscription; 2],
+    _events: [ev_gui::Subscription; 2],
 }
 
 impl Reviewing {
@@ -103,7 +103,7 @@ impl SessionView {
         view: &Entity<Self>,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Option<ev_gui::AnyElement> {
         if !self.commenting() {
             return None;
         }
@@ -131,7 +131,7 @@ impl SessionView {
     pub(super) fn comment_events(
         editor: &Entity<Editor>,
         cx: &mut Context<Self>,
-    ) -> [gpui::Subscription; 2] {
+    ) -> [ev_gui::Subscription; 2] {
         [
             cx.subscribe(editor, |view, _, e: &crate::editor::EditorEvent, cx| {
                 use crate::editor::EditorEvent;
@@ -451,7 +451,7 @@ pub(super) fn same_item(a: Spot, b: Spot) -> bool {
 }
 
 fn focus(editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<SessionView>) {
-    gpui::Focusable::focus_handle(editor.read(cx), cx).focus(window);
+    ev_gui::Focusable::focus_handle(editor.read(cx), cx).focus(window);
 }
 
 #[cfg(test)]
@@ -460,8 +460,8 @@ mod tests {
 
     #[test]
     fn a_comment_card_measures_only_its_row() {
-        use gpui::AppContext as _;
-        let mut cx = gpui::TestAppContext::single();
+        use ev_gui::AppContext as _;
+        let mut cx = ev_gui::TestAppContext::single();
         let events = crate::session::diff_events(3, 2);
         let view = cx.new(|cx| {
             let (tx, rx) = async_channel::unbounded();
@@ -503,9 +503,9 @@ mod tests {
     /// A view in a window of a session whose one answer is `paragraphs`
     /// long paragraphs.
     fn long_answer(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
         paragraphs: usize,
-    ) -> (Entity<SessionView>, &mut gpui::VisualTestContext) {
+    ) -> (Entity<SessionView>, &mut ev_gui::VisualTestContext) {
         let text = (0..paragraphs)
             .map(|i| format!("Paragraph {i} about rivers. {}", "Water moves. ".repeat(40)))
             .collect::<Vec<_>>()
@@ -556,8 +556,10 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn comment_composer_uses_the_main_box_and_preserves_the_message(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn comment_composer_uses_the_main_box_and_preserves_the_message(
+        cx: &mut ev_gui::TestAppContext,
+    ) {
         cx.update(|cx| {
             crate::shortcuts::init(cx);
             let mut panes = crate::layout::Panes::of(cx);
@@ -565,7 +567,7 @@ mod tests {
             cx.set_global(panes);
         });
         let (view, cx) = long_answer(cx, 4);
-        cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(800.), ev_gui::px(600.)));
         view.update(cx, |view, cx| {
             view.editor
                 .update(cx, |editor, cx| editor.set_text("message to preserve", cx));
@@ -594,7 +596,7 @@ mod tests {
         let field = cx.debug_bounds("comment-field").unwrap();
         let actions = cx.debug_bounds("comment-actions").unwrap();
         assert!(field.top() >= shell.top() && field.bottom() <= shell.bottom());
-        assert!(actions.bottom() <= gpui::px(600.));
+        assert!(actions.bottom() <= ev_gui::px(600.));
         let (rows, renders) = view.read_with(cx, |view, cx| {
             (view.rows.clone(), view.panes.transcript_renders(cx))
         });
@@ -631,7 +633,7 @@ mod tests {
         });
     }
 
-    fn open_prompt_comment(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+    fn open_prompt_comment(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             view.update(cx, |view, cx| {
                 view.compose(
@@ -648,13 +650,13 @@ mod tests {
         });
     }
 
-    fn draw_comment(cx: &mut gpui::VisualTestContext) {
+    fn draw_comment(cx: &mut ev_gui::VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    #[gpui::test]
-    fn comment_composer_suspends_questions_and_survives_search(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn comment_composer_suspends_questions_and_survives_search(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = long_answer(cx, 4);
         view.update(cx, |view, cx| {
             view.transcript.state.question = Some(serde_json::from_value(serde_json::json!({
@@ -698,7 +700,7 @@ mod tests {
         view.update(cx, SessionView::cancel_comment);
         draw_comment(cx);
         cx.update(|window, cx| {
-            use gpui::Focusable as _;
+            use ev_gui::Focusable as _;
             view.read_with(cx, |view, cx| {
                 assert!(view.answering());
                 assert_eq!(view.asking.editor.read(cx).text(), "answer detail");
@@ -714,8 +716,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn comment_composer_replaces_a_refined_committed_search(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn comment_composer_replaces_a_refined_committed_search(cx: &mut ev_gui::TestAppContext) {
         let (view, cx) = long_answer(cx, 4);
         cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
         view.update(cx, |view, cx| {
@@ -728,7 +730,7 @@ mod tests {
         open_prompt_comment(&view, cx);
         draw_comment(cx);
         cx.update(|window, cx| {
-            use gpui::Focusable as _;
+            use ev_gui::Focusable as _;
             view.read_with(cx, |view, cx| {
                 assert!(view.feed_search.is_none());
                 assert!(view.commenting());
@@ -743,9 +745,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn comment_composer_keeps_actions_visible_and_editing_local_in_closed_sessions(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         cx.update(|cx| {
             crate::shortcuts::init(cx);
@@ -764,13 +766,13 @@ mod tests {
             });
         });
         for width in [360., 800.] {
-            cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(400.)));
+            cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(400.)));
             draw_comment(cx);
             let shell = cx.debug_bounds("comment-composer").unwrap();
             for selector in ["comment-add", "comment-cancel", "comment-actions"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
                 assert!(
-                    bounds.top() >= gpui::px(0.) && bounds.bottom() <= gpui::px(400.),
+                    bounds.top() >= ev_gui::px(0.) && bounds.bottom() <= ev_gui::px(400.),
                     "{selector}: {bounds:?}"
                 );
                 assert!(bounds.left() >= shell.left() && bounds.right() <= shell.right());
@@ -798,9 +800,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn comment_composer_respects_configured_keys_and_cannot_submit_a_covered_fork(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = long_answer(cx, 4);
         view.update(cx, |view, cx| {
@@ -812,12 +814,12 @@ mod tests {
             cx.clear_key_bindings();
             cx.bind_keys(crate::editor::bindings());
             cx.bind_keys([
-                gpui::KeyBinding::new(
+                ev_gui::KeyBinding::new(
                     "ctrl-enter",
                     crate::editor::Send,
                     Some("Editor && Composer"),
                 ),
-                gpui::KeyBinding::new(
+                ev_gui::KeyBinding::new(
                     "ctrl-k",
                     crate::editor::Interrupt,
                     Some("Editor && Composer"),
@@ -862,9 +864,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn comment_composer_in_changes_preserves_line_ranges_and_suggestions(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (_, rx) = async_channel::unbounded();
@@ -933,9 +935,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn block_comment_expands_a_collapsed_answer_before_focusing_the_editor(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (view, cx) = long_answer(cx, 4);
         let key = super::super::Key::top(0, 1);
@@ -973,7 +975,7 @@ mod tests {
     /// where they were: the answer is one row, which grows under them.
     #[test]
     fn a_comment_inside_a_long_answer_keeps_the_reader_in_place() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let (view, cx) = long_answer(&mut cx, 40);
         let answer = view.update(cx, |v, cx| {
             cx.notify();
@@ -982,9 +984,9 @@ mod tests {
                 .position(|(row, _)| matches!(row, super::Row::Item(_, 1)))
                 .unwrap()
         });
-        let at = gpui::ListOffset {
+        let at = ev_gui::ListOffset {
             item_ix: answer,
-            offset_in_item: gpui::px(900.),
+            offset_in_item: ev_gui::px(900.),
         };
         view.update(cx, |v, cx| {
             // programmatic scrolling skips the wheel handler that leaves the tail.
@@ -1010,8 +1012,8 @@ mod tests {
     /// once the replay is done.
     #[test]
     fn drafts_find_their_anchors_after_the_replay() {
-        use gpui::AppContext as _;
-        let mut cx = gpui::TestAppContext::single();
+        use ev_gui::AppContext as _;
+        let mut cx = ev_gui::TestAppContext::single();
         let mut events = crate::session::diff_events(2, 1);
         let rest = events.split_off(3);
         let follow = |e: ev_protocol::Event| {

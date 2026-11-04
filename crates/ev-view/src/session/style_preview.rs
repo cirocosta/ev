@@ -2,11 +2,11 @@
 
 use super::{Key, SessionView, perf};
 use crate::theme;
-use ev_protocol::{Entry, Item};
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
+use ev_protocol::{Entry, Item};
 #[path = "style_preview_fixture.rs"]
 mod data;
 
@@ -113,7 +113,7 @@ fn session(cx: &mut App, scene: &str) -> Entity<SessionView> {
 }
 fn scroll_top(view: &mut SessionView, cx: &mut Context<SessionView>) {
     view.at_tail.set(false);
-    view.list.scroll_to(gpui::ListOffset {
+    view.list.scroll_to(ev_gui::ListOffset {
         item_ix: 0,
         offset_in_item: px(0.),
     });
@@ -158,8 +158,8 @@ impl Render for Gallery {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn agent_scene_contains_its_attached_child(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn agent_scene_contains_its_attached_child(cx: &mut ev_gui::TestAppContext) {
         let (gallery, cx) = cx.add_window_view(|_, cx| Gallery {
             scene: "agent".into(),
             views: vec![session(cx, "agent")],

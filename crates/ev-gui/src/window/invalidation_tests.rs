@@ -1,17 +1,18 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    self as gpui, AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
-    StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
+    self as ev_gui, AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _,
+    Render, StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px,
+    rgb,
 };
 
 /// A cached view that counts its renders.
-struct Counted<F: Fn(&mut Window) -> gpui::Div + 'static> {
+struct Counted<F: Fn(&mut Window) -> ev_gui::Div + 'static> {
     renders: Rc<Cell<usize>>,
     body: F,
 }
 
-impl<F: Fn(&mut Window) -> gpui::Div + 'static> Render for Counted<F> {
+impl<F: Fn(&mut Window) -> ev_gui::Div + 'static> Render for Counted<F> {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
         (self.body)(window)
@@ -30,7 +31,7 @@ impl Render for Root {
     }
 }
 
-fn counted<F: Fn(&mut Window) -> gpui::Div + 'static>(
+fn counted<F: Fn(&mut Window) -> ev_gui::Div + 'static>(
     body: F,
     cx: &mut Context<Root>,
 ) -> (AnyView, Rc<Cell<usize>>) {
@@ -52,7 +53,7 @@ fn counts(renders: &[Rc<Cell<usize>>]) -> Vec<usize> {
 
 /// Moving a window draws again only the views whose hover the move
 /// changed, not every view.
-#[gpui::test]
+#[ev_gui::test]
 fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
     let mut renders = Vec::new();
     let (_, cx) = cx.add_window_view(|_, cx| {
@@ -95,7 +96,7 @@ fn a_window_move_redraws_only_changed_hover(cx: &mut TestAppContext) {
 
 /// Focusing draws again the focused element's view and the views that
 /// read focus, and reuses the others.
-#[gpui::test]
+#[ev_gui::test]
 fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
     let mut renders = Vec::new();
     let mut handle = None;
@@ -145,7 +146,7 @@ fn focus_redraws_its_views_and_readers(cx: &mut TestAppContext) {
 
 /// A move during a press tells hover listeners the button is still down:
 /// a move without it would end a drag, as a selection's does.
-#[gpui::test]
+#[ev_gui::test]
 fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
     let seen = Rc::new(Cell::new(None));
     let (_, cx) = cx.add_window_view(|_, cx| {
@@ -155,7 +156,7 @@ fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
                 let seen = seen.clone();
                 div()
                     .size_full()
-                    .on_mouse_move(move |event: &gpui::MouseMoveEvent, _, _| {
+                    .on_mouse_move(move |event: &ev_gui::MouseMoveEvent, _, _| {
                         seen.set(Some(event.pressed_button));
                     })
             },
@@ -165,13 +166,13 @@ fn a_window_move_during_a_press_keeps_the_button(cx: &mut TestAppContext) {
     });
     draw(cx);
     let at = point(px(50.), px(25.));
-    cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_down(at, ev_gui::MouseButton::Left, Default::default());
     let handle = cx.update(|window, _| window.window_handle());
     let platform_window = cx.test_window(handle);
     let origin = platform_window.bounds().origin;
     platform_window.simulate_move(origin - point(px(5.), px(0.)));
     cx.run_until_parked();
-    assert_eq!(seen.get(), Some(Some(gpui::MouseButton::Left)));
+    assert_eq!(seen.get(), Some(Some(ev_gui::MouseButton::Left)));
 }
 
 struct Mover {
@@ -196,7 +197,7 @@ impl Render for Mover {
 
 /// Focus moved while a frame draws reaches the views that read it in the
 /// next frame, rather than whenever another change draws them.
-#[gpui::test]
+#[ev_gui::test]
 fn focus_moved_while_drawing_redraws_its_readers_next(cx: &mut TestAppContext) {
     let move_now = Rc::new(Cell::new(false));
     let seen = Rc::new(Cell::new(false));

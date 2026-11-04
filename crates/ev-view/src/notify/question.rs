@@ -8,8 +8,8 @@ pub(super) use width::preferred_width;
 use std::rc::Rc;
 
 use ev_client::Notification;
+use ev_gui::{Div, Entity, FontWeight, Stateful, Styled, div, prelude::*, px};
 use ev_protocol::{Query, Question};
-use gpui::{Div, Entity, FontWeight, Stateful, Styled, div, prelude::*, px};
 
 use super::{Inbox, NotificationKey};
 use crate::icons::{self, Icon};
@@ -85,7 +85,7 @@ pub fn question_card(
     body = body.child(footer(key, &expected, draft, response, place, handle));
     // Blank space in a form is not a navigation target.
     div().child(
-        body.id(gpui::ElementId::Name(
+        body.id(ev_gui::ElementId::Name(
             format!("{place}-form/{}/{}", key.0, key.1).into(),
         ))
         .cursor_default()
@@ -100,7 +100,7 @@ fn question_text(key: &NotificationKey, text: &str, place: &str, handle: &Entity
     let (key, handle) = (key.clone(), handle.clone());
     div().flex().min_w_0().child(
         div()
-            .id(gpui::ElementId::Name(id.clone().into()))
+            .id(ev_gui::ElementId::Name(id.clone().into()))
             .debug_selector(move || id.clone())
             .min_w_0()
             .cursor_pointer()
@@ -186,7 +186,7 @@ fn option_row(
     // let GPUI focus the control before the enclosing card stops mouse-down.
     // Suggested is supporting copy, never a preselected answer.
     div()
-        .id(gpui::ElementId::Name(id.clone().into()))
+        .id(ev_gui::ElementId::Name(id.clone().into()))
         .cursor_pointer()
         .debug_selector(move || id.clone())
         .w_full()

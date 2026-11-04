@@ -5,7 +5,7 @@
 //! quad whose inside is clear, so one unmasked copy covers the same
 //! pixels.
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
     Refineable as _, Style, StyleRefinement, Styled, Window, quad,
 };

@@ -3,11 +3,11 @@
 //! control, since it changes no turn; the server records a meta event
 //! that the stream brings back.
 
-use ev_protocol::MetaChange;
-use gpui::{
+use ev_gui::{
     AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement, Styled,
     Subscription, Window, div, prelude::*, px,
 };
+use ev_protocol::MetaChange;
 
 use super::{SessionView, short};
 use crate::cards::clickable;
@@ -74,7 +74,7 @@ pub(super) enum Refocus {
     /// Back to the message box.
     Box,
     /// Only if an asynchronous close still owns the keys.
-    IfFocused(gpui::FocusHandle),
+    IfFocused(ev_gui::FocusHandle),
 }
 
 impl SessionView {
@@ -164,7 +164,7 @@ impl SessionView {
         if let Some(naming) = self.naming.as_mut()
             && std::mem::take(&mut naming.take_focus)
         {
-            gpui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
+            ev_gui::Focusable::focus_handle(naming.editor.read(cx), cx).focus(window);
         } else if std::mem::take(&mut self.changing.focus_pending) {
             self.changing.focus.focus(window);
         } else if self.naming.is_none() {
@@ -305,7 +305,7 @@ impl SessionView {
                     theme::border()
                 })
                 .text_color(theme::text())
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .font_weight(ev_gui::FontWeight::MEDIUM)
                 .when(naming.saving, |d| d.opacity(0.6))
                 .child(naming.editor.clone())
                 .into_any_element();
@@ -320,7 +320,7 @@ impl SessionView {
             .rounded(px(4.))
             .cursor_text()
             .text_color(theme::text())
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .font_weight(ev_gui::FontWeight::MEDIUM)
             .hover(|t| t.bg(theme::hover()))
             .on_click(move |_, _, cx| {
                 view.update(cx, |view, cx| {
@@ -349,20 +349,20 @@ mod tests {
 
     /// Draws every view again: GPUI records debug bounds only for views
     /// it paints, not for cached views it reuses.
-    fn redraw(cx: &mut gpui::VisualTestContext) {
+    fn redraw(cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
         });
     }
 
-    fn ordinary_draw(cx: &mut gpui::VisualTestContext) {
+    fn ordinary_draw(cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
     fn naming_fixture(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<SessionView>, &mut gpui::VisualTestContext) {
+        cx: &mut ev_gui::TestAppContext,
+    ) -> (Entity<SessionView>, &mut ev_gui::VisualTestContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         cx.add_window_view(|_, cx| {
             let (tx, rx) = async_channel::unbounded();
@@ -385,9 +385,9 @@ mod tests {
         })
     }
 
-    fn cached_naming_paints_input(cx: &mut gpui::TestAppContext, surface: Surface, field: Field) {
+    fn cached_naming_paints_input(cx: &mut ev_gui::TestAppContext, surface: Surface, field: Field) {
         let (view, cx) = naming_fixture(cx);
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         ordinary_draw(cx);
         let selector = match (surface, field) {
             (Surface::Bar, _) => "crumb-title",
@@ -399,7 +399,7 @@ mod tests {
             Field::Description => "Old selected description",
         };
         let title = cx.debug_bounds(selector).expect("title painted");
-        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.simulate_click(title.center(), ev_gui::Modifiers::default());
         ordinary_draw(cx);
         let editor = view.read_with(cx, |view, _| view.naming.as_ref().unwrap().editor.clone());
         let counts = view.read_with(cx, |view, cx| {
@@ -447,7 +447,7 @@ mod tests {
             ordinary_draw(cx);
         }
         if field == Field::Description {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(
                 "first café line\nsecond β line".into(),
             ));
             cx.simulate_keystrokes("cmd-a cmd-v");
@@ -471,7 +471,7 @@ mod tests {
         });
         ordinary_draw(cx);
         let title = cx.debug_bounds(selector).unwrap();
-        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.simulate_click(title.center(), ev_gui::Modifiers::default());
         ordinary_draw(cx);
         view.read_with(cx, |view, cx| {
             let editor = view.naming.as_ref().unwrap().editor.read(cx);
@@ -484,23 +484,23 @@ mod tests {
         cx.simulate_keystrokes("escape");
     }
 
-    #[gpui::test]
-    fn cached_bar_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn cached_bar_naming_paints_real_input(cx: &mut ev_gui::TestAppContext) {
         cached_naming_paints_input(cx, Surface::Bar, Field::Title);
     }
 
-    #[gpui::test]
-    fn cached_inspector_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn cached_inspector_naming_paints_real_input(cx: &mut ev_gui::TestAppContext) {
         cached_naming_paints_input(cx, Surface::Inspector, Field::Title);
     }
 
-    #[gpui::test]
-    fn cached_description_naming_paints_real_input(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn cached_description_naming_paints_real_input(cx: &mut ev_gui::TestAppContext) {
         cached_naming_paints_input(cx, Surface::Inspector, Field::Description);
     }
 
-    #[gpui::test]
-    fn sidebar_title_opens_its_own_editor(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn sidebar_title_opens_its_own_editor(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (tx, rx) = async_channel::unbounded();
@@ -529,10 +529,10 @@ mod tests {
             });
             view
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         redraw(cx);
         let title = cx.debug_bounds("inspector-title").expect("sidebar title");
-        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.simulate_click(title.center(), ev_gui::Modifiers::default());
         redraw(cx);
         view.update(cx, |v, cx| {
             let naming = v.naming_of(Field::Title).expect("title editor");
@@ -547,7 +547,7 @@ mod tests {
         });
         redraw(cx);
         let title = cx.debug_bounds("crumb-title").expect("top-bar title");
-        cx.simulate_click(title.center(), gpui::Modifiers::default());
+        cx.simulate_click(title.center(), ev_gui::Modifiers::default());
         redraw(cx);
         assert!(cx.debug_bounds("crumb-naming").is_some());
         view.update(cx, |v, _| {
@@ -584,7 +584,7 @@ mod tests {
         });
     }
 
-    fn assert_clipboard(cx: &mut gpui::VisualTestContext, expected: &str) {
+    fn assert_clipboard(cx: &mut ev_gui::VisualTestContext, expected: &str) {
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard()
@@ -595,8 +595,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn overview_shows_identity_without_a_details_disclosure(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn overview_shows_identity_without_a_details_disclosure(cx: &mut ev_gui::TestAppContext) {
         let id = "6299687de3c2110123456789abcdef0123";
         let path = format!("/work/{}/checkout", "very-long-workspace/".repeat(8));
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -632,7 +632,7 @@ mod tests {
             view.replayed = true;
             view
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(1800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(1800.)));
         redraw(cx);
         let overview = cx.debug_bounds("inspector-overview").unwrap();
         let mut bottom = overview.top();
@@ -662,30 +662,30 @@ mod tests {
             bottom = row.bottom();
         }
         let workspace = cx.debug_bounds("session-workspace").unwrap();
-        cx.simulate_click(workspace.center(), gpui::Modifiers::default());
+        cx.simulate_click(workspace.center(), ev_gui::Modifiers::default());
         assert_clipboard(cx, &path);
         view.read_with(cx, |v, _| {
             assert!(v.naming.is_none());
         });
         let bounds = cx.debug_bounds("session-id").unwrap();
         cx.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("unchanged".into()));
         });
         cx.simulate_click(
-            gpui::point(bounds.left() + px(2.), bounds.top() + px(5.)),
-            gpui::Modifiers::default(),
+            ev_gui::point(bounds.left() + px(2.), bounds.top() + px(5.)),
+            ev_gui::Modifiers::default(),
         );
         assert_clipboard(cx, "unchanged");
         cx.simulate_click(
-            gpui::point(bounds.left() + px(8.), bounds.bottom() - px(4.)),
-            gpui::Modifiers::default(),
+            ev_gui::point(bounds.left() + px(8.), bounds.bottom() - px(4.)),
+            ev_gui::Modifiers::default(),
         );
         assert_clipboard(cx, id);
     }
 
     #[test]
     fn a_person_s_names_win_and_measure_no_row() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let events = crate::session::diff_events(3, 2);
         let last = events.last().map_or(0, |e| e.seq);
         let view = cx.new(|cx| {

@@ -616,7 +616,7 @@ impl DispatchTree {
 
 #[cfg(test)]
 mod tests {
-    use crate::{self as gpui, Element, ElementId, GlobalElementId, LayoutId, Style};
+    use crate::{self as ev_gui, Element, ElementId, GlobalElementId, LayoutId, Style};
     use std::{cell::RefCell, ops::Range, rc::Rc};
 
     use crate::{

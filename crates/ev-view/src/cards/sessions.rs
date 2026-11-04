@@ -22,7 +22,7 @@ pub(super) fn body(
             body.child(
                 div()
                     .text_color(theme::text())
-                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .font_weight(ev_gui::FontWeight::MEDIUM)
                     .child(result.heading.clone()),
             )
         })
@@ -40,7 +40,7 @@ pub(super) fn body(
                         div()
                             .truncate()
                             .text_color(theme::text())
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .font_weight(ev_gui::FontWeight::MEDIUM)
                             .child(crate::selection::plain(row.label.clone())),
                     )
                     .child(
@@ -112,8 +112,8 @@ struct Original {
     raw: bool,
     view: Entity<SessionView>,
 }
-impl gpui::RenderOnce for Original {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+impl ev_gui::RenderOnce for Original {
+    fn render(self, _: &mut ev_gui::Window, cx: &mut ev_gui::App) -> impl IntoElement {
         let Self { key, raw, view } = self;
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
         let keyboard = view.clone();

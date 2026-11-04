@@ -4,7 +4,7 @@ use super::{Key, Root, archived, entries};
 use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
-use gpui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
+use ev_gui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -133,8 +133,8 @@ fn visit(
 impl Root {
     pub(super) fn delete_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
-        _: &mut gpui::Window,
+        event: &ev_gui::KeyDownEvent,
+        _: &mut ev_gui::Window,
         cx: &mut Context<Self>,
     ) {
         if event.keystroke.key == "escape" && self.deletion.as_ref().is_some_and(|p| !p.running) {
@@ -248,7 +248,7 @@ impl Root {
         Ok((out, skipped))
     }
 
-    fn delete_has_drafts(&self, targets: &[Target], cx: &gpui::App) -> bool {
+    fn delete_has_drafts(&self, targets: &[Target], cx: &ev_gui::App) -> bool {
         targets.iter().any(|target| {
             self.retained.get(&target.key).is_some_and(|view| {
                 let view = view.read(cx);
@@ -257,7 +257,7 @@ impl Root {
         })
     }
 
-    fn delete_save_pending(&self, targets: &[Target], cx: &gpui::App) -> bool {
+    fn delete_save_pending(&self, targets: &[Target], cx: &ev_gui::App) -> bool {
         targets.iter().any(|target| {
             self.retained
                 .get(&target.key)
@@ -422,7 +422,7 @@ impl Root {
             }));
         let dialog = div()
             .id("delete-dialog")
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .occlude()
             .w(px(440.))
             .flex()
@@ -436,7 +436,7 @@ impl Root {
             .child(body)
             .child(Self::dialog_footer(plan, cx));
         Some(
-            gpui::deferred(
+            ev_gui::deferred(
                 div()
                     .absolute()
                     .inset_0()
@@ -445,7 +445,7 @@ impl Root {
                     .justify_center()
                     .bg(backdrop())
                     .on_mouse_down(
-                        gpui::MouseButton::Left,
+                        ev_gui::MouseButton::Left,
                         cx.listener(|root, _, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
@@ -463,7 +463,7 @@ impl Root {
         )
     }
 
-    fn dialog_footer(plan: &Confirmation, cx: &mut Context<Self>) -> gpui::Div {
+    fn dialog_footer(plan: &Confirmation, cx: &mut Context<Self>) -> ev_gui::Div {
         let label = if plan.running {
             "Deleting..."
         } else {
@@ -576,7 +576,7 @@ fn describe(plan: &Confirmation) -> String {
     about
 }
 
-fn muted(text: String) -> gpui::Div {
+fn muted(text: String) -> ev_gui::Div {
     div()
         .text_size(px(12.5))
         .text_color(theme::muted())
@@ -584,8 +584,8 @@ fn muted(text: String) -> gpui::Div {
 }
 
 /// The dim layer under a dialog.
-fn backdrop() -> gpui::Rgba {
-    let mut c = gpui::rgb(0x0000_0000);
+fn backdrop() -> ev_gui::Rgba {
+    let mut c = ev_gui::rgb(0x0000_0000);
     c.a = if theme::is_dark() { 0.45 } else { 0.18 };
     c
 }
@@ -617,12 +617,12 @@ mod tests {
         )?;
         Ok(out)
     }
-    fn last_report(root: &Root, cx: &gpui::App) -> String {
+    fn last_report(root: &Root, cx: &ev_gui::App) -> String {
         root.inbox.read(cx).all().next().unwrap().1.detail.clone()
     }
 
-    #[gpui::test]
-    fn bulk_delete_skips_unsafe_trees_without_leaking_children(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn bulk_delete_skips_unsafe_trees_without_leaking_children(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let sessions = [
@@ -646,8 +646,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn archive_library_bulk_delete_confirms_and_refreshes(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn archive_library_bulk_delete_confirms_and_refreshes(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let sessions =
@@ -681,8 +681,8 @@ mod tests {
         assert_eq!(page.read_with(cx, |page, _| page.listed()), 1);
     }
 
-    #[gpui::test]
-    fn deleted_sessions_close_their_tabs_and_docks_in_one_pass(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn deleted_sessions_close_their_tabs_and_docks_in_one_pass(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let sessions =
@@ -720,8 +720,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn unrelated_roots_survive_other_planning_refusals(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn unrelated_roots_survive_other_planning_refusals(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let sessions = [
@@ -749,8 +749,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn skipped_tree_stays_excluded_when_it_becomes_safe(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn skipped_tree_stays_excluded_when_it_becomes_safe(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let sessions = [
@@ -795,8 +795,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn refused_selection_clears_previous_confirmation(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn refused_selection_clears_previous_confirmation(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             root.prepare_delete(vec![("mac".into(), "parent".into())], cx);
@@ -806,8 +806,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn all_skipped_reasons_are_reported(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn all_skipped_reasons_are_reported(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let missing = vec![
@@ -828,9 +828,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn live_parent_blocks_child(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn live_parent_blocks_child(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(
@@ -863,8 +863,8 @@ mod tests {
         });
     }
 
-    fn draft_view(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::session::SessionView> {
-        use gpui::AppContext;
+    fn draft_view(cx: &mut ev_gui::TestAppContext) -> ev_gui::Entity<crate::session::SessionView> {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::unbounded();
         let view = cx.new(|cx| {
             crate::session::SessionView::with_feed(
@@ -880,8 +880,8 @@ mod tests {
         view
     }
 
-    fn root(cx: &mut gpui::TestAppContext) -> gpui::Entity<Root> {
-        use gpui::AppContext;
+    fn root(cx: &mut ev_gui::TestAppContext) -> ev_gui::Entity<Root> {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         cx.new(|cx| {
             let mut root = Root::with_feed(
@@ -897,8 +897,8 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn targeted_drafts_are_confirmed_and_kept_until_success(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn targeted_drafts_are_confirmed_and_kept_until_success(cx: &mut ev_gui::TestAppContext) {
         let view = draft_view(cx);
         let unrelated = draft_view(cx);
         let root = root(cx);
@@ -933,8 +933,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn late_draft_requires_renewed_consent(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn late_draft_requires_renewed_consent(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         let view = draft_view(cx);
         let key = ("mac".into(), "parent".into());
@@ -954,8 +954,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn new_ui_peer_invalidates_confirmation_before_execution(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn new_ui_peer_invalidates_confirmation_before_execution(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             root.prepare_delete(vec![("mac".into(), "parent".into())], cx);
@@ -969,8 +969,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn ui_scope_and_bindings_must_still_match_confirmation(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn ui_scope_and_bindings_must_still_match_confirmation(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         root.update(cx, |root, cx| {
             let key = ("mac".into(), "parent".into());
@@ -1003,8 +1003,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn in_flight_save_waits_without_deleting_or_discarding(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn in_flight_save_waits_without_deleting_or_discarding(cx: &mut ev_gui::TestAppContext) {
         let root = root(cx);
         let view = draft_view(cx);
         view.update(cx, |v, _| v.stage_file_save());
@@ -1020,11 +1020,11 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn library_selection_preserves_catalog_and_owned_descendant_safety(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
-        use gpui::AppContext;
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(
@@ -1075,9 +1075,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn archive_library_records_match_captured_delete_targets(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn archive_library_records_match_captured_delete_targets(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(
@@ -1165,9 +1165,9 @@ mod tests {
             .is_err()
         );
     }
-    #[gpui::test]
-    fn archived_row_hover_delete_confirms_only_that_session(cx: &mut gpui::TestAppContext) {
-        use gpui::{AppContext, Entity, Modifiers, Render, Window};
+    #[ev_gui::test]
+    fn archived_row_hover_delete_confirms_only_that_session(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::{AppContext, Entity, Modifiers, Render, Window};
 
         // the chosen archived row, an open subagent of an archived parent,
         // which shows neither delete nor archive, and an active row.
@@ -1257,9 +1257,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn confirmation_captures_targets_without_sending(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn confirmation_captures_targets_without_sending(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(
@@ -1289,9 +1289,9 @@ mod tests {
             );
         });
     }
-    #[gpui::test]
-    fn managed_workspace_does_not_change_history_confirmation(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
+    #[ev_gui::test]
+    fn managed_workspace_does_not_change_history_confirmation(cx: &mut ev_gui::TestAppContext) {
+        use ev_gui::AppContext;
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(

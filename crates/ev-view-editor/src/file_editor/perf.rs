@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use gpui::{App, AppContext as _, EntityInputHandler, ScrollDelta, WindowHandle, point, px};
+use ev_gui::{App, AppContext as _, EntityInputHandler, ScrollDelta, WindowHandle, point, px};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{FileEditor, display_segment};

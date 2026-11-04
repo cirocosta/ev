@@ -70,7 +70,7 @@ mod voice;
 mod work_project_manager;
 mod workbench_store;
 
-use gpui::{
+use ev_gui::{
     App, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
     actions, point, prelude::*, px, size,
 };
@@ -271,7 +271,7 @@ fn handle_launch(request: instance::Request, cx: &mut App) {
     if let Some(window) = cx
         .windows()
         .iter()
-        .find_map(gpui::AnyWindowHandle::downcast::<root::Root>)
+        .find_map(ev_gui::AnyWindowHandle::downcast::<root::Root>)
     {
         let _ = window.update(cx, |root, window, cx| {
             if let Some(target) = target {

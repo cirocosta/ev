@@ -4,11 +4,11 @@
 use ev_client::{
     Activity, SESSION_APPROVAL, SESSION_QUESTION, SESSION_RUNNING, SessionActivity, Span,
 };
-use ev_protocol::Time;
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Div, ElementId, IntoElement, ParentElement, Rgba, Styled, div, prelude::*,
     px, relative,
 };
+use ev_protocol::Time;
 
 use crate::cards::clickable;
 use crate::machine::MachineView;

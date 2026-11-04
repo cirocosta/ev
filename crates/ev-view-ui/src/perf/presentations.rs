@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use gpui::{Presentation, PresentationEvent};
+use ev_gui::{Presentation, PresentationEvent};
 
 use super::chrome::Chrome;
 
@@ -65,7 +65,7 @@ pub(super) struct Presentations {
 impl Presentations {
     pub fn enable() -> Self {
         QUEUE.get_or_init(Queue::new);
-        gpui::observe_presentations(report);
+        ev_gui::observe_presentations(report);
         Self {
             buffer: Vec::with_capacity(CAPACITY),
             clock_written: false,
@@ -152,7 +152,7 @@ fn write_report(chrome: &mut Chrome, report: Presentation, clock_written: &mut b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::PresentationClock;
+    use ev_gui::PresentationClock;
     use std::time::{Duration, Instant};
 
     fn submission(sequence: u64) -> Presentation {

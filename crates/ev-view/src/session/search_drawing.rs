@@ -8,11 +8,11 @@ use std::{
     rc::Rc,
 };
 
-use ev_protocol::{Entry, Item};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, Entity, InteractiveElement, IntoElement, ListOffset, ParentElement,
     Styled, StyledText, Window, div, px,
 };
+use ev_protocol::{Entry, Item};
 
 use super::{
     Key, Row, SessionView,
@@ -323,7 +323,7 @@ impl SessionView {
             (&self.machine, &self.transcript.state.session.cwd),
             view,
         );
-        let text: gpui::SharedString = excerpt.text.to_string().into();
+        let text: ev_gui::SharedString = excerpt.text.to_string().into();
         let output = selection::scope_as_search(
             cards::hashed("search-tool-output", key),
             decoration,

@@ -145,7 +145,7 @@ fn generate_test_function(
                             continue;
                         }
                         Some("BackgroundExecutor") => {
-                            inner_fn_args.extend(quote!(gpui::BackgroundExecutor::new(
+                            inner_fn_args.extend(quote!(ev_gui::BackgroundExecutor::new(
                                 std::sync::Arc::new(dispatcher.clone()),
                             ),));
                             continue;
@@ -161,7 +161,7 @@ fn generate_test_function(
                     {
                         let cx_varname = format_ident!("cx_{}", ix);
                         cx_vars.extend(quote!(
-                            let mut #cx_varname = gpui::TestAppContext::build(
+                            let mut #cx_varname = ev_gui::TestAppContext::build(
                                 dispatcher.clone(),
                                 Some(stringify!(#outer_fn_name)),
                             );
@@ -186,12 +186,12 @@ fn generate_test_function(
             fn #outer_fn_name() {
                 #inner_fn
 
-                gpui::run_test(
+                ev_gui::run_test(
                     #num_iterations,
                     &[#seeds],
                     #max_retries,
                     &mut |dispatcher, _seed| {
-                        let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher.clone()));
+                        let executor = ev_gui::BackgroundExecutor::new(std::sync::Arc::new(dispatcher.clone()));
                         #cx_vars
                         executor.block_test(#inner_fn_name(#inner_fn_args));
                         #cx_teardowns
@@ -224,7 +224,7 @@ fn generate_test_function(
                             let cx_varname = format_ident!("cx_{}", ix);
                             let cx_varname_lock = format_ident!("cx_{}_lock", ix);
                             cx_vars.extend(quote!(
-                                let mut #cx_varname = gpui::TestAppContext::build(
+                                let mut #cx_varname = ev_gui::TestAppContext::build(
                                    dispatcher.clone(),
                                    Some(stringify!(#outer_fn_name))
                                 );
@@ -242,7 +242,7 @@ fn generate_test_function(
                         Some("TestAppContext") => {
                             let cx_varname = format_ident!("cx_{}", ix);
                             cx_vars.extend(quote!(
-                                let mut #cx_varname = gpui::TestAppContext::build(
+                                let mut #cx_varname = ev_gui::TestAppContext::build(
                                     dispatcher.clone(),
                                     Some(stringify!(#outer_fn_name))
                                 );
@@ -269,7 +269,7 @@ fn generate_test_function(
             fn #outer_fn_name() {
                 #inner_fn
 
-                gpui::run_test(
+                ev_gui::run_test(
                     #num_iterations,
                     &[#seeds],
                     #max_retries,

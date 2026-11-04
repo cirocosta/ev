@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use ev_client::Signal;
-use gpui::{
+use ev_gui::{
     Animation, AnyView, AppContext as _, Context, IntoElement, Modifiers, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, div,
 };
@@ -48,7 +48,7 @@ fn window(
     cx: &mut TestAppContext,
     machines: Vec<MachineSessions>,
     open: bool,
-) -> (gpui::Entity<Root>, &mut VisualTestContext) {
+) -> (ev_gui::Entity<Root>, &mut VisualTestContext) {
     let (tx, rx) = async_channel::bounded(1);
     drop(tx);
     // half the finished turns ended before the record started.
@@ -71,13 +71,13 @@ fn window(
 
 /// A frame after the root changed, which draws the sidebar again: the
 /// headless window draws as the change takes effect.
-fn frame(root: &gpui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
+fn frame(root: &ev_gui::Entity<Root>, cx: &mut VisualTestContext) -> Duration {
     let start = Instant::now();
     root.update(cx, |_, cx| cx.notify());
     start.elapsed()
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
     machines[0].work_projects = Ok(vec![ev_client::WorkProject {
@@ -103,7 +103,7 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
         let bounds = cx
             .debug_bounds(selector)
             .expect("empty project creation control");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
     }
@@ -120,7 +120,7 @@ fn organizational_project_without_sessions_renders_and_can_start(cx: &mut TestAp
     assert_eq!(idle(cx).frames, 0);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
     let project = "e".repeat(32);
     let mut first = session(5);
@@ -153,8 +153,8 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
         "remote/00000000000000000000000000000007",
     ] {
         let bounds = cx.debug_bounds(selector).expect("the session row drew");
-        assert!(bounds.size.width > gpui::px(0.));
-        assert!(bounds.size.height > gpui::px(0.));
+        assert!(bounds.size.width > ev_gui::px(0.));
+        assert!(bounds.size.height > ev_gui::px(0.));
     }
     for selector in [
         "workspace/mac/00000000000000000000000000000005/one/checkout",
@@ -167,7 +167,7 @@ fn sidebar_session_rows_have_no_workspace_labels(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)
@@ -215,7 +215,7 @@ fn an_idle_window_draws_no_frames(cx: &mut TestAppContext) {
 /// A view that animates always, or that a timer notifies every 100 ms.
 struct Busy {
     animate: bool,
-    _timer: Option<gpui::Task<()>>,
+    _timer: Option<ev_gui::Task<()>>,
 }
 
 impl Render for Busy {
@@ -224,14 +224,14 @@ impl Render for Busy {
         let dot = div().size_2();
         if self.animate {
             let pulse = Animation::new(Duration::from_secs(2)).repeat();
-            perf::animate(dot, "pulse", pulse, gpui::Styled::opacity).into_any_element()
+            perf::animate(dot, "pulse", pulse, ev_gui::Styled::opacity).into_any_element()
         } else {
             dot.into_any_element()
         }
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn the_idle_check_sees_animations_and_timers(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Busy {
         animate: true,
@@ -302,9 +302,9 @@ fn animations_are_counted() {
 struct Probe(usize);
 
 impl Render for Probe {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl ev_gui::IntoElement {
         self.0 += 1;
-        gpui::div()
+        ev_gui::div()
     }
 }
 
@@ -501,8 +501,8 @@ fn notifications_redraw_only_themselves() {
     );
     let bounds = cx.debug_bounds("toasts").expect("the toast stack drew");
     let viewport = cx.update(|window, _| window.viewport_size());
-    assert_eq!(bounds.right(), viewport.width - gpui::px(8.));
-    assert_eq!(bounds.bottom(), viewport.height - gpui::px(12.));
+    assert_eq!(bounds.right(), viewport.width - ev_gui::px(8.));
+    assert_eq!(bounds.bottom(), viewport.height - ev_gui::px(12.));
     let after = (
         probe.read_with(cx, |p, _| p.0),
         sidebar.read_with(cx, |s, _| s.renders),
@@ -601,12 +601,12 @@ fn question_toast_shows_every_option() {
             let bounds = cx
                 .debug_bounds(selector)
                 .unwrap_or_else(|| panic!("missing choice {label}"));
-            assert!(bounds.size.width > gpui::px(0.));
+            assert!(bounds.size.width > ev_gui::px(0.));
             assert!(bounds.left() >= stack.left() && bounds.right() <= stack.right());
             assert!(bounds.top() >= stack.top() && bounds.bottom() <= stack.bottom());
             if label.len() > 70 {
                 assert!(
-                    bounds.size.height > gpui::px(26.),
+                    bounds.size.height > ev_gui::px(26.),
                     "a long label needs multiple lines"
                 );
             }
@@ -627,7 +627,7 @@ fn question_toast_shows_every_option() {
 fn long_question_toasts_fit_a_short_window() {
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, Vec::new(), true);
-    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(420.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(800.), ev_gui::px(420.)));
     let (inbox, toasts) = root.read_with(cx, |root, _| (root.inbox.clone(), root.toasts.clone()));
     inbox.update(cx, |inbox, cx| {
         inbox.insert("mac", crate::bench_client(), Vec::new());
@@ -651,7 +651,7 @@ fn long_question_toasts_fit_a_short_window() {
     let stack = cx.debug_bounds("toasts").expect("the stack drew");
     let viewport = cx.update(|window, _| window.viewport_size());
     assert!(
-        stack.top() >= gpui::px(crate::theme::BAR),
+        stack.top() >= ev_gui::px(crate::theme::BAR),
         "stack escaped viewport: {stack:?}"
     );
     assert!(stack.bottom() <= viewport.height);
@@ -659,11 +659,11 @@ fn long_question_toasts_fit_a_short_window() {
     let before = cx
         .debug_bounds("toast/mac/long-question-0/0")
         .expect("first answer");
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position: stack.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        delta: ev_gui::ScrollDelta::Pixels(ev_gui::point(ev_gui::px(0.), ev_gui::px(-300.))),
         modifiers: Modifiers::default(),
-        touch_phase: gpui::TouchPhase::Moved,
+        touch_phase: ev_gui::TouchPhase::Moved,
     });
     cx.update(|window, cx| {
         window.refresh();
@@ -675,7 +675,7 @@ fn long_question_toasts_fit_a_short_window() {
     // a wheel over a card scrolls the stack; layout rounding alone moves
     // an answer by a pixel at most.
     assert!(
-        before.top() - after.top() > gpui::px(100.),
+        before.top() - after.top() > ev_gui::px(100.),
         "scrolling must expose the lower answers: {before:?} then {after:?}"
     );
     assert_eq!(
@@ -706,11 +706,11 @@ fn a_breath_leaves_the_empty_pane() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing((0..SESSIONS).map(session)), false);
     for width in [1000., 700.] {
-        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(800.)));
         cx.run_until_parked();
         let directory = cx
             .debug_bounds("empty-directory")
@@ -732,7 +732,7 @@ fn empty_state_separates_waiting_from_creation(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
     machines[0].work_projects = Ok(vec![ev_client::WorkProject {
@@ -747,7 +747,7 @@ fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
         cx.notify();
     });
     for width in [1000., 600.] {
-        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(width), ev_gui::px(800.)));
         cx.run_until_parked();
         let new = cx.debug_bounds("empty-new").expect("project action");
         let destination = cx.debug_bounds("empty-destination").expect("destination");
@@ -758,8 +758,8 @@ fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
         assert_eq!(new.left(), directory.left());
         assert!(new.bottom() < destination.top());
         assert!(destination.bottom() < directory.top());
-        assert!(destination.size.width <= gpui::px(320.));
-        assert!(directory.right() < gpui::px(width));
+        assert!(destination.size.width <= ev_gui::px(320.));
+        assert!(directory.right() < ev_gui::px(width));
     }
     let directory = cx.debug_bounds("empty-directory").unwrap();
     cx.simulate_click(directory.center(), Modifiers::default());
@@ -767,7 +767,7 @@ fn empty_state_keeps_the_destination_with_its_action(cx: &mut TestAppContext) {
     assert!(root.read_with(cx, |root, _| root.page.is_some()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing(std::iter::empty()), false);
     let (_tx, rx) = async_channel::unbounded();
@@ -789,8 +789,8 @@ fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestApp
         let bar = cx.debug_bounds("session-bar").expect("session header");
         let crumbs = cx.debug_bounds("bar-crumbs").expect("session title");
         let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
-        assert_eq!(bar.top(), gpui::px(0.), "the title must not move down");
-        assert_eq!(bar.size.height, gpui::px(crate::theme::BAR));
+        assert_eq!(bar.top(), ev_gui::px(0.), "the title must not move down");
+        assert_eq!(bar.size.height, ev_gui::px(crate::theme::BAR));
         assert_eq!(crumbs.center().y, toggle.center().y);
         assert!(
             crumbs.left() >= toggle.right(),
@@ -798,7 +798,7 @@ fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestApp
         );
         assert_eq!(
             bar.left(),
-            gpui::px(if open { crate::layout::SIDEBAR } else { 0. })
+            ev_gui::px(if open { crate::layout::SIDEBAR } else { 0. })
         );
         cx.simulate_click(toggle.center(), Modifiers::default());
         cx.run_until_parked();
@@ -808,7 +808,7 @@ fn session_title_stays_in_the_window_bar_when_sidebar_collapses(cx: &mut TestApp
 /// Every page's header sits in the window's top row, past the traffic
 /// lights and the sidebar toggle while the sidebar is hidden; the empty
 /// pane keeps a row the window moves from.
-#[gpui::test]
+#[ev_gui::test]
 fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppContext) {
     type Show = fn(&mut Root, &mut Context<Root>);
     let (root, cx) = window(cx, listing(std::iter::empty()), false);
@@ -840,17 +840,17 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
         for open in [true, false, true] {
             let bar = cx.debug_bounds(name).expect(name);
             let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
-            assert_eq!(bar.top(), gpui::px(0.), "{name} must stay in the top row");
-            assert_eq!(bar.size.height, gpui::px(crate::theme::BAR), "{name}");
+            assert_eq!(bar.top(), ev_gui::px(0.), "{name} must stay in the top row");
+            assert_eq!(bar.size.height, ev_gui::px(crate::theme::BAR), "{name}");
             let left = if open { crate::layout::SIDEBAR } else { 0. };
-            assert_eq!(bar.left(), gpui::px(left), "{name}");
+            assert_eq!(bar.left(), ev_gui::px(left), "{name}");
             let page = cx.debug_bounds("main-page").expect("the page drew");
-            assert_eq!(page.top(), gpui::px(0.), "{name}: no bar above the page");
+            assert_eq!(page.top(), ev_gui::px(0.), "{name}: no bar above the page");
             if name != "empty-bar" {
                 let title = cx.debug_bounds("page-title").expect("page title");
                 assert_eq!(title.center().y, toggle.center().y, "{name}");
                 assert!(title.left() >= toggle.right(), "{name}: controls clear");
-                let inset = gpui::px(if open { 0. } else { crate::theme::CHROME });
+                let inset = ev_gui::px(if open { 0. } else { crate::theme::CHROME });
                 let at = title.left() - bar.left() - inset;
                 assert_eq!(at, *start.get_or_insert(at), "{name}: moved by the inset");
             }
@@ -864,7 +864,7 @@ fn page_titles_stay_in_the_window_bar_when_sidebar_collapses(cx: &mut TestAppCon
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::layout::Panes::drag_sidebar_to(200., crate::layout::SIDEBAR, cx);
@@ -912,10 +912,10 @@ fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut Tes
     })
     .collect();
     for row in &rows {
-        assert!(row.left() >= gpui::px(0.), "row escaped the left edge");
-        assert!(row.right() <= gpui::px(200.), "row escaped the sidebar");
-        assert!(row.size.width > gpui::px(0.));
-        assert!(row.size.height > gpui::px(0.));
+        assert!(row.left() >= ev_gui::px(0.), "row escaped the left edge");
+        assert!(row.right() <= ev_gui::px(200.), "row escaped the sidebar");
+        assert!(row.size.width > ev_gui::px(0.));
+        assert!(row.size.height > ev_gui::px(0.));
     }
     assert!(rows[1].left() > rows[0].left(), "children must be nested");
     for pair in rows.windows(2) {
@@ -923,7 +923,7 @@ fn minimum_width_sidebar_keeps_nested_session_rows_inside_and_apart(cx: &mut Tes
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn navigation_shares_window_bar_without_overlapping_controls(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
     for width in [crate::layout::SIDEBAR, 200., 320.] {
@@ -936,16 +936,16 @@ fn navigation_shares_window_bar_without_overlapping_controls(cx: &mut TestAppCon
         let toggle = cx.debug_bounds("sidebar-toggle").expect("sidebar toggle");
         if width >= crate::layout::SIDEBAR {
             assert_eq!(navigation.center().y, toggle.center().y);
-            assert!(navigation.left() >= gpui::px(80.));
+            assert!(navigation.left() >= ev_gui::px(80.));
             assert!(navigation.right() <= toggle.left());
         } else {
-            assert!(navigation.top() >= gpui::px(crate::theme::BAR));
-            assert!(navigation.right() <= gpui::px(width));
+            assert!(navigation.top() >= ev_gui::px(crate::theme::BAR));
+            assert!(navigation.right() <= ev_gui::px(width));
         }
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
     let (_, cx) = window(cx, listing(std::iter::empty()), false);
     for expected in [0., crate::layout::SIDEBAR] {
@@ -955,19 +955,19 @@ fn sidebar_toggle_stays_reachable_after_collapsing(cx: &mut TestAppContext) {
         let bounds = cx
             .debug_bounds("sidebar-toggle")
             .expect("toggle stays visible");
-        assert_eq!(bounds.size, gpui::size(gpui::px(29.), gpui::px(21.)));
-        assert_eq!(bounds.center().y, gpui::px(crate::theme::BAR / 2.));
-        assert!(bounds.origin.x >= gpui::px(0.));
+        assert_eq!(bounds.size, ev_gui::size(ev_gui::px(29.), ev_gui::px(21.)));
+        assert_eq!(bounds.center().y, ev_gui::px(crate::theme::BAR / 2.));
+        assert!(bounds.origin.x >= ev_gui::px(0.));
         if expected != 0. {
             let page = cx.debug_bounds("main-page").expect("the page drew");
-            assert_eq!(page.top(), gpui::px(0.), "no separate bar above pages");
+            assert_eq!(page.top(), ev_gui::px(0.), "no separate bar above pages");
             assert!(
-                bounds.left() >= gpui::px(80.),
+                bounds.left() >= ev_gui::px(80.),
                 "leave the native controls clear"
             );
-            assert!(bounds.top() >= gpui::px(0.));
+            assert!(bounds.top() >= ev_gui::px(0.));
             assert!(
-                bounds.bottom() <= gpui::px(crate::theme::BAR),
+                bounds.bottom() <= ev_gui::px(crate::theme::BAR),
                 "reopen belongs in window chrome, not page content"
             );
         }
@@ -1033,7 +1033,7 @@ fn maximum_question_notification() -> ev_client::Notification {
 fn maximum_question_copy_keeps_all_answers_stationary() {
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, Vec::new(), true);
-    cx.simulate_resize(gpui::size(gpui::px(800.), gpui::px(1400.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(800.), ev_gui::px(1400.)));
     let (inbox, toasts) = root.read_with(cx, |root, _| (root.inbox.clone(), root.toasts.clone()));
     let n = maximum_question_notification();
     inbox.update(cx, |inbox, cx| {
@@ -1197,7 +1197,7 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
         s.question.as_mut().unwrap().questions[0].hint = "Supporting context".into();
         let key = ("mac".into(), s.id.clone());
         let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
-        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
         root.update(cx, |root, cx| {
             root.place_projects();
             root.hovered(super::card::Hover::Session(key.clone()), true, cx);
@@ -1224,7 +1224,7 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
             .expect("deferred context popup");
         let card = cx.debug_bounds("session-card").expect("sidebar card");
         // use the popup's far edge, outside the card, rather than overlapping content.
-        let inside = gpui::point(panel.right() - gpui::px(8.), panel.center().y);
+        let inside = ev_gui::point(panel.right() - ev_gui::px(8.), panel.center().y);
         assert!(
             !card.contains(&inside),
             "pointer must leave the card: {card:?}, {panel:?}"
@@ -1234,7 +1234,7 @@ fn sidebar_context_pointer_transfer_and_lifetime() {
         assert!(context.read_with(cx, |context, _| context.is_open()));
         assert!(root.read_with(cx, |root, _| root.shows_card(&key)));
         cx.simulate_mouse_move(
-            gpui::point(gpui::px(980.), gpui::px(780.)),
+            ev_gui::point(ev_gui::px(980.), ev_gui::px(780.)),
             None,
             Modifiers::default(),
         );
@@ -1262,7 +1262,7 @@ fn sidebar_context_drops_stale_questions() {
         s.question.as_mut().unwrap().questions[0].hint = "Original context".into();
         let key = ("mac".into(), s.id.clone());
         let (root, cx) = window(&mut app, listing(std::iter::once(s)), true);
-        cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
         root.update(cx, |root, cx| {
             root.place_projects();
             root.hovered(super::card::Hover::Session(key.clone()), true, cx);
@@ -1302,12 +1302,12 @@ fn sidebar_context_drops_stale_questions() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     cx: &mut TestAppContext,
 ) {
     let (root, cx) = window(cx, listing((5..25).map(session)), false);
-    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(800.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(700.), ev_gui::px(800.)));
     // mount the row before later selections need to scroll into view.
     root.update(cx, |root, cx| {
         open_conversation(root, 5, cx);
@@ -1341,11 +1341,11 @@ fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
     let bar = cx.debug_bounds("session-bar").unwrap();
     let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
-    assert_eq!(bar.top(), gpui::px(0.));
+    assert_eq!(bar.top(), ev_gui::px(0.));
     assert_eq!(crumbs.center().y, toggle.center().y);
     assert!(crumbs.left() >= toggle.right());
     assert_eq!(strip.top(), bar.bottom());
-    assert_eq!(strip.size.height, gpui::px(28.));
+    assert_eq!(strip.size.height, ev_gui::px(28.));
     assert_eq!(
         strip.left(),
         bar.left(),
@@ -1355,9 +1355,9 @@ fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     assert!(last.left() >= strip.left());
     assert!(last.right() <= strip.right(), "selection scrolls into view");
     let close = cx.debug_bounds("close-conversation-tab-11").unwrap();
-    assert_eq!(close.size, gpui::size(gpui::px(20.), gpui::px(20.)));
+    assert_eq!(close.size, ev_gui::size(ev_gui::px(20.), ev_gui::px(20.)));
     // the centered 12px glyph starts 4px in; the full control must be clickable.
-    let edge = gpui::point(close.left() + gpui::px(2.), close.center().y);
+    let edge = ev_gui::point(close.left() + ev_gui::px(2.), close.center().y);
     cx.simulate_mouse_move(edge, None, Modifiers::default());
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1381,11 +1381,11 @@ fn conversation_tabs_sit_below_breadcrumbs_and_close_without_selection_bubbling(
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
     let count = super::tabs::MAX_TABS;
     let (root, cx) = window(cx, listing((5..5 + count).map(session)), false);
-    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
     root.update(cx, |root, cx| {
         // no strip has drawn when these selections request their reveal.
         assert!(root.tab_view.is_none());
@@ -1439,8 +1439,8 @@ fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
         let tab = cx.debug_bounds(selector).expect("the selected tab drew");
         assert!(strip.size.width < tab.size.width * f32::from(u16::try_from(count).unwrap()));
         assert!(
-            tab.left() >= strip.left() + gpui::px(8.)
-                && tab.right() <= strip.right() - gpui::px(8.),
+            tab.left() >= strip.left() + ev_gui::px(8.)
+                && tab.right() <= strip.right() - ev_gui::px(8.),
             "{phase}: selected tab must fit inside the scroll viewport: {tab:?}, {strip:?}"
         );
         root.read_with(cx, |root, _| {
@@ -1455,7 +1455,7 @@ fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| {
@@ -1531,7 +1531,7 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
 /// A listing arrives every few seconds; one that changes nothing about
 /// the open conversation must leave it alone, or it refetches its
 /// services and draws its whole transcript again each time.
-#[gpui::test]
+#[ev_gui::test]
 fn listings_leave_a_bound_conversation_alone(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| {
@@ -1574,7 +1574,7 @@ fn open_conversation(root: &mut Root, id: usize, cx: &mut Context<Root>) {
     root.select(key.0, key.1, &crate::bench_client(), cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| open_conversation(root, 5, cx));
@@ -1583,7 +1583,10 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
         window.refresh();
         window.draw(cx).clear();
     });
-    assert_eq!(cx.debug_bounds("session-bar").unwrap().top(), gpui::px(0.));
+    assert_eq!(
+        cx.debug_bounds("session-bar").unwrap().top(),
+        ev_gui::px(0.)
+    );
     assert_eq!(
         cx.debug_bounds("session-body").unwrap().top(),
         cx.debug_bounds("session-bar").unwrap().bottom(),
@@ -1598,7 +1601,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     let bar = cx.debug_bounds("session-bar").unwrap();
     let tabs = cx.debug_bounds("conversation-tabs").unwrap();
     assert_eq!(tabs.top(), bar.bottom());
-    assert_eq!(tabs.size.height, gpui::px(28.));
+    assert_eq!(tabs.size.height, ev_gui::px(28.));
     let retained = root.read_with(cx, |root, _| {
         root.retained[&("mac".into(), format!("{:032x}", 5))].entity_id()
     });
@@ -1613,7 +1616,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
         let tabs = cx.debug_bounds("conversation-tabs").unwrap();
         let toggle = cx.debug_bounds("sidebar-toggle").unwrap();
         let crumbs = cx.debug_bounds("bar-crumbs").unwrap();
-        assert_eq!(bar.top(), gpui::px(0.));
+        assert_eq!(bar.top(), ev_gui::px(0.));
         assert_eq!(crumbs.center().y, toggle.center().y);
         assert!(crumbs.left() >= toggle.right());
         assert_eq!(tabs.top(), bar.bottom());
@@ -1673,7 +1676,7 @@ fn conversation_tabs_take_space_only_for_multiple_conversations(cx: &mut TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..7).map(session)), false);
     root.update(cx, |root, cx| {
@@ -1698,7 +1701,7 @@ fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAp
     });
     assert!(cx.debug_bounds("settings-form").is_some());
     let pane = cx.debug_bounds("main-page").unwrap();
-    assert_eq!(pane.top(), gpui::px(0.));
+    assert_eq!(pane.top(), ev_gui::px(0.));
     assert_eq!(
         pane.bottom(),
         cx.update(|window, _| window.viewport_size().height)
@@ -1721,12 +1724,12 @@ fn settings_replaces_conversation_tabs_and_retains_their_session(cx: &mut TestAp
 fn assert_machine_page_fills_height(cx: &mut VisualTestContext) {
     assert_eq!(
         cx.debug_bounds("machine-bar").unwrap().top(),
-        gpui::px(0.),
+        ev_gui::px(0.),
         "non-conversation pages keep their header at the top"
     );
     let page = cx.debug_bounds("main-page").unwrap();
     let viewport = cx.update(|window, _| window.viewport_size());
-    assert_eq!(page.top(), gpui::px(0.));
+    assert_eq!(page.top(), ev_gui::px(0.));
     assert_eq!(page.bottom(), viewport.height);
 }
 
@@ -1759,7 +1762,7 @@ fn unavailable_empty_states_do_not_offer_creation() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, Vec::new(), false);
     root.update(cx, Root::show_directory);
@@ -1796,11 +1799,11 @@ fn directory_form_recovers_in_place_from_feed_updates(cx: &mut TestAppContext) {
     assert!(page.read_with(cx, crate::directory_session::DirectorySession::has_draft));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reachable_empty_server_is_not_a_returning_session(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing(std::iter::empty()), false);
     frame(&root, cx);
-    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
     assert!(
         cx.debug_bounds("empty-title/Start your first session")
             .is_some()
@@ -1815,7 +1818,7 @@ fn reachable_empty_server_is_not_a_returning_session(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn one_reachable_machine_still_allows_creation(cx: &mut TestAppContext) {
     let mut machines = listing(std::iter::empty());
     let mut offline = machines[0].clone();
@@ -1824,12 +1827,12 @@ fn one_reachable_machine_still_allows_creation(cx: &mut TestAppContext) {
     machines.push(offline);
     let (root, cx) = window(cx, machines, false);
     frame(&root, cx);
-    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+    cx.simulate_resize(ev_gui::size(ev_gui::px(1000.), ev_gui::px(800.)));
     assert!(cx.debug_bounds("empty-directory").is_some());
     assert!(cx.debug_bounds("empty-recovery").is_none());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppContext) {
     // only a cataloged organizational project offers a creation destination.
     let mut machines = listing(std::iter::once(session(5)));
@@ -1854,7 +1857,7 @@ fn listing_invalidates_creation_facts_cached_behind_a_page(cx: &mut TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn palette_finds_and_opens_a_session(cx: &mut TestAppContext) {
     let (root, cx) = window(cx, listing((5..8).map(session)), false);
     cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
@@ -1901,7 +1904,7 @@ fn frames_for(
     perf::counters().frames - before
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn a_tab_out_of_sight_draws_nothing_as_it_streams(cx: &mut TestAppContext) {
     let quiet = (0..SESSIONS)
         .map(session)
@@ -1965,7 +1968,7 @@ fn a_tab_out_of_sight_draws_nothing_as_it_streams(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn a_listing_of_the_same_sessions_only_updates_when_heard(cx: &mut TestAppContext) {
     let machines = listing((0..40).map(session));
     let (root, cx) = window(cx, machines.clone(), false);
@@ -1994,7 +1997,7 @@ fn a_listing_of_the_same_sessions_only_updates_when_heard(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn the_servers_listing_replaces_an_edit_made_here(cx: &mut TestAppContext) {
     let machines = listing((0..40).map(session));
     let (root, cx) = window(cx, machines.clone(), false);

@@ -1,7 +1,7 @@
 //! A stable reading width for the whole question, not just its current step.
 
+use ev_gui::{FontWeight, TextRun, Window, px};
 use ev_protocol::Question;
-use gpui::{FontWeight, TextRun, Window, px};
 
 use crate::theme;
 
@@ -31,7 +31,7 @@ pub(in crate::notify) fn preferred_width(question: &Question, window: &Window) -
 }
 
 fn text_width(text: &str, weight: FontWeight, window: &Window) -> f32 {
-    let mut font = gpui::font(theme::SANS);
+    let mut font = ev_gui::font(theme::SANS);
     font.weight = weight;
     text.trim()
         .lines()

@@ -25,26 +25,26 @@ pub fn derive_visual_context(input: TokenStream) -> TokenStream {
     let (impl_generics, type_generics, where_clause) = ast.generics.split_for_impl();
 
     let r#gen = quote! {
-        impl #impl_generics gpui::VisualContext for #type_name #type_generics
+        impl #impl_generics ev_gui::VisualContext for #type_name #type_generics
         #where_clause
         {
-            fn window_handle(&self) -> gpui::AnyWindowHandle {
+            fn window_handle(&self) -> ev_gui::AnyWindowHandle {
                 self.#window_variable.window_handle()
             }
 
             fn update_window_entity<T: 'static, R>(
                 &mut self,
-                entity: &gpui::Entity<T>,
-                update: impl FnOnce(&mut T, &mut gpui::Window, &mut gpui::Context<T>) -> R,
+                entity: &ev_gui::Entity<T>,
+                update: impl FnOnce(&mut T, &mut ev_gui::Window, &mut ev_gui::Context<T>) -> R,
             ) -> Self::Result<R> {
-                gpui::AppContext::update_entity(self.#app_variable, entity, |entity, cx| update(entity, self.#window_variable, cx))
+                ev_gui::AppContext::update_entity(self.#app_variable, entity, |entity, cx| update(entity, self.#window_variable, cx))
             }
 
-            fn focus<V>(&mut self, entity: &gpui::Entity<V>) -> Self::Result<()>
+            fn focus<V>(&mut self, entity: &ev_gui::Entity<V>) -> Self::Result<()>
             where
-                V: gpui::Focusable,
+                V: ev_gui::Focusable,
             {
-                let focus_handle = gpui::Focusable::focus_handle(entity, self.#app_variable);
+                let focus_handle = ev_gui::Focusable::focus_handle(entity, self.#app_variable);
                 self.#window_variable.focus(&focus_handle)
             }
         }

@@ -1,7 +1,7 @@
 //! Directory creation bypasses placement and project lookup entirely.
 use super::{Page, Root};
 use crate::directory_session::{DirectorySession, Submit};
-use gpui::{AppContext as _, Context};
+use ev_gui::{AppContext as _, Context};
 
 impl Root {
     /// A direct start uses this machine only; remote starts require an explicit choice.
@@ -107,7 +107,7 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
     #[test]
     fn quick_general_uses_local_or_explicit_machine_and_never_auto_places() {

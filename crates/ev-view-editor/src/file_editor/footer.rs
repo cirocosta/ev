@@ -4,7 +4,7 @@
 //! row of truncating divs added a third to each editor frame's
 //! allocations.
 
-use gpui::{
+use ev_gui::{
     App, Bounds, CursorStyle, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
     IntoElement, LayoutId, Pixels, Style, TextRun, Window, fill, point, px, size,
 };
@@ -96,7 +96,7 @@ impl Element for Footer {
         // the editor above shows the text cursor; the bar is not text.
         window.set_cursor_style(CursorStyle::Arrow, hitbox);
         let font = window.text_style().font();
-        let run = |len: usize, color: gpui::Rgba| TextRun {
+        let run = |len: usize, color: ev_gui::Rgba| TextRun {
             len,
             font: font.clone(),
             color: color.into(),

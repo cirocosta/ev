@@ -1,7 +1,7 @@
 //! Window-sized inspection of a chat drawing, independent of inline layout.
 use super::{Block, Key, SessionView};
 use crate::{diagram, theme};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, FocusHandle, KeyDownEvent, MouseButton, Window, anchored, deferred, div,
     point, prelude::*, px,
 };
@@ -153,7 +153,7 @@ impl SessionView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.72))
+            .bg(ev_gui::black().opacity(0.72))
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" || event.keystroke.key == "space" {

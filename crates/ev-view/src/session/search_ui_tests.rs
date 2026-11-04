@@ -1,6 +1,6 @@
 use super::*;
 use ev_client::{Client, Endpoint};
-use gpui::{AppContext, TestAppContext, VisualTestContext};
+use ev_gui::{AppContext, TestAppContext, VisualTestContext};
 
 fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
     cx.update(|cx| cx.bind_keys(crate::editor::bindings()));
@@ -27,13 +27,13 @@ fn session(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestCont
 }
 
 struct Host(Entity<SessionView>);
-impl gpui::Render for Host {
+impl ev_gui::Render for Host {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.0.clone())
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn query_enter_and_escape_preserve_multiline_draft_without_submitting(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     let original = view.read_with(cx, |view, _| view.editor.clone());
@@ -76,7 +76,7 @@ fn query_enter_and_escape_preserve_multiline_draft_without_submitting(cx: &mut T
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cancel_edit_restores_committed_query_and_rejects_stale_results(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
@@ -111,7 +111,7 @@ fn cancel_edit_restores_committed_query_and_rejects_stale_results(cx: &mut TestA
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     cx.update(|window, cx| view.update(cx, |view, cx| view.start_feed_search(window, cx)));
@@ -134,7 +134,7 @@ fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn retained_search_does_not_take_focus_from_visible_file(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     cx.update(|window, cx| {
@@ -158,7 +158,7 @@ fn retained_search_does_not_take_focus_from_visible_file(cx: &mut TestAppContext
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn retained_search_does_not_take_focus_from_visible_changes(cx: &mut TestAppContext) {
     let (view, cx) = session(cx);
     cx.update(|window, cx| {

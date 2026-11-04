@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{AppContext as _, Context, Render, TestAppContext};
+use ev_gui::{AppContext as _, Context, Render, TestAppContext};
 use std::cell::RefCell;
 
 struct Provenance {
@@ -20,7 +20,7 @@ impl Render for Provenance {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn provenance_link_is_bounded_and_opens_the_exact_origin_on_click_and_key_release(
     cx: &mut TestAppContext,
 ) {
@@ -62,17 +62,17 @@ fn provenance_link_is_bounded_and_opens_the_exact_origin_on_click_and_key_releas
     cx.run_until_parked();
     let bounds = cx.debug_bounds("fork-provenance-link").unwrap();
     assert!(bounds.size.width <= px(344.));
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
     assert_eq!(&*opened.borrow(), &[("mac".into(), "origin".into(), 123)]);
     cx.simulate_keystrokes("enter");
     assert_eq!(opened.borrow().len(), 1);
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
     });
     assert_eq!(opened.borrow().len(), 2);
     cx.simulate_keystrokes("space");
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse("space").unwrap(),
     });
     assert_eq!(opened.borrow().len(), 3);
 }

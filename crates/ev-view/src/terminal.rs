@@ -1,11 +1,11 @@
 //! one bounded presentation tail per durable shell process; no polling or I/O.
 use std::rc::Rc;
 
-use ev_protocol::{ShellObservation, ShellProcess};
-use gpui::{
+use ev_gui::{
     App, Context, Div, IntoElement, Render, SharedString, Stateful, StyledText, Window, div,
     prelude::*, px,
 };
+use ev_protocol::{ShellObservation, ShellProcess};
 
 use crate::{
     icons::{self, Icon},
@@ -189,7 +189,7 @@ impl Terminal {
         }
     }
 
-    fn metadata(&self) -> Option<gpui::Div> {
+    fn metadata(&self) -> Option<ev_gui::Div> {
         self.metadata.clone().map(|text| {
             div()
                 .debug_selector(|| "terminal-experiment-details".into())
@@ -365,7 +365,7 @@ impl Terminal {
     }
 }
 
-fn timing(text: String) -> gpui::Div {
+fn timing(text: String) -> ev_gui::Div {
     div()
         .flex_none()
         .text_xs()
@@ -375,7 +375,7 @@ fn timing(text: String) -> gpui::Div {
 
 impl Terminal {
     /// The clickable line that names the process and folds its output.
-    fn header(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn header(&self, cx: &mut Context<Self>) -> ev_gui::Stateful<ev_gui::Div> {
         let color = if self.tail.exit.is_some_and(|code| code != 0) {
             theme::danger()
         } else {

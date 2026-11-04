@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::editor::{Editor, EditorEvent};
 use crate::theme;
-use gpui::{
+use ev_gui::{
     App, Context, Entity, EventEmitter, Focusable, ParentElement, Subscription, Window, div,
     prelude::*, px,
 };
@@ -109,7 +109,7 @@ pub fn row(
     scope: &'static str,
     count: String,
     action: Action,
-) -> gpui::Stateful<gpui::Div> {
+) -> ev_gui::Stateful<ev_gui::Div> {
     let keys = action.clone();
     let key_input = input.clone();
     let previous = action.clone();
@@ -191,9 +191,9 @@ pub fn row(
         )
 }
 
-pub const LAUNCHER_WIDTH: gpui::Pixels = px(52.);
+pub const LAUNCHER_WIDTH: ev_gui::Pixels = px(52.);
 
-pub fn launcher(action: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+pub fn launcher(action: impl Fn(&mut Window, &mut App) + 'static) -> ev_gui::Stateful<ev_gui::Div> {
     div()
         .id("open-document-find")
         .debug_selector(|| "open-document-find".into())

@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    self as gpui, AnyView, Context, Entity, InteractiveText, IntoElement, Modifiers, MouseButton,
+    self as ev_gui, AnyView, Context, Entity, InteractiveText, IntoElement, Modifiers, MouseButton,
     Render, StyleRefinement, StyledText, TestAppContext, Window, div, point, prelude::*, px,
 };
 
@@ -55,7 +55,7 @@ impl Render for Root {
 
 /// A press on a clickable element or link draws its own view again, and
 /// reuses the cached views beside it.
-#[gpui::test]
+#[ev_gui::test]
 fn a_press_redraws_only_the_pressed_view(cx: &mut TestAppContext) {
     let renders = [(); 3].map(|_| Rc::new(Cell::new(0)));
     let (_, cx) = cx.add_window_view(|_, cx| Root {

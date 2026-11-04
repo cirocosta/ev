@@ -1,7 +1,7 @@
 use super::*;
 
 impl Identity {
-    fn element_id(&self) -> gpui::ElementId {
+    fn element_id(&self) -> ev_gui::ElementId {
         let name = match self {
             Self::Session((machine, id)) => {
                 format!("palette-session:{}:{machine}{id}", machine.len())
@@ -11,13 +11,13 @@ impl Identity {
             Self::Action(name) => format!("palette-action:{name}"),
             Self::Machine(name) => format!("palette-machine:{name}"),
         };
-        gpui::ElementId::Name(name.into())
+        ev_gui::ElementId::Name(name.into())
     }
 }
 
 impl Palette {
-    fn marked(&self, text: SharedString) -> gpui::StyledText {
-        let style = gpui::HighlightStyle {
+    fn marked(&self, text: SharedString) -> ev_gui::StyledText {
+        let style = ev_gui::HighlightStyle {
             font_weight: Some(FontWeight::BOLD),
             color: Some(theme::accent().into()),
             ..Default::default()
@@ -25,7 +25,7 @@ impl Palette {
         let highlights = search::highlights(&text, &self.parsed)
             .into_iter()
             .map(|range| (range, style));
-        gpui::StyledText::new(text).with_highlights(highlights)
+        ev_gui::StyledText::new(text).with_highlights(highlights)
     }
 
     fn row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
@@ -64,7 +64,7 @@ impl Palette {
             )
             .child(
                 div()
-                    .w(gpui::relative(0.28))
+                    .w(ev_gui::relative(0.28))
                     .flex_none()
                     .truncate()
                     .text_xs()
@@ -136,7 +136,7 @@ impl Palette {
                         r.bg(theme::selected()).font_weight(FontWeight::BOLD)
                     })
                     .hover(|r| r.bg(theme::hover()))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(ev_gui::MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -153,7 +153,7 @@ impl Palette {
 
     fn scope_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -179,7 +179,7 @@ impl Render for Palette {
         let width = (window.viewport_size().width - px(32.)).clamp(px(0.), px(700.));
         // at most ten rows, so the conversion is exact on every supported target.
         let row_count = u16::try_from(self.shown.len().clamp(1, SHOWN)).unwrap_or(10);
-        let rows = gpui::uniform_list(
+        let rows = ev_gui::uniform_list(
             "palette-results",
             self.shown.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
@@ -252,14 +252,14 @@ impl Render for Palette {
             .px_4()
             .occlude()
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                ev_gui::MouseButton::Left,
                 cx.listener(|_, _, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.emit(PaletteEvent::Close);
                 }),
             )
-            .child(panel.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(panel.on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
     }
 }
 

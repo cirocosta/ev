@@ -1,8 +1,8 @@
 //! Display-only summaries. Original commands and results remain the quote source.
 
 use super::{argument, display_atom, hint, invisible, plural, succeeded};
+use ev_gui::SharedString;
 use ev_protocol::{ToolCall, ToolCallItem, ToolResult};
-use gpui::SharedString;
 
 /// A shell card's action and, for a recognized ssh command, its host.
 /// Ambiguous shell syntax never names a host.

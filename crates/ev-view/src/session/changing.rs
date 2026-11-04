@@ -5,13 +5,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use ev_protocol::{Entry, Item, Transcript};
-use gpui::{
+use ev_gui::{
     AnyElement, Context, DragMoveEvent, ElementId, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement,
     ScrollStrategy, Styled, UniformListScrollHandle, Window, div, list, prelude::*, px,
     uniform_list,
 };
+use ev_protocol::{Entry, Item, Transcript};
 
 use super::{Key, SessionView};
 use crate::cards;
@@ -99,9 +99,9 @@ const FILE_WIDTH: f32 = 300.;
 #[derive(Clone)]
 struct FileListResizing(Entity<SessionView>);
 
-impl gpui::Render for FileListResizing {
+impl ev_gui::Render for FileListResizing {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
+        ev_gui::Empty
     }
 }
 
@@ -552,7 +552,7 @@ impl SessionView {
             .debug_selector(|| "changed-files".into())
             .relative()
             .w(px(self.changing.file_width))
-            .max_w(gpui::relative(0.7))
+            .max_w(ev_gui::relative(0.7))
             .flex_none()
             .h_full()
             .border_r_1()
@@ -828,7 +828,7 @@ impl SessionView {
         let jump = {
             let view = view.clone();
             let (source_call, entry, item) = (who.and_then(|w| w.call), s.entry, s.item);
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+            move |_: &ev_gui::ClickEvent, window: &mut Window, cx: &mut ev_gui::App| {
                 view.update(cx, |v, cx| {
                     v.toggle_changes(window, cx);
                     match source_call {
@@ -955,37 +955,37 @@ fn file_row(model: &Changes, ix: usize, selected: usize, view: &Entity<SessionVi
 #[cfg(test)]
 mod empty_tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
     fn drag_sidebar(
-        cx: &mut gpui::VisualTestContext,
-        grip: gpui::Point<gpui::Pixels>,
-        target: gpui::Point<gpui::Pixels>,
+        cx: &mut ev_gui::VisualTestContext,
+        grip: ev_gui::Point<ev_gui::Pixels>,
+        target: ev_gui::Point<ev_gui::Pixels>,
     ) {
-        cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(grip, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_mouse_move(
-            grip + gpui::point(px(10.), px(0.)),
+            grip + ev_gui::point(px(10.), px(0.)),
             MouseButton::Left,
-            gpui::Modifiers::default(),
+            ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
-        cx.simulate_mouse_move(target, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(target, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(target, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, ev_gui::Modifiers::default());
         cx.run_until_parked();
     }
 
-    fn reset_sidebar(cx: &mut gpui::VisualTestContext, grip: gpui::Point<gpui::Pixels>) {
-        cx.simulate_event(gpui::MouseDownEvent {
+    fn reset_sidebar(cx: &mut ev_gui::VisualTestContext, grip: ev_gui::Point<ev_gui::Pixels>) {
+        cx.simulate_event(ev_gui::MouseDownEvent {
             button: MouseButton::Left,
             position: grip,
             click_count: 2,
             ..Default::default()
         });
-        cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(grip, MouseButton::Left, ev_gui::Modifiers::default());
         cx.run_until_parked();
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn empty_changes_fills_the_panel_and_escape_returns_to_conversation(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::unbounded();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -1001,7 +1001,7 @@ mod empty_tests {
             view
         });
         for width in [1000., 600.] {
-            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
             cx.run_until_parked();
             let panel = cx.debug_bounds("session-changes").expect("changes panel");
             let empty = cx.debug_bounds("empty-changes").expect("empty message");
@@ -1032,11 +1032,11 @@ mod empty_tests {
             .expect("recorded edits replace the empty state");
         let panel = cx.debug_bounds("session-changes").unwrap();
         assert_eq!(files.size.width, px(FILE_WIDTH).min(panel.size.width * 0.7));
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         cx.run_until_parked();
         let panel = cx.debug_bounds("session-changes").unwrap();
         let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
-        let target = gpui::point(panel.left() + px(480.), grip.y);
+        let target = ev_gui::point(panel.left() + px(480.), grip.y);
         drag_sidebar(cx, grip, target);
         assert_eq!(
             cx.debug_bounds("changed-files").unwrap().size.width,
@@ -1057,12 +1057,12 @@ mod empty_tests {
             view.changing.open = true;
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(500.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(500.), px(800.)));
         cx.run_until_parked();
         let panel = cx.debug_bounds("session-changes").unwrap();
         let files = cx.debug_bounds("changed-files").unwrap();
         assert!(files.size.width <= panel.size.width * 0.7 + px(1.));
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("changed-files").unwrap().size.width,
@@ -1071,11 +1071,11 @@ mod empty_tests {
         let panel = cx.debug_bounds("session-changes").unwrap();
         for (offset, expected) in [(-100., px(180.)), (1200., panel.size.width * 0.7)] {
             let grip = cx.debug_bounds("changed-files-resize").unwrap().center();
-            let target = gpui::point(panel.left() + px(offset), grip.y);
+            let target = ev_gui::point(panel.left() + px(offset), grip.y);
             drag_sidebar(cx, grip, target);
             let width = cx.debug_bounds("changed-files").unwrap().size.width;
             assert!((width - expected).abs() <= px(1.));
-            cx.simulate_mouse_move(grip, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_move(grip, MouseButton::Left, ev_gui::Modifiers::default());
             cx.run_until_parked();
             assert_eq!(cx.debug_bounds("changed-files").unwrap().size.width, width);
         }

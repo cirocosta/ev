@@ -1,4 +1,4 @@
-use gpui::AppContext as _;
+use ev_gui::AppContext as _;
 
 use super::super::rows::{Step, TestRow};
 use super::*;
@@ -17,7 +17,7 @@ fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<Se
             crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e)))
         })
         .collect();
-    let mut cx = gpui::TestAppContext::single();
+    let mut cx = ev_gui::TestAppContext::single();
     cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let client = ev_client::Client::new(

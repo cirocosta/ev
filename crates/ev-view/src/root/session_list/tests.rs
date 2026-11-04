@@ -1,7 +1,7 @@
 use super::*;
 use crate::attention::Seen;
 use crate::root::fixture;
-use gpui::{AppContext as _, TestAppContext};
+use ev_gui::{AppContext as _, TestAppContext};
 
 fn session(id: &str, project: &str, age: i64) -> ev_client::SessionInfo {
     serde_json::from_value(serde_json::json!({
@@ -10,7 +10,7 @@ fn session(id: &str, project: &str, age: i64) -> ev_client::SessionInfo {
     }))
     .unwrap()
 }
-fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> gpui::Entity<Root> {
+fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> ev_gui::Entity<Root> {
     let (_, rx) = async_channel::bounded(1);
     cx.new(|cx| {
         let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
@@ -151,7 +151,7 @@ fn filter_query_machine_and_project_are_combined_and_clearable() {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn project_choices_and_search_keep_their_catalog_precedence(cx: &mut TestAppContext) {
     let root = root(
         cx,
@@ -192,7 +192,7 @@ fn project_choices_and_search_keep_their_catalog_precedence(cx: &mut TestAppCont
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn project_choices_deduplicate_ids_not_names_and_normalize_empty_associations(
     cx: &mut TestAppContext,
 ) {
@@ -245,7 +245,7 @@ fn project_choices_deduplicate_ids_not_names_and_normalize_empty_associations(
 fn feed_window(
     cx: &mut TestAppContext,
     sessions: Vec<ev_client::SessionInfo>,
-) -> (gpui::Entity<Root>, &mut gpui::VisualTestContext) {
+) -> (ev_gui::Entity<Root>, &mut ev_gui::VisualTestContext) {
     let (_, rx) = async_channel::bounded(1);
     cx.add_window_view(|_, cx| {
         let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
@@ -262,12 +262,12 @@ fn held_row_click_revalidates_identity_after_listing_refresh() {
             &mut app,
             vec![session("first", "alpha", 1), session("second", "beta", 2)],
         );
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let at = cx.debug_bounds("mac/first").unwrap().center();
-        let modifiers = gpui::Modifiers::default();
+        let modifiers = ev_gui::Modifiers::default();
         cx.simulate_mouse_move(at, None, modifiers);
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_down(at, ev_gui::MouseButton::Left, modifiers);
         root.update(cx, |root, cx| {
             let mut listing = root.machines.clone();
             let sessions = listing.as_mut().unwrap()[0].sessions_mut().unwrap();
@@ -283,7 +283,7 @@ fn held_row_click_revalidates_identity_after_listing_refresh() {
             root.replace_listing(listing);
             cx.notify();
         });
-        cx.simulate_mouse_up(at, gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(at, ev_gui::MouseButton::Left, modifiers);
         root.read_with(cx, |root, _| {
             let expected = (!removed).then(|| ("mac".into(), "first".into()));
             assert_eq!(
@@ -294,17 +294,17 @@ fn held_row_click_revalidates_identity_after_listing_refresh() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn list_keyboard_focus_holds_order_then_releases_it(cx: &mut TestAppContext) {
     let (root, cx) = feed_window(
         cx,
         vec![session("first", "alpha", 1), session("second", "beta", 2)],
     );
-    cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
     cx.simulate_mouse_move(
-        gpui::point(px(900.), px(700.)),
+        ev_gui::point(px(900.), px(700.)),
         None,
-        gpui::Modifiers::default(),
+        ev_gui::Modifiers::default(),
     );
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
@@ -342,14 +342,14 @@ fn list_keyboard_focus_holds_order_then_releases_it(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn rendered_review_row_routes_to_archives(cx: &mut TestAppContext) {
     let mut reviewed = session("reviewed", "alpha", 1);
     reviewed.review = Some(ev_client::ArchiveReview::default());
     let (root, cx) = feed_window(cx, vec![reviewed]);
     cx.update(|window, cx| window.draw(cx).clear());
     let at = cx.debug_bounds("mac/reviewed").unwrap().center();
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     root.read_with(cx, |root, _| {
         assert!(matches!(root.page, Some(super::super::Page::Archive(_))));
         assert!(root.selected.is_none());
@@ -357,7 +357,7 @@ fn rendered_review_row_routes_to_archives(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestAppContext) {
     let mut child = session("child", "alpha", 1);
     child.parent = Some(ev_protocol::Parent {
@@ -378,7 +378,7 @@ fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestA
     cx.update(|window, cx| window.draw(cx).clear());
     let toggle = cx.debug_bounds("kids/mac/parent").unwrap();
     assert!(cx.debug_bounds("mac/child").is_none());
-    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    cx.simulate_click(toggle.center(), ev_gui::Modifiers::default());
     assert!(cx.debug_bounds("mac/child").is_some());
 }
 

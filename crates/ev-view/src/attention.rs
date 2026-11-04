@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 use ev_client::{
     LABEL_BLOCKED, SESSION_APPROVAL, SESSION_CLOSED, SESSION_QUESTION, SESSION_RUNNING, SessionInfo,
 };
-use ev_protocol::{TURN_INTERRUPTED, Time};
-use gpui::{
+use ev_gui::{
     Bounds, Context, IntoElement, Pixels, Render, Rgba, Styled, Window, div, prelude::*, px,
 };
+use ev_protocol::{TURN_INTERRUPTED, Time};
 use serde::{Deserialize, Serialize};
 
 use crate::theme;
@@ -115,21 +115,21 @@ impl IntoElement for Dot {
     }
 }
 
-impl gpui::Element for Dot {
+impl ev_gui::Element for Dot {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn id(&self) -> Option<gpui::ElementId> {
+    fn id(&self) -> Option<ev_gui::ElementId> {
         None
     }
 
     fn request_layout(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
+        _: Option<&ev_gui::GlobalElementId>,
         window: &mut Window,
-        cx: &mut gpui::App,
-    ) -> (gpui::LayoutId, ()) {
-        let mut style = gpui::Style::default();
+        cx: &mut ev_gui::App,
+    ) -> (ev_gui::LayoutId, ()) {
+        let mut style = ev_gui::Style::default();
         style.size.width = px(SLOT).into();
         style.size.height = px(20.).into();
         style.flex_shrink = 0.;
@@ -138,11 +138,11 @@ impl gpui::Element for Dot {
 
     fn prepaint(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
+        _: Option<&ev_gui::GlobalElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
-        _: &mut gpui::App,
+        _: &mut ev_gui::App,
     ) {
         if let Some(spots) = &self.spots {
             let clip = window.content_mask().bounds;
@@ -152,18 +152,18 @@ impl gpui::Element for Dot {
 
     fn paint(
         &mut self,
-        _: Option<&gpui::GlobalElementId>,
+        _: Option<&ev_gui::GlobalElementId>,
         bounds: Bounds<Pixels>,
         (): &mut (),
         (): &mut (),
         window: &mut Window,
-        _: &mut gpui::App,
+        _: &mut ev_gui::App,
     ) {
-        let color: gpui::Hsla = match self.mark {
+        let color: ev_gui::Hsla = match self.mark {
             Mark::Quiet => return,
             Mark::Unread | Mark::Approval | Mark::Question => theme::attention().into(),
             Mark::Failed => theme::danger().into(),
-            Mark::Running => gpui::Hsla::from(theme::muted()).opacity(0.6),
+            Mark::Running => ev_gui::Hsla::from(theme::muted()).opacity(0.6),
         };
         // centered as the slot's flex layout placed it: each offset in
         // whole device pixels from the rounded slot.
@@ -172,10 +172,10 @@ impl gpui::Element for Dot {
             px(((f32::from(origin) + (room - DOT) / 2.) * scale).round() / scale)
         };
         let dot = Bounds::new(
-            gpui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
-            gpui::size(px(DOT), px(DOT)),
+            ev_gui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
+            ev_gui::size(px(DOT), px(DOT)),
         );
-        let mut quad = gpui::fill(dot, color);
+        let mut quad = ev_gui::fill(dot, color);
         quad.corner_radii = px(DOT / 2.).into();
         window.paint_quad(quad);
     }

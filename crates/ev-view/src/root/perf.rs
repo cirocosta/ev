@@ -2,7 +2,7 @@
 //! three machines, folded or with ancestry branches open, a
 //! hover card, and the frames of the breathing dots.
 
-use gpui::{App, AppContext as _, WindowHandle, px};
+use ev_gui::{App, AppContext as _, WindowHandle, px};
 
 use super::card::Hover;
 use super::fixture::{PROJECTS, at, machines, machines_with};
@@ -174,10 +174,10 @@ pub fn scroll_preview(cx: &mut App, short: bool) {
     let session = crate::session::perf::cadence_view(cx, &events);
     let root = root_with(cx, Vec::new(), false);
     root.update(cx, |root, _| root.session = Some(session));
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1440.), px(900.)), cx);
+    let bounds = ev_gui::Bounds::centered(None, ev_gui::size(px(1440.), px(900.)), cx);
     cx.open_window(
-        gpui::WindowOptions {
-            window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+        ev_gui::WindowOptions {
+            window_bounds: Some(ev_gui::WindowBounds::Windowed(bounds)),
             show: true,
             focus: true,
             ..Default::default()
@@ -193,11 +193,11 @@ fn open(cx: &mut App, unfolded: bool) -> WindowHandle<Root> {
     bench::window(cx, |_, _| root)
 }
 
-fn root(cx: &mut App, unfolded: bool) -> gpui::Entity<Root> {
+fn root(cx: &mut App, unfolded: bool) -> ev_gui::Entity<Root> {
     root_with(cx, machines(), unfolded)
 }
 
-fn root_with(cx: &mut App, machines: Vec<MachineSessions>, unfolded: bool) -> gpui::Entity<Root> {
+fn root_with(cx: &mut App, machines: Vec<MachineSessions>, unfolded: bool) -> ev_gui::Entity<Root> {
     let (tx, rx) = async_channel::bounded(1);
     // the feed stays open while the window lives.
     std::mem::forget(tx);
@@ -682,7 +682,7 @@ fn answers_window(
     cx: &mut App,
 ) -> (
     WindowHandle<Root>,
-    gpui::Entity<crate::session::SessionView>,
+    ev_gui::Entity<crate::session::SessionView>,
 ) {
     let events = crate::session::perf::answers();
     let session = crate::session::perf::session_view(cx, &events);
@@ -784,7 +784,7 @@ fn switch(cx: &mut App) -> Vec<Sample> {
 
 /// Frames that open two sessions of `root`'s open sidebar in turn, each a
 /// view fed the long session.
-fn switch_in(cx: &mut App, root: &gpui::Entity<Root>) -> Vec<Sample> {
+fn switch_in(cx: &mut App, root: &ev_gui::Entity<Root>) -> Vec<Sample> {
     let picks: Vec<(String, String, ev_client::Client)> = root.read_with(cx, |root, _| {
         let machines = root.machines.as_ref().unwrap();
         machines
@@ -957,11 +957,11 @@ fn workbench_window(cx: &mut App, count: usize) -> (WindowHandle<Root>, Vec<supe
     }
     // every peer must be in view: clipping a third column would undercount its frame.
     let width = if count > 2 { 2232. } else { 1672. };
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(900.)), cx);
+    let bounds = ev_gui::Bounds::centered(None, ev_gui::size(px(width), px(900.)), cx);
     let window = cx
         .open_window(
-            gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+            ev_gui::WindowOptions {
+                window_bounds: Some(ev_gui::WindowBounds::Windowed(bounds)),
                 show: false,
                 focus: false,
                 ..Default::default()
@@ -1481,8 +1481,8 @@ fn scale_seen(cx: &mut App) -> Vec<Sample> {
 #[cfg(test)]
 mod tests {
     /// Every timed frame of a scroll case moves the transcript it scrolls.
-    #[gpui::test]
-    fn scroll_cases_move_every_frame(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn scroll_cases_move_every_frame(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             assert!(!super::window_scroll(cx).is_empty());
             assert!(!super::peer_scroll(cx, 3).is_empty());

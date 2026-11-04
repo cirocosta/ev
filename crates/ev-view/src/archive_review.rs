@@ -2,7 +2,7 @@
 use crate::SessionKey;
 use crate::{cards::button, editor::Editor, forms::input, theme};
 use ev_client::ArchiveReview;
-use gpui::{
+use ev_gui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, ParentElement, Render, Styled, Window, div, prelude::*, px,
 };
@@ -71,7 +71,7 @@ pub(crate) struct Review {
     chip_focus: Vec<(String, FocusHandle)>,
     pending_focus: Option<FocusHandle>,
     pub needs_focus: bool,
-    scroll: gpui::ScrollHandle,
+    scroll: ev_gui::ScrollHandle,
 }
 impl EventEmitter<ReviewEvent> for Review {}
 impl Review {
@@ -127,7 +127,7 @@ impl Review {
             chip_focus: Vec::new(),
             pending_focus: None,
             needs_focus: true,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: ev_gui::ScrollHandle::new(),
         }
     }
     pub(crate) fn mark_working(&mut self) {
@@ -555,7 +555,7 @@ impl Review {
         index: usize,
         label: &'static str,
         window: &Window,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         button(
             id,
             index == INSPECT || index == CONFIRM || (index == SUBMIT && !self.dirty),
@@ -586,7 +586,7 @@ impl Review {
         .child(label)
     }
 
-    fn summary_section(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn summary_section(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .debug_selector(|| "archive-summary".into())
             .flex_none()
@@ -613,7 +613,7 @@ impl Review {
             })
     }
 
-    fn refresh_section(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn refresh_section(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         div()
             .flex_none()
             .flex()
@@ -641,7 +641,7 @@ impl Review {
             })
     }
 
-    fn metadata(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn metadata(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         let value = self.value(cx);
         let row = div()
             .debug_selector(|| "archive-metadata".into())
@@ -745,10 +745,10 @@ impl Review {
         })
     }
 
-    fn notice(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn notice(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         let warning = self.dirty || self.pending.is_some() || self.error.is_some();
         let color = if warning {
-            gpui::rgb(if theme::is_dark() {
+            ev_gui::rgb(if theme::is_dark() {
                 0x00d6_b86f
             } else {
                 0x008c_6a2d
@@ -827,14 +827,14 @@ impl Review {
             })
     }
 
-    fn footer(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn footer(&self, window: &Window, cx: &mut Context<Self>) -> ev_gui::Div {
         let row = div().flex_none().flex().flex_col().gap_2();
         if self.mode == Mode::ConfirmDiscard {
             return row.children(self.dirty_keys.iter().map(|(machine, id)| div().flex_none().text_xs().text_color(theme::muted()).child(format!("{machine} / {id}"))))
                 .child(div().debug_selector(|| "archive-loss-warning".into()).flex_none().text_sm().child(format!("Discard uncommitted files and unpushed commits permanently for {} / {}? This cannot be undone. Other workspaces require separate confirmation. The approved record is retained.", self.dirty_keys.first().map_or("unknown", |k| k.0.as_str()), self.dirty_keys.first().map_or("unknown", |k| k.1.as_str()))))
                 .child(div().flex_none().flex().gap_2()
                     .child(self.action("archive-return", RETURN, "Keep changes", window).on_click(cx.listener(|s, _, _, cx| s.activate(RETURN, cx))))
-                    .child(self.action("archive-confirm", CONFIRM, "Discard permanently", window).ml_auto().on_click(cx.listener(|s, event: &gpui::ClickEvent, window, cx| { if !event.modifiers().modified() && matches!(event, gpui::ClickEvent::Mouse(_)) { window.focus(&s.controls[CONFIRM]); s.activate(CONFIRM, cx); } }))));
+                    .child(self.action("archive-confirm", CONFIRM, "Discard permanently", window).ml_auto().on_click(cx.listener(|s, event: &ev_gui::ClickEvent, window, cx| { if !event.modifiers().modified() && matches!(event, ev_gui::ClickEvent::Mouse(_)) { window.focus(&s.controls[CONFIRM]); s.activate(CONFIRM, cx); } }))));
         }
         row.child(
             div()
@@ -876,7 +876,7 @@ impl Review {
         scope: String,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         div()
             .id("project-archive-confirmation")
             .size_full()
@@ -924,7 +924,7 @@ impl Review {
             };
             window.focus(&handle);
             if self.editable() {
-                self.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                self.scroll.set_offset(ev_gui::point(px(0.), px(0.)));
             } else {
                 self.reveal_focus(window, cx);
             }
@@ -1067,9 +1067,9 @@ fn normalized_labels(existing: &[String], input: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Keystroke, TestAppContext};
+    use ev_gui::{Keystroke, TestAppContext};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dispatched_send_cannot_confirm_discard(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, cx| {
@@ -1090,10 +1090,10 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn confirmation_focus_reveals_buttons_after_many_dirty_targets(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 80, cx));
-        cx.simulate_resize(gpui::size(px(500.), px(260.)));
+        cx.simulate_resize(ev_gui::size(px(500.), px(260.)));
         view.update(cx, |view, cx| {
             view.dirty = true;
             view.dirty_keys = (0..80)
@@ -1126,7 +1126,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn discard_escape_returns_before_cancelling_and_release_never_confirms(
         cx: &mut TestAppContext,
     ) {
@@ -1149,7 +1149,7 @@ mod tests {
             window.draw(cx).clear();
             assert!(view.read(cx).controls[RETURN].is_focused(window));
         });
-        cx.simulate_event(gpui::KeyUpEvent {
+        cx.simulate_event(ev_gui::KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
         });
         assert!(!view.read_with(cx, |v, _| v.working()));
@@ -1160,7 +1160,7 @@ mod tests {
         assert_eq!(cancelled.get(), 1);
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn details_are_focused_within_one_notice(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1176,13 +1176,13 @@ mod tests {
         cx.update(|window, cx| assert!(view.read(cx).controls[DETAILS].is_focused(window)));
         cx.simulate_keystrokes("space");
         assert!(view.read_with(cx, |v, _| v.mode == Mode::Details));
-        cx.simulate_event(gpui::KeyUpEvent {
+        cx.simulate_event(ev_gui::KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
         });
         assert!(view.read_with(cx, |v, _| v.mode == Mode::Details));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn approved_dirty_document_fits_compact_viewport(cx: &mut TestAppContext) {
         let approved = ArchiveReview {
             summary: "Decisions worth keeping.".into(),
@@ -1198,7 +1198,7 @@ mod tests {
             v.scope = 8;
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(800.), px(450.)));
+        cx.simulate_resize(ev_gui::size(px(800.), px(450.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let footer = cx.debug_bounds("archive-submit").unwrap();
         assert!(
@@ -1207,7 +1207,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn readonly_summary_keeps_multiline_height_above_metadata(cx: &mut TestAppContext) {
         for state in ["approved", "pending", "dirty"] {
             let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
@@ -1230,7 +1230,7 @@ mod tests {
                 }
                 cx.notify();
             });
-            cx.simulate_resize(gpui::size(px(500.), px(400.)));
+            cx.simulate_resize(ev_gui::size(px(500.), px(400.)));
             cx.update(|window, cx| window.draw(cx).clear());
             let summary = cx.debug_bounds("archive-summary").unwrap();
             let metadata = cx.debug_bounds("archive-metadata").unwrap();
@@ -1245,7 +1245,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn review_errors_keep_their_height_in_short_windows(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, cx| {
@@ -1254,7 +1254,7 @@ mod tests {
                 Some("First line\nSecond line\nThird line\nFourth line\nFifth line".into());
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.simulate_resize(ev_gui::size(px(500.), px(400.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let error = cx.debug_bounds("archive-error").unwrap();
         assert!(
@@ -1263,7 +1263,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn label_removal_stays_on_one_line(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, cx| {
@@ -1279,10 +1279,10 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn keyboard_focus_scrolls_footer_into_small_viewport(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
-        cx.simulate_resize(gpui::size(px(500.), px(400.)));
+        cx.simulate_resize(ev_gui::size(px(500.), px(400.)));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.simulate_keystrokes("tab");
         cx.update(|window, cx| {
@@ -1308,7 +1308,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn toggle_key_release_does_not_activate_twice(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, _| view.error = Some("Offline".into()));
@@ -1319,7 +1319,7 @@ mod tests {
         });
         cx.simulate_keystrokes("space");
         assert!(view.read_with(cx, |view, _| view.mode == Mode::Details));
-        cx.simulate_event(gpui::KeyUpEvent {
+        cx.simulate_event(ev_gui::KeyUpEvent {
             keystroke: Keystroke::parse("space").unwrap(),
         });
         assert!(
@@ -1328,7 +1328,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn modified_activation_cannot_discard(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1390,7 +1390,7 @@ mod tests {
             keystroke: Keystroke::parse("enter").unwrap(),
             is_held: true,
         });
-        cx.simulate_event(gpui::KeyUpEvent {
+        cx.simulate_event(ev_gui::KeyUpEvent {
             keystroke: Keystroke::parse("enter").unwrap(),
         });
         assert!(!view.read_with(cx, |v, _| v.working()));
@@ -1398,7 +1398,7 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn pane_background_never_cancels(cx: &mut TestAppContext) {
         struct Host(Entity<Review>);
         impl Render for Host {
@@ -1420,22 +1420,22 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         let inside =
-            cx.debug_bounds("archive-review").unwrap().origin + gpui::point(px(10.), px(10.));
-        cx.simulate_click(inside, gpui::Modifiers::default());
+            cx.debug_bounds("archive-review").unwrap().origin + ev_gui::point(px(10.), px(10.));
+        cx.simulate_click(inside, ev_gui::Modifiers::default());
         assert_eq!(cancellations.get(), 0, "inside clicks keep the review open");
-        let outside = gpui::point(px(1.), px(1.));
-        cx.simulate_click(outside, gpui::Modifiers::default());
+        let outside = ev_gui::point(px(1.), px(1.));
+        cx.simulate_click(outside, ev_gui::Modifiers::default());
         assert_eq!(cancellations.get(), 0);
         view.update(cx, |v, cx| {
             v.dirty = true;
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(outside, gpui::Modifiers::default());
+        cx.simulate_click(outside, ev_gui::Modifiers::default());
         assert_eq!(cancellations.get(), 0, "pane background is not dismissal");
         view.update(cx, Review::submit);
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_click(outside, gpui::Modifiers::default());
+        cx.simulate_click(outside, ev_gui::Modifiers::default());
         assert_eq!(
             cancellations.get(),
             0,
@@ -1443,7 +1443,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn labels_remain_editable_until_approval(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1461,7 +1461,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn initial_focus_is_summary_and_dirty_focus_is_safe(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1483,7 +1483,7 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn unknown_focus_never_submits(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1494,7 +1494,7 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn space_activates_focused_archive_but_held_key_does_not(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1510,7 +1510,7 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn optional_actions_stay_visible_with_tall_metadata(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, cx| {
@@ -1525,7 +1525,7 @@ mod tests {
             });
             view.add_labels(cx);
         });
-        cx.simulate_resize(gpui::size(px(400.), px(300.)));
+        cx.simulate_resize(ev_gui::size(px(400.), px(300.)));
         cx.update(|window, cx| {
             window.draw(cx).clear();
             window.focus(&view.read(cx).controls[SUBMIT]);
@@ -1550,10 +1550,10 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completion_precedes_optional_controls(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
-        cx.simulate_resize(gpui::size(px(900.), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(900.), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         let summary = cx.debug_bounds("archive-summary").unwrap();
         let notice = cx.debug_bounds("archive-notice").unwrap();
@@ -1564,7 +1564,7 @@ mod tests {
         assert!(submit.bottom() <= refresh.top());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn tab_from_summary_follows_visual_order(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {
@@ -1580,7 +1580,7 @@ mod tests {
         cx.update(|window, cx| assert!(view.read(cx).summary.focus_handle(cx).is_focused(window)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dynamic_chips_refresh_and_reverse_navigation(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1619,7 +1619,7 @@ mod tests {
         cx.update(|window, cx| assert!(view.read(cx).controls[REFRESH].is_focused(window)));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn navigation_buttons_emit_and_busy_controls_do_nothing(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1648,7 +1648,7 @@ mod tests {
         assert!(view.read_with(cx, |v, _| v.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn dirty_consent_requires_focused_nonrepeated_activation(cx: &mut TestAppContext) {
         let approved = ArchiveReview {
             summary: "Approved".into(),
@@ -1692,7 +1692,7 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.dirty));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn uncertain_retry_is_read_only_and_starts_on_back(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1712,7 +1712,7 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, cx| v.value(cx).summary), "Draft");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn toggle_and_editor_space_only_affect_the_focused_control(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |view, _| view.error = Some("Offline".into()));
@@ -1737,7 +1737,7 @@ mod tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn multiline_enter_edits_and_command_enter_does_not_submit(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|_, cx| Review::new("Test chat", "Summary", None, 1, cx));
@@ -1754,7 +1754,7 @@ mod tests {
         assert!(!view.read_with(cx, |v, _| v.working()));
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn refresh_keeps_edits_and_manual_entry_survives_error(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Test chat", "Old suggestion", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1766,7 +1766,7 @@ mod tests {
             assert!(v.value(cx).validate().is_ok());
         });
     }
-    #[gpui::test]
+    #[ev_gui::test]
     fn initial_suggestion_keeps_manual_input_and_failure_inline(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Chat", "", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1787,7 +1787,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn refresh_preserves_edits_made_before_request(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Chat", "Original draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1799,7 +1799,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn error_retry_preserves_request_without_claiming_approval(cx: &mut TestAppContext) {
         let view = cx.new(|cx| Review::new("Chat", "Draft", None, 1, cx));
         view.update(cx, |v, cx| {
@@ -1824,7 +1824,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn cancel_leaves_review_and_draft_unchanged(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Original", None, 1, cx));
         cx.update(|window, cx| {

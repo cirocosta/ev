@@ -3,12 +3,12 @@
 //! shows.
 
 use ev_client::Signal;
+use ev_gui::{AppContext as _, Context, Task};
 use ev_protocol::{
     Entry, Item, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT,
     TYPE_LIVE, TYPE_META, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_END, TYPE_TURN_START,
     TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
 };
-use gpui::{AppContext as _, Context, Task};
 
 use super::rows::{Folds, wanted_children};
 use super::{Connection, Key, Named, OpenSession, SessionView};
@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn endpoint_refresh_keeps_unsent_input_and_identity() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let (sent, received) = std::sync::mpsc::channel();
         let view = cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn replay_opens_completed_turns_without_following_tail() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let (_tx, rx) = async_channel::unbounded();
             let client = Client::new(
@@ -1019,20 +1019,20 @@ mod tests {
 #[cfg(test)]
 mod svg_reflow_tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext, px};
+    use ev_gui::{TestAppContext, VisualTestContext, px};
     use serde_json::json;
 
     // em sizes give no hint, so the visual grows from its placeholder.
     const SOURCE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10em" height="20em"><rect width="100" height="200" fill="red"/></svg>"#;
 
-    fn session(cx: &mut TestAppContext) -> (gpui::Entity<SessionView>, &mut VisualTestContext) {
+    fn session(cx: &mut TestAppContext) -> (ev_gui::Entity<SessionView>, &mut VisualTestContext) {
         session_with_source(cx, SOURCE)
     }
 
     fn session_with_source<'a>(
         cx: &'a mut TestAppContext,
         source: &str,
-    ) -> (gpui::Entity<SessionView>, &'a mut VisualTestContext) {
+    ) -> (ev_gui::Entity<SessionView>, &'a mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (tx, rx) = async_channel::unbounded();
             std::mem::forget(tx);
@@ -1083,7 +1083,7 @@ mod svg_reflow_tests {
         cx.update(|window, cx| window.draw(cx).clear());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn cold_svg_completion_preserves_head_after_explicit_jump(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         view.update(cx, |view, cx| {
@@ -1106,16 +1106,16 @@ mod svg_reflow_tests {
         assert!(cx.debug_bounds("jump-to-latest").is_some());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_svg_completion_preserves_head(cx: &mut TestAppContext) {
         let (view, cx) = session_with_source(cx, "<svg><script/></svg>");
         view.update(cx, |view, cx| {
-            view.list.scroll_to(gpui::ListOffset::default());
+            view.list.scroll_to(ev_gui::ListOffset::default());
             view.panes.redraw_transcript(cx);
         });
         draw(cx);
         view.update(cx, |view, cx| {
-            view.list.scroll_to(gpui::ListOffset::default());
+            view.list.scroll_to(ev_gui::ListOffset::default());
             view.panes.redraw_transcript(cx);
         });
         draw(cx);
@@ -1132,7 +1132,7 @@ mod svg_reflow_tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn successive_svg_completions_preserve_head(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         draw(cx);
@@ -1189,7 +1189,7 @@ mod svg_reflow_tests {
         );
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn cold_svg_completion_preserves_scrolled_away_reader(cx: &mut TestAppContext) {
         let (view, cx) = session(cx);
         draw(cx);

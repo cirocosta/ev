@@ -3,8 +3,8 @@
 #[cfg(test)]
 mod tests;
 
+use ev_gui::Context;
 use ev_protocol::{Answer, Question};
-use gpui::Context;
 
 use super::super::{Inbox, InboxEvent, NotificationKey};
 use crate::question::Draft;

@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use ev_gui::{
     App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, IntoElement, LayoutId,
     Pixels, ShapedLine, SharedString, Style, TextRun, TextStyle, Window, point, px, size,
 };
@@ -237,15 +237,15 @@ mod tests {
     use super::*;
 
     struct Label;
-    impl gpui::Render for Label {
-        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            gpui::div()
+    impl ev_gui::Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut ev_gui::Context<Self>) -> impl IntoElement {
+            ev_gui::div()
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn plain_labels_elide_at_the_final_width_without_protecting_a_path(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut ev_gui::TestAppContext,
     ) {
         let (_, cx) = cx.add_window_view(|_, _| Label);
         let text = format!(

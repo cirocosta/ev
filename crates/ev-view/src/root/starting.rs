@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ev_client::{Client, Create, SessionInfo};
-use ev_protocol::Input;
-use gpui::{
+use ev_gui::{
     App, Context, Entity, EventEmitter, Focusable, Subscription, Window, div, prelude::*, px,
 };
+use ev_protocol::Input;
 
 use super::{Page, Root};
 use crate::cards::{link_button, window_bar};
@@ -279,7 +279,7 @@ impl Starting {
         cx.notify();
     }
 
-    fn actions(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn actions(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let button = |id: &'static str, label: &'static str, action: Action| {
             link_button(id)
                 .text_xs()
@@ -296,7 +296,7 @@ impl Starting {
         }
     }
 
-    fn queued_row(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn queued_row(&self, cx: &mut Context<Self>) -> Option<ev_gui::Div> {
         let input = self.queued.as_ref()?;
         Some(
             div()
@@ -1000,16 +1000,16 @@ impl Root {
 mod tests {
     use super::super::Seen;
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
-    fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
+    fn root(cx: &mut TestAppContext) -> (Entity<Root>, &mut ev_gui::VisualTestContext) {
         let (_, rx) = async_channel::bounded(1);
         cx.add_window_view(|_, cx| {
             Root::with_feed(None, rx, Seen::new(chrono::Utc::now().fixed_offset()), cx)
         })
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn initial_input_is_queued_before_setup_attempt_and_keeps_its_id(cx: &mut TestAppContext) {
         let (root, cx) = root(cx);
         let first = Input {
@@ -1113,7 +1113,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn draft_editor_uses_the_setup_window_and_restores_focus(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
         view.update(cx, |view, cx| {
@@ -1132,7 +1132,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn draft_editor_keeps_setup_status_above_it(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut view = Starting::new("New session".into(), Some("/work"), cx);
@@ -1141,7 +1141,7 @@ mod tests {
             view.edit_draft(cx);
             view
         });
-        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1000.), px(800.)));
         cx.run_until_parked();
         let feed = cx.debug_bounds("setup-feed").unwrap();
         let status = cx.debug_bounds("setup-status-column").unwrap();
@@ -1161,7 +1161,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completion_waits_for_the_active_draft_editor(cx: &mut TestAppContext) {
         let (client, task) = server(1, 200, MADE);
         let (root, cx) = root(cx);
@@ -1199,11 +1199,11 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn setup_status_and_composer_stay_centered(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
         for width in [1800., 700.] {
-            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
             cx.run_until_parked();
             for selector in ["setup-status-column", "setup-composer-column"] {
                 let bounds = cx.debug_bounds(selector).unwrap();
@@ -1241,7 +1241,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn general_setup_failure_keeps_queued_text_and_has_no_directory_correction(
         cx: &mut TestAppContext,
     ) {
@@ -1293,7 +1293,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_setup_keeps_what_was_written_and_retries_the_same_id(cx: &mut TestAppContext) {
         let (client, task) = server(2, 500, "");
         let (root, cx) = root(cx);
@@ -1331,7 +1331,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn directory_remote_client_is_pinned_and_never_provisions_a_project(cx: &mut TestAppContext) {
         let (remote, requests) = server(2, 500, "directory missing");
         let (root, cx) = root(cx);
@@ -1380,7 +1380,7 @@ mod tests {
         root.setups[0].view.read(cx).edited_path(cx)
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_directory_is_corrected_in_place(cx: &mut TestAppContext) {
         let (client, task) = server(3, 400, "missing is not an absolute path of a directory");
         let (root, cx) = root(cx);
@@ -1428,7 +1428,7 @@ mod tests {
         assert_eq!(bodies[2], bodies[1], "an unchanged retry keeps the ID");
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_directory_leaves_the_first_message_focused(cx: &mut TestAppContext) {
         let (client, task) = server(1, 400, "missing");
         let (root, cx) = root(cx);
@@ -1449,7 +1449,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_first_message_keeps_the_directory_fixed(cx: &mut TestAppContext) {
         let (client, task) = server(1, 200, MADE);
         let (root, cx) = root(cx);
@@ -1467,7 +1467,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn volume_setup_has_no_directory_to_correct(cx: &mut TestAppContext) {
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
@@ -1488,7 +1488,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn cancel_before_the_request_sends_nothing(cx: &mut TestAppContext) {
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
@@ -1504,7 +1504,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn volume_request_is_pinned_once_resolved(cx: &mut TestAppContext) {
         // defaults resolve once; both provisioning attempts use the frozen request.
         let info = r#"{"api":8,"machine":"host","defaults":{"model":"first"}}"#;
@@ -1554,7 +1554,7 @@ mod tests {
     const MADE: &str =
         r#"{"id":"made","cwd":"/w","status":"idle","updated":"2026-10-19T00:00:00Z"}"#;
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completion_on_its_page_opens_the_session(cx: &mut TestAppContext) {
         let (client, task) = server(1, 200, MADE);
         let (root, cx) = root(cx);
@@ -1583,7 +1583,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completion_out_of_sight_sends_and_keeps_the_draft(cx: &mut TestAppContext) {
         let (client, task) = server(2, 200, MADE);
         let (root, cx) = root(cx);
@@ -1614,7 +1614,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn ready_setup_sidebar_navigation_leaves_settings(cx: &mut TestAppContext) {
         let (root, cx) = root(cx);
         root.update(cx, |root, cx| {
@@ -1636,7 +1636,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn pending_completion_keeps_setup_under_settings(cx: &mut TestAppContext) {
         for draft in ["draft", ""] {
             let (client, task) = server(1, 200, MADE);
@@ -1668,7 +1668,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn completion_out_of_sight_with_nothing_written_leaves(cx: &mut TestAppContext) {
         let (client, task) = server(1, 200, MADE);
         let (root, cx) = root(cx);

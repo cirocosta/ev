@@ -1,7 +1,7 @@
 //! Organizational project catalog: name and description, independent of repositories.
 use crate::{editor::Editor, page::Place, theme};
 use ev_client::WorkProject;
-use gpui::{App, Context, Entity, EventEmitter, Window, div, prelude::*};
+use ev_gui::{App, Context, Entity, EventEmitter, Window, div, prelude::*};
 
 #[derive(Clone)]
 pub struct Changed {
@@ -193,7 +193,7 @@ impl Render for Manager {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div()
             .w_full()
-            .max_w(gpui::px(520.))
+            .max_w(ev_gui::px(520.))
             .flex()
             .flex_col()
             .gap_4();
@@ -307,8 +307,8 @@ impl Render for Manager {
 }
 
 fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-) -> gpui::Stateful<gpui::Div> {
+    id: impl Into<ev_gui::ElementId>,
+    label: impl Into<ev_gui::SharedString>,
+) -> ev_gui::Stateful<ev_gui::Div> {
     crate::cards::button(id, false).child(label.into())
 }

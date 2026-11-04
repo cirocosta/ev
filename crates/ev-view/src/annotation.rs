@@ -9,13 +9,13 @@ mod tests;
 
 use crate::icons::{self, Icon};
 use crate::theme;
-use geometry::{Color, MAX_SHAPES, Position, Shape, Tool};
-use gpui::{
+use ev_gui::{
     Bounds, Context, Div, EventEmitter, FocusHandle, KeyDownEvent, LineCap, LineJoin, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder, PathStyle, Pixels, Point,
     RenderImage, StrokeOptions, Subscription, Window, canvas, div, img, point, prelude::*, px, rgb,
     size,
 };
+use geometry::{Color, MAX_SHAPES, Position, Shape, Tool};
 use std::sync::Arc;
 
 pub enum EditorEvent {
@@ -25,12 +25,12 @@ pub enum EditorEvent {
 impl EventEmitter<EditorEvent> for Editor {}
 
 pub struct Toolbar {
-    editor: gpui::Entity<Editor>,
+    editor: ev_gui::Entity<Editor>,
     _changes: Subscription,
 }
 
 impl Toolbar {
-    pub fn new(editor: gpui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
+    pub fn new(editor: ev_gui::Entity<Editor>, cx: &mut Context<Self>) -> Self {
         // the editor notifies on every pointer move of a stroke; the
         // toolbar draws again only when what it shows changes.
         let mut shown = editor.read(cx).shown();
@@ -229,7 +229,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn edit_key(&mut self, key: &gpui::Keystroke) {
+    fn edit_key(&mut self, key: &ev_gui::Keystroke) {
         match key.key.as_str() {
             "z" if key.modifiers.platform || key.modifiers.control => {
                 if key.modifiers.shift {
@@ -305,7 +305,7 @@ impl Editor {
         }
     }
 
-    fn button(&self, control: Control, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn button(&self, control: Control, cx: &mut Context<Self>) -> ev_gui::Stateful<Div> {
         let label = control.label();
         let enabled = self.enabled(control);
         let color = if !enabled {
@@ -436,7 +436,7 @@ impl Control {
         })
     }
 
-    fn hover_colors(self) -> (gpui::Rgba, gpui::Rgba) {
+    fn hover_colors(self) -> (ev_gui::Rgba, ev_gui::Rgba) {
         if matches!(self, Self::Done) {
             (theme::muted(), theme::ground())
         } else {
@@ -526,7 +526,7 @@ impl Render for Editor {
             .child(
                 div()
                     .id("annotation-image")
-                    .cursor(gpui::CursorStyle::Crosshair)
+                    .cursor(ev_gui::CursorStyle::Crosshair)
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -558,7 +558,7 @@ impl Render for Editor {
                             },
                             move |_, bounds, window, _| {
                                 window.with_content_mask(
-                                    Some(gpui::ContentMask { bounds }),
+                                    Some(ev_gui::ContentMask { bounds }),
                                     |window| {
                                         for shape in &shapes {
                                             paint(shape, bounds, width, window);

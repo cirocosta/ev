@@ -1,7 +1,7 @@
 //! Resource reads retain the document's machine; the viewer never opens local paths.
 use crate::markdown::Block;
 use ev_client::Client;
-use gpui::RenderImage;
+use ev_gui::RenderImage;
 use std::{
     collections::HashSet,
     sync::{

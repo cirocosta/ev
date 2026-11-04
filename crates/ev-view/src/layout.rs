@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, Global};
+use ev_gui::{App, Global};
 use serde::{Deserialize, Serialize};
 
-gpui::actions!(ev_view, [ToggleInspector, ToggleSidebar]);
+ev_gui::actions!(ev_view, [ToggleInspector, ToggleSidebar]);
 
 /// Application-wide handlers also receive actions from focused text editors.
 pub fn init(cx: &mut App) {
@@ -196,8 +196,8 @@ impl Panes {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn a_drag_sizes_folds_and_shows_again(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn a_drag_sizes_folds_and_shows_again(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             Panes::drag_to(400., 1200., 280., cx);
             assert_eq!(Panes::inspector_width(cx), 400.);
@@ -224,8 +224,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn sidebar_drag_folds_and_restores_its_starting_width(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn sidebar_drag_folds_and_restores_its_starting_width(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             Panes::drag_sidebar_to(360., SIDEBAR, cx);
             Panes::drag_sidebar_to(0., 360., cx);
@@ -265,8 +265,8 @@ mod tests {
         assert_eq!(restored.sidebar, 360.);
     }
 
-    #[gpui::test]
-    fn the_sidebar_stays_within_bounds(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn the_sidebar_stays_within_bounds(cx: &mut ev_gui::TestAppContext) {
         cx.update(|cx| {
             Panes::drag_sidebar_to(320., SIDEBAR, cx);
             assert_eq!(Panes::sidebar_width(cx), 320.);

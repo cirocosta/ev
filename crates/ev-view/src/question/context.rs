@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use ev_protocol::Query;
-use gpui::{
+use ev_gui::{
     AnyElement, App, Context, Div, ElementId, Entity, FontWeight, MouseButton, Pixels, Point,
     Render, RenderOnce, Subscription, Task, Window, anchored, deferred, div, prelude::*, px,
 };
+use ev_protocol::Query;
 
 use crate::theme;
 
@@ -24,7 +24,7 @@ pub fn context(id: String, queries: &[Query]) -> ContextTrigger {
 type OnCreate = Box<dyn FnOnce(Entity<QuestionContext>, &mut App)>;
 
 /// A lazy trigger so list and sidebar callers do not need a window.
-#[derive(gpui::IntoElement)]
+#[derive(ev_gui::IntoElement)]
 pub struct ContextTrigger {
     id: String,
     queries: Vec<Query>,
@@ -119,7 +119,7 @@ impl QuestionContext {
             self.close(cx);
         } else {
             self.task = None;
-            self.anchor = window.mouse_position() + gpui::point(px(12.), px(12.));
+            self.anchor = window.mouse_position() + ev_gui::point(px(12.), px(12.));
             self.state = Disclosure::Pinned;
             cx.notify();
         }
@@ -196,7 +196,7 @@ impl Render for QuestionContext {
                 .hover(|s| s.text_color(theme::text()))
                 .on_hover(cx.listener(|this, inside, window, cx| {
                     if *inside && !this.is_open() {
-                        this.anchor = window.mouse_position() + gpui::point(px(12.), px(12.));
+                        this.anchor = window.mouse_position() + ev_gui::point(px(12.), px(12.));
                     }
                     this.trigger_hovered = *inside;
                     this.hover(*inside, cx);
@@ -216,7 +216,7 @@ impl Render for QuestionContext {
 }
 
 /// A sibling overlay for a Context trigger inside an already deferred surface.
-#[derive(gpui::IntoElement)]
+#[derive(ev_gui::IntoElement)]
 pub struct ContextPanel(pub Entity<QuestionContext>);
 
 impl RenderOnce for ContextPanel {
@@ -274,9 +274,9 @@ impl QuestionContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
+    use ev_gui::{Modifiers, TestAppContext, VisualTestContext, size};
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_context_is_bounded_and_does_not_move_its_trigger(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| QuestionContext {
             detached: false,
@@ -341,7 +341,7 @@ mod tests {
             assert!(state.is_open(), "entering the panel cancels dismissal");
         });
         draw(cx);
-        cx.simulate_click(gpui::point(px(390.), px(230.)), Modifiers::default());
+        cx.simulate_click(ev_gui::point(px(390.), px(230.)), Modifiers::default());
         view.read_with(cx, |state, _| {
             assert!(!state.is_open(), "outside click closes context");
         });

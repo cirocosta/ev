@@ -1,6 +1,6 @@
 //! correlate physical typing with native commits, never clipboard or IME input.
 use super::FileEditor;
-use gpui::{Context, KeyDownEvent, Subscription, Window};
+use ev_gui::{Context, KeyDownEvent, Subscription, Window};
 use std::time::{Duration, Instant};
 
 const WINDOW: Duration = Duration::from_millis(200);
@@ -23,7 +23,7 @@ impl FileEditor {
     pub(super) fn insert_key_down(&mut self, event: &KeyDownEvent) {
         self.insert_key = None;
         let modifiers = event.keystroke.modifiers;
-        let plain = !event.is_held && modifiers == gpui::Modifiers::default();
+        let plain = !event.is_held && modifiers == ev_gui::Modifiers::default();
         let key = event.keystroke.key_char.as_deref();
         if self.buffer.insert && self.selected.is_empty() && self.marked.is_none() && plain {
             self.insert_key = match key {
@@ -65,7 +65,7 @@ impl FileEditor {
         // bound actions can bypass the document's key listener entirely.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             if event.keystroke.key_char.as_deref() != Some("j")
-                || event.keystroke.modifiers != gpui::Modifiers::default()
+                || event.keystroke.modifiers != ev_gui::Modifiers::default()
             {
                 let _ = editor.update(cx, |editor, _| editor.reset_insert_escape());
             }

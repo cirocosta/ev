@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use gpui::Context;
+use ev_gui::Context;
 
 use super::{
     FileEditor,
@@ -196,7 +196,7 @@ pub(super) struct Highlighting {
     first_line: String,
     checked_revision: Option<u64>,
     worker: Option<Worker>,
-    task: Option<gpui::Task<()>>,
+    task: Option<ev_gui::Task<()>>,
     generation: u64,
     requested: Option<(u64, Range<usize>)>,
     result: Option<ResultSet>,

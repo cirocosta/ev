@@ -1,5 +1,5 @@
 use crate::{editor, file_editor};
-use gpui::{AsKeystroke as _, KeyBinding, Keystroke};
+use ev_gui::{AsKeystroke as _, KeyBinding, Keystroke};
 use std::collections::BTreeMap;
 
 pub type Overrides = BTreeMap<String, Option<String>>;

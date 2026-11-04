@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use ev_client::Client;
-use gpui::{
+use ev_gui::{
     App, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, IntoElement, ParentElement,
     Styled, Window, div, prelude::*,
 };
@@ -183,7 +183,7 @@ impl SessionView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> ev_gui::AnyElement {
         let view = cx.entity();
         let composer = self.composer(&view, window, cx);
         let body = if let Some(draft) = &self.draft {

@@ -1,6 +1,6 @@
 //! Color source spans through the same tab/grapheme map used for hit testing.
 
-use gpui::{Hsla, TextRun, TextStyle, Window, WrappedLine};
+use ev_gui::{Hsla, TextRun, TextStyle, Window, WrappedLine};
 
 use super::{
     shape,
@@ -19,7 +19,7 @@ pub fn color(kind: Kind, plain: Hsla) -> Hsla {
         Kind::Property | Kind::Emphasis => (0x00d8_bd86, 0x0080_5f25),
         Kind::Variable | Kind::Operator | Kind::Punctuation => return plain,
     };
-    gpui::rgb(if theme::is_dark() { dark } else { light }).into()
+    ev_gui::rgb(if theme::is_dark() { dark } else { light }).into()
 }
 
 pub(super) fn runs(style: &TextStyle, map: &[(usize, usize)], spans: &[Span]) -> Vec<TextRun> {

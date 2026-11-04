@@ -7,7 +7,7 @@
 
 use std::{collections::HashSet, hint::black_box, rc::Rc};
 
-use gpui::{App, AppContext as _, Context, IntoElement, Render, Window};
+use ev_gui::{App, AppContext as _, Context, IntoElement, Render, Window};
 
 use super::{cache, raster};
 use crate::{

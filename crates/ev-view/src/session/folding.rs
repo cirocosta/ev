@@ -1,8 +1,8 @@
 //! The reader's disclosures: what each toggle opens or closes, and laying
 //! the rows out again to match.
 
+use ev_gui::{Context, ListOffset, px};
 use ev_protocol::{Entry, Item};
-use gpui::{Context, ListOffset, px};
 
 use super::rows::{
     Row, Step, TestRow, activity_group, activity_header, activity_key, activity_ranges, row_entry,
@@ -115,7 +115,7 @@ impl SessionView {
     }
 
     /// Focus survives list-row replacement when an output disclosure changes height.
-    pub(crate) fn raw_output_focus(&self, key: Key, cx: &mut gpui::App) -> gpui::FocusHandle {
+    pub(crate) fn raw_output_focus(&self, key: Key, cx: &mut ev_gui::App) -> ev_gui::FocusHandle {
         self.tool_views.raw_focus(key, cx)
     }
 

@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Modifiers, TestAppContext, point};
+use ev_gui::{Modifiers, TestAppContext, point};
 
 fn blocks(source: &str) -> Vec<Block> {
     let mut highlights = syntax::Highlights::new();
@@ -205,7 +205,7 @@ fn ready(source: &str, cx: &mut Context<FilePreview>) -> FilePreview {
     preview
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
     for source in [
         "> first Loading\n>\n> ![alt](image.png)\n>\n> alt (Loading image...)\n>\n> last Loading",
@@ -230,7 +230,7 @@ fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
             assert_eq!(preview.find.active, Some(2));
             preview.install_image(
                 "image.png".into(),
-                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                     image::Frame::new(image::RgbaImage::new(1, 1)),
                 ]))),
                 cx,
@@ -244,14 +244,14 @@ fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("- ![alt](image.png)\n\n  following\n\n  trailing", cx));
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(1, 1)),
             ]))),
             cx,
@@ -267,9 +267,9 @@ fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
             selection.position_for_test(2, 8).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -279,7 +279,7 @@ fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| {
         ready(
@@ -295,20 +295,20 @@ fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContex
             selection.position_for_test(1, 6).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(1, 1)),
             ]))),
             cx,
         );
     });
     cx.update(|window, cx| window.draw(cx).clear());
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("sentinel".into()));
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -318,7 +318,7 @@ fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContex
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| ready("> hit\n>\n> ![alt](image.png)\n>\n> hit", cx));
     preview.update(cx, |preview, cx| {
@@ -337,7 +337,7 @@ fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
         let token = preview.find.reveal.clone().unwrap();
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(1, 1)),
             ]))),
             cx,
@@ -356,7 +356,7 @@ fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before hit\n\n![alt](image.png)\n\nafter hit hit", cx));
@@ -376,7 +376,7 @@ fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
         assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(1, 1)),
             ]))),
             cx,
@@ -386,7 +386,7 @@ fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("![alt](image.png)\n\nafter", cx));
     preview.update(cx, |preview, cx| {
@@ -421,7 +421,7 @@ fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
         assert_eq!(preview.find.ranges[0].0, 1);
         preview.install_image(
             "image.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(1, 1)),
             ]))),
             cx,
@@ -438,7 +438,7 @@ fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
@@ -450,13 +450,13 @@ fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppConte
             selection.position_for_test(2, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     for success in [false, true] {
         preview.update(cx, |preview, cx| {
             let result = if success {
-                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                     image::Frame::new(image::RgbaImage::new(1, 1)),
                 ])))
             } else {
@@ -475,7 +475,7 @@ fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppConte
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_transition_preserves_preceding_selection(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
@@ -487,13 +487,13 @@ fn image_transition_preserves_preceding_selection(cx: &mut TestAppContext) {
             selection.position_for_test(0, 6).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     for success in [false, true] {
         preview.update(cx, |preview, cx| {
             let result = if success {
-                Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                     image::Frame::new(image::RgbaImage::new(1, 1)),
                 ])))
             } else {
@@ -512,7 +512,7 @@ fn image_transition_preserves_preceding_selection(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before\n\n![alt](image.png)\n\nafter", cx));
@@ -524,14 +524,14 @@ fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
             selection.position_for_test(2, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     preview.update(cx, |preview, cx| {
         preview.install_image("image.png".into(), Err("failed".into()), cx);
     });
     cx.update(|window, cx| window.draw(cx).clear());
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string("sentinel".into()));
+    cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("sentinel".into()));
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -541,7 +541,7 @@ fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_fallback_and_following_leaf_copy_in_order(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("![](image.png)\n\nafter", cx));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -553,9 +553,9 @@ fn image_fallback_and_following_leaf_copy_in_order(cx: &mut TestAppContext) {
             selection.position_for_test(1, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -565,7 +565,7 @@ fn image_fallback_and_following_leaf_copy_in_order(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn find_indexes_rendered_text_and_clears_empty_query(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(
         "---\ntitle: metadata hit\n---\n\n# **hit**\n\n[hit](https://hidden.example)\n\n<table><tr><th>hit</th></tr><tr><td>cell hit</td></tr></table>", cx));
@@ -603,7 +603,7 @@ fn find_indexes_rendered_text_and_clears_empty_query(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn find_document_keys_navigate_and_escape_input(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
     let (preview, cx) = cx.add_window_view(|_, cx| ready("hit one\n\nhit two", cx));
@@ -636,7 +636,7 @@ fn find_document_keys_navigate_and_escape_input(cx: &mut TestAppContext) {
     cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn find_input_typing_and_enter_navigate(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
     let (preview, cx) = cx.add_window_view(|_, cx| ready("hit one\n\nhit two", cx));
@@ -652,7 +652,7 @@ fn find_input_typing_and_enter_navigate(cx: &mut TestAppContext) {
     preview.read_with(cx, |preview, _| assert_eq!(preview.find_count(), "1/2"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn duplicate_wide_tables_reveal_each_active_hit(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
     let table = format!(
@@ -662,7 +662,7 @@ fn duplicate_wide_tables_reveal_each_active_hit(cx: &mut TestAppContext) {
     );
     let source = format!("{table}\n{table}");
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
-    cx.simulate_resize(gpui::size(px(400.), px(350.)));
+    cx.simulate_resize(ev_gui::size(px(400.), px(350.)));
     cx.update(|window, cx| {
         preview.update(cx, |preview, cx| {
             preview.set_find_state(
@@ -714,12 +714,12 @@ fn duplicate_wide_tables_reveal_each_active_hit(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn close_then_repeat_reveals_hit_in_tall_block(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(ev_view_ui::editor::bindings()));
     let source = format!("```\n{}needle\n```", "filler\n".repeat(80));
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
-    cx.simulate_resize(gpui::size(px(400.), px(300.)));
+    cx.simulate_resize(ev_gui::size(px(400.), px(300.)));
     cx.update(|window, cx| {
         preview.update(cx, |preview, cx| {
             preview.set_find_state(
@@ -758,7 +758,7 @@ fn close_then_repeat_reveals_hit_in_tall_block(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn manual_scroll_cancels_pending_find_correction(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("hit\n\nmore", cx));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -766,15 +766,15 @@ fn manual_scroll_cancels_pending_find_correction(cx: &mut TestAppContext) {
     preview.update(cx, |preview, _| {
         preview.find.reveal = Some(Rc::new(std::cell::Cell::new(None)));
     });
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position,
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
+        delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(-40.))),
         ..Default::default()
     });
     preview.read_with(cx, |preview, _| assert!(preview.find.reveal.is_none()));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn rendered_link_launches_only_safe_destination(cx: &mut TestAppContext) {
     let (_, cx) =
         cx.add_window_view(|_, cx| ready("[documentation](https://example.com/docs)", cx));
@@ -785,7 +785,7 @@ fn rendered_link_launches_only_safe_destination(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn rendered_unsafe_link_never_opens(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, cx| ready("[documentation](javascript:alert)", cx));
     cx.update(|window, cx| window.draw(cx).clear());
@@ -795,7 +795,7 @@ fn rendered_unsafe_link_never_opens(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url(), None);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn background_parse_updates_and_drop_is_safe(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| FilePreview::new("# draft".into(), cx));
     cx.run_until_parked();
@@ -808,7 +808,7 @@ fn background_parse_updates_and_drop_is_safe(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn preview_offscreen_tail_keeps_text_without_layouts(cx: &mut TestAppContext) {
     let mut counts = Vec::new();
     for rows in [100, 1000] {
@@ -826,7 +826,7 @@ fn preview_offscreen_tail_keeps_text_without_layouts(cx: &mut TestAppContext) {
     assert!(counts[1] < 100);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("**First** paragraph.\n\nSecond paragraph.", cx));
@@ -835,17 +835,17 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     let last = cx.debug_bounds("preview-block-1").unwrap();
     cx.simulate_mouse_down(
         first.origin + point(px(0.5), px(15.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_mouse_move(
         point(last.right(), last.bottom() + px(4.)),
-        Some(gpui::MouseButton::Left),
+        Some(ev_gui::MouseButton::Left),
         Modifiers::default(),
     );
     cx.simulate_mouse_up(
         point(last.right(), last.bottom() + px(4.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_keystrokes("cmd-c");
@@ -865,7 +865,7 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
     use std::fmt::Write as _;
     let source = (0..100).fold(String::new(), |mut source, i| {
@@ -873,18 +873,18 @@ fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
         source
     });
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
-    cx.simulate_resize(gpui::size(px(800.), px(300.)));
+    cx.simulate_resize(ev_gui::size(px(800.), px(300.)));
     cx.update(|window, cx| window.draw(cx).clear());
     let first = cx.debug_bounds("preview-block-0").unwrap();
     let second = cx.debug_bounds("preview-block-1").unwrap();
     cx.simulate_mouse_down(
         first.origin + point(px(0.5), px(15.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     let end = point(second.right(), second.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -892,9 +892,9 @@ fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
             .as_deref(),
         Some("paragraph 000\n\nparagraph 001")
     );
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(ev_gui::ScrollWheelEvent {
         position: first.center(),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
+        delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(-600.))),
         ..Default::default()
     });
     cx.run_until_parked();
@@ -907,7 +907,7 @@ fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppContext) {
     for (source, expected) in [
         ("```rust\nlet value = 1;\n```", "let value = 1;"),
@@ -935,9 +935,9 @@ fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppCont
                 selection.position_for_test(last, bytes).unwrap(),
             )
         });
-        cx.simulate_mouse_down(start, gpui::MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-        cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(
             cx.read_from_clipboard()
@@ -951,7 +951,7 @@ fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppCont
 }
 
 struct ForeignSelection {
-    preview: gpui::Entity<FilePreview>,
+    preview: ev_gui::Entity<FilePreview>,
 }
 
 impl Render for ForeignSelection {
@@ -971,7 +971,7 @@ impl Render for ForeignSelection {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn foreign_selection_does_not_own_preview_focus(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| ready("ordinary body", cx));
     let (_, cx) = cx.add_window_view(|_, _| ForeignSelection {
@@ -984,12 +984,12 @@ fn foreign_selection_does_not_own_preview_focus(cx: &mut TestAppContext) {
     let foreign = cx.debug_bounds("foreign-selection").unwrap();
     cx.simulate_mouse_down(
         foreign.origin + point(px(0.5), px(10.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     let end = point(foreign.right(), foreign.top() + px(10.));
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -1033,7 +1033,7 @@ fn prepared_fences_reuse_editor_syntax_and_aliases() {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn diagram_expansion_escape_and_backdrop_restore_preview(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("```mermaid\nflowchart LR\nA --> B\n```", cx));
@@ -1074,7 +1074,7 @@ fn unknown_fences_fall_back_and_prepared_spans_preserve_source_bytes() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_count_limit_and_drop_cancellation_are_preview_owned(cx: &mut TestAppContext) {
     let mut source = String::new();
     for i in 0..10 {
@@ -1117,13 +1117,13 @@ fn identical_fence_text_keeps_language_specific_highlights() {
     assert_eq!(highlights.len(), 2);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn rendered_table_uses_a_wider_measure_and_refits_on_resize(cx: &mut TestAppContext) {
     let description = "A long description with spaces that should fill the preview pane instead of wrapping in a narrow column. ".repeat(4);
     let source = format!("| Work | Description |\n|---|---|\n| PREVIEW-1 | {description} |\n");
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
     for width in [1400., 600., 1200.] {
-        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
         // width discovery defers one update; draw again with the fitted columns.
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
@@ -1142,11 +1142,11 @@ fn rendered_table_uses_a_wider_measure_and_refits_on_resize(cx: &mut TestAppCont
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn document_prose_has_a_reading_measure_and_responsive_gutters(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, cx| ready("# A document\n\nReadable prose.", cx));
     for width in [1440., 900., 500., 280.] {
-        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1160,12 +1160,12 @@ fn document_prose_has_a_reading_measure_and_responsive_gutters(cx: &mut TestAppC
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn nested_table_uses_only_the_room_inside_its_quote_and_list(cx: &mut TestAppContext) {
     let source = "> - | Field |\n>   |---|\n>   | A description with spaces that wraps in its own container |\n";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
     for width in [1400., 500., 280.] {
-        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1178,11 +1178,11 @@ fn nested_table_uses_only_the_room_inside_its_quote_and_list(cx: &mut TestAppCon
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext) {
     let source = "# Title\n\nIntro `code`.\n\n- First\n  - Nested\n\n```rust\nlet x = 1;\n```\n\n> Quoted.\n\n| Field | Value |\n|---|---|\n| name | reader |\n";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
-    cx.simulate_resize(gpui::size(px(1000.), px(1400.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(1400.)));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
@@ -1190,12 +1190,12 @@ fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext
     let last = cx.debug_bounds("table").unwrap();
     cx.simulate_mouse_down(
         first.origin + point(px(0.5), px(15.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     let end = point(last.right(), last.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()
@@ -1207,22 +1207,22 @@ fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&"## Heading\n\nparagraph\n\n```rust\nlet x = 1;\n```\n\n| Field | Value |\n|---|---|\n| a | b |\n\n".repeat(25), cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(600.)));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
     preview.update(cx, |preview, cx| {
-        preview.list.scroll_to(gpui::ListOffset {
+        preview.list.scroll_to(ev_gui::ListOffset {
             item_ix: 40,
             offset_in_item: px(7.),
         });
         cx.notify();
     });
     cx.update(|window, cx| window.draw(cx).clear());
-    cx.simulate_resize(gpui::size(px(600.), px(600.)));
+    cx.simulate_resize(ev_gui::size(px(600.), px(600.)));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
@@ -1234,15 +1234,15 @@ fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn image_result_installation_preserves_reader_position(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| ready(&"paragraph\n\n".repeat(100), cx));
-    let image = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+    let image = std::sync::Arc::new(ev_gui::RenderImage::new(vec![image::Frame::new(
         image::RgbaImage::new(1, 1),
     )]));
     for result in [Ok(image), Err("Image unavailable".into())] {
         preview.update(cx, |preview, cx| {
-            preview.list.scroll_to(gpui::ListOffset {
+            preview.list.scroll_to(ev_gui::ListOffset {
                 item_ix: 40,
                 offset_in_item: px(7.),
             });
@@ -1310,12 +1310,12 @@ fn yaml_is_not_checked_as_markdown_and_fallback_keeps_body() {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
     let source = format!("{METADATA}\n\n{}", "paragraph\n\n".repeat(100));
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
     for width in [1000., 380., 800.] {
-        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1334,7 +1334,7 @@ fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
         preview.read_with(cx, |preview, _| assert!(preview.sources.is_empty()));
     }
     preview.update(cx, |preview, _| {
-        preview.list.scroll_to(gpui::ListOffset {
+        preview.list.scroll_to(ev_gui::ListOffset {
             item_ix: 40,
             offset_in_item: px(7.),
         });
@@ -1348,7 +1348,7 @@ fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn metadata_copies_as_property_rows(cx: &mut TestAppContext) {
     for (source, expected) in [
         // values stay plain.
@@ -1383,7 +1383,7 @@ fn metadata_copies_as_property_rows(cx: &mut TestAppContext) {
 
 fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
-    cx.simulate_resize(gpui::size(px(800.), px(600.)));
+    cx.simulate_resize(ev_gui::size(px(800.), px(600.)));
     cx.update(|window, cx| window.draw(cx).clear());
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
@@ -1391,17 +1391,17 @@ fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
     let key = cx.debug_bounds("frontmatter-key-0").unwrap();
     cx.simulate_mouse_down(
         point(key.left() + px(0.5), key.top() + px(8.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_mouse_move(
         point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
-        Some(gpui::MouseButton::Left),
+        Some(ev_gui::MouseButton::Left),
         Modifiers::default(),
     );
     cx.simulate_mouse_up(
         point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     cx.simulate_keystrokes("cmd-c");
@@ -1483,13 +1483,13 @@ fn image_handoff_preserves_occurrence_dimensions() {
     assert_eq!(blocks(source), markdown::parse_document(source));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("<img src='test.png' width='120'>", cx));
     preview.update(cx, |preview, cx| {
         preview.install_image(
             "test.png".into(),
-            Ok(std::sync::Arc::new(gpui::RenderImage::new(vec![
+            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(vec![
                 image::Frame::new(image::RgbaImage::new(400, 200)),
             ]))),
             cx,
@@ -1501,12 +1501,12 @@ fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     assert!(bounds.size.width <= px(markdown::document::MEASURE));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn html_table_refits_and_copies_native_cells_in_order(cx: &mut TestAppContext) {
     let source = "# Synthetic\n\n<table><thead><tr><th>Profile</th><th>Source</th></tr></thead><tbody><tr><td><pre><code>{\n  &quot;é&quot;: <strong>bold value</strong>\n}</code></pre></td><td>recipe<br>attribute</td></tr></tbody></table>";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
     for width in [1200., 600., 1000.] {
-        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
         cx.update(|window, cx| window.draw(cx).clear());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
@@ -1517,12 +1517,12 @@ fn html_table_refits_and_copies_native_cells_in_order(cx: &mut TestAppContext) {
     let last = cx.debug_bounds("table").unwrap();
     cx.simulate_mouse_down(
         first.origin + point(px(0.5), px(15.)),
-        gpui::MouseButton::Left,
+        ev_gui::MouseButton::Left,
         Modifiers::default(),
     );
     let end = point(last.right(), last.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(gpui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
     cx.simulate_keystrokes("cmd-c");
     assert_eq!(
         cx.read_from_clipboard()

@@ -4,7 +4,7 @@
 #![allow(clippy::collapsible_else_if)] // False positives in platform specific code
 #![allow(unused_mut)] // False positives in platform specific code
 
-extern crate self as gpui;
+extern crate self as ev_gui;
 
 #[macro_use]
 mod action;

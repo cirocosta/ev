@@ -1,7 +1,7 @@
 //! memory is prose, not terminal output; the original remains a disclosure.
 
+use ev_gui::{Div, Entity, ParentElement, Styled, div, prelude::*, px, relative};
 use ev_protocol::ToolCallItem;
-use gpui::{Div, Entity, ParentElement, Styled, div, prelude::*, px, relative};
 
 use super::{
     DISCLOSURE_WIDTH, MARK_WIDTH, cap, chevron, hashed, link_button, output, output_footer,

@@ -1,6 +1,6 @@
 //! Window-wide key bindings.
 
-use gpui::{Context, WeakEntity};
+use ev_gui::{Context, WeakEntity};
 
 use super::Root;
 use super::workbench::Direction;
@@ -9,12 +9,12 @@ use super::workbench::Direction;
 /// even in a view that is not drawn, so they listen app-wide.
 pub(super) fn window_keys(
     root: &WeakEntity<Root>,
-    window: gpui::AnyWindowHandle,
-    cx: &mut gpui::App,
+    window: ev_gui::AnyWindowHandle,
+    cx: &mut ev_gui::App,
 ) {
-    fn on<A: gpui::Action>(
+    fn on<A: ev_gui::Action>(
         root: &WeakEntity<Root>,
-        cx: &mut gpui::App,
+        cx: &mut ev_gui::App,
         run: fn(&mut Root, &mut Context<Root>),
     ) {
         let root = root.clone();

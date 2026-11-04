@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{TestAppContext, VisualTestContext};
+use ev_gui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
 fn draw(cx: &mut VisualTestContext) {
@@ -54,7 +54,7 @@ fn populated(view: &mut SessionView, cx: &mut Context<SessionView>) {
     cx.notify();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -68,7 +68,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1200.), px(2200.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(2200.)));
     view.update(cx, populated);
     draw(cx);
     for selector in [
@@ -86,14 +86,14 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
     let newest = cx.debug_bounds("timeline-row-0").unwrap();
     assert!(summary.bottom() <= newest.top());
     let expand = cx.debug_bounds("timeline-expand").unwrap();
-    cx.simulate_click(expand.center(), gpui::Modifiers::default());
+    cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
     draw(cx);
     assert!(cx.debug_bounds("timeline-row-5").is_some());
     view.read_with(cx, |view, _| {
         assert!(view.closed_sections.contains("Timeline expanded"));
     });
     let collapse = cx.debug_bounds("timeline-expand").unwrap();
-    cx.simulate_click(collapse.center(), gpui::Modifiers::default());
+    cx.simulate_click(collapse.center(), ev_gui::Modifiers::default());
     draw(cx);
     view.read_with(cx, |view, _| {
         assert!(!view.closed_sections.contains("Timeline expanded"));
@@ -103,7 +103,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
         );
     });
     let newest = cx.debug_bounds("timeline-row-0").unwrap();
-    cx.simulate_click(newest.center(), gpui::Modifiers::default());
+    cx.simulate_click(newest.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |view, _| {
         assert!(
             !view.at_tail.get(),
@@ -118,7 +118,7 @@ fn timeline_expands_collapses_and_reveals_recorded_source(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -132,7 +132,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1000.), px(2200.)));
+    cx.simulate_resize(ev_gui::size(px(1000.), px(2200.)));
     view.update(cx, populated);
     draw(cx);
     let inspector = cx.debug_bounds("inspector-details").unwrap();
@@ -159,7 +159,7 @@ fn timeline_empty_is_quiet_and_narrow_rows_stay_inside_inspector(cx: &mut TestAp
     assert!(cx.debug_bounds("plan-summary").is_some());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn summary_discloses_newer_activity_while_companion_catches_up(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         cx.set_global(crate::layout::Panes::default());
@@ -173,7 +173,7 @@ fn summary_discloses_newer_activity_while_companion_catches_up(cx: &mut TestAppC
             cx,
         )
     });
-    cx.simulate_resize(gpui::size(px(1200.), px(1200.)));
+    cx.simulate_resize(ev_gui::size(px(1200.), px(1200.)));
     view.update(cx, |view, cx| {
         populated(view, cx);
         view.label.as_mut().unwrap().through = 2;

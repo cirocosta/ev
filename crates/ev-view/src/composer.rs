@@ -1,7 +1,7 @@
 //! The box under a transcript where the reader writes to the session,
 //! with what waits to run above it and who has control below it.
 
-use gpui::{
+use ev_gui::{
     AnyElement, BoxShadow, ClickEvent, Corner, ElementId, Entity, Focusable, FontWeight,
     IntoElement, ParentElement, SharedString, Styled, Window, anchored, deferred, div, point,
     prelude::*, px,
@@ -66,7 +66,7 @@ impl Mode {
         }
     }
 
-    fn color(self) -> gpui::Rgba {
+    fn color(self) -> ev_gui::Rgba {
         match self {
             Self::Compose => theme::muted(),
             Self::Search | Self::Answer | Self::Comment => theme::link(),
@@ -97,7 +97,7 @@ impl Mode {
     }
 
     /// Shared contour and insets; mode remains recognizable without focus.
-    pub fn shell(self, focused: bool) -> gpui::Div {
+    pub fn shell(self, focused: bool) -> ev_gui::Div {
         div()
             .debug_selector(move || format!("composer-mode-{self:?}"))
             .w_full()
@@ -112,7 +112,7 @@ impl Mode {
             .border_color(theme::fade(self.color(), if focused { 0.55 } else { 0.3 }))
             .when(focused, |shell| {
                 shell.shadow(vec![BoxShadow {
-                    color: gpui::Hsla::from(self.color()).opacity(0.08),
+                    color: ev_gui::Hsla::from(self.color()).opacity(0.08),
                     offset: point(px(0.), px(1.)),
                     blur_radius: px(8.),
                     spread_radius: px(0.),
@@ -120,7 +120,7 @@ impl Mode {
             })
     }
 
-    pub fn row(self) -> gpui::Div {
+    pub fn row(self) -> ev_gui::Div {
         div()
             .debug_selector(|| "composer-input-row".into())
             .flex()
@@ -231,7 +231,7 @@ pub enum Dictation {
 
 pub struct Composer<'a> {
     pub editor: &'a Entity<Editor>,
-    pub send_focus: Option<gpui::FocusHandle>,
+    pub send_focus: Option<ev_gui::FocusHandle>,
     pub mode: Mode,
     pub choice: Choice<'a>,
     pub chips: Chips<'a>,
@@ -259,10 +259,10 @@ pub struct Composer<'a> {
     pub dictation: Dictation,
 }
 
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App)>;
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut ev_gui::App)>;
 
 impl Composer<'_> {
-    fn hint(&self, cx: &gpui::App) -> SharedString {
+    fn hint(&self, cx: &ev_gui::App) -> SharedString {
         match &self.chips {
             Chips::Commands { items, at } => items
                 .get(*at)
@@ -288,11 +288,11 @@ impl Composer<'_> {
 
     fn metadata(
         &self,
-        cx: &gpui::App,
-        actions: gpui::Div,
+        cx: &ev_gui::App,
+        actions: ev_gui::Div,
         destination: Option<AnyElement>,
         mode: Mode,
-    ) -> gpui::Div {
+    ) -> ev_gui::Div {
         let hint = self.hint(cx);
         let hint = if self.dictation == Dictation::Unavailable {
             Hint::Text("@ adds project or working context".into())
@@ -324,7 +324,7 @@ impl Composer<'_> {
         metadata(&self.control, settings, hint, actions, indicator)
     }
 
-    pub fn render(mut self, send: OnClick, window: &Window, cx: &gpui::App) -> AnyElement {
+    pub fn render(mut self, send: OnClick, window: &Window, cx: &ev_gui::App) -> AnyElement {
         // block stacking keeps the footer below the editor's wrapped height.
         let column = div()
             .debug_selector(|| "session-composer".into())
@@ -419,7 +419,7 @@ impl Composer<'_> {
 }
 
 /// Unavailable commands explain their prerequisite without pushing the send button offscreen.
-fn unavailable_hint(suggestion: &Suggestion) -> gpui::Div {
+fn unavailable_hint(suggestion: &Suggestion) -> ev_gui::Div {
     div()
         .debug_selector(|| "command-unavailable".into())
         .px_2()
@@ -434,7 +434,7 @@ fn unavailable_hint(suggestion: &Suggestion) -> gpui::Div {
 pub const MAX_CHIPS: usize = 12;
 
 /// One row of pill chips that clips with a fade at its right edge.
-fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gpui::Div> {
+fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &ev_gui::App) -> Option<ev_gui::Div> {
     let row = div().flex().items_center().gap_1p5().overflow_hidden();
     let row = match *chips {
         Chips::None => return None,
@@ -490,11 +490,11 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
             }))
         }
     };
-    let ground: gpui::Hsla = theme::ground().into();
-    let fade = gpui::linear_gradient(
+    let ground: ev_gui::Hsla = theme::ground().into();
+    let fade = ev_gui::linear_gradient(
         90.,
-        gpui::linear_color_stop(ground.opacity(0.), 0.),
-        gpui::linear_color_stop(ground, 1.),
+        ev_gui::linear_color_stop(ground.opacity(0.), 0.),
+        ev_gui::linear_color_stop(ground, 1.),
     );
     Some(
         div().relative().mb_1p5().child(row).child(
@@ -510,7 +510,7 @@ fn chips(chips: &Chips, view: &Entity<SessionView>, cx: &gpui::App) -> Option<gp
 }
 
 /// A pill with a hairline outline, filled only when highlighted.
-fn chip(id: impl Into<ElementId>, highlighted: bool) -> gpui::Stateful<gpui::Div> {
+fn chip(id: impl Into<ElementId>, highlighted: bool) -> ev_gui::Stateful<ev_gui::Div> {
     clickable(id)
         .h(px(24.))
         .px_2p5()
@@ -524,7 +524,7 @@ fn chip(id: impl Into<ElementId>, highlighted: bool) -> gpui::Stateful<gpui::Div
 }
 
 /// A line for input on its way or waiting to run.
-fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> gpui::Div {
+fn waiting_row(w: &Waiting, control: &Control, view: &Entity<SessionView>) -> ev_gui::Div {
     div()
         .flex()
         .items_center()
@@ -594,7 +594,7 @@ impl Waiting {
 
 /// The model and effort pickers: quiet text that opens a small menu
 /// above it.
-fn pickers(choice: &Choice) -> gpui::Div {
+fn pickers(choice: &Choice) -> ev_gui::Div {
     let picker = |which: Picker, value: &str| {
         let open = choice.open == Some(which);
         let view = choice.view.clone();
@@ -665,7 +665,7 @@ fn provider_label(provider: &str) -> &str {
     }
 }
 
-fn model_menu(choice: &Choice) -> gpui::Div {
+fn model_menu(choice: &Choice) -> ev_gui::Div {
     let groups = choice
         .models
         .providers
@@ -710,7 +710,12 @@ fn model_menu(choice: &Choice) -> gpui::Div {
 
 /// A model of the menu; `row` numbers the rows of the whole menu, as a
 /// model can repeat under several providers.
-fn model_row(choice: &Choice, provider: &str, model: &str, row: u64) -> gpui::Stateful<gpui::Div> {
+fn model_row(
+    choice: &Choice,
+    provider: &str,
+    model: &str,
+    row: u64,
+) -> ev_gui::Stateful<ev_gui::Div> {
     let view = choice.view.clone();
     let provider_name = provider.to_string();
     let value = model.to_string();
@@ -741,7 +746,7 @@ fn model_row(choice: &Choice, provider: &str, model: &str, row: u64) -> gpui::St
         )
 }
 
-fn menu_surface(view: &Entity<SessionView>) -> gpui::Div {
+fn menu_surface(view: &Entity<SessionView>) -> ev_gui::Div {
     let close = view.clone();
     div()
         .mb_1()
@@ -758,7 +763,12 @@ fn menu_surface(view: &Entity<SessionView>) -> gpui::Div {
         .on_mouse_down_out(move |_, _, cx| close.update(cx, |v, cx| v.open_picker(None, cx)))
 }
 
-fn menu(which: Picker, current: &str, options: &[String], view: &Entity<SessionView>) -> gpui::Div {
+fn menu(
+    which: Picker,
+    current: &str,
+    options: &[String],
+    view: &Entity<SessionView>,
+) -> ev_gui::Div {
     menu_surface(view).children(options.iter().map(|option| {
         let view = view.clone();
         let value = option.clone();
@@ -798,7 +808,7 @@ fn submit_button(
     send_disabled: bool,
     send: OnClick,
     label: Option<&'static str>,
-) -> gpui::Stateful<gpui::Div> {
+) -> ev_gui::Stateful<ev_gui::Div> {
     let taking = matches!(*control, Control::Other(_));
     let arrow = if send_disabled {
         theme::faint()
@@ -871,7 +881,7 @@ fn submit_button(
         .when(!send_disabled, |b| b.on_click(send))
 }
 
-fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui::Div {
+fn action_row(stop: Option<AnyElement>, send: ev_gui::Stateful<ev_gui::Div>) -> ev_gui::Div {
     div()
         .debug_selector(|| "composer-actions".into())
         .min_w_0()
@@ -888,11 +898,11 @@ fn action_row(stop: Option<AnyElement>, send: gpui::Stateful<gpui::Div>) -> gpui
 /// Model settings and context hints stay outside the input outline.
 fn metadata(
     control: &Control,
-    pickers: gpui::Div,
+    pickers: ev_gui::Div,
     hint: Hint,
-    actions: gpui::Div,
+    actions: ev_gui::Div,
     indicator: Option<AnyElement>,
-) -> gpui::Div {
+) -> ev_gui::Div {
     let has_indicator = indicator.is_some();
     let (text, mic) = match hint {
         Hint::Text(text) => (Some(text), None),
@@ -946,7 +956,7 @@ fn metadata(
             pickers
                 .pr_3()
                 .min_w(px(60.))
-                .when(!has_indicator, gpui::Styled::flex_1),
+                .when(!has_indicator, ev_gui::Styled::flex_1),
         )
         .children(indicator.map(|indicator| div().flex_none().mr_auto().pr_3().child(indicator)))
         .children(control_status(control).map(|status| {
@@ -976,9 +986,9 @@ fn footer(
     control: &Control,
     send_disabled: bool,
     send: OnClick,
-    pickers: gpui::Div,
+    pickers: ev_gui::Div,
     hint: Hint,
-) -> gpui::Div {
+) -> ev_gui::Div {
     metadata(
         control,
         pickers,
@@ -998,7 +1008,7 @@ pub fn stack(top: &str, below: &str) -> String {
 }
 
 /// A regular input, also used while a new session is being prepared.
-pub fn field(editor: &Entity<Editor>, window: &Window, cx: &gpui::App) -> gpui::Div {
+pub fn field(editor: &Entity<Editor>, window: &Window, cx: &ev_gui::App) -> ev_gui::Div {
     let focused = editor.read(cx).focus_handle(cx).is_focused(window);
     Mode::Compose
         .shell(focused)
@@ -1009,8 +1019,8 @@ pub(crate) fn input_row(
     editor: &Entity<Editor>,
     mode: Mode,
     height: f32,
-    cx: &gpui::App,
-) -> gpui::Div {
+    cx: &ev_gui::App,
+) -> ev_gui::Div {
     mode.row().child(
         div()
             .id("composer-text")
@@ -1029,7 +1039,7 @@ pub(crate) fn input_row(
 }
 
 /// Centers the composer's column at the foot of the main pane.
-pub fn center(column: gpui::Div) -> AnyElement {
+pub fn center(column: ev_gui::Div) -> AnyElement {
     div()
         .flex()
         .justify_center()
@@ -1043,7 +1053,7 @@ pub fn center(column: gpui::Div) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, IntoElement, Render, TestAppContext, Window};
+    use ev_gui::{Context, IntoElement, Render, TestAppContext, Window};
 
     #[test]
     fn modes_follow_exact_commands_then_active_session_state() {
@@ -1145,7 +1155,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn modes_share_geometry_and_contain_multiline_text_and_attachments(cx: &mut TestAppContext) {
         let (fixture, cx) = cx.add_window_view(|_, cx| FieldFixture {
             editor: cx.new(|cx| Editor::new("Send a message", cx)),
@@ -1153,7 +1163,7 @@ mod tests {
             attachment: false,
         });
         for width in [240., 624., 900.] {
-            cx.simulate_resize(gpui::size(px(width), px(400.)));
+            cx.simulate_resize(ev_gui::size(px(width), px(400.)));
             let mut initial = None;
             for mode in [
                 Mode::Compose,
@@ -1227,7 +1237,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn empty_dictation_hint_is_a_clickable_icon_not_a_sentence(cx: &mut TestAppContext) {
         let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
         let (_, cx) = cx.add_window_view(|_, _| DictationFooter(clicks.clone()));
@@ -1237,8 +1247,8 @@ mod tests {
         let send = cx.debug_bounds("composer-send-button").unwrap();
         assert_eq!(mic.size.width, px(28.));
         assert!(mic.right() <= send.left());
-        cx.simulate_click(mic.center(), gpui::Modifiers::default());
-        cx.simulate_click(mic.center(), gpui::Modifiers::default());
+        cx.simulate_click(mic.center(), ev_gui::Modifiers::default());
+        cx.simulate_click(mic.center(), ev_gui::Modifiers::default());
         assert_eq!(clicks.get(), 2);
     }
 
@@ -1262,7 +1272,7 @@ mod tests {
         cx: &mut TestAppContext,
         control: &Control,
         has_status: bool,
-    ) -> gpui::Bounds<gpui::Pixels> {
+    ) -> ev_gui::Bounds<ev_gui::Pixels> {
         let (_, cx) = cx.add_window_view(|_, _| FooterFixture(control.clone()));
         cx.update(|window, cx| window.draw(cx).clear());
         assert_eq!(
@@ -1288,7 +1298,7 @@ mod tests {
         footer
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn control_status_only_renders_for_another_controller(cx: &mut TestAppContext) {
         let free = assert_footer(cx, &Control::Free, false);
         let mine = assert_footer(cx, &Control::Mine, false);
@@ -1330,7 +1340,7 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn compact_footer_keeps_real_pickers_and_send_reachable(cx: &mut TestAppContext) {
         let sent = std::rc::Rc::new(std::cell::Cell::new(0));
         let (fixture, cx) = cx.add_window_view(|_, cx| {
@@ -1361,7 +1371,7 @@ mod tests {
                 });
                 for width in [84., 160., 240., 364., 624.] {
                     let pad = if inset { theme::READING_INSET } else { 0. };
-                    cx.simulate_resize(gpui::size(px(width + 2. * pad), px(400.)));
+                    cx.simulate_resize(ev_gui::size(px(width + 2. * pad), px(400.)));
                     cx.run_until_parked();
                     for selector in [
                         "composer-picker-Model",
@@ -1397,7 +1407,7 @@ mod tests {
                         );
                     }
                     let before = sent.get();
-                    cx.simulate_click(button.center(), gpui::Modifiers::default());
+                    cx.simulate_click(button.center(), ev_gui::Modifiers::default());
                     assert_eq!(sent.get(), before + 1);
                 }
             }

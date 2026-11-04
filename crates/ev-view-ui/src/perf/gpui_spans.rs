@@ -19,9 +19,15 @@ const SPANS: [(&str, &CStr); 3] = [
     ("dispatch_event", c"gpui event"),
 ];
 
+/// Whether `target`, a module path, is in the framework crate itself: a
+/// prefix check would also take `ev_gui_layout` and its siblings.
+fn in_framework(target: &str) -> bool {
+    target.split("::").next() == Some("ev_gui")
+}
+
 /// The name a trace gives a GPUI span, for the spans it shows.
 fn traced(meta: &Metadata<'_>) -> Option<&'static CStr> {
-    if !meta.is_span() || !meta.target().starts_with("gpui") {
+    if !meta.is_span() || !in_framework(meta.target()) {
         return None;
     }
     SPANS
@@ -92,4 +98,17 @@ impl Subscriber for Spans {
 fn name_of(span: &Id) -> &'static CStr {
     let index = span.into_u64() & ((1 << INDEX_BITS) - 1);
     SPANS[usize::try_from(index).unwrap_or(0).min(SPANS.len() - 1)].1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_framework;
+
+    #[test]
+    fn only_the_framework_crate_is_traced() {
+        assert!(in_framework("ev_gui"));
+        assert!(in_framework("ev_gui::window"));
+        assert!(!in_framework("ev_gui_layout::x"));
+        assert!(!in_framework("ev_view::window"));
+    }
 }

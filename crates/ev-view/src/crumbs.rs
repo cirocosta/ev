@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use ev_gui::{
     AnyElement, Div, ElementId, Entity, IntoElement, ParentElement, Styled, div, prelude::*, px,
 };
 
@@ -158,7 +158,7 @@ pub fn separator() -> Div {
 
 /// A crumb that clicks: muted until the pointer is over it. It keeps its
 /// width up to a cap, so the current session's title truncates first.
-pub fn link(id: impl Into<ElementId>, label: String) -> gpui::Stateful<Div> {
+pub fn link(id: impl Into<ElementId>, label: String) -> ev_gui::Stateful<Div> {
     clickable(id)
         .flex_none()
         .max_w(px(CRUMB))

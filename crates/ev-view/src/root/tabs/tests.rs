@@ -1,8 +1,8 @@
 use super::*;
 use crate::{attention::Seen, root::fixture};
-use gpui::TestAppContext;
+use ev_gui::TestAppContext;
 
-#[gpui::test]
+#[ev_gui::test]
 fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
     let key: Key = ("mac".into(), format!("{:032x}", 5));
     let (_, rx) = async_channel::bounded(1);
@@ -37,7 +37,7 @@ fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
         let prefix = cx.debug_bounds("file-session-prefix").unwrap();
         let name = cx.debug_bounds("file-name").unwrap();
         let close = cx.debug_bounds("close-conversation-tab-0").unwrap();
-        assert_eq!(tab.size, gpui::size(px(TAB), px(theme::TABS)));
+        assert_eq!(tab.size, ev_gui::size(px(TAB), px(theme::TABS)));
         assert_eq!(prefix.size.width, px(38.));
         assert_eq!(prefix.size.height, name.size.height, "single text line");
         assert!(
@@ -53,7 +53,7 @@ fn file_tab_long_session_prefix_stays_on_one_line(cx: &mut TestAppContext) {
         assert!(name.size.width > px(0.));
         assert!(name.right() <= close.left());
         assert!(close.right() <= tab.right());
-        assert_eq!(close.size, gpui::size(px(20.), px(20.)));
+        assert_eq!(close.size, ev_gui::size(px(20.), px(20.)));
         let modified = cx.debug_bounds("file-modified");
         assert_eq!(modified.is_some(), dirty);
         if let Some(modified) = modified {
@@ -252,7 +252,7 @@ fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
         assert_eq!(root.selected.as_ref(), Some(&key));
         assert_eq!(
             root.composer_focus,
-            root.session.as_ref().map(gpui::Entity::entity_id)
+            root.session.as_ref().map(ev_gui::Entity::entity_id)
         );
     });
 }
@@ -342,7 +342,7 @@ fn inactive_creation_is_subscribed_without_taking_selection() {
         assert_eq!(root.tabs.len(), 4);
     });
 }
-#[gpui::test]
+#[ev_gui::test]
 fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
@@ -366,7 +366,7 @@ fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut T
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
@@ -389,7 +389,7 @@ fn close_tab_intercepts_visible_file_before_closing_session(cx: &mut TestAppCont
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn close_tab_keeps_dirty_visible_file_and_session(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
@@ -413,7 +413,7 @@ fn close_tab_keeps_dirty_visible_file_and_session(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let (root, cx) = cx.add_window_view(|window, cx| {
@@ -432,7 +432,7 @@ fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContex
         cx.bind_keys(crate::editor::bindings());
         cx.bind_keys(crate::file_editor::bindings());
         cx.bind_keys(crate::draft_editor::bindings());
-        cx.bind_keys([gpui::KeyBinding::new(
+        cx.bind_keys([ev_gui::KeyBinding::new(
             "ctrl-g",
             crate::editor::EditDraft,
             Some("Editor && Composer"),
@@ -452,7 +452,7 @@ fn native_close_tab_action_closes_the_visible_draft_first(cx: &mut TestAppContex
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppContext) {
     let (_, rx) = async_channel::bounded(1);
     let root = cx.new(|cx| {
@@ -477,7 +477,7 @@ fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppCont
         assert_eq!(root.selected, Some(("mac".into(), "created".into())));
         assert_eq!(
             root.composer_focus,
-            root.session.as_ref().map(gpui::Entity::entity_id)
+            root.session.as_ref().map(ev_gui::Entity::entity_id)
         );
         let current = root.session.clone();
         root.open_new(

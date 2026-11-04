@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use ev_gui::{AnyElement, ElementId, Entity, IntoElement, ParentElement, Styled, div};
 use ev_protocol::{Entry, Item};
-use gpui::{AnyElement, ElementId, Entity, IntoElement, ParentElement, Styled, div};
 
 use super::drawing::column_width;
 use super::reviewing::same_item;
@@ -76,7 +76,7 @@ impl SessionView {
         id: ElementId,
         spot: Spot,
         view: &Entity<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> ev_gui::Stateful<ev_gui::Div> {
         let view = view.clone();
         comments::shown_button(
             id,
@@ -212,7 +212,9 @@ impl SessionView {
                 out.into_any_element()
             },
         )
-        .clip_height((!self.folds.text_full(key)).then(|| gpui::px(crate::cards::disclosure::CAP)))
+        .clip_height(
+            (!self.folds.text_full(key)).then(|| ev_gui::px(crate::cards::disclosure::CAP)),
+        )
         .into_any_element()
     }
 
@@ -371,7 +373,7 @@ impl SessionView {
         ix: usize,
         key: Key,
         view: &Entity<Self>,
-    ) -> impl Fn(usize, gpui::Div) -> AnyElement + use<> {
+    ) -> impl Fn(usize, ev_gui::Div) -> AnyElement + use<> {
         let view = view.clone();
         let placement = Rc::clone(&self.reviewing.placement);
         let composing = self.reviewing.composing.clone();
@@ -477,17 +479,19 @@ fn hover_handler(
     spot: Spot,
 ) -> comments::OnHover {
     let (view, hovered) = (view.clone(), Rc::clone(hovered));
-    Box::new(move |on: &bool, _: &mut gpui::Window, cx: &mut gpui::App| {
-        let was = hovered.get();
-        if *on {
-            hovered.set(Some(spot));
-        } else if was == Some(spot) {
-            hovered.set(None);
-        }
-        if hovered.get() != was {
-            view.update(cx, |_, cx| cx.notify());
-        }
-    })
+    Box::new(
+        move |on: &bool, _: &mut ev_gui::Window, cx: &mut ev_gui::App| {
+            let was = hovered.get();
+            if *on {
+                hovered.set(Some(spot));
+            } else if was == Some(spot) {
+                hovered.set(None);
+            }
+            if hovered.get() != was {
+                view.update(cx, |_, cx| cx.notify());
+            }
+        },
+    )
 }
 
 /// An anchor with the cards under it; the anchor alone when it has none.
@@ -612,7 +616,7 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext, px};
+    use ev_gui::{TestAppContext, VisualTestContext, px};
 
     use super::{BUILT, Key, SessionView};
 
@@ -635,7 +639,7 @@ mod tests {
     fn session<'a>(
         cx: &'a mut TestAppContext,
         answer: &str,
-    ) -> (gpui::Entity<SessionView>, &'a mut VisualTestContext) {
+    ) -> (ev_gui::Entity<SessionView>, &'a mut VisualTestContext) {
         let batch: Vec<_> = super::super::fixture::answer_session(1, answer)
             .into_iter()
             .map(|e| crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(e))))
@@ -661,12 +665,12 @@ mod tests {
             view.relayout(true);
             view
         });
-        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        cx.simulate_resize(ev_gui::size(px(900.), px(600.)));
         (view, cx)
     }
 
     /// Draws the transcript again, as a frame a column asks for does.
-    fn redraw(view: &gpui::Entity<SessionView>, cx: &mut VisualTestContext) {
+    fn redraw(view: &ev_gui::Entity<SessionView>, cx: &mut VisualTestContext) {
         view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
         cx.update(|window, cx| window.draw(cx).clear());
     }
@@ -684,7 +688,7 @@ mod tests {
     /// Blocks that a frame does not lay out are not built, yet the
     /// answer's selection holds every text in reading order, joined as
     /// when every block was built.
-    #[gpui::test]
+    #[ev_gui::test]
     fn blocks_built_later_keep_every_text(cx: &mut TestAppContext) {
         let (view, cx) = session(cx, &answer(300));
         let key = Key {

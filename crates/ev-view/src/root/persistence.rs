@@ -4,7 +4,7 @@ use crate::{
     session::{LocalState, SessionView},
     workbench_store::{Draft, Restored, Store},
 };
-use gpui::{Context, Entity, EntityId, FocusHandle, Task, Window};
+use ev_gui::{Context, Entity, EntityId, FocusHandle, Task, Window};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -30,7 +30,7 @@ pub(super) struct Persistence {
     last: Option<(Snapshot, BTreeMap<String, String>)>,
     quit: QuitState,
     generation: u64,
-    pub(super) window: Option<gpui::AnyWindowHandle>,
+    pub(super) window: Option<ev_gui::AnyWindowHandle>,
     recoveries: Vec<std::path::PathBuf>,
     recovery_open: bool,
     recovery_opening: u64,
@@ -234,7 +234,7 @@ impl Root {
     }
 
     /// The retained view docked beside `key`'s, if any.
-    pub(super) fn dock_target(&self, key: &Key) -> Option<&gpui::Entity<SessionView>> {
+    pub(super) fn dock_target(&self, key: &Key) -> Option<&ev_gui::Entity<SessionView>> {
         self.workbench
             .groups
             .iter()
@@ -331,7 +331,7 @@ impl Root {
         self.persistence.recovery_open
     }
 
-    fn recovery_other_modal(&self, cx: &gpui::App) -> bool {
+    fn recovery_other_modal(&self, cx: &ev_gui::App) -> bool {
         self.settings.visible
             || self.connection.is_some()
             || self.connection_wanted.is_some()
@@ -437,7 +437,7 @@ impl Root {
 
     pub(super) fn recovery_key(
         &mut self,
-        event: &gpui::KeyDownEvent,
+        event: &ev_gui::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -464,8 +464,8 @@ impl Root {
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        use gpui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
+    ) -> Option<ev_gui::AnyElement> {
+        use ev_gui::{IntoElement, ParentElement, Styled, div, prelude::*, px};
         if !self.persistence.recovery_open {
             return None;
         }
@@ -481,7 +481,7 @@ impl Root {
                 .inset_0()
                 .occlude()
                 .on_mouse_down(
-                    gpui::MouseButton::Left,
+                    ev_gui::MouseButton::Left,
                     cx.listener(|root, _, window, cx| {
                         if let Some(focus) = &root.persistence.recovery_focus {
                             window.focus(&focus.handle);
@@ -493,7 +493,7 @@ impl Root {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(gpui::hsla(0., 0., 0., 0.3))
+                .bg(ev_gui::hsla(0., 0., 0., 0.3))
                 .child(
                     div()
                         .w(width)
@@ -549,8 +549,8 @@ impl Root {
         )
     }
 
-    fn recovery_local_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        use gpui::{ParentElement, Styled, div, prelude::*};
+    fn recovery_local_rows(&self, cx: &mut Context<Self>) -> Vec<ev_gui::AnyElement> {
+        use ev_gui::{ParentElement, Styled, div, prelude::*};
         let mut local: Vec<Key> = self
             .persistence
             .pending
@@ -589,16 +589,16 @@ impl Root {
                         cx.listener(move |root, _, _, cx| root.recover_saved_draft(&recover, cx)),
                     )
             })
-            .map(gpui::IntoElement::into_any_element)
+            .map(ev_gui::IntoElement::into_any_element)
             .collect()
     }
 
     fn recovery_file_rows(
         &self,
-        width: gpui::Pixels,
+        width: ev_gui::Pixels,
         cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
-        use gpui::{ParentElement, Styled, div, prelude::*};
+    ) -> Vec<ev_gui::AnyElement> {
+        use ev_gui::{ParentElement, Styled, div, prelude::*};
         self.persistence
             .recoveries
             .iter()
@@ -667,7 +667,7 @@ impl Root {
                             })),
                     )
             })
-            .map(gpui::IntoElement::into_any_element)
+            .map(ev_gui::IntoElement::into_any_element)
             .collect()
     }
 
@@ -845,7 +845,7 @@ impl Root {
 mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
-    use gpui::{AppContext as _, TestAppContext};
+    use ev_gui::{AppContext as _, TestAppContext};
 
     #[test]
     fn workbench_load_secondary_with_recoveries_is_quiet() {
@@ -1085,7 +1085,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn unavailable_restoration_offers_cancel_and_quit_anyway(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {
@@ -1120,7 +1120,7 @@ mod tests {
         assert!(window.update(cx, |_, _, _| ()).is_err());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn quit_confirmation_is_cancelable_and_not_duplicated(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|window, cx| {

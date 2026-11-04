@@ -1,7 +1,7 @@
 //! Answering the question that waits: the draft the reader writes, its
 //! keys, and sending it.
 
-use gpui::{Context, Entity, KeyDownEvent, Subscription};
+use ev_gui::{Context, Entity, KeyDownEvent, Subscription};
 
 use super::{Key, SessionView};
 use crate::editor::{Editor, EditorEvent};
@@ -40,9 +40,9 @@ impl SessionView {
     pub(super) fn question_composer(
         &self,
         view: &Entity<Self>,
-        window: &gpui::Window,
-        cx: &gpui::App,
-    ) -> Option<gpui::AnyElement> {
+        window: &ev_gui::Window,
+        cx: &ev_gui::App,
+    ) -> Option<ev_gui::AnyElement> {
         if !self.answering() {
             return None;
         }
@@ -64,8 +64,8 @@ impl SessionView {
         ))
     }
 
-    pub(super) fn resume_question(&self, view: &Entity<Self>) -> Option<gpui::AnyElement> {
-        use gpui::{IntoElement, ParentElement, Styled, prelude::*};
+    pub(super) fn resume_question(&self, view: &Entity<Self>) -> Option<ev_gui::AnyElement> {
+        use ev_gui::{IntoElement, ParentElement, Styled, prelude::*};
         self.question_form(Key::top(0, 0), self.transcript.state.question.as_ref()?)?;
         let view = view.clone();
         Some(
@@ -289,7 +289,7 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use ev_gui::{AppContext as _, TestAppContext};
     use serde_json::json;
 
     fn question() -> ev_protocol::Question {
@@ -318,7 +318,7 @@ mod tests {
         })
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn custom_answer_changes_redraw_the_box_not_the_transcript(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (_, rx) = async_channel::unbounded();
@@ -334,14 +334,14 @@ mod tests {
             view.sync_question(cx);
             view
         });
-        let draw = |cx: &mut gpui::VisualTestContext| {
+        let draw = |cx: &mut ev_gui::VisualTestContext| {
             cx.run_until_parked();
             cx.update(|window, cx| window.draw(cx).clear());
         };
         draw(cx);
         assert!(view.read_with(cx, |view, _| view.answering()));
         let editor = view.read_with(cx, |view, _| view.asking.editor.clone());
-        let renders = |cx: &mut gpui::VisualTestContext| {
+        let renders = |cx: &mut ev_gui::VisualTestContext| {
             view.read_with(cx, |view, cx| {
                 (
                     view.panes.transcript_renders(cx),
@@ -375,7 +375,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_mode_preserves_both_drafts_and_does_not_reactivate(cx: &mut TestAppContext) {
         let view = session(cx, "ordinary message");
         view.update(cx, |view, cx| {
@@ -402,7 +402,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_steps_keep_text_and_choices_until_final_submission(cx: &mut TestAppContext) {
         let view = session(cx, "");
         view.update(cx, |view, cx| {
@@ -447,7 +447,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn removed_replaced_and_closed_questions_cannot_submit_old_answers(cx: &mut TestAppContext) {
         let view = session(cx, "");
         view.update(cx, |view, cx| {
@@ -470,7 +470,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_does_not_interrupt_plan_or_attachment_work(cx: &mut TestAppContext) {
         let view = session(cx, "");
         view.update(cx, |view, cx| {
@@ -498,14 +498,14 @@ mod tests {
 
     struct Host(Entity<SessionView>);
 
-    impl gpui::Render for Host {
+    impl ev_gui::Render for Host {
         fn render(
             &mut self,
-            _: &mut gpui::Window,
+            _: &mut ev_gui::Window,
             cx: &mut Context<Self>,
-        ) -> impl gpui::IntoElement {
-            use gpui::{ParentElement, Styled, prelude::*};
-            gpui::div()
+        ) -> impl ev_gui::IntoElement {
+            use ev_gui::{ParentElement, Styled, prelude::*};
+            ev_gui::div()
                 .on_action(
                     cx.listener(|host, action: &super::super::FindFeed, window, cx| {
                         host.0
@@ -517,11 +517,11 @@ mod tests {
         }
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_composer_fits_short_windows_and_routes_keyboard_to_visible_editor(
         cx: &mut TestAppContext,
     ) {
-        use gpui::{Focusable as _, px, size};
+        use ev_gui::{Focusable as _, px, size};
         cx.update(|cx| {
             crate::shortcuts::init(cx);
             let mut panes = crate::layout::Panes::of(cx);
@@ -589,9 +589,9 @@ mod tests {
         assert!(cx.debug_bounds("composer-field").is_some());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_editor_respects_rebound_and_unbound_composer_keys(cx: &mut TestAppContext) {
-        use gpui::KeyBinding;
+        use ev_gui::KeyBinding;
         let view = session(cx, "");
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
         cx.run_until_parked();
@@ -656,7 +656,7 @@ mod tests {
         });
         cx.simulate_keystrokes("ctrl-k");
         cx.update(|window, cx| {
-            use gpui::Focusable as _;
+            use ev_gui::Focusable as _;
             view.read_with(cx, |view, cx| {
                 assert!(
                     view.asking
@@ -669,7 +669,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn failed_answer_for_replaced_question_does_not_touch_new_draft(cx: &mut TestAppContext) {
         let view = session(cx, "");
         view.update(cx, |view, cx| {
@@ -691,9 +691,9 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn long_question_and_multiline_answer_keep_actions_visible(cx: &mut TestAppContext) {
-        use gpui::{px, size};
+        use ev_gui::{px, size};
         cx.update(|cx| {
             let mut panes = crate::layout::Panes::of(cx);
             panes.inspector_open = false;
@@ -724,9 +724,9 @@ mod tests {
         assert!(actions.top() > context.bottom());
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_option_focus_respects_rebound_and_unbound_send(cx: &mut TestAppContext) {
-        use gpui::KeyBinding;
+        use ev_gui::KeyBinding;
         let view = session(cx, "");
         let (_, cx) = cx.add_window_view(|_, _| Host(view.clone()));
         cx.run_until_parked();
@@ -769,7 +769,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn question_find_works_from_answer_and_option_focus(cx: &mut TestAppContext) {
         cx.update(|cx| {
             cx.bind_keys(crate::editor::bindings());

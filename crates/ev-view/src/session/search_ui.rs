@@ -4,11 +4,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use ev_protocol::{Entry, Item};
-use gpui::{
+use ev_gui::{
     AnyElement, Bounds, Context, Entity, Focusable, KeyDownEvent, ListOffset, ParentElement,
     Pixels, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
+use ev_protocol::{Entry, Item};
 
 use super::rows::{row_entry, stream_key};
 use super::search;
@@ -54,7 +54,7 @@ pub(super) struct State {
     query: String,
     query_capped: bool,
     intent: Intent,
-    focus: Option<gpui::FocusHandle>,
+    focus: Option<ev_gui::FocusHandle>,
     worker: search::Worker,
     _events: [Subscription; 2],
     _results: Task<()>,
@@ -627,7 +627,7 @@ impl SessionView {
         let field = Mode::Search
             .shell(state.editing)
             .debug_selector(|| "feed-search-field".into())
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(ev_gui::MouseButton::Left, move |_, window, cx| {
                 view.update(cx, |view, cx| view.start_feed_search(window, cx));
             })
             .child(
@@ -649,7 +649,7 @@ impl SessionView {
                             .font_family(theme::MONO)
                             .text_color(theme::muted())
                             .flex_none()
-                            .max_w(gpui::relative(0.5))
+                            .max_w(ev_gui::relative(0.5))
                             .truncate()
                             .child(self.feed_search_count(state)),
                     ),

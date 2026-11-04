@@ -7,7 +7,7 @@ use crate::{
     theme,
 };
 use ev_client::{Client, Endpoint, SSHAlias, SSHOperation, SSHRequest};
-use gpui::{App, Context, Entity, EventEmitter, Focusable, Render, Window, div, prelude::*, px};
+use ev_gui::{App, Context, Entity, EventEmitter, Focusable, Render, Window, div, prelude::*, px};
 use std::{
     sync::{
         Arc,
@@ -54,8 +54,8 @@ pub struct ConnectMachine {
     request: Option<SSHRequest>,
     generation: u64,
     cancelled: Arc<AtomicBool>,
-    subscriptions: Vec<gpui::Subscription>,
-    controls: [gpui::FocusHandle; 7],
+    subscriptions: Vec<ev_gui::Subscription>,
+    controls: [ev_gui::FocusHandle; 7],
 }
 impl EventEmitter<ConnectMachineEvent> for ConnectMachine {}
 fn local() -> Client {
@@ -201,7 +201,7 @@ impl ConnectMachine {
             }
         }
     }
-    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &ev_gui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event.keystroke.key.as_str() {
             "escape" => self.close(cx),
             "tab" => self.focus_next(event.keystroke.modifiers.shift, window, cx),
@@ -428,7 +428,7 @@ impl ConnectMachine {
         std::thread::spawn(move || poll_operation(&request, &cancelled, &tx));
         cx.spawn(async move |this, cx| {
             loop {
-                gpui::Timer::after(Duration::from_millis(100)).await;
+                ev_gui::Timer::after(Duration::from_millis(100)).await;
                 let mut finished = false;
                 while let Ok(result) = rx.try_recv() {
                     let updated = this.update(cx, |this, cx| this.receive(generation, result, cx));
@@ -553,7 +553,7 @@ impl Drop for ConnectMachine {
     }
 }
 impl ConnectMachine {
-    fn suggestions(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn suggestions(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let matches = self.matches(cx);
         let mut panel =
             div()
@@ -600,7 +600,7 @@ impl ConnectMachine {
                             .gap_1()
                             .child(
                                 div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .font_weight(ev_gui::FontWeight::SEMIBOLD)
                                     .child(alias.host.clone()),
                             )
                             .child(
@@ -647,7 +647,7 @@ impl ConnectMachine {
                     })),
             )
     }
-    fn setup_confirmation(&self, op: &SSHOperation, cx: &mut Context<Self>) -> gpui::Div {
+    fn setup_confirmation(&self, op: &SSHOperation, cx: &mut Context<Self>) -> ev_gui::Div {
         let install = op.state == "needs_install";
         let text = if install {
             format!(
@@ -696,7 +696,7 @@ impl ConnectMachine {
     }
 }
 impl ConnectMachine {
-    fn progress(&self) -> gpui::Stateful<gpui::Div> {
+    fn progress(&self) -> ev_gui::Stateful<ev_gui::Div> {
         div()
             .id("ssh-progress")
             .debug_selector(|| "ssh-progress".into())
@@ -710,7 +710,7 @@ impl ConnectMachine {
                     .flex_col()
                     .gap_1()
                     .when(self.activity == Activity::Working, |row| {
-                        row.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
+                        row.child(div().font_weight(ev_gui::FontWeight::SEMIBOLD).child(
                             match self.operation.as_ref().map_or("", |o| o.phase.as_str()) {
                                 "checking" => "Checking compatibility",
                                 "installing" | "transferring" | "uploading" => "Transferring Ev",
@@ -723,7 +723,7 @@ impl ConnectMachine {
                     .child(self.message.clone()),
             )
     }
-    fn footer(&self, can_connect: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn footer(&self, can_connect: bool, cx: &mut Context<Self>) -> ev_gui::Div {
         div().child(
             div()
                 .flex()
@@ -784,7 +784,7 @@ impl Render for ConnectMachine {
         let mut panel = div().id("connect-machine").debug_selector(|| "connect-machine".into()).capture_key_down(cx.listener(Self::key))
             .capture_action(cx.listener(|this, _: &crate::editor::Complete, window, cx| this.focus_next(false, window, cx)))
             .w(px(560.)).p_6().flex().flex_col().gap_4().rounded_xl().bg(theme::raised()).border_1().border_color(theme::border()).text_color(theme::text()).text_size(px(13.))
-            .child(div().flex().items_center().gap_3().child(icons::icon(Icon::Server, 24., theme::muted())).child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Connect a machine")))
+            .child(div().flex().items_center().gap_3().child(icons::icon(Icon::Server, 24., theme::muted())).child(div().text_size(px(20.)).font_weight(ev_gui::FontWeight::SEMIBOLD).child("Connect a machine")))
             .child(div().text_color(theme::muted()).child("Use an SSH alias or user@host. Connect checks Ev without changing the remote machine."))
             .child(div().id("ssh-host").debug_selector(|| "ssh-host".into()).child(forms::input(&self.fields[0], 36.)));
         if self.activity == Activity::Editing && setup.is_none() {
@@ -843,8 +843,8 @@ impl Render for ConnectMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[gpui::test]
-    fn hiding_advanced_keeps_escape_routed_to_dialog(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn hiding_advanced_keeps_escape_routed_to_dialog(cx: &mut ev_gui::TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| ConnectMachine::new(false, cx));
         let closed = std::rc::Rc::new(std::cell::Cell::new(false));
         let observed = closed.clone();
@@ -857,7 +857,7 @@ mod tests {
         });
         cx.run_until_parked();
         let bounds = cx.debug_bounds("ssh-advanced").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
             form.read_with(cx, |form, cx| {
@@ -866,7 +866,7 @@ mod tests {
             });
         });
         let bounds = cx.debug_bounds("ssh-advanced").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.simulate_keystrokes("escape");
         assert!(
@@ -875,8 +875,8 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn editing_setup_returns_focus_to_visible_host(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn editing_setup_returns_focus_to_visible_host(cx: &mut ev_gui::TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| ConnectMachine::new(false, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -892,7 +892,7 @@ mod tests {
         });
         cx.run_until_parked();
         let bounds = cx.debug_bounds("ssh-edit").unwrap();
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         cx.update(|window, cx| {
             form.read_with(cx, |form, cx| {
@@ -918,8 +918,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn keyboard_editing_setup_returns_focus_to_host(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn keyboard_editing_setup_returns_focus_to_host(cx: &mut ev_gui::TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| ConnectMachine::new(false, cx));
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -945,8 +945,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn enter_cannot_confirm_remote_setup(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn enter_cannot_confirm_remote_setup(cx: &mut ev_gui::TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| ConnectMachine::new(false, cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -982,8 +982,8 @@ mod tests {
             assert_eq!(form.generation, 1);
         });
     }
-    #[gpui::test]
-    fn search_arrows_and_tab_keep_native_focus(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn search_arrows_and_tab_keep_native_focus(cx: &mut ev_gui::TestAppContext) {
         let (form, cx) = cx.add_window_view(|_, cx| ConnectMachine::new(false, cx));
         cx.update(|_, cx| {
             cx.bind_keys(crate::editor::bindings());
@@ -1027,7 +1027,7 @@ mod tests {
     }
     #[test]
     fn ready_waits_for_persistence_and_preserves_save_errors() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let form = cx.new(|cx| ConnectMachine::new(false, cx));
         form.update(&mut cx, |form, cx| {
             form.fields[0].update(cx, |e, cx| e.set_text("draft", cx));
@@ -1055,7 +1055,7 @@ mod tests {
     }
     #[test]
     fn old_generations_cannot_save_or_replace_current_errors() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let form = cx.new(|cx| ConnectMachine::new(false, cx));
         form.update(&mut cx, |form, cx| {
             form.generation = 2;
@@ -1076,7 +1076,7 @@ mod tests {
     }
     #[test]
     fn manual_entry_never_substitutes_a_matching_alias() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let form = cx.new(|cx| ConnectMachine::new(false, cx));
         form.update(&mut cx, |form, cx| {
             form.aliases = vec![SSHAlias {
@@ -1092,7 +1092,7 @@ mod tests {
     }
     #[test]
     fn saving_cannot_be_closed_and_retry_does_not_recheck() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let form = cx.new(|cx| ConnectMachine::new(false, cx));
         form.update(&mut cx, |form, cx| {
             form.receive(
@@ -1120,7 +1120,7 @@ mod tests {
     }
     #[test]
     fn invalid_advanced_fields_fail_before_any_ssh_operation() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let form = cx.new(|cx| ConnectMachine::new(false, cx));
         form.update(&mut cx, |form, cx| {
             form.fields[0].update(cx, |e, cx| e.set_text("buildbox", cx));

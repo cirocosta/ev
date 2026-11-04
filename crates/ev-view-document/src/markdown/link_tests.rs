@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+use ev_gui::{Modifiers, TestAppContext, VisualTestContext, point};
 use std::cell::RefCell;
 
 struct LinkDocument {
@@ -34,7 +34,7 @@ fn click(cx: &mut VisualTestContext, x: f32, y: f32) {
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn ordinary_markdown_link_opens_browser(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -46,7 +46,7 @@ fn ordinary_markdown_link_opens_browser(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn code_label_link_opens_browser(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -57,7 +57,7 @@ fn code_label_link_opens_browser(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/code"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn link_next_to_code_opens_but_code_does_not(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -73,7 +73,7 @@ fn link_next_to_code_opens_but_code_does_not(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn table_header_and_code_cell_links_open_browser(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -89,7 +89,7 @@ fn table_header_and_code_cell_links_open_browser(cx: &mut TestAppContext) {
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/cell"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn internal_ref_and_browser_link_keep_distinct_targets(cx: &mut TestAppContext) {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let recorded = opened.clone();
@@ -123,7 +123,7 @@ fn internal_ref_and_browser_link_keep_distinct_targets(cx: &mut TestAppContext) 
     assert_eq!(*opened.borrow(), vec![0]);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn repeated_labels_do_not_share_pending_clicks(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -137,22 +137,22 @@ fn repeated_labels_do_not_share_pending_clicks(cx: &mut TestAppContext) {
 }
 
 fn release_on_other_link(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32)) {
-    cx.simulate_event(gpui::MouseDownEvent {
+    cx.simulate_event(ev_gui::MouseDownEvent {
         position: point(px(from.0), px(from.1)),
-        button: gpui::MouseButton::Left,
+        button: ev_gui::MouseButton::Left,
         click_count: 1,
         ..Default::default()
     });
-    cx.simulate_event(gpui::MouseUpEvent {
+    cx.simulate_event(ev_gui::MouseUpEvent {
         position: point(px(to.0), px(to.1)),
-        button: gpui::MouseButton::Left,
+        button: ev_gui::MouseButton::Left,
         click_count: 1,
         ..Default::default()
     });
     cx.run_until_parked();
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn repeated_labels_in_table_cells_do_not_share_pending_clicks(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -165,7 +165,7 @@ fn repeated_labels_in_table_cells_do_not_share_pending_clicks(cx: &mut TestAppCo
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/b"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn repeated_labels_in_table_rows_do_not_share_pending_clicks(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -178,7 +178,7 @@ fn repeated_labels_in_table_rows_do_not_share_pending_clicks(cx: &mut TestAppCon
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/b"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn repeated_labels_in_list_items_do_not_share_pending_clicks(cx: &mut TestAppContext) {
     let cx = document(
         cx,
@@ -191,7 +191,7 @@ fn repeated_labels_in_list_items_do_not_share_pending_clicks(cx: &mut TestAppCon
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/b"));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn unsupported_link_schemes_never_launch(cx: &mut TestAppContext) {
     for url in [
         "file:///tmp/private",

@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 ev-view-ui = { path = "../ev-view-ui" }
-gpui.workspace = true
+ev-gui.workspace = true
 unicode-segmentation.workspace = true
 # bundled incremental grammars cover editor syntax without an LSP or hand lexer.
 tree-sitter = "0.26"
@@ -22,7 +22,7 @@ tree-sitter-bash = "0.25"
 tree-sitter-md = "0.5"
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+ev-gui = { workspace = true, features = ["test-support"] }
 
 [features]
 test-support = []

@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use gpui::{
+use ev_gui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -160,7 +160,7 @@ pub struct Editor {
     text: String,
     mentions: Vec<Mention>,
     revealed: Option<(u64, usize)>,
-    composer_scroll: Option<gpui::ScrollHandle>,
+    composer_scroll: Option<ev_gui::ScrollHandle>,
     placeholder: SharedString,
     selected: Range<usize>,
     reversed: bool,
@@ -178,7 +178,7 @@ pub struct Editor {
     suggesting: bool,
     /// Images pasted and not yet taken; `None` when the owner takes no
     /// images.
-    pasted: Option<Vec<gpui::Image>>,
+    pasted: Option<Vec<ev_gui::Image>>,
     dictation: Option<dictating::Transaction>,
 }
 
@@ -231,13 +231,13 @@ impl Editor {
     /// uses the customizable composer commands instead of legacy submit keys.
     pub fn composer(mut self) -> Self {
         self.key_context = "Editor Composer";
-        self.composer_scroll = Some(gpui::ScrollHandle::new());
+        self.composer_scroll = Some(ev_gui::ScrollHandle::new());
         self
     }
 
     /// track this handle on the composer's capped scroll parent for caret reveal.
     /// other editor modes keep their existing scrolling behavior.
-    pub fn composer_scroll_handle(&self) -> Option<gpui::ScrollHandle> {
+    pub fn composer_scroll_handle(&self) -> Option<ev_gui::ScrollHandle> {
         (self.key_context == "Editor Composer" && matches!(self.lines, Lines::Multiple))
             .then(|| self.composer_scroll.clone())
             .flatten()
@@ -249,7 +249,7 @@ impl Editor {
         }
         if self.provisional_range().is_some() {
             drop(window.prompt(
-                gpui::PromptLevel::Info,
+                ev_gui::PromptLevel::Info,
                 "Finish dictation or text composition before opening the draft editor.",
                 None,
                 &["OK"],
@@ -318,7 +318,7 @@ impl Editor {
     }
 
     /// The images pasted since the last call.
-    pub fn take_pasted(&mut self) -> Vec<gpui::Image> {
+    pub fn take_pasted(&mut self) -> Vec<ev_gui::Image> {
         self.pasted.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
@@ -737,8 +737,8 @@ impl Editor {
         let images: Vec<_> = item
             .into_entries()
             .filter_map(|entry| match entry {
-                gpui::ClipboardEntry::Image(image) => Some(image),
-                gpui::ClipboardEntry::String(_) => None,
+                ev_gui::ClipboardEntry::Image(image) => Some(image),
+                ev_gui::ClipboardEntry::String(_) => None,
             })
             .collect();
         if let Some(pasted) = self.pasted.as_mut()
@@ -1162,7 +1162,7 @@ impl EditorElement {
     fn prepare(&self, window: &Window, cx: &App) -> Prepared {
         let editor = self.editor.read(cx);
         let style = window.text_style();
-        let (text, color): (SharedString, gpui::Hsla) = if editor.text.is_empty() {
+        let (text, color): (SharedString, ev_gui::Hsla) = if editor.text.is_empty() {
             (editor.placeholder.clone(), theme::faint().into())
         } else {
             (
@@ -1314,7 +1314,7 @@ impl Element for EditorElement {
             let caret = Bounds::new(shaped.bounds.origin + at, size(px(1.5), line_height));
             (Some(fill(caret, theme::accent())), Vec::new())
         } else {
-            let color = gpui::Hsla::from(theme::link()).opacity(0.25);
+            let color = ev_gui::Hsla::from(theme::link()).opacity(0.25);
             let rects = shaped
                 .cover(&editor.selected)
                 .into_iter()
@@ -1497,8 +1497,8 @@ impl Render for Editor {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn secret_editor_masks_frames_and_does_not_copy_or_cut(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn secret_editor_masks_frames_and_does_not_copy_or_cut(cx: &mut ev_gui::TestAppContext) {
         let (editor, cx) =
             cx.add_window_view(|_, cx| Editor::new("Key", cx).single_line().secret());
         cx.update(|window, cx| {
@@ -1517,8 +1517,8 @@ mod tests {
             assert!(cx.read_from_clipboard().is_none());
         });
     }
-    #[gpui::test]
-    fn draft_save_rejects_stale_disabled_and_provisional_origins(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn draft_save_rejects_stale_disabled_and_provisional_origins(cx: &mut ev_gui::TestAppContext) {
         cx.new(|cx| {
             let mut editor = Editor::new("", cx).composer();
             editor.set_text("original", cx);

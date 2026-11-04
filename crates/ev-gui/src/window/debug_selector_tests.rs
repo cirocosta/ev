@@ -1,6 +1,6 @@
 use crate::{
-    self as gpui, AnyView, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
-    Window, div, prelude::*, px,
+    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, TestAppContext,
+    VisualTestContext, Window, div, prelude::*, px,
 };
 
 struct Child {
@@ -53,7 +53,7 @@ impl Render for Parent {
                 let view = AnyView::from(child);
                 if self.cached {
                     view.cached(
-                        gpui::StyleRefinement::default()
+                        ev_gui::StyleRefinement::default()
                             .ml(px(self.offset))
                             .w(px(self.width))
                             .h(px(50.)),
@@ -78,7 +78,7 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear());
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cached_debug_selector_survives_ordinary_draws(cx: &mut TestAppContext) {
     let (parent, cx) =
         cx.add_window_view(|_, cx| Parent::new(cx.new(|_| Child { renders: 0 }), true));
@@ -113,17 +113,17 @@ fn removed_selector(cx: &mut TestAppContext, cached: bool) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn removed_fresh_debug_selector_is_absent_on_both_frame_buffers(cx: &mut TestAppContext) {
     removed_selector(cx, false);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn removed_cached_debug_selector_is_absent_on_both_frame_buffers(cx: &mut TestAppContext) {
     removed_selector(cx, true);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cached_debug_selector_tracks_moved_and_resized_bounds(cx: &mut TestAppContext) {
     let (parent, cx) =
         cx.add_window_view(|_, cx| Parent::new(cx.new(|_| Child { renders: 0 }), true));
@@ -150,7 +150,7 @@ fn cached_debug_selector_tracks_moved_and_resized_bounds(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn reused_debug_selector_does_not_retain_removed_sibling(cx: &mut TestAppContext) {
     let (parent, cx) = cx.add_window_view(|_, cx| {
         let mut parent = Parent::new(cx.new(|_| Child { renders: 0 }), true);
@@ -176,7 +176,7 @@ fn reused_debug_selector_does_not_retain_removed_sibling(cx: &mut TestAppContext
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn duplicate_debug_selector_uses_last_paint_across_cache_replay(cx: &mut TestAppContext) {
     let (parent, cx) = cx.add_window_view(|_, cx| {
         let mut parent = Parent::new(cx.new(|_| Child { renders: 0 }), true);

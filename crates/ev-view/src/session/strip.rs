@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, Entity, Window};
+use ev_gui::{AnyElement, Context, Entity, Window};
 
 use super::SessionView;
 use crate::flame;
@@ -147,7 +147,7 @@ impl SessionView {
     /// cheapest pane, which draws the session view again but not the
     /// transcript, the inspector and the box, as notifying the session
     /// view itself would.
-    pub(super) fn timeline_frame(&self) -> gpui::EntityId {
+    pub(super) fn timeline_frame(&self) -> ev_gui::EntityId {
         self.panes.bar_id()
     }
 

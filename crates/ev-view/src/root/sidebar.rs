@@ -5,7 +5,7 @@
 use std::fmt;
 
 use ev_client::SessionInfo;
-use gpui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
+use ev_gui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, prelude::*, px};
 
 use super::Root;
 use super::ancestry::Forest;
@@ -160,7 +160,7 @@ impl Root {
             .tab_index(0)
             .on_hover(cx.listener(|root, on: &bool, _, cx| root.hold_session_order(*on, cx)))
             .on_mouse_down(
-                gpui::MouseButton::Left,
+                ev_gui::MouseButton::Left,
                 cx.listener(|root, _, window, _| {
                     if !window.default_prevented() {
                         window.focus(&root.sidebar_focus);

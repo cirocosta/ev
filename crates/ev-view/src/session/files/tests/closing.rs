@@ -1,17 +1,17 @@
 use super::*;
-use gpui::Focusable as _;
+use ev_gui::Focusable as _;
 
-fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+fn click(cx: &mut ev_gui::VisualTestContext, selector: &'static str) {
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear();
     });
     let at = cx.debug_bounds(selector).expect(selector).center();
-    cx.simulate_click(at, gpui::Modifiers::default());
+    cx.simulate_click(at, ev_gui::Modifiers::default());
     cx.run_until_parked();
 }
 
-fn assert_composer_focused(view: &Entity<SessionView>, cx: &mut gpui::VisualTestContext) {
+fn assert_composer_focused(view: &Entity<SessionView>, cx: &mut ev_gui::VisualTestContext) {
     cx.update(|window, cx| {
         let v = view.read(cx);
         assert!(v.files.target.is_none());
@@ -21,7 +21,7 @@ fn assert_composer_focused(view: &Entity<SessionView>, cx: &mut gpui::VisualTest
 
 fn save_server(
     view: &Entity<SessionView>,
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) -> std::thread::JoinHandle<String> {
     let (client, worker) = server(&FileContent {
         git_head: None,
@@ -33,8 +33,8 @@ fn save_server(
     worker
 }
 
-#[gpui::test]
-fn hidden_save_and_close_preserves_changes(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn hidden_save_and_close_preserves_changes(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     let worker = save_server(&view, cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -53,9 +53,9 @@ fn hidden_save_and_close_preserves_changes(cx: &mut gpui::TestAppContext) {
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn close_confirmation_cancel_keeps_file_and_discard_focuses_composer(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let view = view(cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -92,8 +92,8 @@ fn close_confirmation_cancel_keeps_file_and_discard_focuses_composer(
     assert_composer_focused(&view, cx);
 }
 
-#[gpui::test]
-fn close_confirmation_save_focuses_composer(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn close_confirmation_save_focuses_composer(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     let worker = save_server(&view, cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -107,8 +107,8 @@ fn close_confirmation_save_focuses_composer(cx: &mut gpui::TestAppContext) {
     assert_composer_focused(&view, cx);
 }
 
-#[gpui::test]
-fn async_close_does_not_steal_focus_moved_after_save_intent(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn async_close_does_not_steal_focus_moved_after_save_intent(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     let worker = save_server(&view, cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -123,8 +123,8 @@ fn async_close_does_not_steal_focus_moved_after_save_intent(cx: &mut gpui::TestA
     cx.update(|window, _| assert!(other.is_focused(window)));
 }
 
-#[gpui::test]
-fn async_close_with_unchanged_focus_restores_composer(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn async_close_with_unchanged_focus_restores_composer(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     let worker = save_server(&view, cx);
     let (_, cx) = cx.add_window_view(|_, _| FileSession(view.clone()));
@@ -144,8 +144,8 @@ fn async_close_with_unchanged_focus_restores_composer(cx: &mut gpui::TestAppCont
     assert_composer_focused(&view, cx);
 }
 
-#[gpui::test]
-fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     view.update(cx, |v, cx| {
         v.files.visible = false;
@@ -208,8 +208,10 @@ fn force_quit_restores_confirmed_conversation_search_focus(cx: &mut gpui::TestAp
     });
 }
 
-#[gpui::test]
-fn file_failures_keep_drafts_and_offer_operation_specific_recovery(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn file_failures_keep_drafts_and_offer_operation_specific_recovery(
+    cx: &mut ev_gui::TestAppContext,
+) {
     for failure in ["load", "save", "claim"] {
         let view = view(cx);
         view.update(cx, |v, cx| v.surface_mode(true, true, cx));
@@ -278,8 +280,8 @@ fn file_failures_keep_drafts_and_offer_operation_specific_recovery(cx: &mut gpui
     }
 }
 
-#[gpui::test]
-fn connection_recovery_depends_on_pending_operation(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn connection_recovery_depends_on_pending_operation(cx: &mut ev_gui::TestAppContext) {
     for (operation, notice) in [
         (Operation::Idle, ""),
         (
@@ -340,8 +342,8 @@ fn connection_recovery_depends_on_pending_operation(cx: &mut gpui::TestAppContex
     }
 }
 
-#[gpui::test]
-fn recovery_actions_replace_the_removed_overflow(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn recovery_actions_replace_the_removed_overflow(cx: &mut ev_gui::TestAppContext) {
     let view = view(cx);
     view.update(cx, |v, cx| {
         v.surface_mode(true, true, cx);

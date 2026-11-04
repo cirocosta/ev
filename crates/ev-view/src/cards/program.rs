@@ -208,8 +208,8 @@ struct FullSource {
     view: Entity<SessionView>,
 }
 
-impl gpui::RenderOnce for FullSource {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+impl ev_gui::RenderOnce for FullSource {
+    fn render(self, _: &mut ev_gui::Window, cx: &mut ev_gui::App) -> impl IntoElement {
         let Self { key, full, view } = self;
         // list rows are replaced when their height changes; focus belongs to the call.
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));

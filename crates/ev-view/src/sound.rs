@@ -178,7 +178,7 @@ impl Enabled {
 #[cfg(target_os = "macos")]
 mod service {
     use super::{Cue, Enabled, Queue, duration, files, macos};
-    use gpui::BorrowAppContext;
+    use ev_gui::BorrowAppContext;
     use std::sync::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
@@ -212,7 +212,7 @@ mod service {
         worker: Option<JoinHandle<()>>,
     }
 
-    impl gpui::Global for Sounds {}
+    impl ev_gui::Global for Sounds {}
 
     impl Sounds {
         fn start() -> Self {
@@ -329,7 +329,7 @@ mod service {
     }
 
     impl Dictation {
-        pub fn new(cx: &gpui::App) -> Self {
+        pub fn new(cx: &ev_gui::App) -> Self {
             let Some(requests) = cx.try_global::<Sounds>().and_then(|s| s.requests.as_ref()) else {
                 return Self::default();
             };
@@ -363,7 +363,7 @@ mod service {
     }
 
     /// Only normal window startup calls this, never shared setup, tests or perf.
-    pub fn init(cx: &mut gpui::App) {
+    pub fn init(cx: &mut ev_gui::App) {
         let enabled = std::env::var_os("EV_VIEW_SOUNDS").is_none_or(|v| v != "0");
         cx.set_global(if enabled {
             Sounds::start()
@@ -384,7 +384,7 @@ mod service {
         .detach();
     }
 
-    pub fn notify(n: &ev_client::Notification, cx: &gpui::App) {
+    pub fn notify(n: &ev_client::Notification, cx: &ev_gui::App) {
         if let Some(cue) = super::cue(n)
             && let Some(sounds) = cx.try_global::<Sounds>()
             && let Some(requests) = &sounds.requests
@@ -394,7 +394,7 @@ mod service {
     }
 
     #[cfg(test)]
-    pub fn test_sink(cx: &mut gpui::App) -> impl Fn() -> Option<Cue> + use<> {
+    pub fn test_sink(cx: &mut ev_gui::App) -> impl Fn() -> Option<Cue> + use<> {
         let (wake, rx) = mpsc::sync_channel(1);
         let pending = Arc::new(AtomicU8::new(0));
         let microphone = Arc::new(AtomicU64::new(0));
@@ -427,9 +427,9 @@ mod service {
     mod tests {
         use super::*;
 
-        #[gpui::test]
+        #[ev_gui::test]
         fn late_canceled_helper_cannot_sound_a_cut_during_new_recording(
-            cx: &mut gpui::TestAppContext,
+            cx: &mut ev_gui::TestAppContext,
         ) {
             let (take, mut old, mut new) = cx.update(|cx| {
                 let take = super::test_sink(cx);
@@ -445,9 +445,9 @@ mod service {
             assert_eq!(take(), Some(Cue::DictationStop));
         }
 
-        #[gpui::test]
+        #[ev_gui::test]
         fn helper_cues_coalesce_to_latest_state_and_do_not_keep_service_alive(
-            cx: &mut gpui::TestAppContext,
+            cx: &mut ev_gui::TestAppContext,
         ) {
             let (take, mut cues) = cx.update(|cx| {
                 let take = super::test_sink(cx);
@@ -542,16 +542,16 @@ pub use service::test_sink;
 pub use service::{Dictation, init, notify};
 
 #[cfg(not(target_os = "macos"))]
-pub fn init(_: &mut gpui::App) {}
+pub fn init(_: &mut ev_gui::App) {}
 #[cfg(not(target_os = "macos"))]
-pub fn notify(_: &Notification, _: &gpui::App) {}
+pub fn notify(_: &Notification, _: &ev_gui::App) {}
 
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub struct Dictation;
 #[cfg(not(target_os = "macos"))]
 impl Dictation {
-    pub fn new(_: &gpui::App) -> Self {
+    pub fn new(_: &ev_gui::App) -> Self {
         Self
     }
     #[allow(clippy::unused_self)] // the macOS cue player's signature

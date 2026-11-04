@@ -2,7 +2,7 @@
 //! transcript in the middle, and its details on the right.
 
 use ev_client::{Client, SessionInfo};
-use gpui::{
+use ev_gui::{
     AppContext as _, Context, Entity, FocusHandle, ListAlignment, ListState, Pixels, Point,
     Subscription, Task, Window, actions, px,
 };
@@ -138,7 +138,7 @@ pub struct Root {
     /// New sessions the servers still prepare, oldest first.
     setups: Vec<starting::Setup>,
     /// The view whose box takes the focus at the next frame.
-    composer_focus: Option<gpui::EntityId>,
+    composer_focus: Option<ev_gui::EntityId>,
     directory_session: Option<Entity<crate::directory_session::DirectorySession>>,
     new_session: Option<Entity<crate::new_session::NewSession>>,
     work_project_manager: Option<Entity<crate::work_project_manager::Manager>>,
@@ -155,15 +155,15 @@ pub struct Root {
     /// Open conversations in the order the reader opened them.
     tabs: Vec<Key>,
     workbench: workbench::Workbench,
-    workbench_scroll: gpui::ScrollHandle,
+    workbench_scroll: ev_gui::ScrollHandle,
     column_reveal: std::cell::RefCell<Option<Key>>,
     persistence: persistence::Persistence,
     fork_recovery: fork_recovery::Recovery,
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
-    peer_tab_scroll: HashMap<u64, gpui::ScrollHandle>,
-    tab_scroll: gpui::ScrollHandle,
+    peer_tab_scroll: HashMap<u64, ev_gui::ScrollHandle>,
+    tab_scroll: ev_gui::ScrollHandle,
     /// reveal after the mounted strip has established its viewport.
     tab_reveal: Option<Key>,
     /// Open conversations, the one used last at the end.
@@ -182,7 +182,7 @@ pub struct Root {
     connection: Option<connect::Surface>,
     connection_return: Option<FocusHandle>,
     connection_wanted: Option<bool>,
-    connection_selection: Option<(gpui::EntityId, String)>,
+    connection_selection: Option<(ev_gui::EntityId, String)>,
     /// Sessions whose subagents show under them, by machine and id.
     unfolded: HashSet<Key>,
     expanded_children: HashSet<Key>,
@@ -232,8 +232,8 @@ pub struct Root {
     hover: Option<Hover>,
     card: Option<Hover>,
     card_hovered: bool,
-    card_context: Option<gpui::WeakEntity<crate::question::QuestionContext>>,
-    card_context_subscription: Option<gpui::Subscription>,
+    card_context: Option<ev_gui::WeakEntity<crate::question::QuestionContext>>,
+    card_context_subscription: Option<ev_gui::Subscription>,
     /// The context menu's session, and where the pointer opened it.
     menu: Option<(Key, Point<Pixels>)>,
     menu_mode: card::MenuMode,
@@ -272,24 +272,24 @@ pub struct Root {
     voice: Option<Entity<crate::voice::Voice>>,
     /// A view that stands in for a session in tests.
     #[cfg(test)]
-    probe: Option<gpui::AnyView>,
+    probe: Option<ev_gui::AnyView>,
     refresh: Option<crate::feed::Refresh>,
     _machines: Task<()>,
 }
 
 type Bound = (
     Rc<HashSet<Key>>,
-    Vec<(gpui::EntityId, Option<gpui::EntityId>)>,
+    Vec<(ev_gui::EntityId, Option<ev_gui::EntityId>)>,
 );
 
 /// The main window's root, which Quit asks about file drafts from any
 /// window.
-struct MainWindow(gpui::WeakEntity<Root>);
+struct MainWindow(ev_gui::WeakEntity<Root>);
 
-impl gpui::Global for MainWindow {}
+impl ev_gui::Global for MainWindow {}
 
 /// Whether unsaved drafts in the main window keep the app open.
-pub fn keep_drafts(cx: &mut gpui::App) -> bool {
+pub fn keep_drafts(cx: &mut ev_gui::App) -> bool {
     let Some(root) = cx.try_global::<MainWindow>().and_then(|w| w.0.upgrade()) else {
         return false;
     };
@@ -493,7 +493,7 @@ impl Root {
             file_tabs: HashMap::new(),
             tabs: Vec::new(),
             workbench: workbench::Workbench::default(),
-            workbench_scroll: gpui::ScrollHandle::new(),
+            workbench_scroll: ev_gui::ScrollHandle::new(),
             column_reveal: std::cell::RefCell::default(),
             persistence: persistence::Persistence::default(),
             fork_recovery: fork_recovery::Recovery::default(),
@@ -503,7 +503,7 @@ impl Root {
             tab_view: None,
             peer_tab_views: HashMap::new(),
             peer_tab_scroll: HashMap::new(),
-            tab_scroll: gpui::ScrollHandle::new(),
+            tab_scroll: ev_gui::ScrollHandle::new(),
             tab_reveal: None,
             tab_used: Vec::new(),
             page: None,
@@ -679,7 +679,7 @@ impl Root {
             let answer = window.update(cx, |_, window, _| {
                 window.activate_window();
                 window.prompt(
-                    gpui::PromptLevel::Warning,
+                    ev_gui::PromptLevel::Warning,
                     if close_window {
                         "Close anyway?"
                     } else {
@@ -715,7 +715,7 @@ impl Root {
             .update(cx, |inbox, cx| inbox.report(kind, title, detail.into(), cx));
     }
 
-    pub fn has_dirty_files(&self, cx: &gpui::App) -> bool {
+    pub fn has_dirty_files(&self, cx: &ev_gui::App) -> bool {
         self.retained
             .values()
             .any(|view| view.read(cx).file_blocks_close(cx))
@@ -993,7 +993,7 @@ mod attention_tests {
 
     #[test]
     fn reviewed_parent_leaves_no_subagent_completion_badge() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let parent = fixture::session(5);
@@ -1036,7 +1036,7 @@ mod file_retention_tests {
 
     #[test]
     fn switching_and_pages_retain_open_conversation_views() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         let (_, rx) = async_channel::bounded(1);
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);

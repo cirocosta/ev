@@ -67,7 +67,12 @@ pub(super) fn body(
         .child(border::single(details))
 }
 
-fn field(id: &'static str, selector: &'static str, text: &str, color: gpui::Rgba) -> Stateful<Div> {
+fn field(
+    id: &'static str,
+    selector: &'static str,
+    text: &str,
+    color: ev_gui::Rgba,
+) -> Stateful<Div> {
     div()
         .id(id)
         .min_w_0()
@@ -127,8 +132,8 @@ struct Controls {
     view: Entity<SessionView>,
 }
 
-impl gpui::RenderOnce for Controls {
-    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+impl ev_gui::RenderOnce for Controls {
+    fn render(self, _: &mut ev_gui::Window, cx: &mut ev_gui::App) -> impl IntoElement {
         let Self { key, raw, view } = self;
         let focus = view.update(cx, |v, cx| v.raw_output_focus(key, cx));
         let (toggle, keyboard) = (view.clone(), view.clone());

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, ParentElement, Styled, Subscription, div, prelude::*, px};
+use ev_gui::{Context, ParentElement, Styled, Subscription, div, prelude::*, px};
 
 use super::workbench::Direction;
 use super::{Key, Page, Root};
@@ -36,7 +36,7 @@ pub(super) struct History {
 }
 
 impl History {
-    pub(super) fn page_events(&self, id: gpui::EntityId) -> Option<Rc<Vec<Subscription>>> {
+    pub(super) fn page_events(&self, id: ev_gui::EntityId) -> Option<Rc<Vec<Subscription>>> {
         self.back.iter().chain(&self.forward).find_map(|visit| {
             if let Destination::Page(page, events) = &visit.destination
                 && page.view().entity_id() == id
@@ -50,7 +50,7 @@ impl History {
 }
 
 impl Root {
-    pub(super) fn navigation_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn navigation_controls(&self, cx: &mut Context<Self>) -> ev_gui::Div {
         let mut controls = div()
             .debug_selector(|| "window-navigation".into())
             .flex()
@@ -107,7 +107,7 @@ impl Root {
         )
     }
 
-    fn visit(&self, cx: &gpui::App) -> Visit {
+    fn visit(&self, cx: &ev_gui::App) -> Visit {
         let destination = match &self.page {
             Some(Page::NewSession(_)) => Destination::Home,
             Some(Page::Directory(_)) => Destination::Directory,
@@ -141,7 +141,7 @@ impl Root {
         out
     }
 
-    pub(super) fn remember_navigation(&mut self, cx: &gpui::App) {
+    pub(super) fn remember_navigation(&mut self, cx: &ev_gui::App) {
         if self.history.restoring {
             return;
         }
@@ -269,7 +269,7 @@ impl Root {
 mod tests {
     use super::*;
     use crate::{attention::Seen, root::fixture};
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
     #[test]
     fn history_traverses_visits_without_replacing_tabs() {

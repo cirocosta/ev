@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{Context, Render, TestAppContext, Window};
+use ev_gui::{Context, Render, TestAppContext, Window};
 
 struct Items;
 impl Render for Items {
@@ -15,7 +15,7 @@ impl Render for Items {
                 let text = format!("answer {item}");
                 crate::selection::scope_as(hashed("answer-selection", key), |selection| {
                     selection.text(
-                        gpui::StyledText::new(text.clone()),
+                        ev_gui::StyledText::new(text.clone()),
                         text,
                         crate::selection::Join::BLOCK,
                     )
@@ -41,7 +41,7 @@ impl Render for Items {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn multiple_answers_and_tools_have_independent_selection_state(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Items);
     cx.update(|window, cx| window.draw(cx).clear());
@@ -55,15 +55,15 @@ fn multiple_answers_and_tools_have_independent_selection_state(cx: &mut TestAppC
             })
             .unwrap();
         let offset = if item < 2 {
-            gpui::point(px(1.), px(8.))
+            ev_gui::point(px(1.), px(8.))
         } else {
-            gpui::point(px(DISCLOSURE_WIDTH + MARK_WIDTH + 13.), px(20.))
+            ev_gui::point(px(DISCLOSURE_WIDTH + MARK_WIDTH + 13.), px(20.))
         };
         let from = bounds.origin + offset;
-        let to = from + gpui::point(px(160.), px(0.));
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+        let to = from + ev_gui::point(px(160.), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, ev_gui::Modifiers::default());
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), ev_gui::Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, ev_gui::Modifiers::default());
         cx.simulate_keystrokes("cmd-c");
         assert_eq!(
             cx.read_from_clipboard().and_then(|item| item.text()),

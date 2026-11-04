@@ -1,7 +1,7 @@
 //! One scene layer around an element, so its quads skip GPUI's bounds
 //! tree.
 
-use gpui::{
+use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
     Window,
 };

@@ -2,10 +2,10 @@ use super::*;
 
 struct Activations {
     sessions: Vec<Key>,
-    _subscription: gpui::Subscription,
+    _subscription: ev_gui::Subscription,
 }
 
-fn held_click_refresh(cx: &mut gpui::TestAppContext, items: Vec<Item>, expected: &[Key]) {
+fn held_click_refresh(cx: &mut ev_gui::TestAppContext, items: Vec<Item>, expected: &[Key]) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two"), session(3, "three")],
@@ -24,18 +24,26 @@ fn held_click_refresh(cx: &mut gpui::TestAppContext, items: Vec<Item>, expected:
     });
     cx.update(|window, cx| window.draw(cx).clear());
     let point = cx.debug_bounds("palette-row-1").unwrap().center();
-    cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_down(
+        point,
+        ev_gui::MouseButton::Left,
+        ev_gui::Modifiers::default(),
+    );
     palette.update(cx, |palette, cx| palette.replace_items(items, false, cx));
     cx.update(|window, cx| window.draw(cx).clear());
-    cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+    cx.simulate_mouse_up(
+        point,
+        ev_gui::MouseButton::Left,
+        ev_gui::Modifiers::default(),
+    );
     cx.run_until_parked();
     activations.read_with(cx, |activations, _| {
         assert_eq!(activations.sessions.as_slice(), expected);
     });
 }
 
-#[gpui::test]
-fn held_click_does_not_activate_a_reordered_replacement(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn held_click_does_not_activate_a_reordered_replacement(cx: &mut ev_gui::TestAppContext) {
     held_click_refresh(
         cx,
         vec![session(2, "two"), session(1, "one"), session(3, "three")],
@@ -43,13 +51,13 @@ fn held_click_does_not_activate_a_reordered_replacement(cx: &mut gpui::TestAppCo
     );
 }
 
-#[gpui::test]
-fn held_click_does_not_activate_a_removed_targets_replacement(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn held_click_does_not_activate_a_removed_targets_replacement(cx: &mut ev_gui::TestAppContext) {
     held_click_refresh(cx, vec![session(1, "one"), session(3, "three")], &[]);
 }
 
-#[gpui::test]
-fn held_click_still_activates_the_same_target_after_renaming(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn held_click_still_activates_the_same_target_after_renaming(cx: &mut ev_gui::TestAppContext) {
     held_click_refresh(
         cx,
         vec![
@@ -61,7 +69,7 @@ fn held_click_still_activates_the_same_target_after_renaming(cx: &mut gpui::Test
     );
 }
 
-fn palette_root(cx: &mut gpui::TestAppContext) -> (Entity<Root>, &mut gpui::VisualTestContext) {
+fn palette_root(cx: &mut ev_gui::TestAppContext) -> (Entity<Root>, &mut ev_gui::VisualTestContext) {
     let (_, rx) = async_channel::unbounded();
     cx.add_window_view(|_, cx| {
         Root::with_feed(
@@ -73,8 +81,8 @@ fn palette_root(cx: &mut gpui::TestAppContext) -> (Entity<Root>, &mut gpui::Visu
     })
 }
 
-#[gpui::test]
-fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut ev_gui::TestAppContext) {
     let (root, cx) = palette_root(cx);
     let old = cx.update(|window, cx| {
         root.update(cx, |root, cx| {
@@ -126,8 +134,10 @@ fn stale_palette_events_and_changed_context_cannot_activate(cx: &mut gpui::TestA
     });
 }
 
-#[gpui::test]
-fn listing_refresh_changes_candidates_without_changing_enter_target(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn listing_refresh_changes_candidates_without_changing_enter_target(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let (root, cx) = palette_root(cx);
     cx.update(|window, cx| {
         root.update(cx, |root, cx| {
@@ -164,8 +174,8 @@ fn listing_refresh_changes_candidates_without_changing_enter_target(cx: &mut gpu
     });
 }
 
-#[gpui::test]
-fn scope_keyboard_shortcut_and_short_window_layout(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn scope_keyboard_shortcut_and_short_window_layout(cx: &mut ev_gui::TestAppContext) {
     let items = (0..64)
         .map(|i| session(i, &format!("Session {i}")))
         .collect();
@@ -182,7 +192,7 @@ fn scope_keyboard_shortcut_and_short_window_layout(cx: &mut gpui::TestAppContext
         Scope::Sessions
     );
     for (width, height) in [(700., 240.), (400., 320.), (700., 700.)] {
-        cx.simulate_resize(gpui::size(px(width), px(height)));
+        cx.simulate_resize(ev_gui::size(px(width), px(height)));
         cx.update(|window, cx| window.draw(cx).clear());
         let bounds = cx.debug_bounds("palette").unwrap();
         assert!(
@@ -257,8 +267,10 @@ fn file_rows_preserve_paths_and_normalize_only_search_fields() {
     assert!(search::rank(&item.name_key, &item.key, &Query::new("src/main")).is_some());
 }
 
-#[gpui::test]
-fn every_ranked_result_is_reachable_and_query_edits_reset_selection(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn every_ranked_result_is_reachable_and_query_edits_reset_selection(
+    cx: &mut ev_gui::TestAppContext,
+) {
     let items = (0..64)
         .map(|i| session(i, &format!("Session {i}")))
         .collect();
@@ -283,9 +295,9 @@ fn every_ranked_result_is_reachable_and_query_edits_reset_selection(cx: &mut gpu
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn empty_defaults_mix_categories_but_explicit_search_finds_hidden_sessions(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let mut items: Vec<_> = (0..20)
         .map(|i| session(i, &format!("Session {i}")))
@@ -326,8 +338,8 @@ fn empty_defaults_mix_categories_but_explicit_search_finds_hidden_sessions(
     });
 }
 
-#[gpui::test]
-fn caret_notifications_do_not_rearm_a_removed_target(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn caret_notifications_do_not_rearm_a_removed_target(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "Session one"), session(2, "Session two")],
@@ -362,8 +374,8 @@ fn caret_notifications_do_not_rearm_a_removed_target(cx: &mut gpui::TestAppConte
     });
 }
 
-#[gpui::test]
-fn refresh_preserves_identity_and_removal_disarms_enter(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn refresh_preserves_identity_and_removal_disarms_enter(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
@@ -389,8 +401,8 @@ fn refresh_preserves_identity_and_removal_disarms_enter(cx: &mut gpui::TestAppCo
     });
 }
 
-#[gpui::test]
-fn files_arriving_after_a_scope_change_preserve_selection(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn files_arriving_after_a_scope_change_preserve_selection(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
@@ -411,9 +423,9 @@ fn files_arriving_after_a_scope_change_preserve_selection(cx: &mut gpui::TestApp
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let (palette, cx) =
         cx.add_window_view(|window, cx| Palette::new(Vec::new(), Mode::Files, window, cx));
@@ -432,9 +444,9 @@ fn first_file_arrival_selects_a_match_but_never_rearms_a_removed_target(
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn files_request_is_lazy_once_per_palette_and_unavailable_without_session(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let (palette, cx) =
         cx.add_window_view(|window, cx| Palette::new(Vec::new(), Mode::Everything, window, cx));
@@ -458,8 +470,8 @@ fn files_request_is_lazy_once_per_palette_and_unavailable_without_session(
     });
 }
 
-#[gpui::test]
-fn scope_controls_remove_prefix_and_keep_query_focus(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn scope_controls_remove_prefix_and_keep_query_focus(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(vec![session(1, "one")], Mode::Everything, window, cx)
     });
@@ -480,9 +492,9 @@ fn scope_controls_remove_prefix_and_keep_query_focus(cx: &mut gpui::TestAppConte
     });
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn listing_candidates_use_navigation_recency_and_human_project_context(
-    cx: &mut gpui::TestAppContext,
+    cx: &mut ev_gui::TestAppContext,
 ) {
     let root = cx.new(|cx| {
         let (_, rx) = async_channel::unbounded();
@@ -539,8 +551,8 @@ fn listing_candidates_use_navigation_recency_and_human_project_context(
     });
 }
 
-#[gpui::test]
-fn listing_refresh_does_not_reveal_the_selection(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn listing_refresh_does_not_reveal_the_selection(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             (0..64)
@@ -552,7 +564,7 @@ fn listing_refresh_does_not_reveal_the_selection(cx: &mut gpui::TestAppContext) 
         )
     });
     palette.update(cx, |palette, cx| {
-        let offset = gpui::point(px(0.), px(-720.));
+        let offset = ev_gui::point(px(0.), px(-720.));
         {
             let mut scroll = palette.scroll.0.borrow_mut();
             scroll.deferred_scroll_to_item = None;
@@ -573,8 +585,8 @@ fn listing_refresh_does_not_reveal_the_selection(cx: &mut gpui::TestAppContext) 
     });
 }
 
-#[gpui::test]
-fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut ev_gui::TestAppContext) {
     // mixed constructor input must also establish the stable file prefix.
     let mut items = vec![session(1, "one")];
     items.extend((0..50_000).map(|i| file_item(format!("src/needle_{i:05}.rs"))));
@@ -588,7 +600,7 @@ fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut gpui::TestApp
         let shown = palette.shown.clone();
         let shown_storage = palette.shown.as_ptr();
         let scored_storage = palette.scored.as_ptr();
-        let offset = gpui::point(px(0.), px(-1440.));
+        let offset = ev_gui::point(px(0.), px(-1440.));
         {
             let mut scroll = palette.scroll.0.borrow_mut();
             scroll.deferred_scroll_to_item = None;
@@ -610,8 +622,8 @@ fn files_scope_listing_refresh_preserves_large_result_set(cx: &mut gpui::TestApp
     });
 }
 
-#[gpui::test]
-fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut ev_gui::TestAppContext) {
     let (palette, cx) = cx.add_window_view(|window, cx| {
         Palette::new(
             vec![session(1, "one"), session(2, "two")],
@@ -660,8 +672,8 @@ fn mixed_refreshes_keep_partition_and_never_rearm_removed_files(cx: &mut gpui::T
     });
 }
 
-#[gpui::test]
-fn restrictive_query_extensions_agree_with_full_scans(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn restrictive_query_extensions_agree_with_full_scans(cx: &mut ev_gui::TestAppContext) {
     let mut hidden = session(3, "foobar barman");
     hidden.hide_default = true;
     let (palette, cx) = cx.add_window_view(|window, cx| {

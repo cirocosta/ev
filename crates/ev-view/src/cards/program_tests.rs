@@ -1,7 +1,7 @@
 //! Production feed layout and source/value replacement, not a mock card.
 
 use super::*;
-use gpui::{Context, Render, TestAppContext, VisualTestContext, Window};
+use ev_gui::{Context, Render, TestAppContext, VisualTestContext, Window};
 
 struct Conversation(Entity<SessionView>);
 impl Render for Conversation {
@@ -56,24 +56,24 @@ fn settle(cx: &mut VisualTestContext) {
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).expect(selector);
-    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
     settle(cx);
 }
 
 fn key(cx: &mut VisualTestContext, key: &str) {
     cx.simulate_keystrokes(key);
-    cx.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    cx.simulate_event(ev_gui::KeyUpEvent {
+        keystroke: ev_gui::Keystroke::parse(key).unwrap(),
     });
     settle(cx);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn program_rows_stay_one_line_and_keep_status_at_narrow_and_wide_widths(cx: &mut TestAppContext) {
     for width in [360., 900.] {
         let (view, _, _) = conversation(cx);
         let (_, cx) = cx.add_window_view(|_, _| Conversation(view));
-        cx.simulate_resize(gpui::size(px(width), px(1600.)));
+        cx.simulate_resize(ev_gui::size(px(width), px(1600.)));
         settle(cx);
         for selector in [
             "activity-tool-0-2",
@@ -94,11 +94,11 @@ fn program_rows_stay_one_line_and_keep_status_at_narrow_and_wide_widths(cx: &mut
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn program_source_and_value_replace_one_body_and_copy_exact_originals(cx: &mut TestAppContext) {
     let (view, source, value) = conversation(cx);
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view));
-    cx.simulate_resize(gpui::size(px(900.), px(1800.)));
+    cx.simulate_resize(ev_gui::size(px(900.), px(1800.)));
     settle(cx);
     click(cx, "program-open-source-0-2");
     assert!(cx.debug_bounds("program-source-body").is_some());
@@ -133,11 +133,11 @@ fn program_source_and_value_replace_one_body_and_copy_exact_originals(cx: &mut T
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some(value));
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn program_mode_controls_support_tab_and_key_up_without_double_activation(cx: &mut TestAppContext) {
     let (view, _, _) = conversation(cx);
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view));
-    cx.simulate_resize(gpui::size(px(900.), px(1800.)));
+    cx.simulate_resize(ev_gui::size(px(900.), px(1800.)));
     settle(cx);
     click(cx, "program-open-source-0-2");
     key(cx, "enter");
@@ -166,11 +166,11 @@ fn program_mode_controls_support_tab_and_key_up_without_double_activation(cx: &m
     );
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn program_source_controls_fit_narrow_inspection_body(cx: &mut TestAppContext) {
     let (view, _, _) = conversation(cx);
     let (_, cx) = cx.add_window_view(|_, _| Conversation(view));
-    cx.simulate_resize(gpui::size(px(360.), px(1800.)));
+    cx.simulate_resize(ev_gui::size(px(360.), px(1800.)));
     settle(cx);
     click(cx, "program-open-source-0-2");
     let body = cx.debug_bounds("program-source-body").unwrap();

@@ -2,10 +2,10 @@ use super::*;
 use crate::bench::{Timer, headless};
 use std::hint::black_box;
 
-#[gpui::test]
+#[ev_gui::test]
 #[ignore = "manual headless performance comparison"]
-fn bench_workload_editor_navigation(cx: &mut gpui::TestAppContext) {
-    use gpui::AppContext as _;
+fn bench_workload_editor_navigation(cx: &mut ev_gui::TestAppContext) {
+    use ev_gui::AppContext as _;
     for (name, text) in [
         ("small", "abc".to_owned()),
         ("ascii", "plain words ".repeat(16384)),
@@ -46,9 +46,9 @@ fn bench_workload_editor_navigation(cx: &mut gpui::TestAppContext) {
     }
 }
 
-#[gpui::test]
+#[ev_gui::test]
 #[ignore = "manual headless performance comparison"]
-fn bench_workload_editor_hit_test(cx: &mut gpui::TestAppContext) {
+fn bench_workload_editor_hit_test(cx: &mut ev_gui::TestAppContext) {
     for (name, text) in [
         ("small", "abc".to_owned()),
         ("wrapped", "long text 😀 ".repeat(1024)),

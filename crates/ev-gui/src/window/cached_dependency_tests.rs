@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    self as gpui, AnyView, Context, Entity, IntoElement, Render, SharedString, StyleRefinement,
+    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, SharedString, StyleRefinement,
     TestAppContext, Window, canvas, div, prelude::*, px,
 };
 
@@ -132,12 +132,12 @@ fn cached_child_notification(cx: &mut TestAppContext, pre_read: bool) {
     assert!(probe.child_renders.get() > child_renders);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cached_dependency_without_pre_read_control(cx: &mut TestAppContext) {
     cached_child_notification(cx, false);
 }
 
-#[gpui::test]
+#[ev_gui::test]
 fn cached_dependency_preserves_one_shot_pre_read(cx: &mut TestAppContext) {
     cached_child_notification(cx, true);
 }

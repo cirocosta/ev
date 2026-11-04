@@ -1,14 +1,14 @@
 //! Pending forks are discoverable even if window restoration cannot load.
 use super::Root;
 use crate::fork_intents::Intent;
-use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::*};
+use ev_gui::{Context, IntoElement, ParentElement, Styled, div, prelude::*};
 
 #[derive(Default)]
 pub(super) struct Recovery {
     pub(super) directory: Option<std::path::PathBuf>,
     generation: u64,
     records: Vec<Intent>,
-    focus: std::collections::HashMap<String, gpui::FocusHandle>,
+    focus: std::collections::HashMap<String, ev_gui::FocusHandle>,
     armed: Option<String>,
 }
 
@@ -36,14 +36,14 @@ impl Root {
         }
     }
 
-    pub(super) fn recovery_action_focus(&self, key: &str) -> gpui::FocusHandle {
+    pub(super) fn recovery_action_focus(&self, key: &str) -> ev_gui::FocusHandle {
         self.fork_recovery.focus[key].clone()
     }
 
     pub(super) fn tab_recovery_action(
         &mut self,
         reverse: bool,
-        window: &mut gpui::Window,
+        window: &mut ev_gui::Window,
         cx: &mut Context<Self>,
     ) {
         self.prepare_fork_recovery(cx);
@@ -67,7 +67,7 @@ impl Root {
         self.fork_recovery.focus[keys[next]].focus(window);
     }
 
-    pub(super) fn recovery_action_is_focused(&self, window: &gpui::Window) -> bool {
+    pub(super) fn recovery_action_is_focused(&self, window: &ev_gui::Window) -> bool {
         self.fork_recovery
             .focus
             .values()
@@ -77,8 +77,8 @@ impl Root {
     pub(super) fn arm_recovery_action(
         &mut self,
         key: &str,
-        event: &gpui::KeyDownEvent,
-        window: &mut gpui::Window,
+        event: &ev_gui::KeyDownEvent,
+        window: &mut ev_gui::Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -100,8 +100,8 @@ impl Root {
     pub(super) fn activate_recovery_action(
         &mut self,
         key: &str,
-        event: &gpui::KeyUpEvent,
-        window: &mut gpui::Window,
+        event: &ev_gui::KeyUpEvent,
+        window: &mut ev_gui::Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -150,7 +150,7 @@ impl Root {
         }).detach();
     }
 
-    pub(super) fn fork_recovery_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    pub(super) fn fork_recovery_rows(&self, cx: &mut Context<Self>) -> Vec<ev_gui::AnyElement> {
         self.fork_recovery
             .records
             .iter()
@@ -236,10 +236,10 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use ev_gui::TestAppContext;
 
     #[cfg(feature = "perf")]
-    #[gpui::test]
+    #[ev_gui::test]
     fn recovery_rows_do_not_copy_hidden_prompt_bytes(cx: &mut TestAppContext) {
         let (root, cx) = crate::root::recovery_tests::setup(cx);
         root.update(cx, |root, cx| {
@@ -271,7 +271,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
+    #[ev_gui::test]
     fn pending_fork_recovery_is_keyboard_reachable_without_touching_the_composer(
         cx: &mut TestAppContext,
     ) {
@@ -296,15 +296,15 @@ mod tests {
                 "draft 7"
             );
         });
-        cx.simulate_event(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyDownEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
             is_held: false,
         });
         root.read_with(cx, |root, _| {
             assert!(root.recovery_open(), "activation waits for key release");
         });
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        cx.simulate_event(ev_gui::KeyUpEvent {
+            keystroke: ev_gui::Keystroke::parse("enter").unwrap(),
         });
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {

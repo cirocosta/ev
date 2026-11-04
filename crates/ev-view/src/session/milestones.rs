@@ -45,8 +45,8 @@ impl Render for Timeline {
     }
 }
 
-#[gpui::test]
-fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut ev_gui::TestAppContext) {
     let view = cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let mut v = SessionView::with_feed(
@@ -71,7 +71,7 @@ fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext
             width: 220.,
         }
     });
-    cx.simulate_resize(gpui::size(px(500.), px(1600.)));
+    cx.simulate_resize(ev_gui::size(px(500.), px(1600.)));
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear());
     assert!(
@@ -93,7 +93,7 @@ fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext
         "text wraps at narrow width"
     );
     let expand = cx.debug_bounds("timeline-expand").unwrap();
-    cx.simulate_click(expand.center(), gpui::Modifiers::default());
+    cx.simulate_click(expand.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear());
     assert!(view.read_with(cx, |v, _| {
@@ -102,7 +102,7 @@ fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext
     }));
     assert!(cx.debug_bounds("timeline-row-5").is_some());
     let collapse = cx.debug_bounds("timeline-expand").unwrap();
-    cx.simulate_click(collapse.center(), gpui::Modifiers::default());
+    cx.simulate_click(collapse.center(), ev_gui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear());
     assert!(!view.read_with(cx, |v, _| {
@@ -113,7 +113,7 @@ fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext
         v.folds.open.clear();
     });
     let row = cx.debug_bounds("timeline-row-0").unwrap();
-    cx.simulate_click(row.center(), gpui::Modifiers::default());
+    cx.simulate_click(row.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |v, _| {
         let key = v.transcript.source(8).unwrap();
         assert!(
@@ -143,14 +143,16 @@ fn milestones_wrap_expand_and_reveal_exact_message(cx: &mut gpui::TestAppContext
     let unavailable = cx
         .debug_bounds("timeline-row-0")
         .expect("live milestone is rendered");
-    cx.simulate_click(unavailable.center(), gpui::Modifiers::default());
+    cx.simulate_click(unavailable.center(), ev_gui::Modifiers::default());
     view.read_with(cx, |v, _| {
         assert!(v.folds.open.is_empty(), "missing source does not navigate");
     });
 }
 
-#[gpui::test]
-fn milestones_live_update_matches_replay_without_conversation_rows(cx: &mut gpui::TestAppContext) {
+#[ev_gui::test]
+fn milestones_live_update_matches_replay_without_conversation_rows(
+    cx: &mut ev_gui::TestAppContext,
+) {
     cx.new(|cx| {
         let (_tx, rx) = async_channel::unbounded();
         let mut v = SessionView::with_feed(

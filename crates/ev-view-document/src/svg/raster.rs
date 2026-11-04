@@ -1,8 +1,8 @@
 //! Worker-only rasterization of prepared SVG trees.
 
+use ev_gui::RenderImage;
 pub(super) use ev_visuals::MAX_SOURCE;
 use ev_visuals::{Prepared, prepare};
-use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use resvg::tiny_skia;
 use std::sync::Arc;

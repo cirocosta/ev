@@ -1,7 +1,7 @@
 //! Only img attributes are data; no HTML is executed or interpreted as a document.
 use super::Diagrams;
 use crate::theme;
-use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, img, px};
+use ev_gui::{AnyElement, IntoElement, ParentElement, Styled, div, img, px};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ImageBounds {
@@ -129,7 +129,7 @@ pub(super) fn render(
             && let Some(selection) = &diagrams.selection
         {
             // match the preview's empty logical slot, leaving a list marker for real text.
-            selection.reserve(gpui::SharedString::default(), super::Join::BLOCK);
+            selection.reserve(ev_gui::SharedString::default(), super::Join::BLOCK);
         }
         let natural = image.size(0);
         #[allow(clippy::cast_precision_loss)] // loader bounds decoded dimensions

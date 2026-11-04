@@ -132,11 +132,11 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::AppContext;
+    use ev_gui::AppContext;
 
     #[test]
     fn unicode_reversed_selection_rolls_back_exactly_and_stale_frames_do_nothing() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_text("a\u{1f600} cafe\u{301}!", cx);
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn failure_keeps_unicode_preview_editable_and_rejects_stale_updates() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_text("a\u{1f600} cafe\u{301}!", cx);
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn failure_without_current_speech_restores_original_selection() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             for preview in [None, Some(""), Some(" \n ")] {
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn spoken_words_are_spaced_from_the_words_around_them() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_text("Keep thisand that", cx);
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn programmatic_replacement_invalidates_transaction_and_final_is_editable() {
-        let mut cx = gpui::TestAppContext::single();
+        let mut cx = ev_gui::TestAppContext::single();
         cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_text("draft", cx);

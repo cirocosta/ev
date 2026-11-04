@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ev_protocol::Attachment;
-use gpui::{
+use ev_gui::{
     AnyElement, Context, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, RenderImage, Styled, Window, anchored, deferred, div, img, point,
     prelude::*, px,
 };
+use ev_protocol::Attachment;
 
 use super::SessionView;
 use super::annotating::Markup;
@@ -112,7 +112,7 @@ impl Attaching {
     }
 
     /// Frees the textures of every thumbnail and chip from the GPU.
-    fn free(&mut self, cx: &mut gpui::App) {
+    fn free(&mut self, cx: &mut ev_gui::App) {
         self.free_preview(cx);
         let thumbs = self.thumbs.drain().filter_map(|(_, loaded)| match loaded {
             Loaded::Ready(thumb) => Some(thumb),
@@ -134,7 +134,7 @@ impl Attaching {
         }
     }
 
-    pub(super) fn free_preview(&mut self, cx: &mut gpui::App) {
+    pub(super) fn free_preview(&mut self, cx: &mut ev_gui::App) {
         self.markup = None;
         if let Some(preview) = self.preview.take()
             && let Some(image) = preview.image
@@ -956,11 +956,11 @@ impl SessionView {
         if self.attaching.pending.is_empty() {
             return None;
         }
-        let ground: gpui::Hsla = theme::ground().into();
-        let fade = gpui::linear_gradient(
+        let ground: ev_gui::Hsla = theme::ground().into();
+        let fade = ev_gui::linear_gradient(
             90.,
-            gpui::linear_color_stop(ground.opacity(0.), 0.),
-            gpui::linear_color_stop(ground, 1.),
+            ev_gui::linear_color_stop(ground.opacity(0.), 0.),
+            ev_gui::linear_color_stop(ground, 1.),
         );
         let row = div()
             .id("attachments")
@@ -1082,7 +1082,7 @@ impl SessionView {
             .border_1()
             .border_color(theme::border())
             .shadow_lg()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(self.preview_caption(preview, view))
             .child(picture)
@@ -1128,7 +1128,7 @@ impl SessionView {
             .overflow_hidden()
             .bg(theme::panel())
             .shadow_lg()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(ev_gui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(self.attaching.markup.as_ref(), |picture, markup| {
                 picture.child(markup.editor.clone())
             })
@@ -1149,14 +1149,14 @@ impl SessionView {
             .flex()
             .flex_col()
             .items_center()
-            .bg(gpui::black().opacity(0.72))
+            .bg(ev_gui::black().opacity(0.72))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" || e.keystroke.key == "space" {
                     keys.update(cx, |v, cx| v.close_preview(window, cx));
                     cx.stop_propagation();
                 }
             })
-            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(ev_gui::MouseButton::Left, move |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
                 close.update(cx, |v, cx| v.close_preview(window, cx));
@@ -1185,7 +1185,7 @@ fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
 /// what keeps it from going.
 fn chip(p: &Pending, view: &Entity<SessionView>, locked: bool) -> AnyElement {
     let key = p.key;
-    let group: gpui::SharedString = format!("attachment-{key}").into();
+    let group: ev_gui::SharedString = format!("attachment-{key}").into();
     let failed = matches!(p.state, Upload::Failed(_));
     let detail = match &p.state {
         Upload::Preparing => "Preparing".to_string(),
@@ -1286,11 +1286,11 @@ fn chip(p: &Pending, view: &Entity<SessionView>, locked: bool) -> AnyElement {
     .into_any_element()
 }
 
-fn tint(color: gpui::Rgba, alpha: f32) -> gpui::Hsla {
-    gpui::Hsla::from(color).opacity(alpha)
+fn tint(color: ev_gui::Rgba, alpha: f32) -> ev_gui::Hsla {
+    ev_gui::Hsla::from(color).opacity(alpha)
 }
 
-fn chip_button(id: ElementId, icon: Icon) -> gpui::Stateful<gpui::Div> {
+fn chip_button(id: ElementId, icon: Icon) -> ev_gui::Stateful<ev_gui::Div> {
     clickable(id)
         .ml_1()
         .size(px(18.))
@@ -1307,15 +1307,15 @@ fn chip_button(id: ElementId, icon: Icon) -> gpui::Stateful<gpui::Div> {
 mod tests {
     use super::*;
 
-    fn redraw(cx: &mut gpui::VisualTestContext) {
+    fn redraw(cx: &mut ev_gui::VisualTestContext) {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear();
         });
     }
 
-    #[gpui::test]
-    fn program_source_open_starts_collapsed_result_thumbnails(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn program_source_open_starts_collapsed_result_thumbnails(cx: &mut ev_gui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
         let view = cx.new(|cx| {
             SessionView::with_feed(
@@ -1359,8 +1359,8 @@ mod tests {
         drop(tx);
     }
 
-    #[gpui::test]
-    fn tool_screenshot_expansion_and_lightbox(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    fn tool_screenshot_expansion_and_lightbox(cx: &mut ev_gui::TestAppContext) {
         use super::super::{Followed, Key};
         use ev_client::Signal;
         use serde_json::json;
@@ -1410,7 +1410,7 @@ mod tests {
             v.relayout_from(false, 0);
             Key::top(entry, 0)
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         view.update(cx, |v, cx| {
             let mut bytes = std::io::Cursor::new(Vec::new());
             image::DynamicImage::new_rgba8(8, 6)
@@ -1431,7 +1431,7 @@ mod tests {
             .iter()
             .find_map(|id| cx.debug_bounds(id))
             .expect("expanded screenshot");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             let preview = v.attaching.preview.as_ref().expect("lightbox");
             assert_eq!(preview.name, "Browser screenshot");
@@ -1441,7 +1441,7 @@ mod tests {
         cx.update(|window, cx| view.update(cx, |v, cx| v.close_preview(window, cx)));
         view.update(cx, |v, cx| v.toggle(key, cx));
         redraw(cx);
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             assert!(!v.folds.calls.contains(&key));
             assert!(
@@ -1455,7 +1455,7 @@ mod tests {
         });
         view.update(cx, |v, cx| v.toggle(key, cx));
         redraw(cx);
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         view.update(cx, |v, _| {
             assert_eq!(
                 v.attaching.preview.as_ref().unwrap().name,
@@ -1464,8 +1464,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    async fn screenshot_completion_redraws_cached_transcript(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    async fn screenshot_completion_redraws_cached_transcript(cx: &mut ev_gui::TestAppContext) {
         let (client, requests) = blob_server();
         let (view, cx) = cx.add_window_view(|_, cx| {
             let (tx, rx) = async_channel::unbounded();
@@ -1479,7 +1479,7 @@ mod tests {
                 cx,
             )
         });
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.simulate_resize(ev_gui::size(px(1200.), px(800.)));
         view.update(cx, |v, cx| {
             v.apply(child_screenshot_events(), cx);
             let entry = v
@@ -1578,7 +1578,7 @@ mod tests {
         attachment: Attachment,
     }
 
-    impl gpui::Render for ChildShot {
+    impl ev_gui::Render for ChildShot {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             cards::thumbnail(0, 0, self.key, &(&self.attachment, None), &self.view)
         }
@@ -1586,7 +1586,7 @@ mod tests {
 
     async fn wait_for_image(
         view: &Entity<SessionView>,
-        cx: &mut gpui::VisualTestContext,
+        cx: &mut ev_gui::VisualTestContext,
         full: bool,
     ) {
         for _ in 0..200 {
@@ -1635,7 +1635,7 @@ mod tests {
             .collect()
     }
 
-    async fn child_screenshot_origin(cx: &mut gpui::TestAppContext, remote: bool, late: bool) {
+    async fn child_screenshot_origin(cx: &mut ev_gui::TestAppContext, remote: bool, late: bool) {
         use super::super::Key;
         let (parent, parent_requests) = blob_server();
         let (other, other_requests) = blob_server();
@@ -1709,7 +1709,7 @@ mod tests {
         let bounds = cx
             .debug_bounds("shot-0-0")
             .expect("child screenshot click target");
-        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.simulate_click(bounds.center(), ev_gui::Modifiers::default());
         wait_for_image(&view, cx, true).await;
         assert_eq!(
             requests.try_recv().expect("lightbox request"),
@@ -1723,18 +1723,18 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    async fn same_machine_child_screenshot_origin(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    async fn same_machine_child_screenshot_origin(cx: &mut ev_gui::TestAppContext) {
         child_screenshot_origin(cx, false, false).await;
     }
 
-    #[gpui::test]
-    async fn remote_child_screenshot_origin(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    async fn remote_child_screenshot_origin(cx: &mut ev_gui::TestAppContext) {
         child_screenshot_origin(cx, true, false).await;
     }
 
-    #[gpui::test]
-    async fn expanded_child_screenshot_arrival(cx: &mut gpui::TestAppContext) {
+    #[ev_gui::test]
+    async fn expanded_child_screenshot_arrival(cx: &mut ev_gui::TestAppContext) {
         child_screenshot_origin(cx, true, true).await;
     }
 
