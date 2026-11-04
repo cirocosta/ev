@@ -263,13 +263,9 @@ struct Select {
     tool: String,
 }
 impl ToolExtension for McpTools {
+    /// Always both: a list that gained them when a first server appears
+    /// would change before every tool after them, and all that follows.
     fn specs(&self) -> Vec<ToolSpec> {
-        let Ok(mut manager) = self.manager.lock() else {
-            return Vec::new();
-        };
-        if !manager.available() {
-            return Vec::new();
-        }
         vec![
             spec(
                 "mcp_search",

@@ -404,6 +404,17 @@ fn breaks(rendered: &[Rendered]) -> Vec<(usize, usize, Break)> {
 }
 
 #[test]
+fn a_first_mcp_server_mid_session_leaves_the_tool_list_alone() {
+    let mut scene = Scene::new(|_| {});
+    scene.turn(input("before"), vec![reply("one")]);
+    mcp_server(&scene.root);
+    scene.turn(input("after"), vec![reply("two")]);
+    let rendered: Vec<_> = scene.requests().iter().map(chat).collect();
+    assert_eq!(breaks(&rendered), []);
+    scene.end();
+}
+
+#[test]
 fn successive_requests_extend_the_previous_prompt() {
     conversation(false, extends_the_previous_prompt);
 }
