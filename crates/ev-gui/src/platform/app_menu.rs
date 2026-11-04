@@ -1,7 +1,7 @@
 use crate::util::ResultExt;
 use crate::{Action, App, Platform, SharedString};
 
-/// A menu of the application, either a main menu or a submenu
+/// A main menu of the application
 pub struct Menu {
     /// The name of the menu
     pub name: SharedString,
@@ -15,9 +15,6 @@ pub enum MenuItem {
     /// A separator between items
     Separator,
 
-    /// A submenu
-    Submenu(Menu),
-
     /// An action that can be performed
     Action {
         /// The name of this menu item
@@ -25,10 +22,6 @@ pub enum MenuItem {
 
         /// the action to perform when this menu item is selected
         action: Box<dyn Action>,
-
-        /// The OS Action that corresponds to this action, if any
-        /// See [`OsAction`] for more information
-        os_action: Option<OsAction>,
     },
 }
 
@@ -38,60 +31,13 @@ impl MenuItem {
         Self::Separator
     }
 
-    /// Creates a new menu item that is a submenu
-    pub fn submenu(menu: Menu) -> Self {
-        Self::Submenu(menu)
-    }
-
     /// Creates a new menu item that invokes an action
     pub fn action(name: impl Into<SharedString>, action: impl Action) -> Self {
         Self::Action {
             name: name.into(),
             action: Box::new(action),
-            os_action: None,
         }
     }
-
-    /// Creates a new menu item that invokes an action and has an OS action
-    pub fn os_action(
-        name: impl Into<SharedString>,
-        action: impl Action,
-        os_action: OsAction,
-    ) -> Self {
-        Self::Action {
-            name: name.into(),
-            action: Box::new(action),
-            os_action: Some(os_action),
-        }
-    }
-}
-
-// TODO: As part of the global selections refactor, these should
-// be moved to ev-gui-provided actions that make this association
-// without leaking the platform details to ev-gui users
-
-/// OS actions are actions that are recognized by the operating system
-/// This allows the operating system to provide specialized behavior for
-/// these actions
-#[derive(Copy, Clone, Eq, PartialEq)]
-pub enum OsAction {
-    /// The 'cut' action
-    Cut,
-
-    /// The 'copy' action
-    Copy,
-
-    /// The 'paste' action
-    Paste,
-
-    /// The 'select all' action
-    SelectAll,
-
-    /// The 'undo' action
-    Undo,
-
-    /// The 'redo' action
-    Redo,
 }
 
 pub(crate) fn init_app_menus(platform: &dyn Platform, cx: &App) {
