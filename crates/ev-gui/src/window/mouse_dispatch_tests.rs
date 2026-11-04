@@ -444,6 +444,141 @@ impl Render for DragPreview {
     }
 }
 
+#[derive(Default)]
+struct GrabProbe {
+    offset: Cell<Option<crate::Point<crate::Pixels>>>,
+    bounds: Cell<Option<crate::Bounds<crate::Pixels>>>,
+    clicks: Cell<usize>,
+    source_x: Cell<f32>,
+}
+
+struct GrabSource(Rc<GrabProbe>);
+
+impl Render for GrabSource {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let drag_probe = self.0.clone();
+        let click_probe = self.0.clone();
+        div().size_full().child(
+            div()
+                .id("grab-source")
+                .absolute()
+                .left(px(self.0.source_x.get()))
+                .top(px(30.))
+                .w(px(100.))
+                .h(px(30.))
+                .on_click(move |_, _, _| click_probe.clicks.set(click_probe.clicks.get() + 1))
+                .on_drag((), move |_, offset, _, cx| {
+                    drag_probe.offset.set(Some(offset));
+                    cx.new(|_| GrabPreview(drag_probe.clone()))
+                }),
+        )
+    }
+}
+
+struct GrabPreview(Rc<GrabProbe>);
+
+impl Render for GrabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let probe = self.0.clone();
+        canvas(
+            move |bounds, _, _| probe.bounds.set(Some(bounds)),
+            |_, _, _, _| (),
+        )
+        .w(px(100.))
+        .h(px(30.))
+    }
+}
+
+fn assert_drag_grab(cx: &mut TestAppContext, grab_x: f32, movement: f32, shift: f32) {
+    let probe = Rc::new(GrabProbe::default());
+    probe.source_x.set(40.);
+    let (view, cx) = cx.add_window_view(|_, _| GrabSource(probe.clone()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let down = point(px(40. + grab_x), px(45.));
+    dispatch(
+        cx,
+        MouseDownEvent {
+            position: down,
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    probe.source_x.set(40. + shift);
+    view.update(cx, |_, cx| cx.notify());
+    cx.update(|window, cx| window.draw(cx).clear());
+    let cursor = down + point(px(movement), px(0.));
+    dispatch(
+        cx,
+        MouseMoveEvent {
+            position: cursor,
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        },
+    );
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    cx.update(|window, cx| window.draw(cx).clear());
+    let expected_offset = point(px(grab_x), px(15.));
+    assert_eq!(probe.offset.get(), Some(expected_offset));
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.active_drag.as_ref().unwrap().cursor_offset,
+            expected_offset
+        );
+    });
+    let bounds = probe.bounds.get().expect("preview was laid out");
+    assert_eq!(bounds.origin, cursor - expected_offset);
+    assert_eq!(bounds.size, crate::size(px(100.), px(30.)));
+    assert!(
+        bounds.contains(&cursor),
+        "the grab stays within the preview"
+    );
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: cursor,
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert!(!cx.update(|_, cx| cx.has_active_drag()));
+    assert_eq!(probe.clicks.get(), 0, "drag release must not click");
+    // a later release over the source must not resurrect its consumed press.
+    dispatch(
+        cx,
+        MouseUpEvent {
+            position: down + point(px(shift), px(0.)),
+            button: MouseButton::Left,
+            ..Default::default()
+        },
+    );
+    assert_eq!(probe.clicks.get(), 0);
+}
+
+#[ev_gui::test]
+fn drag_grab_at_left_end_stays_under_cursor(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 2., -8., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_at_right_end_stays_under_cursor(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 8., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_fast_first_motion_left(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 2., -200., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_fast_first_motion_right(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 200., 0.);
+}
+
+#[ev_gui::test]
+fn drag_grab_survives_source_layout_shift(cx: &mut TestAppContext) {
+    assert_drag_grab(cx, 98., 8., 50.);
+}
+
 struct DragSibling(Rc<Cell<usize>>);
 
 impl Render for DragSibling {
