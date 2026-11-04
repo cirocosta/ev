@@ -162,7 +162,7 @@ builder API. `Styled` writes to `interactivity.base_style`, a
 features that need no memory: `hover`, `track_focus`, `key_context`,
 `on_mouse_down`, `on_key_down`, `on_action`, `occlude` and more. `.id(..)`
 returns `Stateful<Div>`, which adds `StatefulInteractiveElement`: `on_click`,
-`on_hover`, `tooltip`, `active`, `on_drag`, `focusable`, `overflow_scroll`.
+`on_hover`, `tooltip`, `active`, `on_drag`, `focusable`, `overflow_x_scroll`.
 
 The split is a type-level rule: features that remember things across frames
 require an id, so `div().on_click(..)` does not compile. A click needs the

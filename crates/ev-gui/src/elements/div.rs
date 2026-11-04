@@ -2814,7 +2814,7 @@ fn handle_tooltip_mouse_move(
 
 /// Returns a callback which will be called by window prepaint to update tooltip visibility. The
 /// purpose of doing this logic here instead of the mouse move handler is that the mouse move
-/// handler won't get called when the element is not painted (e.g. via use of `visible_on_hover`).
+/// handler won't get called when the element is not painted.
 fn handle_tooltip_check_visible_and_update(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     tooltip_is_hoverable: bool,

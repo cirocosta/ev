@@ -85,10 +85,10 @@ registers its callbacks on it. A backend window provides:
 - **State queries:** `bounds`, `window_bounds`, `content_size`,
   `scale_factor`, `appearance`, `display`, `mouse_position`,
   `modifiers`, `capslock`, `is_active`, `is_hovered`, `is_fullscreen`.
-- **Commands:** `resize`, `set_title`, `activate`, `minimize`, `zoom`,
+- **Commands:** `resize`, `activate`, `minimize`, `zoom`,
   `toggle_fullscreen`, `set_background_appearance`, `prompt`.
 - **Text input:** `set_input_handler` / `take_input_handler` (the IME
-  bridge, see [input.md](input.md)) and `update_ime_position`.
+  bridge, see [input.md](input.md)).
 - **Event callbacks:** `on_input`, `on_active_status_change`,
   `on_hover_status_change`, `on_resize`, `on_moved`,
   `on_should_close`, `on_close`, `on_appearance_changed`,

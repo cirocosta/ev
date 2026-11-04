@@ -3,10 +3,11 @@
 This page explains how a chain like `div().flex().p_2().bg(color)` becomes a
 rectangle on screen. You will learn what `Style` holds, where the fluent
 methods come from, why styles are built from refinements, how ev-gui feeds
-taffy and reads bounds back, and which units and colors you work with.
+its layout engine and reads bounds back, and which units and colors you work
+with.
 
-ev-gui borrows the web's model on purpose. Flexbox, block and grid layout come
-from [taffy](https://github.com/DioxusLabs/taffy), and the builder methods
+ev-gui borrows the web's model on purpose. Flexbox and block layout come from
+a port of [taffy](https://github.com/DioxusLabs/taffy), and the builder methods
 follow Tailwind names, so `px_3` means horizontal padding of `0.75rem`. If you
 know CSS, most of your intuition carries over; the differences are listed
 under [pitfalls](#pitfalls).
@@ -18,15 +19,15 @@ flowchart LR
     A["Styled methods"] --> B["StyleRefinement"]
     B --> C["compute style: default, base, focus, hover, active"]
     C --> D["Style"]
-    D --> E["to_taffy with rem size and scale factor"]
-    E --> F["taffy node, LayoutId"]
+    D --> E["fill_style with rem size and scale factor"]
+    E --> F["layout node, LayoutId"]
     F --> G["compute_layout at the root"]
     G --> H["layout_bounds: unscale, add parent origin and offset"]
     H --> I["Bounds of Pixels in prepaint and paint"]
 ```
 
-Styling and refinement happen when an element builds its style; taffy runs
-once per layout root; bounds are read back in prepaint and passed to paint.
+Styling and refinement happen when an element builds its style; the layout
+engine runs once per layout root; bounds are read back in prepaint and passed to paint.
 See [elements.md](elements.md) for the prepaint and paint phases and for
 `ContentMask`.
 
@@ -38,12 +39,12 @@ with one field per CSS-like property:
 | Group | Fields |
 | --- | --- |
 | Box model | `display`, `visibility`, `position`, `inset`, `size`, `min_size`, `max_size`, `aspect_ratio`, `margin`, `padding`, `border_widths` |
-| Flex and grid | `flex_direction`, `flex_wrap`, `flex_basis`, `flex_grow`, `flex_shrink`, `align_items`, `align_self`, `align_content`, `justify_content`, `gap`, `grid_cols`, `grid_rows`, `grid_location` |
+| Flex and grid | `flex_direction`, `flex_wrap`, `flex_basis`, `flex_grow`, `flex_shrink`, `align_items`, `align_self`, `align_content`, `justify_content`, `gap` |
 | Overflow | `overflow`, `scrollbar_width`, `allow_concurrent_scroll`, `restrict_scroll_to_axis` |
 | Paint | `background`, `border_color`, `border_style`, `corner_radii`, `box_shadow`, `opacity`, `mouse_cursor` |
 | Text | `text`, a `TextStyleRefinement` that cascades to children |
 
-Layout fields go to taffy. Paint fields are used by `Style::paint`, which draws
+Layout fields go to the layout engine. Paint fields are used by `Style::paint`, which draws
 shadows, the background quad, then calls back for the children, then draws the
 border. `Style::overflow_mask` turns non-visible overflow into a
 `ContentMask` that clips the children.
@@ -82,15 +83,14 @@ and `.w(..)` can set the width without touching the height. `Point`, `Size`,
 
 Refinements exist because one element has several style layers. `Interactivity`
 in [div.rs](../../crates/ev-gui/src/elements/div.rs) holds `base_style` plus
-optional `focus_style`, `in_focus_style`, `hover_style`, `group_hover_style`,
+optional `focus_style`, `hover_style`, `group_hover_style`,
 `active_style` and `group_active_style`; drag-over styles live in its
 optional `handlers`.
 `compute_style_internal` starts from `Style::default()` and applies them in
 order, later layers winning:
 
 1. `base_style`, always.
-2. `in_focus_style` if this element is inside the focused element (or is
-   it), then `focus_style` if it is focused.
+2. `focus_style` if it is focused.
 3. `group_hover_style` if its group is hovered, then `hover_style` if this
    element is hovered, both only while no drag is active.
 4. Drag-over styles for the dragged value's type, if the drop is allowed.

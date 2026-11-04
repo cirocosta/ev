@@ -247,12 +247,11 @@ fn counts(cx: &mut gpui::TestAppContext) {
 
 ## Where ev differs from gpui 0.2.2
 
-The entity, context, async context, subscription, global and executor
-files, and both dispatchers, are still identical to gpui 0.2.2.
-`app.rs` differs only in removed screen-capture and Linux-only APIs,
-in removing the inspector, and in one change described in
-[app-and-entities.md](app-and-entities.md#how-windows-learn-what-to-redraw).
-The differences live mostly in the window, scene, text and Metal code.
+ev has removed what its viewer does not use across the whole crate, so
+no file should be assumed identical to upstream, and
+[app-and-entities.md](app-and-entities.md#how-windows-learn-what-to-redraw)
+describes a change to how `App` tracks reads. The substantive differences
+live mostly in the window, scene, text and Metal code.
 A partial list from `git log -- crates/ev-gui`:
 
 - cached views reuse their paint as sealed scene chunks;

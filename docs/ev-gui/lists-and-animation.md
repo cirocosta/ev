@@ -21,8 +21,7 @@ only rows near the viewport.
 ## Scrolling in a div
 
 Scrolling lives in `Interactivity`, so it needs a stateful element: call
-`.id(...)`, then `overflow_scroll()`, `overflow_x_scroll()` or
-`overflow_y_scroll()` from `StatefulInteractiveElement`
+`.id(...)`, then `overflow_x_scroll()` or `overflow_y_scroll()` from `StatefulInteractiveElement`
 ([div.rs](../../crates/ev-gui/src/elements/div.rs)). The offset is an
 `Rc<RefCell<Point<Pixels>>>` kept in element state under the id, or in the
 `ScrollHandle` you pass to `track_scroll(&handle)`. It is the distance from
@@ -39,7 +38,7 @@ you scroll down.
 
 `ScrollHandle` offers `offset()`, `set_offset()`, `max_offset()`,
 `scroll_to_bottom()`, `scroll_to_item(ix)`, and
-`top_item()`, `bottom_item()`, `logical_scroll_top()`, which binary-search
+`top_item()`, `logical_scroll_top()`, which binary-search
 last frame's child bounds. `set_offset` takes effect at once; the
 `scroll_to_*` requests apply in the next prepaint. For a
 deeper descendant, `.anchor_scroll(Some(ScrollAnchor::for_handle(handle)))`
@@ -137,7 +136,7 @@ tail, keeps their place. The rest of the API:
 
 - `scroll_by(px)`, `scroll_to(ListOffset)`, `scroll_to_reveal_item(ix)`,
   `logical_scroll_top()`, `bounds_for_item(ix)` (measured rows at or after
-  the scroll top), and scrollbar helpers such as `scrollbar_drag_started()`.
+  the scroll top), and scrollbar helpers such as `set_offset_from_scrollbar()`.
 - `measure_all()` measures every row on the first layout: a correct
   scrollbar, at a cost proportional to the row count.
 
