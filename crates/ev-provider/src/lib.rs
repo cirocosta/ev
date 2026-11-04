@@ -488,22 +488,18 @@ pub(crate) fn retry_delay(attempt: usize, error: &Error) -> Option<Duration> {
             retry_after,
             ..
         } if *status == 429
-            || matches!(code.as_str(), "rate_limit_exceeded" | "rate_limit_error")
+            || matches!(
+                code.as_str(),
+                "rate_limit_exceeded"
+                    | "rate_limit_error"
+                    | "server_is_overloaded"
+                    | "overloaded_error"
+            )
             || code.parse::<u16>().is_ok_and(|n| n == 429) =>
         {
             // a rate limit lasts seconds to a minute, and agents running in
             // parallel share it: back off long enough to outlast it, and
             // no less than the provider asks
-            let backoff = Duration::from_secs(2 << (attempt - 1));
-            Some(
-                retry_after
-                    .map_or(backoff, |hint| hint.max(backoff))
-                    .min(RATE_LIMIT_MAX_DELAY),
-            )
-        }
-        Error::Provider {
-            code, retry_after, ..
-        } if matches!(code.as_str(), "server_is_overloaded" | "overloaded_error") => {
             let backoff = Duration::from_secs(2 << (attempt - 1));
             Some(
                 retry_after
