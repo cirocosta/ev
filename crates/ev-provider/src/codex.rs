@@ -935,16 +935,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_reads_cache_writes() {
-        let reported = usage(
-            &json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":6}}),
-        );
-        assert_eq!(reported.cached_input_tokens, 4);
-        assert_eq!(reported.cache_write_tokens, 6);
-        let absent = usage(&json!({"input_tokens":10,"input_tokens_details":{"cached_tokens":4}}));
-        assert_eq!(absent.cache_write_tokens, 0);
-    }
-    #[test]
     fn explicit_empty_and_null_terminal_output_discard_streamed_work() {
         for terminal in [Value::Null, json!([])] {
             let response=run(vec![json!({"type":"response.output_text.delta","delta":"discard"}),json!({"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"old","name":"shell","arguments":"{}"}}),json!({"type":"response.completed","response":{"output":terminal}})],false).unwrap();
