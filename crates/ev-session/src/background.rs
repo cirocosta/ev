@@ -63,14 +63,12 @@ struct Companion {
     state: AuthoritativeState,
     broken: bool,
 }
-struct ScheduleState {
-    runs: HashMap<String, Vec<Time>>,
-}
 pub struct Background {
     manager: Arc<Manager>,
     pub results: Arc<Store>,
     config: BackgroundConfig,
-    state: Mutex<ScheduleState>,
+    /// When background runs started, for the hourly budget.
+    runs: Mutex<Vec<Time>>,
     companions: Mutex<HashMap<String, Arc<Mutex<Companion>>>>,
     slot: Mutex<()>,
     stopped: AtomicBool,
@@ -101,9 +99,7 @@ impl Background {
             manager,
             results,
             config,
-            state: Mutex::new(ScheduleState {
-                runs: HashMap::new(),
-            }),
+            runs: Mutex::default(),
             companions: Mutex::default(),
             slot: Mutex::new(()),
             stopped: AtomicBool::new(false),
@@ -270,21 +266,20 @@ impl Background {
             usize::try_from(assignment.budget).unwrap_or_default(),
         ))
     }
-    fn spend(&self, role: &str) -> Result<()> {
-        let (enabled, budget) = self.policy(role)?;
+    fn spend(&self) -> Result<()> {
+        let (enabled, budget) = self.policy("background")?;
         if !enabled {
-            return Err(SessionError::unavailable(format!(
-                "{role} is disabled; enable it in Settings > Defaults"
-            )));
+            return Err(SessionError::unavailable(
+                "background is disabled; enable it in Settings > Defaults",
+            ));
         }
         let now = self.now();
-        let mut state = lock(&self.state);
-        let runs = state.runs.entry(role.into()).or_default();
+        let mut runs = lock(&self.runs);
         runs.retain(|at| now.signed_duration_since(*at) < ChronoDuration::hours(1));
         if runs.len() >= budget {
-            return Err(SessionError::unavailable(format!(
-                "{role} hourly budget is exhausted; try again later or raise its budget"
-            )));
+            return Err(SessionError::unavailable(
+                "background hourly budget is exhausted; try again later or raise its budget",
+            ));
         }
         runs.push(now);
         Ok(())
@@ -370,7 +365,7 @@ impl Background {
                 let session = self.manager.get(id)?;
                 let marker = {
                     let owner = lock(&session.inner);
-                    if !observable(&owner) {
+                    if observation_eligible(&owner).is_err() {
                         continue;
                     }
                     let base = owner.state.view.label.as_ref().map_or(0, |l| l.through);
@@ -512,7 +507,7 @@ impl Background {
             return Err(SessionError::unavailable("background is disabled"));
         }
         let provider = self.background_provider(cancel)?;
-        self.spend("background")?;
+        self.spend()?;
         let input = serde_json::to_string(&batch)?;
         let label = { lock(&root.inner).state.view.label.clone() };
         let request = companion_request(&companion.state, "");
@@ -695,9 +690,6 @@ struct Batch {
     through: u64,
     sources: Vec<Source>,
     milestones: Vec<Value>,
-}
-fn observable(owner: &Inner) -> bool {
-    observation_eligible(owner).is_ok()
 }
 fn observation_eligible(owner: &Inner) -> Result<()> {
     let s = &owner.state;

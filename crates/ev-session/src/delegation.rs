@@ -9,8 +9,8 @@ pub(crate) use follow::Followers;
 pub(crate) use follow::{WORKERS as FOLLOW_WORKERS, faults};
 
 use crate::{
-    Arc, AtomicBool, Decision, Duration, Inner, Input, Manager, Ordering, RemoteHandle, Result,
-    Session, SessionError, Value, json, lock, text,
+    Arc, AtomicBool, Duration, Inner, Input, Manager, Ordering, RemoteHandle, Result, Session,
+    SessionError, Value, json, lock, text,
 };
 use ev_protocol::model::ToolCall;
 use sha2::{Digest as _, Sha256};
@@ -317,9 +317,6 @@ impl Session {
                 .filter(|_| source.state.turn.as_deref() == task_turn)
         };
         self.reconcile_approval_locked(&mut owner, id, approval);
-    }
-    pub(crate) fn forward_decision(&self, child: &str, decision: Decision) -> Result<()> {
-        self.manager()?.get(child)?.decide("parent", decision)
     }
 }
 /// A finished delegation whose result the parent is still owed.

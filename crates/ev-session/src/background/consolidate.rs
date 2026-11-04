@@ -223,7 +223,7 @@ impl Background {
             ..Default::default()
         };
         let provider = self.background_provider(cancel)?;
-        self.spend("background")?;
+        self.spend()?;
         let response = self.complete_bounded(provider.as_ref(), &request, cancel)?;
         let message = response.message;
         if message.role != "assistant"

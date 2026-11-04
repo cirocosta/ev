@@ -1483,7 +1483,9 @@ impl Session {
             drop(owner);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if machine.is_empty() {
-                    self.forward_decision(&delegated, decision.clone())
+                    self.manager()?
+                        .get(&delegated)?
+                        .decide("parent", decision.clone())
                 } else {
                     let remote =
                         self.config.remote_children.as_ref().ok_or_else(|| {

@@ -154,7 +154,7 @@ impl Manager {
             }
             // journal records exclude a write whose durability is uncertain.
             return Ok(read(
-                summary(&owner.state, true),
+                summary(&owner.state),
                 &coordination_identity(&owner.state),
                 owner.journal.lines(),
             ));
@@ -193,7 +193,7 @@ impl Manager {
                 parent.session.len() + parent.machine.len() + parent.call.len()
             });
         let folded = std::sync::Arc::new(Folded {
-            summary: summary(&state, true),
+            summary: summary(&state),
             identity,
             bytes: lines.iter().map(Bytes::len).sum::<usize>() + identity_bytes,
             lines,
@@ -467,19 +467,17 @@ fn coordination_identity(state: &AuthoritativeState) -> CoordinationIdentity {
     }
 }
 
-pub(crate) fn summary(state: &AuthoritativeState, edges: bool) -> PeerSummary {
+pub(crate) fn summary(state: &AuthoritativeState) -> PeerSummary {
     let mut peer = info_summary(&summarize_durable(state));
-    if edges {
-        let delegations = &state.view.delegations;
-        peer.children = delegations[delegations.len().saturating_sub(MAX_EDGES)..]
-            .iter()
-            .map(|d| PeerEdge {
-                session: d.child.clone(),
-                call: d.call.clone(),
-                machine: d.machine.clone(),
-            })
-            .collect();
-    }
+    let delegations = &state.view.delegations;
+    peer.children = delegations[delegations.len().saturating_sub(MAX_EDGES)..]
+        .iter()
+        .map(|d| PeerEdge {
+            session: d.child.clone(),
+            call: d.call.clone(),
+            machine: d.machine.clone(),
+        })
+        .collect();
     peer
 }
 
