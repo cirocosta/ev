@@ -1,9 +1,10 @@
 use super::*;
+use crate::tests::Script;
 use crate::{Config, Decision, Input, Parent, RuntimeFactory, Settings, new_id};
-use ev_protocol::model::{Message, ToolCall, Usage};
-use ev_provider::{Error, Progress, Provider, Request, Response};
+use ev_protocol::model::{Message, ToolCall};
+use ev_provider::{Error, Provider};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     fs,
     path::PathBuf,
     sync::{Arc, Mutex, atomic::AtomicBool},
@@ -11,48 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Default)]
-struct Script {
-    replies: Arc<Mutex<VecDeque<Message>>>,
-    requests: Arc<Mutex<Vec<Request>>>,
-    hold: Arc<AtomicBool>,
-}
-impl Script {
-    fn reply(&self, message: Message) {
-        lock(&self.replies).push_back(message);
-    }
-    fn requests(&self) -> Vec<Request> {
-        lock(&self.requests).clone()
-    }
-}
-impl Provider for Script {
-    fn model(&self) -> &'static str {
-        "test-model"
-    }
-    fn complete(
-        &self,
-        request: &Request,
-        cancel: &AtomicBool,
-        _progress: &mut dyn FnMut(Progress),
-    ) -> std::result::Result<Response, Error> {
-        lock(&self.requests).push(request.clone());
-        while self.hold.load(Ordering::Acquire) {
-            if cancel.load(Ordering::Acquire) {
-                return Err(Error::Cancelled);
-            }
-            thread::sleep(Duration::from_millis(2));
-        }
-        Ok(Response {
-            message: lock(&self.replies).pop_front().unwrap_or_else(|| Message {
-                role: "assistant".into(),
-                text: "done".into(),
-                ..Message::default()
-            }),
-            usage: Usage::default(),
-            ..Response::default()
-        })
-    }
-}
 /// Routes each session to its own script by model name.
 #[derive(Default)]
 struct Router(Mutex<HashMap<String, Script>>);
@@ -390,12 +349,12 @@ fn running_turn_delivers_mail_at_its_next_boundary_without_skipping_tools() {
     let recipient = fixture.session("busy", &new_id(), None);
     let script = fixture.script("busy");
     script.reply(call("list", "glob_files", json!({"pattern":"*.none"})));
-    script.hold.store(true, Ordering::Release);
+    script.release.store(false, Ordering::Release);
     recipient.submit("client", input("work")).unwrap();
     wait(|| !script.requests().is_empty());
     let message = mail(&new_id(), "k", &id_of(&recipient), "status update");
     fixture.manager.receive_mail(&message).unwrap();
-    script.hold.store(false, Ordering::Release);
+    script.release.store(true, Ordering::Release);
     idle_after_turns(&recipient, 1);
     assert_eq!(kinds(&recipient, "turn.start").len(), 1);
     let requests = script.requests();
@@ -421,12 +380,12 @@ fn final_answer_boundary_extends_the_turn_for_arriving_mail() {
     let fixture = Fixture::new();
     let recipient = fixture.session("answer", &new_id(), None);
     let script = fixture.script("answer");
-    script.hold.store(true, Ordering::Release);
+    script.release.store(false, Ordering::Release);
     recipient.submit("client", input("work")).unwrap();
     wait(|| !script.requests().is_empty());
     let message = mail(&new_id(), "k", &id_of(&recipient), "late update");
     fixture.manager.receive_mail(&message).unwrap();
-    script.hold.store(false, Ordering::Release);
+    script.release.store(true, Ordering::Release);
     idle_after_turns(&recipient, 1);
     assert_eq!(kinds(&recipient, "turn.start").len(), 1);
     assert_eq!(script.requests().len(), 2);
@@ -437,14 +396,14 @@ fn mail_alone_cannot_extend_a_turn_without_bound() {
     let fixture = Fixture::new();
     let recipient = fixture.session("bounded", &new_id(), None);
     let script = fixture.script("bounded");
-    script.hold.store(true, Ordering::Release);
+    script.release.store(false, Ordering::Release);
     recipient.submit("client", input("work")).unwrap();
     wait(|| !script.requests().is_empty());
     for key in 0..25 {
         let message = mail(&new_id(), &format!("k{key}"), &id_of(&recipient), "ping");
         fixture.manager.receive_mail(&message).unwrap();
     }
-    script.hold.store(false, Ordering::Release);
+    script.release.store(true, Ordering::Release);
     idle_after_turns(&recipient, 1);
     // one batch fills the turn's allowance; the rest waits for a later turn.
     assert_eq!(script.requests().len(), 2);
@@ -1956,7 +1915,10 @@ fn runtime_shared_budget_validation_lowering_and_above_fifty() {
         )
         .failed
     );
-    fixture.script("hold").hold.store(true, Ordering::Release);
+    fixture
+        .script("hold")
+        .release
+        .store(false, Ordering::Release);
     for call in ["left", "right"] {
         assert!(
             !delegate(
@@ -1992,7 +1954,10 @@ fn runtime_shared_budget_validation_lowering_and_above_fifty() {
             .as_ref()
             .is_some_and(|c| c.load(Ordering::Acquire))
     );
-    fixture.script("hold").hold.store(false, Ordering::Release);
+    fixture
+        .script("hold")
+        .release
+        .store(true, Ordering::Release);
     wait(|| delegation_terminal(&root, &left_id) && delegation_terminal(&left, &nested));
 }
 
@@ -2269,7 +2234,10 @@ fn lifecycle_fences_nested_work_without_setting_closing_and_shutdown_remains_res
         "subagent",
         json!({"task":"grand task","provider":"test","model":"hold"}),
     ));
-    fixture.script("hold").hold.store(true, Ordering::Release);
+    fixture
+        .script("hold")
+        .release
+        .store(false, Ordering::Release);
     root.submit("client", input("nested lifecycle")).unwrap();
     let child_id = ev_protocol::child_id(&id_of(&root), "child");
     let grand_id = ev_protocol::child_id(&child_id, "grand");
@@ -2303,7 +2271,10 @@ fn lifecycle_fences_nested_work_without_setting_closing_and_shutdown_remains_res
             .iter()
             .any(|slot| slot.child.session == grand_id)
     );
-    fixture.script("hold").hold.store(false, Ordering::Release);
+    fixture
+        .script("hold")
+        .release
+        .store(true, Ordering::Release);
     let child = restarted.get(&child_id).unwrap();
     wait(|| delegation_terminal(&child, &grand_id));
     wait(|| {
