@@ -37,9 +37,9 @@ impl KeyBinding {
         }
     }
 
-    /// Get the keystroke associated with this binding, as a slice of one.
-    pub fn keystrokes(&self) -> &[KeybindingKeystroke] {
-        std::slice::from_ref(&self.keystroke)
+    /// Get the keystroke associated with this binding.
+    pub fn keystroke(&self) -> &KeybindingKeystroke {
+        &self.keystroke
     }
 
     /// Get the action associated with this binding
