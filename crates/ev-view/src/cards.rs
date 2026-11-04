@@ -2670,7 +2670,7 @@ pub fn thinking(
         .debug_selector(|| "thinking-toggle".into())
         .on_click(move |_, _, cx| on_toggle(cx))
         .child(chevron(open))
-        .child(mark(&Status::Done, Icon::CircleDot))
+        .child(mark(&Status::Done, Icon::Brain))
         .child(
             div()
                 .debug_selector(|| "activity-title".into())
