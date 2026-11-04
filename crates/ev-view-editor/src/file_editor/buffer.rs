@@ -1121,6 +1121,14 @@ mod motion_tests {
         b.command("g");
         assert_eq!(b.cursor, 4);
     }
+    #[test]
+    fn lines_have_edges() {
+        let text = "fix the  tests\nthen push";
+        let b = Buffer::new(text.into());
+        assert_eq!(b.line_start(17), 15);
+        assert_eq!(b.line_end(2), 14);
+        assert_eq!(b.line_end(17), text.len());
+    }
 }
 
 #[cfg(test)]
