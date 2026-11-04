@@ -11,7 +11,6 @@ use profile::{private_profile, sweep_profiles};
 use crate::{Config, Observation, Request, Result, err, transport};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use command_fds::{CommandFdExt, FdMapping};
-use fs2::FileExt;
 use serde_json::{Value, json};
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::{
@@ -1236,7 +1235,8 @@ impl Runtime {
                 )));
             }
         }
-        FileExt::unlock(&self.profile_lock)
+        self.profile_lock
+            .unlock()
             .map_err(|error| crate::cleanup(format!("unlock Chrome profile: {error}")))?;
         self.cleanup = CleanupState::Done;
         Ok(())

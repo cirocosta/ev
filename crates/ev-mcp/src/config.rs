@@ -1,5 +1,4 @@
 use crate::{Error, Result, digest, err};
-use fs2::FileExt;
 use serde::{
     Deserialize, Serialize,
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -21,7 +20,7 @@ pub(crate) struct LockGuard {
 }
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = FileExt::unlock(&self.file);
+        let _ = self.file.unlock();
     }
 }
 
@@ -252,15 +251,15 @@ impl Config {
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            match lock.try_lock_exclusive() {
+            match lock.try_lock() {
                 Ok(()) => break,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     if std::time::Instant::now() >= deadline {
                         return Err(err("MCP configuration lock timed out"));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                Err(error) => return Err(error.into()),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
             }
         }
         Ok(LockGuard { file: lock })
@@ -882,8 +881,8 @@ mod tests {
             .write(true)
             .open(config.profile_dir.join("mcp.lock"))
             .unwrap();
-        independent.try_lock_exclusive().unwrap();
-        FileExt::unlock(&independent).unwrap();
+        independent.try_lock().unwrap();
+        independent.unlock().unwrap();
         drop(inherited);
     }
 }
