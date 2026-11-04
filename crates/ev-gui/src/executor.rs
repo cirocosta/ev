@@ -80,13 +80,6 @@ impl<T> Task<T> {
     }
 }
 
-impl<E, T> Task<Result<T, E>>
-where
-    T: 'static,
-    E: 'static + Debug,
-{
-}
-
 impl<T> Future for Task<T> {
     type Output = T;
 

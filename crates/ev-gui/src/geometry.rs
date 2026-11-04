@@ -27,8 +27,6 @@ pub enum Axis {
     Horizontal,
 }
 
-impl Axis {}
-
 /// A trait for accessing the given unit along a certain axis.
 pub trait Along {
     /// The unit associated with this type
@@ -1146,11 +1144,6 @@ impl<T: PartialOrd + Add<T, Output = T> + Sub<Output = T> + Clone + Debug + Defa
     }
 }
 
-impl<T> Bounds<T> where
-    T: Add<T, Output = T> + Sub<T, Output = T> + Clone + Debug + Default + PartialEq
-{
-}
-
 impl<T, Rhs> Mul<Rhs> for Bounds<T>
 where
     T: Mul<Rhs, Output = Rhs> + Clone + Debug + Default + PartialEq,
@@ -1487,11 +1480,6 @@ where
             size: self.size.map(f),
         }
     }
-}
-
-impl<T> Bounds<T> where
-    T: Add<T, Output = T> + Sub<T, Output = T> + PartialOrd + Clone + Debug + Default + PartialEq
-{
 }
 
 /// Checks if the bounds represent an empty area.
