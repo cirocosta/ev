@@ -262,3 +262,88 @@ fn an_interrupt_ends_a_diagram_repair_call_at_once() {
     manager.shutdown().unwrap();
     fs::remove_dir_all(root).unwrap();
 }
+
+/// A model whose every checkpoint alone exceeds its compaction threshold.
+#[derive(Clone)]
+struct OversizedCheckpoints {
+    script: Script,
+    compactions: Arc<Mutex<usize>>,
+}
+impl Provider for OversizedCheckpoints {
+    fn model(&self) -> &'static str {
+        "test-model"
+    }
+    fn context_budget(&self) -> Option<(usize, usize)> {
+        Some((1 << 20, 20_000))
+    }
+    fn compact(&self, _: &Request, _: &AtomicBool) -> std::result::Result<Response, Error> {
+        *lock(&self.compactions) += 1;
+        Ok(Response {
+            message: Message {
+                role: "assistant".into(),
+                text: "c".repeat(180_000),
+                ..Message::default()
+            },
+            ..Response::default()
+        })
+    }
+    fn complete(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> std::result::Result<Response, Error> {
+        self.script.complete(request, cancel, progress)
+    }
+}
+impl RuntimeFactory for OversizedCheckpoints {
+    fn provider(&self, _: &Settings) -> std::result::Result<Box<dyn Provider>, Error> {
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[test]
+fn a_checkpoint_over_the_threshold_does_not_compact_every_exchange() {
+    let exchanges = (0..20)
+        .map(|index| Message {
+            role: "assistant".into(),
+            tool_calls: vec![ToolCall {
+                id: format!("call{index}"),
+                name: "no_such_tool".into(),
+                arguments: json!({}),
+            }],
+            ..Message::default()
+        })
+        .collect();
+    let model = OversizedCheckpoints {
+        script: Script::new(exchanges),
+        compactions: Arc::default(),
+    };
+    let root = std::env::temp_dir().join(format!("ev-session-test-{}", new_id()));
+    fs::create_dir(&root).unwrap();
+    let mut config = private_config(root.join("sessions"));
+    config.runtime = Some(Arc::new(model.clone()));
+    let manager = Manager::open(config).unwrap();
+    let session = manager
+        .create(
+            &new_id(),
+            root.to_str().unwrap(),
+            vec![],
+            Settings {
+                provider: "test".into(),
+                model: "test-model".into(),
+                permissions: "full-access".into(),
+                ..Settings::default()
+            },
+            None,
+        )
+        .unwrap();
+    session
+        .submit("client", input(&"x".repeat(180_000)))
+        .unwrap();
+    done(&session);
+    // the first compaction frees the input; the rest would free next to nothing.
+    assert_eq!(*lock(&model.compactions), 1);
+    manager.shutdown().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
