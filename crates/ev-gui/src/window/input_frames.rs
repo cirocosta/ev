@@ -102,8 +102,8 @@ mod tests {
 #[cfg(test)]
 mod clock_tests {
     use crate::{
-        self as ev_gui, Context, IntoElement, Render, ScrollWheelEvent, Styled as _,
-        TestAppContext, VisualTestContext, Window, div, point, px,
+        Context, IntoElement, Render, ScrollWheelEvent, Styled as _, TestAppContext,
+        VisualTestContext, Window, div, point, px,
     };
     use std::time::{Duration, Instant};
 
@@ -166,9 +166,7 @@ mod clock_tests {
 
 #[cfg(test)]
 mod draw_clock_tests {
-    use crate::{
-        self as ev_gui, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
-    };
+    use crate::{Context, IntoElement, Render, Styled as _, TestAppContext, Window, div};
     use std::time::{Duration, Instant};
 
     struct Feed;

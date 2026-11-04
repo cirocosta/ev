@@ -1,5 +1,5 @@
 use crate::{
-    self as ev_gui, AppContext as _, Context, InteractiveElement as _, IntoElement, MouseExitEvent,
+    AppContext as _, Context, InteractiveElement as _, IntoElement, MouseExitEvent,
     ParentElement as _, PlatformWindow as _, Render, StatefulInteractiveElement as _, Styled as _,
     TestAppContext, VisualTestContext, Window, div, point, px,
 };

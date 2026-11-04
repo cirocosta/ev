@@ -1290,7 +1290,7 @@ mod test {
 
     use ev_gui::{ScrollDelta, ScrollWheelEvent};
 
-    use crate::{self as ev_gui, TestAppContext};
+    use crate::TestAppContext;
 
     use crate::{
         Context, InteractiveElement, IntoElement, Render, Styled, Window, div, list, point, px,

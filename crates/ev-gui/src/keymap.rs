@@ -218,7 +218,6 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate as ev_gui;
     use ev_gui::NoAction;
 
     actions!(

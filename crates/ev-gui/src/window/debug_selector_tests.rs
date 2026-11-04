@@ -1,6 +1,6 @@
 use crate::{
-    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, TestAppContext,
-    VisualTestContext, Window, div, prelude::*, px,
+    AnyView, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window, div,
+    prelude::*, px,
 };
 
 struct Child {

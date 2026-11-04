@@ -4,8 +4,8 @@ use std::{
 };
 
 use crate::{
-    self as ev_gui, AnyView, Context, Entity, IntoElement, Render, SharedString, StyleRefinement,
-    TestAppContext, Window, canvas, div, prelude::*, px,
+    AnyView, Context, Entity, IntoElement, Render, SharedString, StyleRefinement, TestAppContext,
+    Window, canvas, div, prelude::*, px,
 };
 
 #[derive(Default)]

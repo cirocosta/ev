@@ -457,7 +457,6 @@ mod tests {
     use core::slice;
 
     use super::*;
-    use crate as ev_gui;
     use KeyBindingContextPredicate::*;
 
     #[test]
