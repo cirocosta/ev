@@ -4,7 +4,7 @@ These examples exercise ev-mermaid's native `eventmodeling`, `gantt`, and
 `swimlane-beta` renderers. The PNG snapshots show native `Scene` output exported
 by the [gallery test](../gallery.rs) and rasterized to PNG. The gallery uses a
 dark palette and fixed-width text measurement (`FixedWidth(0.56)`). These are not
-GPUI screenshots or claims of pixel equivalence to Pele.
+ev-gui screenshots or claims of pixel equivalence to Pele.
 
 ## Event modeling
 

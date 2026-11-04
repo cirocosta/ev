@@ -33,7 +33,7 @@ flowchart LR
   Root --> Store["workbench_store thread"]
   Session -->|"Steering jobs"| Exec["background executor"]
   Exec -->|"claim, submit, interrupt"| Server
-  Root --> Frame["gpui frame"]
+  Root --> Frame["ev-gui frame"]
   Session --> Frame
 ```
 

@@ -186,14 +186,14 @@ Select narrow tests during iteration, then expand. Keep per-test output and
 runner exit status attached to the invocation. Representative commands:
 
 ```sh
-cargo test -p ev-view --bin ev-view --features perf,gpui/runtime_shaders -j2 planning_ -- --nocapture
+cargo test -p ev-view --bin ev-view --features perf,ev-gui/runtime_shaders -j2 planning_ -- --nocapture
 cargo test -p ev-protocol --test planning -j2 -- --nocapture
 cargo test -p ev-client -j2 -- --nocapture
 cargo test -p ev-session -j2 files -- --nocapture
 cargo test -p ev-server -j2 files -- --nocapture
 cargo test -p ev-cli -j2 view -- --nocapture
-cargo test -p ev-view --bin ev-view --features perf,gpui/runtime_shaders -j2 -- --nocapture
-cargo clippy -p ev-view --bin ev-view --all-targets --features perf,gpui/runtime_shaders -j2 -- -D warnings
+cargo test -p ev-view --bin ev-view --features perf,ev-gui/runtime_shaders -j2 -- --nocapture
+cargo clippy -p ev-view --bin ev-view --all-targets --features perf,ev-gui/runtime_shaders -j2 -- -D warnings
 cargo fmt --all -- --check
 scripts/check-crates.sh
 make docs-check

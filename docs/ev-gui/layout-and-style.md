@@ -227,7 +227,7 @@ An illustrative two-pane view; every method exists on `Styled` or
 `ParentElement`:
 
 ```rust
-use gpui::{prelude::*, div, px, rgb, Context, SharedString, Window};
+use ev_gui::{prelude::*, div, px, rgb, Context, SharedString, Window};
 
 struct Inbox { titles: Vec<SharedString> }
 

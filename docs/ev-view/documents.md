@@ -124,10 +124,10 @@ How a diagram draws
 - A worker lays the scene out when a frame first draws it, measuring text
   over the app's `TextSystem` (`Measured`); the diagram holds 120 px until
   then. Scenes stay in a thread-local map of up to 256 diagrams.
-- Boxes and text are GPUI quads and text runs. Lines and shapes are CPU
+- Boxes and text are ev-gui quads and text runs. Lines and shapes are CPU
   rasters made off the main thread
   ([diagram/raster.rs](../../crates/ev-view-document/src/diagram/raster.rs))
-  because GPUI paths keep two window-sized textures alive. Rasters are cut
+  because ev-gui paths keep two window-sized textures alive. Rasters are cut
   into 512-pixel tiles, only tiles in view (plus 256 px ahead) are made,
   and the tile cache holds 24 MiB.
 - Diagrams in one message share a scale so their text matches. The scale

@@ -30,7 +30,7 @@ flowchart LR
     AR --> R["relayout_from"]
     A --> R
     R --> W["rows_with_originals + shape"]
-    W -->|"splice changed range"| L["gpui ListState"]
+    W -->|"splice changed range"| L["ev-gui ListState"]
     L -->|"render_row(ix)"| C["cards::*"]
 ```
 
@@ -114,7 +114,7 @@ state XOR in their own parts.
 [session/listing.rs](../../crates/ev-view/src/session/listing.rs) rebuilds rows
 only from the first entry that could have changed, for an ordinary event the
 last one. It compares old and new rows, finds the common prefix and suffix,
-and calls `ListState::splice` on the range between. The gpui list keeps the
+and calls `ListState::splice` on the range between. The ev-gui list keeps the
 heights of untouched rows, so an event remeasures only what changed. A shape
 must cover every input that changes height: a missing one leaves a stale
 height, an extra one costs a remeasure. `splice` also keeps a reader whose top
@@ -124,7 +124,7 @@ row changed in place.
 
 `transcript_list` in
 [session/drawing.rs](../../crates/ev-view/src/session/drawing.rs) creates a
-`gpui::list` over the `ListState` (built with `ListAlignment::Top` and 400 px
+`ev_gui::list` over the `ListState` (built with `ListAlignment::Top` and 400 px
 of overdraw). The list asks `render_row(ix)` only for rows near the viewport;
 `render_row` matches the `Row` and calls into
 [cards.rs](../../crates/ev-view/src/cards.rs); each row sets its own text style
@@ -166,7 +166,7 @@ or `toggle_full`; `note` takes data only. What you see:
   ends in "Show N more lines" ([diff.rs](../../crates/ev-view/src/diff.rs)).
 
 For speed, [cards/layer.rs](../../crates/ev-view/src/cards/layer.rs) paints
-content in one scene layer so its quads skip gpui's bounds tree, which
+content in one scene layer so its quads skip ev-gui's bounds tree, which
 otherwise degrades into a chain as rows paint top to bottom. Answer refs,
 the claims the server linked to the shell runs behind them, are resolved in
 [refs.rs](../../crates/ev-view/src/refs.rs).

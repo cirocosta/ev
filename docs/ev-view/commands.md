@@ -10,7 +10,7 @@ box itself is in [composer.md](composer.md).
 
 ## Mental model
 
-Everything runs through gpui *actions*: small types declared with the
+Everything runs through ev-gui *actions*: small types declared with the
 `actions!` macro. A key binding maps one keystroke, optionally scoped to a key
 context, to an action. The menu bar, the palette and the keymap all produce
 the same action values, so the same handlers run whichever one fired.

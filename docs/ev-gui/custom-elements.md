@@ -62,14 +62,14 @@ sequenceDiagram
 [attention.rs](../../crates/ev-view/src/attention.rs), trimmed:
 
 ```rust
-impl gpui::Element for Dot {
+impl ev_gui::Element for Dot {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
-    fn request_layout(&mut self, /* ids */ window: &mut Window, cx: &mut gpui::App)
-        -> (gpui::LayoutId, ())
+    fn request_layout(&mut self, /* ids */ window: &mut Window, cx: &mut ev_gui::App)
+        -> (ev_gui::LayoutId, ())
     {
-        let mut style = gpui::Style::default();
+        let mut style = ev_gui::Style::default();
         style.size.width = px(SLOT).into();
         style.size.height = px(20.).into();
         style.flex_shrink = 0.;
@@ -77,7 +77,7 @@ impl gpui::Element for Dot {
     }
 
     fn paint(&mut self, /* ids */ bounds: Bounds<Pixels>, /* states */
-             window: &mut Window, _: &mut gpui::App) {
+             window: &mut Window, _: &mut ev_gui::App) {
         // pick `color` from the mark, then center the dot in its slot,
         // snapped to whole device pixels
         let scale = window.scale_factor();
@@ -85,10 +85,10 @@ impl gpui::Element for Dot {
             px(((f32::from(origin) + (room - DOT) / 2.) * scale).round() / scale)
         };
         let dot = Bounds::new(
-            gpui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
-            gpui::size(px(DOT), px(DOT)),
+            ev_gui::point(at(bounds.origin.x, SLOT), at(bounds.origin.y, 20.)),
+            ev_gui::size(px(DOT), px(DOT)),
         );
-        let mut quad = gpui::fill(dot, color);
+        let mut quad = ev_gui::fill(dot, color);
         quad.corner_radii = px(DOT / 2.).into();
         window.paint_quad(quad);
     }
@@ -146,7 +146,7 @@ only real ev-gui APIs. It is styled by its caller, remembers whether it is
 on across frames, shows a pointer cursor, and toggles on click.
 
 ```rust
-use gpui::{
+use ev_gui::{
     App, Bounds, CursorStyle, DispatchPhase, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     LayoutId, MouseButton, MouseDownEvent, Pixels, Style, StyleRefinement, Window, fill, hsla,
     prelude::*,

@@ -17,7 +17,7 @@ code writes `crate::theme` or `crate::editor`.
 | Module | What it gives you |
 |---|---|
 | `theme` | light and dark palettes, fonts, type scale, formatting helpers |
-| `icons` | the `Icon` enum, `icon()`, and the `Assets` source for GPUI |
+| `icons` | the `Icon` enum, `icon()`, and the `Assets` source for ev-gui |
 | `border` | `single`, a border painted as one quad |
 | `controls` | `button`, `icon_button`, `link_button`, `row_button`, and friends |
 | `editor` | `Editor`, the multi-line prompt and form text box |
@@ -66,15 +66,15 @@ the same way.
 [assets/icons](../../crates/ev-view-ui/assets/icons) into the binary. The
 `icons!` macro declares each `Icon` variant next to its file name, so adding
 an icon is one line plus the SVG file. `icons::icon(Icon::Copy, 13.,
-theme::faint())` returns a GPUI `svg()` element tinted with the given color.
-`Assets` implements `gpui::AssetSource`; the app installs it with
+theme::faint())` returns an ev-gui `svg()` element tinted with the given color.
+`Assets` implements `ev_gui::AssetSource`; the app installs it with
 `Application::new().with_assets(icons::Assets)`. `include_bytes!` makes a
 missing file a compile error, and a unit test checks that every variant
 loads as SVG.
 
 ## Borders as one quad
 
-GPUI paints an element's border as four masked copies of its quad, and each
+ev-gui paints an element's border as four masked copies of its quad, and each
 copy costs a bounds-tree insert in the scene. Transcript rows that hang from
 a rule paint thousands of these a second.
 [border.rs](../../crates/ev-view-ui/src/border.rs) offers
@@ -91,7 +91,7 @@ opacity). Cards and diffs use it, for example in
 
 [controls.rs](../../crates/ev-view-ui/src/controls.rs) holds controls with
 no knowledge of navigation or sessions. The functions return a
-`Stateful<Div>`, so callers keep chaining GPUI's fluent style and event
+`Stateful<Div>`, so callers keep chaining ev-gui's fluent style and event
 methods.
 
 | Function | Use |
@@ -143,14 +143,14 @@ view decides what to do.
 
 ## The prompt editor
 
-GPUI ships no text box. `Editor`
-([editor.rs](../../crates/ev-view-ui/src/editor.rs)) follows GPUI's
+ev-gui ships no text box. `Editor`
+([editor.rs](../../crates/ev-view-ui/src/editor.rs)) follows ev-gui's
 `examples/input.rs` and extends it to wrapped multi-line text, selection,
 the clipboard, input methods (marked text), and pasted images. It backs the
 composer, search boxes, and form fields. The vim-style file editor
 is a different component; see [documents](documents.md#the-file-editor).
 
-It is a GPUI entity that implements `EntityInputHandler` (for IME),
+It is an ev-gui entity that implements `EntityInputHandler` (for IME),
 `Focusable`, and `EventEmitter<EditorEvent>`. Owners react to events
 rather than keys:
 
@@ -224,10 +224,10 @@ That is why every animation goes through `perf::animate`:
 ```rust
 // crates/ev-view/src/root/idle.rs (test view)
 let pulse = Animation::new(Duration::from_secs(2)).repeat();
-perf::animate(dot, "pulse", pulse, gpui::Styled::opacity).into_any_element()
+perf::animate(dot, "pulse", pulse, ev_gui::Styled::opacity).into_any_element()
 ```
 
-`animate` wraps GPUI's `with_animation` and counts each frame the animation
+`animate` wraps ev-gui's `with_animation` and counts each frame the animation
 asks for (a finished one-shot stops counting). An animation left running in
 an idle window then fails the check instead of quietly spending battery.
 `perf::next_frame(window, view)` does the same for work spread over frames.
@@ -245,7 +245,7 @@ Tracing is off unless `EV_VIEW_TRACE` is set to a comma-separated list:
 
 Views mark their own spans with `let _trace = perf::span(c"session");`;
 the span records when it drops. Building with the `trace` feature also
-forwards GPUI's `gui draw`, `gui present`, and `gui event` spans. With
+forwards ev-gui's `gui draw`, `gui present`, and `gui event` spans. With
 tracing on, startup steps (fonts, window, first frame, first listing) print
 once with their time since `main`. GPU time and signposts are macOS only;
 [perf/unavailable.rs](../../crates/ev-view-ui/src/perf/unavailable.rs)

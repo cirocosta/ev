@@ -188,9 +188,9 @@ loop {
 }
 ```
 
-ev-gui also re-exports `smol::Timer` as `gpui::Timer`.
+ev-gui also re-exports `smol::Timer` as `ev_gui::Timer`.
 [connect_machine.rs](../../crates/ev-view/src/connect_machine.rs) uses
-`gpui::Timer::after`. That timer runs on smol's own clock, not on the
+`ev_gui::Timer::after`. That timer runs on smol's own clock, not on the
 dispatcher, so test clock controls such as `advance_clock` do not move
 it.
 
@@ -241,7 +241,7 @@ seeded `StdRng`:
 - `advance_clock(d)` runs until parked, moves the clock to each due
   timer in turn, and finally to `now + d`. It never sleeps.
 
-`#[gpui::test]` builds the dispatcher from a seed: 0 by default, the
+`#[ev_gui::test]` builds the dispatcher from a seed: 0 by default, the
 `SEED` environment variable, or `seed`/`seeds`/`iterations` arguments
 (see `run_test` in [test.rs](../../crates/ev-gui/src/test.rs)). The
 same seed gives the same interleaving, so a failing seed reproduces.

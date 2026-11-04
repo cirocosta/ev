@@ -39,7 +39,7 @@ rules.
 
 A window owns a `LayoutEngine` adapter in
 [layout_engine.rs](../../crates/ev-gui/src/layout_engine.rs). It converts the
-layout part of a gpui `Style` to the engine's style in device pixels, creates
+layout part of an ev-gui `Style` to the engine's style in device pixels, creates
 nodes, and keeps measured-leaf callbacks separately. During layout it converts
 the callback's inputs back to logical pixels and scales the returned size to
 device pixels. It converts rounded boxes back to logical pixels and adds

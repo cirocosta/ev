@@ -48,7 +48,7 @@ The choice is made by `cfg` gates, then by which constructor runs:
   callback at once and spins `CFRunLoopRun`.
 - Tests never call `current_platform`. `TestAppContext::build` in
   [test_context.rs](../../crates/ev-gui/src/app/test_context.rs)
-  constructs `TestPlatform::new(..)` directly, so `#[gpui::test]`
+  constructs `TestPlatform::new(..)` directly, so `#[ev_gui::test]`
   tests run on any OS.
 
 The macOS dependencies (cocoa, metal, core-text, font-kit, ...) are

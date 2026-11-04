@@ -23,7 +23,7 @@ Two rules from [CONTRIBUTING.md](../../CONTRIBUTING.md) shape everything else:
   fold in `ev-protocol`; the viewer projection retains only presentation
   state.
 
-The viewer is built on `ev-gui`, ev's own UI framework (library name `gpui`).
+The viewer is built on `ev-gui`, ev's own UI framework.
 See the [ev-gui documentation](../ev-gui/README.md) for how views, entities,
 and frames work. [Architecture](architecture.md) follows the data from the
 server to the screen.

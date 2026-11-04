@@ -30,7 +30,7 @@ runs.
 A component implements `RenderOnce` and uses `#[derive(IntoElement)]`. The
 derive in
 [derive_into_element.rs](../../crates/ev-gui-macros/src/derive_into_element.rs)
-sets `type Element = gpui::Component<Self>`, a hidden wrapper whose
+sets `type Element = ev_gui::Component<Self>`, a hidden wrapper whose
 `request_layout` consumes the struct, calls `render`, and lays out the result.
 `Original` in [sessions.rs](../../crates/ev-view/src/cards/sessions.rs) is a
 real one. Choose a view when the UI owns changing state and calls
