@@ -14,6 +14,7 @@ use crate::border;
 
 mod browser;
 mod change;
+pub(crate) mod colors;
 pub(crate) mod disclosure;
 mod group_summary;
 mod layer;
@@ -532,32 +533,40 @@ fn file_path(hint: String, color: ev_gui::Rgba) -> Div {
         .font_family(theme::MONO)
         .font_weight(FontWeight::NORMAL)
         .text_xs()
-        .text_color(color)
+        .text_color(colors::target(color))
         .debug_selector(|| "file-path".into())
-        .child(PathText::new(hint).directory_color(theme::faint()))
+        .child(PathText::new(hint).directory_color(colors::directory(theme::faint())))
 }
 
 /// What a call did in words: the verb, then its argument, a command in
 /// mono and other arguments in the text face.
 fn call_text(name: &str, verb: &str, hint: String, color: ev_gui::Rgba) -> Div {
-    let file_location = name == "read_file" && !hint.is_empty();
     let label = div()
         .flex()
         .items_center()
         .min_w_0()
         .text_color(color)
-        .when(!file_location, |label| {
-            label.child(div().flex_none().child(verb.to_string()))
-        });
+        .child(
+            div()
+                .flex_none()
+                .max_w(relative(0.45))
+                .min_w_0()
+                .truncate()
+                .debug_selector(|| "activity-action".into())
+                .text_color(colors::action(color))
+                .child(verb.to_string()),
+        );
     if hint.is_empty() {
         return label;
     }
     let arg = div()
-        .when(!file_location, ev_gui::Styled::ml_1)
+        .ml_1()
+        .flex_1()
         .min_w_0()
-        .truncate();
+        .truncate()
+        .text_color(colors::target(color));
     let arg = if matches!(name, "edit_file" | "write_file" | "read_file") {
-        file_path(hint, color).when(!file_location, ev_gui::Styled::ml_1)
+        file_path(hint, color).ml_1().flex_1()
     } else if name == "memory" {
         // a fact reads as the model wrote it: its code in mono on a fill.
         arg.child(crate::markdown::render_text(&crate::markdown::inline(
@@ -585,6 +594,12 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             .text_color(color)
             .child(
                 div()
+                    .flex_none()
+                    .mr_1()
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(
+                div()
                     .min_w_0()
                     .truncate()
                     .child(tools::display_hint_in(tool, cwd)),
@@ -601,22 +616,31 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
             });
     }
     if matches!(tool.call.name.as_str(), "shell" | "experiment") {
-        let (action, host) = tools::shell_action(&tool.call);
-        let labeled = !action.is_empty() && host.is_none();
+        let (_, host) = tools::shell_action(&tool.call);
         return div()
             .flex()
             .items_center()
             .min_w_0()
             .text_color(color)
-            .when(labeled, |row| row.child(shell_action(&tool.call)))
             .child(
                 div()
-                    .when(labeled, ev_gui::Styled::ml_2)
+                    .flex_none()
+                    .max_w(relative(0.45))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors::action(color))
+                    .debug_selector(|| "activity-shell-action".into())
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(
+                div()
+                    .ml_2()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_family(theme::MONO)
                     .text_xs()
-                    .text_color(theme::faint())
+                    .text_color(colors::target(theme::faint()))
                     .debug_selector(|| "activity-command-preview".into())
                     .child(tools::shell_hint(&tool.call)),
             )
@@ -624,7 +648,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
                 div()
                     .ml_2()
                     .flex_shrink_0()
-                    .max_w(relative(0.65))
+                    .max_w(relative(0.35))
                     .min_w_0()
                     .truncate()
                     .debug_selector(|| "activity-shell-host".into())
@@ -636,7 +660,7 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     }
     call_text(
         &tool.call.name,
-        tools::call_verb(&tool.call, tool.result.as_ref()),
+        &tools::call_verb(&tool.call, tool.result.as_ref()),
         tools::display_hint_in(tool, cwd),
         color,
     )
@@ -714,14 +738,22 @@ fn activity_label(
             .flex_1()
             .min_w_0()
             .debug_selector(|| "activity-title".into())
-            .child(div().flex_none().text_color(color).child("Agent"))
-            .child(session_link(
-                key,
-                view,
-                machine,
-                child.session.clone(),
-                task.to_string(),
-            ))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(relative(0.45))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(color)
+                    .debug_selector(|| "activity-action".into())
+                    .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+            )
+            .child(
+                session_link(key, view, machine, child.session.clone(), task.to_string())
+                    .max_w(relative(0.5))
+                    .min_w_0()
+                    .truncate(),
+            )
             .when(!task.trim().is_empty(), |label| {
                 label.child(
                     div()
@@ -782,31 +814,6 @@ fn activity_label(
         })
         .child(label)
         .into_any_element()
-}
-
-// the action stays visible while a remote host yields to the trailing status.
-fn shell_action(call: &ev_protocol::ToolCall) -> AnyElement {
-    let action = div()
-        .flex_none()
-        .debug_selector(|| "activity-shell-action".into());
-    match tools::shell_action(call) {
-        (verb, None) => action.child(verb).into_any_element(),
-        (verb, Some(host)) => div()
-            .flex()
-            .flex_shrink_0()
-            .max_w(relative(0.65))
-            .min_w_0()
-            .child(action.child(verb))
-            .child(
-                div()
-                    .ml_1()
-                    .min_w_0()
-                    .truncate()
-                    .debug_selector(|| "activity-shell-host".into())
-                    .child(host.to_string()),
-            )
-            .into_any_element(),
-    }
 }
 
 /// Quiet facts after a call's text, such as `+12 -3`: small, and in the
@@ -978,7 +985,7 @@ pub fn tool(
             line.child(div().w(px(MARK_WIDTH)).flex_none())
         })
         .child(
-            if let Some(label) = tools::mcp::issue_label(&tool.call, mcp_preview) {
+            if let Some(label) = tools::mcp::issue_label(&tool.call, result, mcp_preview) {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -1510,7 +1517,7 @@ pub fn plan(
                 .truncate()
                 .text_color(theme::text())
                 .debug_selector(|| "activity-title".into())
-                .child(plan.title.clone()),
+                .child(format!("Updated plan: {}", plan.title)),
         )
         .child(
             div()
@@ -1747,7 +1754,7 @@ fn session_link(
     machine: String,
     session: String,
     task: String,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let name = crate::session::short(&session).to_string();
     session_link_named(key, view, machine, session, task, name)
 }
@@ -1759,7 +1766,7 @@ fn session_link_named(
     session: String,
     task: String,
     name: String,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let identity = format!("{machine} · {session}");
     let mouse = view.clone();
     let link_id = if name == "another session" {
@@ -2060,7 +2067,7 @@ pub fn approval(
         Some(d) if d.approved => ("Approved".to_string(), theme::added()),
         Some(d) if !d.reason.is_empty() => (capitalize(&d.reason), theme::faint()),
         Some(_) => ("Denied".to_string(), theme::danger()),
-        None => ("Waiting for approval".to_string(), theme::accent()),
+        None => ("Requested approval".to_string(), theme::accent()),
     };
     let waiting = decision.is_none() && answer.open;
     let label = display_label.unwrap_or(&approval.tool);
@@ -2209,7 +2216,7 @@ pub fn peer_sent(
     key: Key,
     tool: &ToolCallItem,
     machine: &str,
-    details: bool,
+    expanded: bool,
     view: &Entity<SessionView>,
 ) -> AnyElement {
     let recipients = tool
@@ -2219,28 +2226,15 @@ pub fn peer_sent(
         .and_then(serde_json::Value::as_array);
     let mut header = div()
         .flex()
-        .text_sm()
+        .flex_1()
+        .min_w_0()
+        .truncate()
         .text_color(theme::muted())
-        .child("To");
+        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string());
     if let Some([recipient]) = recipients.map(Vec::as_slice)
-        && let Some(session) = recipient
-            .get("session")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
+        && let Some(link) = peer_recipient(key, recipient, machine, view)
     {
-        let route = recipient
-            .get("machine")
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(machine);
-        header = header.child(session_link_named(
-            key,
-            view,
-            route.to_owned(),
-            session.to_owned(),
-            String::new(),
-            "another session".into(),
-        ));
+        header = header.child(link);
     } else {
         header = header.child(format!(" {} sessions", recipients.map_or(0, Vec::len)));
     }
@@ -2257,7 +2251,94 @@ pub fn peer_sent(
         .next()
         .unwrap_or("Delivery outcome unknown.")
         .to_owned();
-    let compact_status = if status.starts_with("Accepted -") {
+    let compact_status = peer_delivery_label(&status);
+    let toggle = view.clone();
+    let line = call_line(hashed("peer-sent", key))
+        .debug_selector(|| "peer-sent-row".into())
+        .focusable()
+        .tab_index(0)
+        .on_click(move |_, _, cx| {
+            toggle.update(cx, |v, cx| v.toggle_full(key, cx));
+        })
+        .child(chevron(expanded))
+        .child(mark(
+            &tools::status(&tool.call, tool.result.as_ref()),
+            tool_icon("session_send"),
+        ))
+        .child(header)
+        .child(
+            div()
+                .ml_3()
+                .flex_none()
+                .text_sm()
+                .text_color(theme::muted())
+                .child(compact_status),
+        );
+    let mut card = div().id(hashed("peer-note", key)).child(line);
+    if expanded {
+        if let Some(recipients) = recipients.filter(|recipients| recipients.len() > 1) {
+            for (index, recipient) in recipients.iter().enumerate() {
+                if let Some(link) = peer_recipient(key, recipient, machine, view) {
+                    card = card.child(
+                        div()
+                            .id(("peer-recipient", index))
+                            .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                            .child(link),
+                    );
+                }
+            }
+        }
+        if compact_status != "Accepted" {
+            card = card.child(
+                div()
+                    .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                    .text_sm()
+                    .text_color(theme::muted())
+                    .child(status),
+            );
+        }
+        card = card.child(
+            div()
+                .debug_selector(|| "peer-sent-body".into())
+                .pl(px(DISCLOSURE_WIDTH + MARK_WIDTH))
+                .py_1()
+                .text_size(px(theme::ACTIVITY_TEXT))
+                .text_color(theme::muted())
+                .child(body),
+        );
+    }
+    card.into_any_element()
+}
+
+fn peer_recipient(
+    key: Key,
+    recipient: &serde_json::Value,
+    machine: &str,
+    view: &Entity<SessionView>,
+) -> Option<AnyElement> {
+    let session = recipient
+        .get("session")?
+        .as_str()
+        .filter(|s| !s.is_empty())?;
+    let route = recipient
+        .get("machine")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(machine);
+    Some(
+        session_link(
+            key,
+            view,
+            route.to_owned(),
+            session.to_owned(),
+            String::new(),
+        )
+        .into_any_element(),
+    )
+}
+
+fn peer_delivery_label(status: &str) -> &'static str {
+    if status.starts_with("Accepted -") {
         "Accepted"
     } else if status.starts_with("Accepted 0 ") {
         "Unknown"
@@ -2269,41 +2350,7 @@ pub fn peer_sent(
         "Not sent"
     } else {
         "Unknown"
-    };
-    let toggle = view.clone();
-    let card = div()
-        .max_w(relative(0.9))
-        .px_3p5()
-        .py_2p5()
-        .rounded(px(8.))
-        .bg(theme::bubble())
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div().flex().justify_between().gap_2().child(header).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::muted())
-                            .child(compact_status),
-                    )
-                    .child(
-                        link_button(hashed("peer-details", key))
-                            .text_sm()
-                            .on_click(move |_, _, cx| {
-                                toggle.update(cx, |v, cx| v.toggle_full(key, cx));
-                            })
-                            .child(if details { "Hide" } else { "Details" }),
-                    ),
-            ),
-        )
-        .child(peer_preview(&body, details));
-    div().flex().items_start().child(card).into_any_element()
+    }
 }
 
 pub fn peer_mail(
@@ -2334,7 +2381,7 @@ pub fn peer_mail(
                         .flex()
                         .text_sm()
                         .text_color(theme::muted())
-                        .child("From")
+                        .child("Received a note from")
                         .child(session_link_named(
                             key,
                             view,
@@ -2436,7 +2483,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
                 .child(
                     div()
                         .text_color(theme::muted())
-                        .child("Note from another session"),
+                        .child("Received a note from another session (unverified)"),
                 )
                 .child(format!(
                     "Session {}",
@@ -2468,7 +2515,7 @@ pub fn note(note: &Note, cwd: &str) -> AnyElement {
                 .child(text.clone())
                 .into_any_element();
         }
-        Note::ForkCreated { fork, .. } => format!("Fork created: {}", fork.title),
+        Note::ForkCreated { fork, .. } => format!("Created fork: {}", fork.title),
         Note::ForkOrigin { origin, .. } => format!("Forked from {}", origin.title),
         Note::DiagramRepair(repair) => {
             let status = if repair.status == "requested" {
@@ -2623,7 +2670,7 @@ pub fn thinking(
         .debug_selector(|| "thinking-toggle".into())
         .on_click(move |_, _, cx| on_toggle(cx))
         .child(chevron(open))
-        .child(mark(&Status::Done, Icon::CircleDot))
+        .child(mark(&Status::Done, Icon::Brain))
         .child(
             div()
                 .debug_selector(|| "activity-title".into())
@@ -2924,6 +2971,9 @@ pub fn setup_details(
         }))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod action_tests;
 
 #[cfg(test)]
 mod activity_tests;

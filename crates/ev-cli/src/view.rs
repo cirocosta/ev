@@ -13,7 +13,7 @@ pub struct Directory {
 
 pub fn directory(input: &[String]) -> Result<Option<Directory>> {
     if input.first().is_none_or(|word| {
-        ["open", "settings", "sessions", "dump", "perf"].contains(&word.as_str())
+        ["open", "settings", "sessions", "dump", "perf", "showcase"].contains(&word.as_str())
     }) {
         return Ok(None);
     }
@@ -51,7 +51,7 @@ pub fn window(input: &[String]) -> bool {
 
 pub fn needs_server(input: &[String]) -> bool {
     match input.first().map(String::as_str) {
-        Some("perf") => false,
+        Some("perf" | "showcase") => false,
         Some("dump") => live_dump(&input[1..]),
         _ => true,
     }
@@ -142,7 +142,7 @@ mod tests {
     }
     #[test]
     fn reserved_viewer_commands_are_not_directory_paths() {
-        for command in ["open", "settings", "sessions", "dump", "perf"] {
+        for command in ["open", "settings", "sessions", "dump", "perf", "showcase"] {
             assert!(
                 directory(&strings(&[command, "--arbitrary-viewer-flag"]))
                     .unwrap()
@@ -183,6 +183,7 @@ mod tests {
             vec!["dump", "--live", "a", "b"],
             vec!["dump", "--live", "--live", "a"],
             vec!["perf"],
+            vec!["showcase"],
         ] {
             assert!(!needs_server(&strings(&input)));
         }

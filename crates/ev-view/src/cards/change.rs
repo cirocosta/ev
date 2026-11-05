@@ -56,21 +56,34 @@ fn header(
         .on_click(move |_, _, cx| toggle.update(cx, |view, cx| view.toggle(key, cx)))
         .child(chevron(expanded))
         .child(mark(status, tool_icon(&tool.call.name)))
-        .children(tools::changed_file(tool).map(|(path, line)| {
-            open_button(key, path, line, view).flex_1().min_w_0().child(
-                file_path(
-                    format!("{}:{line}", tools::hint_in(&tool.call, cwd)),
-                    theme::muted(),
-                )
-                .debug_selector(|| "activity-title".into()),
-            )
-        }))
         .child(
             div()
-                .flex_none()
-                .text_xs()
-                .text_color(theme::muted())
-                .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(|| "activity-title".into())
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(ev_gui::relative(0.45))
+                        .min_w_0()
+                        .truncate()
+                        .mr_1()
+                        .debug_selector(|| "activity-action".into())
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(tools::call_verb(&tool.call, tool.result.as_ref()).to_string()),
+                )
+                .children(tools::changed_file(tool).map(|(path, line)| {
+                    open_button(key, path, line, view)
+                        .flex_1()
+                        .min_w_0()
+                        .child(file_path(
+                            format!("{}:{line}", tools::hint_in(&tool.call, cwd)),
+                            theme::muted(),
+                        ))
+                })),
         )
         .children(details(tools::details(&tool.call, tool.result.as_ref())))
         .children(super::timing(tools::timing::completed(

@@ -99,6 +99,7 @@ there is no flag parser. These are all the forms it accepts:
 | `ev-view dump [--full] FILE` | Print a session log file (JSON lines) as text. |
 | `ev-view dump [--full] --live SESSION` | Print a session as its server has it now, up to the live frame. |
 | `ev-view sound-test` | Play the notification cues. |
+| `ev-view showcase` | Open the independent [synthetic feed showcase](showcase.md), without a server. |
 
 `dump --full` keeps visible multiline text but never private replay,
 reasoning, or recalled facts; attachments are counted, not exported

@@ -914,8 +914,8 @@ fn assert_mixed_header(
     let marks = cards::take_rendered_marks();
     if cx.debug_bounds("thinking-toggle").is_some() {
         assert!(marks.iter().any(|(requested, actual, color)| *requested
-            == crate::icons::Icon::CircleDot
-            && *actual == crate::icons::Icon::CircleDot
+            == crate::icons::Icon::Brain
+            && *actual == crate::icons::Icon::Brain
             && *color == ev_gui::Hsla::from(theme::faint())));
     }
     let gutter = cx.debug_bounds("activity-gutter").unwrap();

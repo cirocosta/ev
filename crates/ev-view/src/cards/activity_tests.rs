@@ -296,6 +296,58 @@ fn session_note_summary_does_not_guess_a_recipient(cx: &mut TestAppContext) {
     }
 }
 
+struct SentNote {
+    view: Entity<SessionView>,
+    width: f32,
+    expanded: bool,
+}
+
+impl Render for SentNote {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut tool = call("session_send", "");
+        tool.call.arguments = json!({
+            "recipients": [{"session": "a".repeat(32)}],
+            "text": "Please review the layout change. ".repeat(30),
+        });
+        div()
+            .w(px(self.width))
+            .child(peer_sent(key(0), &tool, "local", self.expanded, &self.view))
+    }
+}
+
+#[ev_gui::test]
+fn sent_note_is_one_row_until_expanded(cx: &mut TestAppContext) {
+    let view = session(cx);
+    let (note, cx) = cx.add_window_view(|_, _| SentNote {
+        view,
+        width: 800.,
+        expanded: false,
+    });
+    for width in [800., 360., 240.] {
+        note.update(cx, |note, cx| {
+            note.width = width;
+            note.expanded = false;
+            cx.notify();
+        });
+        draw(cx);
+        let row = cx.debug_bounds("peer-sent-row").unwrap();
+        assert_eq!(row.size.height, px(24.));
+        assert!(cx.debug_bounds("peer-sent-body").is_none());
+        note.update(cx, |note, cx| {
+            note.expanded = true;
+            cx.notify();
+        });
+        draw(cx);
+        let body = cx.debug_bounds("peer-sent-body").unwrap();
+        assert_eq!(body.left(), row.left() + px(4.));
+        assert!(body.size.height > row.size.height);
+        assert!(
+            cx.debug_bounds("activity-tool-0-0").is_none(),
+            "no duplicate tool row"
+        );
+    }
+}
+
 fn session(cx: &mut TestAppContext) -> Entity<SessionView> {
     cx.new(|cx| crate::session::closed_view("test", "activity", cx))
 }

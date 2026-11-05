@@ -355,6 +355,9 @@ impl SessionView {
     }
 
     pub(crate) fn fork_from(&mut self, seq: u64, cx: &mut Context<Self>) {
+        if self.showcase.offline() {
+            return;
+        }
         if self.forking.pending.is_some() {
             return;
         }

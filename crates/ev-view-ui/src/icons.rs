@@ -64,6 +64,7 @@ icons! {
     Plus => "plus",
     ArrowUpRight => "arrow-up-right",
     CircleDot => "circle-dot",
+    Brain => "brain",
     BellDot => "bell-dot",
     MessageSquarePlus => "message-square-plus",
     Pencil => "pencil",

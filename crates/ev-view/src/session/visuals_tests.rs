@@ -1247,8 +1247,29 @@ fn stop_moves_to_composer_and_remains_reachable_without_it(cx: &mut TestAppConte
     cx.update(|window, cx| {
         view.update(cx, |view, cx| view.find_feed(&super::FindFeed, window, cx));
     });
+    for editing in [true, false] {
+        view.update(cx, |view, cx| {
+            view.feed_search.as_mut().unwrap().editing = editing;
+            cx.notify();
+        });
+        cx.redraw();
+        let stop = cx
+            .debug_bounds("composer-stop-button")
+            .expect("search footer retains Stop");
+        let footer = cx.debug_bounds("composer-footer").unwrap();
+        assert!(stop.top() >= footer.top() && stop.bottom() <= footer.bottom());
+        assert!(cx.debug_bounds("stop").is_none(), "one Stop at a time");
+        assert!(cx.debug_bounds("composer-mode-indicator-Search").is_some());
+    }
+    view.update(cx, |view, cx| {
+        view.changing.open = true;
+        cx.notify();
+    });
     cx.redraw();
-    let stop = cx.debug_bounds("stop").expect("search retains Stop");
+    assert!(cx.debug_bounds("composer-stop-button").is_none());
+    let stop = cx
+        .debug_bounds("stop")
+        .expect("hidden search retains header Stop");
     let bar = cx.debug_bounds("session-bar").unwrap();
     assert!(stop.top() >= bar.top() && stop.bottom() <= bar.bottom());
 }

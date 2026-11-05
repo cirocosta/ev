@@ -110,6 +110,11 @@ pub fn set_appearance(appearance: WindowAppearance) {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     };
+    set_dark(dark);
+}
+
+/// explicit appearance for isolated preview windows; does not change the environment.
+pub fn set_dark(dark: bool) {
     IS_DARK.with(|d| d.set(dark));
 }
 

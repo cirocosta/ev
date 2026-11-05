@@ -10,6 +10,7 @@ use ev_gui::{
 };
 use ev_protocol::{Entry, Item};
 
+use super::naming::Refocus;
 use super::rows::{row_entry, stream_key};
 use super::search;
 use super::{Folds, Row, SessionView};
@@ -86,8 +87,14 @@ impl SessionView {
     }
 
     pub(super) fn start_feed_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.begin_feed_search(cx) {
+            self.focus_box(window, cx);
+        }
+    }
+
+    pub(super) fn begin_feed_search(&mut self, cx: &mut Context<Self>) -> bool {
         if self.attaching.markup.is_some() {
-            return;
+            return false;
         }
         if self.file_focused()
             || self.draft.is_some()
@@ -95,7 +102,7 @@ impl SessionView {
             || self.dictation.is_some()
             || self.editor.read(cx).draft_snapshot().is_none()
         {
-            return;
+            return false;
         }
         self.mark_latest_unseen();
         self.search_restore = None;
@@ -113,10 +120,10 @@ impl SessionView {
                 state.edit_origin = reading;
                 state.editing = true;
             }
-            state.editor.read(cx).focus_handle(cx).focus(window);
+            self.refocus = Refocus::Box;
             self.panes.box_changed();
             cx.notify();
-            return;
+            return true;
         }
         let editor = cx.new(|cx| Editor::new("Search this chat", cx).single_line());
         let events = [
@@ -164,9 +171,10 @@ impl SessionView {
         self.at_tail.set(false);
         self.relayout(false);
         self.sync_search_sources(0, true, cx);
-        editor.read(cx).focus_handle(cx).focus(window);
+        self.refocus = Refocus::Box;
         self.panes.box_changed();
         cx.notify();
+        true
     }
 
     pub(super) fn search_key(
@@ -619,7 +627,7 @@ impl SessionView {
     pub(super) fn search_composer(
         &self,
         view: &Entity<Self>,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let state = self.feed_search.as_ref()?;
         let view = view.clone();
@@ -667,19 +675,14 @@ impl SessionView {
                 .max_w(px(theme::READING_MEASURE))
                 .flex()
                 .flex_col()
-                .gap_2()
+                .debug_selector(|| "session-composer".into())
                 .child(field)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .text_xs()
-                        .text_color(theme::faint())
-                        .child(format!("{model}  {effort}"))
-                        .child(div().min_w_0().truncate().child(hint)),
-                ),
+                .child(crate::composer::search_footer(
+                    &model,
+                    &effort,
+                    hint,
+                    self.composer_stop(cx),
+                )),
         ))
     }
 }

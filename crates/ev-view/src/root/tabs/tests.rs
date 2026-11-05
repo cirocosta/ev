@@ -493,7 +493,7 @@ fn selected_creation_opens_once_and_requests_composer_focus(cx: &mut TestAppCont
 #[ev_gui::test]
 fn dragging_session_and_file_with_same_owner_keeps_surface_identity(cx: &mut TestAppContext) {
     let key: Key = ("mac".into(), format!("{:032x}", 5));
-    let (_, cx) = cx.add_window_view(|_, cx| {
+    let (root, cx) = cx.add_window_view(|_, cx| {
         let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
         root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
         root.select_tab(&key, cx);
@@ -503,6 +503,11 @@ fn dragging_session_and_file_with_same_owner_keeps_surface_identity(cx: &mut Tes
         root
     });
     cx.run_until_parked();
+    root.update(cx, |root, cx| {
+        root.workbench.beside(Surface::File { owner: key.clone() });
+        assert_eq!(root.workbench.columns.len(), 2);
+        cx.notify();
+    });
     let modifiers = ev_gui::Modifiers::default();
     for (selector, expected) in [
         (

@@ -100,6 +100,9 @@ impl SessionView {
         call: impl FnOnce(&Client, &str) -> Outcome + Send + 'static,
         done: impl FnOnce(&mut Self, Outcome, &mut Context<Self>) + 'static,
     ) {
+        if self.showcase.offline() {
+            return;
+        }
         let job = Job {
             claim,
             call: Box::new(call),
@@ -198,6 +201,9 @@ impl SessionView {
     /// Answers an approval, taking control first when another client has
     /// it; the row that calls this says so.
     pub fn decide(&mut self, approval: String, approved: bool, cx: &mut Context<Self>) {
+        if self.showcase.offline() {
+            return;
+        }
         self.steering.deciding = Some(approval.clone());
         self.notice = None;
         let decision = ev_protocol::Decision {

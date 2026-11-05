@@ -68,7 +68,7 @@ private state keeps those apart too.
 ```text
 usage: ev-view [open [--local] SESSION | settings | sessions
                | dump [--full] FILE | dump [--full] --live SESSION
-               | sound-test]
+               | sound-test | showcase]
 ```
 
 | Command | Effect |
@@ -80,6 +80,7 @@ usage: ev-view [open [--local] SESSION | settings | sessions
 | `sessions` | print every machine's sessions and exit |
 | `dump ...` | print a transcript as text and exit |
 | `sound-test` | play each sound cue through the production path |
+| `showcase` | compare synthetic feed events and color treatments in a native window, without a server; see [Feed showcase](showcase.md) |
 
 Unknown arguments print the usage and exit with status 2.
 

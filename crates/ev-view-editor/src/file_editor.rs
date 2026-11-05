@@ -165,6 +165,7 @@ pub struct FileEditor {
     /// wheel scrolling moves by pixels, not whole rows.
     offset: Pixels,
     horizontal: usize,
+    horizontal_limit: usize,
     /// wheel movement not yet worth a whole column.
     horizontal_rest: Pixels,
     /// the size of a row and of a column as last drawn.
@@ -179,6 +180,7 @@ pub struct FileEditor {
     marked: Option<Range<usize>>,
     shaped: Option<Shaped>,
     rows: rows::Rows,
+    origin_rows: rows::Rows,
     highlighting: highlighting::Highlighting,
     /// where the status bar was painted last; presses there select nothing.
     footer: Bounds<Pixels>,
@@ -205,7 +207,7 @@ impl Focusable for FileEditor {
 const LONG_LINE: usize = 16 * 1024;
 
 /// The width of the line numbers left of the text.
-const GUTTER: Pixels = px(56.);
+const GUTTER: Pixels = px(64.);
 
 impl FileEditor {
     pub fn new(content: String, line: usize, cx: &mut Context<Self>) -> Self {
@@ -219,6 +221,7 @@ impl FileEditor {
             first_line: 0,
             offset: px(0.),
             horizontal: 0,
+            horizontal_limit: 0,
             horizontal_rest: px(0.),
             line_height: px(20.),
             column_width: px(8.),
@@ -230,6 +233,7 @@ impl FileEditor {
             marked: None,
             shaped: None,
             rows: rows::Rows::default(),
+            origin_rows: rows::Rows::default(),
             highlighting: highlighting::Highlighting::default(),
             footer: Bounds::default(),
             selecting: false,
@@ -342,7 +346,28 @@ impl FileEditor {
         if matches!(key, "u" | "ctrl-r") && self.buffer.insert {
             self.buffer.escape();
         }
-        let command = self.buffer.command(key);
+        let command = if matches!(key, "p" | "P")
+            && !self.buffer.insert
+            && self.buffer.visual_mode().is_none()
+            && self.buffer.status().is_empty()
+        {
+            if let Some(text) = self.clipboard_text(cx).filter(|text| !text.is_empty()) {
+                let at = if key == "p" {
+                    self.buffer
+                        .next_at(self.buffer.cursor)
+                        .min(self.buffer.end())
+                } else {
+                    self.buffer.cursor
+                };
+                self.buffer.enter();
+                self.buffer.splice(at..at, &text);
+                self.buffer.cursor = at + text.len();
+                self.buffer.escape();
+            }
+            None
+        } else {
+            self.buffer.command(key)
+        };
         if let Some(text) = self.buffer.take_yank() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -439,7 +464,7 @@ impl FileEditor {
             (self.horizontal, self.horizontal_rest),
             movement.x,
             self.column_width,
-            usize::MAX,
+            self.horizontal_limit,
         );
         cx.notify();
     }
@@ -685,16 +710,18 @@ impl FileEditor {
         self.replace_text_in_range(None, text, window, cx);
     }
 
+    fn clipboard_text(&self, cx: &mut App) -> Option<String> {
+        let text = cx.read_from_clipboard()?.text()?.replace("\r\n", "\n");
+        Some(if self.buffer.newline() == "\n" {
+            text
+        } else {
+            text.replace('\n', "\r\n")
+        })
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_insert_escape();
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // pasted lines end as the file's do.
-            let text = text.replace("\r\n", "\n");
-            let text = if self.buffer.newline() == "\n" {
-                text
-            } else {
-                text.replace('\n', "\r\n")
-            };
+        if let Some(text) = self.clipboard_text(cx) {
             self.insert_from_clipboard(&text, window, cx);
         }
     }
@@ -1331,7 +1358,7 @@ impl FileEditorElement {
             }
             if let Some(gutter) = shape(window, &number_style, number, color.into()) {
                 let width = gutter.unwrapped_layout.width;
-                let at = bounds.origin + point(GUTTER - px(8.) - width, line.top);
+                let at = bounds.origin + point(GUTTER - px(16.) - width, line.top);
                 let _ = gutter.paint(at, height, TextAlign::Left, Some(bounds), window, cx);
             }
             let _ = line

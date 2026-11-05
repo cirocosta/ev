@@ -606,6 +606,53 @@ mod tests {
     }
 
     #[ev_gui::test]
+    fn markdown_preview_shortcut_paints_in_the_file_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys(crate::shortcuts::bindings(
+                &std::collections::BTreeMap::default(),
+            ));
+        });
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root
+        });
+        let view = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
+        view.update(cx, |view, cx| {
+            view.show_file(
+                "CONTRIBUTING.md",
+                include_str!("../../../../CONTRIBUTING.md").into(),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.read(cx)
+                .file_editor()
+                .unwrap()
+                .read(cx)
+                .focus(window, cx);
+        });
+        cx.simulate_keystrokes("cmd-shift-v");
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear());
+            let block = cx
+                .debug_bounds("preview-block-0")
+                .expect("preview must paint its heading");
+            let pane = cx.debug_bounds("file-pane").unwrap();
+            assert!(
+                block.size.width > px(100.),
+                "preview block {block:?}; pane {pane:?}"
+            );
+            assert!(block.size.height > px(0.));
+            assert!(block.top() >= pane.top() && block.bottom() <= pane.bottom());
+        }
+    }
+
+    #[ev_gui::test]
     fn file_and_conversation_are_visible_together(cx: &mut TestAppContext) {
         cx.update(|cx| cx.bind_keys(crate::file_editor::bindings()));
         let (root, cx) = cx.add_window_view(|_, cx| {
@@ -619,13 +666,27 @@ mod tests {
         view.update(cx, |view, cx| {
             view.show_file("src/main.rs", "text".into(), cx);
         });
+        root.update(cx, |root, cx| {
+            root.workbench.beside(Surface::File { owner: key(5) });
+            cx.notify();
+        });
         cx.run_until_parked();
         cx.redraw();
         assert!(cx.debug_bounds("file-name").is_some());
         let file = cx.debug_bounds("file-pane").unwrap();
+        assert_eq!(
+            file.bottom(),
+            cx.debug_bounds("surface-mac-00000000000000000000000000000005")
+                .unwrap()
+                .bottom()
+        );
         let composer = cx.debug_bounds("session-composer").unwrap();
         assert!(composer.right() <= file.left());
         let editor = view.read_with(cx, |view, _| view.file_editor().unwrap());
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.footer_bounds().bottom()),
+            file.bottom()
+        );
         let field = cx.debug_bounds("composer-field").unwrap();
         cx.simulate_click(field.center(), ev_gui::Modifiers::default());
         cx.simulate_input("conversation input");
@@ -736,8 +797,12 @@ mod tests {
         cx.run_until_parked();
         root.read_with(cx, |root, _| {
             assert_eq!(
-                root.workbench.columns[1].tabs,
-                [Surface::Session(key(7)), Surface::File { owner: key(5) }]
+                root.workbench.columns[0].tabs,
+                [
+                    Surface::Session(key(5)),
+                    Surface::Session(key(6)),
+                    Surface::File { owner: key(5) }
+                ]
             );
             assert_eq!(
                 root.workbench.focused,
@@ -771,7 +836,7 @@ mod tests {
         root.read_with(cx, |root, cx| {
             assert!(view.read(cx).file_save_pending());
             assert!(
-                root.workbench.columns[1]
+                root.workbench.columns[0]
                     .tabs
                     .contains(&Surface::File { owner: key(5) })
             );
@@ -790,6 +855,11 @@ mod tests {
         cx.run_until_parked();
         let view = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
         view.update(cx, |view, cx| view.show_file("a.rs", "text".into(), cx));
+        root.update(cx, |root, cx| {
+            root.workbench.beside(Surface::File { owner: key(5) });
+            root.reveal_focused_column();
+            cx.notify();
+        });
         cx.run_until_parked();
         let bounds = cx.debug_bounds("peer-column-2").unwrap();
         assert!(
@@ -847,6 +917,10 @@ mod tests {
         view.update(cx, |view, cx| {
             view.show_file("src/main.rs", "text".into(), cx);
         });
+        root.update(cx, |root, cx| {
+            root.workbench.beside(Surface::File { owner: key(5) });
+            cx.notify();
+        });
         cx.run_until_parked();
         cx.redraw();
         assert!(cx.debug_bounds("file-name").is_some());
@@ -898,6 +972,71 @@ mod tests {
             assert!(root.retained[&key(5)].read(cx).file_tab(cx).is_none());
             assert_eq!(root.workbench.columns.len(), 1);
         });
+    }
+
+    #[ev_gui::test]
+    fn file_tab_menu_moves_the_clicked_file_beside(cx: &mut TestAppContext) {
+        let (_, rx) = async_channel::bounded(1);
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
+            root.select_tab(&key(5), cx);
+            root.retained[&key(5)].update(cx, |view, cx| {
+                view.show_file("/remote/project/a.rs", "draft".into(), cx);
+            });
+            root
+        });
+        let editor = root.read_with(cx, |root, cx| {
+            root.retained[&key(5)].read(cx).file_editor().unwrap()
+        });
+        editor.update(cx, |editor, cx| editor.saved("baseline".into(), cx));
+        for keyboard in [false, true] {
+            root.update(cx, |root, cx| root.select_tab(&key(6), cx));
+            cx.run_until_parked();
+            let tab = cx
+                .debug_bounds("file-tab-00000000000000000000000000000005")
+                .unwrap()
+                .center();
+            cx.simulate_mouse_down(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
+            cx.simulate_mouse_up(
+                tab,
+                ev_gui::MouseButton::Right,
+                ev_gui::Modifiers::default(),
+            );
+            cx.run_until_parked();
+            if keyboard {
+                cx.simulate_keystrokes("tab enter");
+            } else {
+                let action = cx.debug_bounds("file-tab-beside").unwrap().center();
+                cx.simulate_click(action, ev_gui::Modifiers::default());
+            }
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                assert!(root.file_path_menu.is_none());
+                assert_eq!(
+                    root.workbench.focused,
+                    Some(Surface::File { owner: key(5) })
+                );
+                assert_eq!(root.workbench.columns.len(), 2);
+                assert_eq!(
+                    root.workbench.columns[1].tabs,
+                    [Surface::File { owner: key(5) }]
+                );
+                assert_eq!(
+                    root.retained[&key(5)].read(cx).file_editor().unwrap(),
+                    editor
+                );
+                assert_eq!(editor.read(cx).text(), "draft");
+                assert!(root.retained[&key(5)].read(cx).dirty_file(cx));
+            });
+            cx.update(|window, cx| {
+                assert!(ev_gui::Focusable::focus_handle(editor.read(cx), cx).is_focused(window));
+            });
+        }
     }
 
     #[ev_gui::test]
@@ -1176,6 +1315,11 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            root.workbench.beside(Surface::File { owner: key(5) });
+            assert_eq!(root.workbench.columns.len(), 2);
+            cx.notify();
+        });
         cx.redraw();
         let owner = root.read_with(cx, |root, _| root.retained[&key(5)].clone());
         let editor = owner.read_with(cx, |view, _| view.file_editor().unwrap());

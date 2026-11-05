@@ -73,6 +73,7 @@ impl SessionView {
     }
 
     fn render_row(&self, ix: usize, view: &Entity<Self>, cx: &mut App) -> AnyElement {
+        let _colors = cards::colors::scope(self.showcase.semantic());
         let _trace = crate::perf::span(c"row");
         let empty = || div().into_any_element();
         let Some((row, _)) = self.rows.get(ix).copied() else {
@@ -317,14 +318,7 @@ impl SessionView {
                     .call
                     .and_then(|call| self.children.get(&call))
                     .map_or(&self.machine, |child| &child.machine);
-                let card = div()
-                    .flex()
-                    .flex_col()
-                    .child(cards::peer_sent(key, tool, machine, details, view))
-                    .when(details, |card| {
-                        card.child(self.tool_card(ix, key, tool, view, cx))
-                    })
-                    .into_any_element();
+                let card = cards::peer_sent(key, tool, machine, details, view);
                 if top {
                     self.anchored(ix, whole, card, view)
                 } else {
@@ -440,7 +434,7 @@ impl SessionView {
                 return cards::peer_history(key, text, self.folds.full.contains(&key), view);
             }
             ev_protocol::Note::ForkCreated { fork, .. } => {
-                Some(("Fork created: ", &fork.title, &fork.session, None))
+                Some(("Created fork: ", &fork.title, &fork.session, None))
             }
             ev_protocol::Note::ForkOrigin { origin, .. } => Some((
                 "Forked from ",
@@ -2013,6 +2007,9 @@ mod provenance_tests;
 #[cfg(test)]
 #[path = "readability_tests.rs"]
 mod readability_tests;
+
+#[cfg(test)]
+mod peer_sent_tests;
 
 #[cfg(test)]
 mod tail_reveal_tests {

@@ -132,6 +132,8 @@ pub(crate) struct Terminal {
     command: String,
     timing: Option<String>,
     metadata: Option<String>,
+    experiment: bool,
+    target_color: Option<ev_gui::Rgba>,
     title: String,
     id: String,
     seen: usize,
@@ -155,6 +157,8 @@ impl Terminal {
             command,
             timing: None,
             metadata: None,
+            experiment: false,
+            target_color: None,
             id: String::new(),
             seen: 0,
             revision: 0,
@@ -167,8 +171,42 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn set_metadata(&mut self, metadata: Option<String>) {
+    /// the showcase host resets list measurements after a batch disclosure.
+    pub(crate) fn show_output(&mut self, open: bool) {
+        self.collapsed = !open;
+    }
+
+    pub(crate) fn set_semantic_colors(&mut self, semantic: bool, cx: &mut Context<Self>) {
+        let color = semantic.then(theme::text);
+        if self.target_color != color {
+            self.target_color = color;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_metadata(&mut self, metadata: Option<String>, experiment: bool) {
         self.metadata = metadata;
+        self.experiment = experiment;
+    }
+
+    fn action_title(&self) -> String {
+        let action = if self.tail.completed {
+            "Ran"
+        } else if self.tail.running == Some(true) {
+            "Started"
+        } else if self.tail.observed {
+            "Observed"
+        } else {
+            "Requested"
+        };
+        let subject = if self.experiment {
+            " experiment:"
+        } else if matches!(action, "Requested" | "Observed") {
+            " command"
+        } else {
+            ""
+        };
+        format!("{action}{subject} {}", self.title)
     }
 
     fn status_detail(&self) -> Option<String> {
@@ -371,6 +409,18 @@ impl Terminal {
         } else {
             theme::muted()
         };
+        let title = self.action_title();
+        let start = title.len() - self.title.len();
+        let title =
+            ev_gui::StyledText::new(title).with_highlights(self.target_color.map(|color| {
+                (
+                    start..start + self.title.len(),
+                    ev_gui::HighlightStyle {
+                        color: Some(color.into()),
+                        ..Default::default()
+                    },
+                )
+            }));
         div()
             .id("terminal-header")
             .debug_selector(|| "terminal-header".into())
@@ -411,11 +461,7 @@ impl Terminal {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(if self.collapsed {
-                                self.title.clone()
-                            } else {
-                                "Terminal".into()
-                            }),
+                            .child(title),
                     ),
             )
             .child(

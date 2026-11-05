@@ -25,6 +25,15 @@ impl Surfaces {
         self.shapes.borrow_mut().retain(|key, _| keep(key));
     }
 
+    pub(super) fn showcase_expand(&self, expanded: bool, cx: &mut Context<SessionView>) {
+        for terminal in self.views.borrow().values() {
+            terminal.update(cx, |terminal, cx| {
+                terminal.show_output(expanded);
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn clear(&self) {
         self.views.borrow_mut().clear();
         self.sizes.borrow_mut().clear();
@@ -158,7 +167,19 @@ impl SessionView {
                     .and_then(|t| t.entries.get(key.entry))
                     && let Some(Item::Tool(tool)) = turn.items.get(key.item)
                 {
-                    terminal.set_metadata(crate::cards::experiment_metadata(&tool.call));
+                    if self.showcase.offline() {
+                        let failed_tests = tool
+                            .result
+                            .as_ref()
+                            .and_then(|result| result.facts.as_ref())
+                            .and_then(|facts| facts.tests.as_ref())
+                            .is_some_and(|tests| tests.totals.failed > 0);
+                        terminal.show_output(self.folds.tests_open(key, failed_tests));
+                    }
+                    terminal.set_metadata(
+                        crate::cards::experiment_metadata(&tool.call),
+                        tool.call.name == "experiment",
+                    );
                 }
                 terminal.on_resize(Rc::new(move |cx| {
                     let _ = resize.update(cx, |view, cx| {
@@ -187,6 +208,7 @@ impl SessionView {
                 _ => None,
             });
         terminal.update(cx, |terminal, cx| {
+            terminal.set_semantic_colors(self.showcase.semantic(), cx);
             terminal.sync(process, cx);
             terminal.set_timing(timing, cx);
         });
