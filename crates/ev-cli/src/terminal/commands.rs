@@ -10,6 +10,14 @@ const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a n
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
+        if self.implementation_pending
+            || self
+                .retry_input
+                .as_ref()
+                .is_some_and(|input| input.implementation.is_some())
+        {
+            return self.print("ev: resolve the implementation request with /plan implement before sending another message; draft kept");
+        }
         let input = match self
             .retry_input
             .as_ref()
@@ -70,26 +78,25 @@ impl Ui<'_> {
         self.implementation_pending = true;
         if let Err(failure) =
             self.schedule(Lane::Normal, Failure::Implementation, move |client, id| {
-                let input = match retry {
-                    Some(input) => input,
-                    None => {
-                        let planning = planning.unwrap();
-                        let file = client.file(&id, &planning.path)?;
-                        if file.version != planning.proposal.unwrap().version {
-                            return Err(Error::Message(
-                                "plan changed; review and present it again".into(),
-                            ));
-                        }
-                        Input {
-                            id: ev_client::new_input_id(),
-                            text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
-                            mode: "steer".into(),
-                            implementation: Some(ev_protocol::PlanImplementation {
-                                version: file.version,
-                                content: file.content,
-                            }),
-                            ..Default::default()
-                        }
+                let input = if let Some(input) = retry {
+                    input
+                } else {
+                    let planning = planning.unwrap();
+                    let file = client.file(&id, &planning.path)?;
+                    if file.version != planning.proposal.unwrap().version {
+                        return Err(Error::Message(
+                            "plan changed; review and present it again".into(),
+                        ));
+                    }
+                    Input {
+                        id: ev_client::new_input_id(),
+                        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                        mode: "steer".into(),
+                        implementation: Some(ev_protocol::PlanImplementation {
+                            version: file.version,
+                            content: file.content,
+                        }),
+                        ..Default::default()
                     }
                 };
                 input.check_implementation().map_err(Error::Message)?;

@@ -940,8 +940,7 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
     );
 }
 
-#[test]
-fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
+fn planning_client() -> (Client, std::thread::JoinHandle<Input>) {
     use std::io::{BufRead as _, Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let client = Client::new(
@@ -950,7 +949,7 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
     );
     let worker = std::thread::spawn(move || {
         let mut posts = Vec::new();
-        while posts.len() < 4 {
+        while posts.len() < 5 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -980,10 +979,17 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             } else {
                 assert!(head.starts_with("POST /v1/sessions/abc/inputs "));
                 posts.push(body);
-                (posts.len() == 4).then_some((
-                    "409 Conflict",
-                    r#"{"code":"conflict","error":"review again"}"#,
-                ))
+                match posts.len() {
+                    4 => Some((
+                        "503 Service Unavailable",
+                        r#"{"code":"unavailable","error":"storage outcome unresolved"}"#,
+                    )),
+                    5 => Some((
+                        "409 Conflict",
+                        r#"{"code":"conflict","error":"review again"}"#,
+                    )),
+                    _ => None,
+                }
             };
             if let Some((status, body)) = response {
                 write!(
@@ -997,6 +1003,12 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
         assert!(posts.iter().all(|p| p == &posts[0]));
         serde_json::from_slice::<Input>(&posts[0]).unwrap()
     });
+    (client, worker)
+}
+
+#[test]
+fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
+    let (client, worker) = planning_client();
     let app = test_app();
     let (sender, updates) = mpsc::sync_channel(64);
     let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
@@ -1011,6 +1023,12 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
     ui.live = true;
     ui.controller = "test-client".into();
     ui.send_line("/plan implement".into(), "steer").unwrap();
+    ui.draft.set("revise this instead");
+    ui.send_line("revise this instead".into(), "steer").unwrap();
+    assert_eq!(
+        &*ui.draft, "revise this instead",
+        "pending handoff must block ordinary input"
+    );
     while ui.implementation_pending {
         ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
             .unwrap();
@@ -1025,10 +1043,14 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
             .version,
         "v1"
     );
-    assert!(
-        ui.draft.is_empty(),
-        "fixed implementation text must not become an ordinary draft"
+    let attempted = ui.retry_input.clone().unwrap();
+    ui.send_line("revise this instead".into(), "steer").unwrap();
+    assert_eq!(
+        &*ui.draft, "revise this instead",
+        "uncertain handoff must block ordinary input"
     );
+    assert_eq!(ui.retry_input.as_ref(), Some(&attempted));
+    ui.draft.clear();
     ui.state
         .planning
         .as_mut()
@@ -1037,6 +1059,16 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
         .as_mut()
         .unwrap()
         .version = "v2".into();
+    ui.send_line("/plan implement".into(), "steer").unwrap();
+    while ui.implementation_pending {
+        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(
+        ui.retry_input.as_ref(),
+        Some(&attempted),
+        "unavailable is not a definitive refusal"
+    );
     ui.send_line("/plan implement".into(), "steer").unwrap();
     while ui.implementation_pending {
         ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())

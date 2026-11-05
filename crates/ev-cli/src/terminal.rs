@@ -409,8 +409,19 @@ impl<'a> Ui<'a> {
         }
         match failure {
             Failure::Implementation => {
-                self.implementation_pending = false;
-                if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+                if !std::mem::replace(&mut self.implementation_pending, false)
+                    && self.retry_input.is_none()
+                {
+                    // replay already confirmed the input, or the queue refused the job.
+                    return Ok(());
+                }
+                if self
+                    .retry_input
+                    .as_ref()
+                    .is_none_or(|input| input.implementation.is_none())
+                {
+                    self.print("ev: implementation was not submitted; review the saved plan before /plan implement")?;
+                } else if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
                 {
                     self.retry_input = None;
                     self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;

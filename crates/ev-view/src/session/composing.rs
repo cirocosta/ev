@@ -6,6 +6,7 @@ use ev_gui::{AnyElement, Context, Entity, Subscription};
 use ev_protocol::{Input, QUEUE, STEER};
 
 use super::SessionView;
+use super::naming::{Field, Surface};
 use super::steering::{Outcome, has_control};
 use crate::commands::{self, Command, Pick, Suggestion};
 use crate::composer::{self, Chips, Choice, Composer, Mode, Picker, Waiting};
@@ -622,15 +623,11 @@ impl SessionView {
                 self.open_fork_composer(prompt.unwrap_or_default(), cx);
             }
             (Command::Rename, _) => {
-                self.start_naming(
-                    crate::session::naming::Field::Title,
-                    crate::session::naming::Surface::Bar,
-                    cx,
-                );
+                self.start_naming(Field::Title, Surface::Bar, cx);
             }
             (Command::Goal, Some(value)) => self.change_goal(&value, claim, draft),
             (Command::Plan, Some(value)) if value.trim() == "implement" => {
-                self.implement_plan(claim, draft, cx)
+                self.implement_plan(claim, draft, cx);
             }
             (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
