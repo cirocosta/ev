@@ -257,17 +257,7 @@ impl Root {
         let file = matches!(surface, Surface::File { .. })
             .then(|| self.tab_file(key))
             .flatten();
-        let hint = file.as_ref().map_or_else(
-            || format!("{} ({})", title, key.0),
-            |file| {
-                format!(
-                    "{}\non {} / {}",
-                    file.absolute_path.as_deref().unwrap_or(&file.path),
-                    file.machine,
-                    file.session
-                )
-            },
-        );
+        let hint = tab_hint(&title, key, file.as_ref());
         let close_hint = if file.is_some() {
             "Close file"
         } else {
@@ -854,6 +844,20 @@ impl Render for TabPreview {
             })
             .child(tab_label(self.title.clone(), self.file.clone()))
     }
+}
+
+fn tab_hint(title: &str, key: &Key, file: Option<&crate::session::FileTab>) -> String {
+    file.map_or_else(
+        || format!("{} ({})", title, key.0),
+        |file| {
+            format!(
+                "{}\non {} / {}",
+                file.absolute_path.as_deref().unwrap_or(&file.path),
+                file.machine,
+                file.session
+            )
+        },
+    )
 }
 
 fn tab_label(title: String, file: Option<crate::session::FileTab>) -> ev_gui::Div {

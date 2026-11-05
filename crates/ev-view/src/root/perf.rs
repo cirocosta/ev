@@ -1060,7 +1060,7 @@ fn workbench_resize(cx: &mut App) -> Vec<Sample> {
 fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
     use super::workbench::Surface;
     use super::workbench_ui::PaneTab;
-    use ev_gui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point};
+    use ev_gui::point;
 
     let panes = crate::layout::Panes::of(cx);
     cx.set_global(crate::layout::Panes::default());
@@ -1081,40 +1081,6 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
     let source = point(px(crate::layout::SIDEBAR + 60.), px(y));
     let target = point(source.x + px(560.), source.y);
     let expected = Surface::Session(keys[0].clone());
-    // event listeners update Root themselves; do not hold its entity lease.
-    let input_window = ev_gui::AnyWindowHandle::from(window);
-    let down = |cx: &mut App, position| {
-        input_window
-            .update(cx, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-    };
-    let up = |cx: &mut App, position| {
-        input_window
-            .update(cx, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-        assert!(cx.active_drag::<PaneTab>().is_none(), "mouse up ends drag");
-        bench::draw(cx, window);
-    };
     // verify the target too, then release in its own column (a no-op drop).
     // this prevents a guessed target from silently timing an inactive gesture.
     for (position, surface) in [
@@ -1122,7 +1088,7 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
         (source, expected.clone()),
     ] {
         tab_drag_move(cx, window, position, false, false);
-        down(cx, position);
+        tab_drag_down(cx, window, position);
         tab_drag_move(
             cx,
             window,
@@ -1136,10 +1102,10 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
             "verified tab coordinates must cross the drag threshold"
         );
         bench::draw(cx, window);
-        up(cx, position);
+        tab_drag_up(cx, window, position);
     }
 
-    down(cx, source);
+    tab_drag_down(cx, window, source);
     tab_drag_move(cx, window, point(source.x + px(20.), source.y), true, false);
     assert_eq!(
         cx.active_drag::<PaneTab>().map(|tab| &tab.0),
@@ -1189,7 +1155,63 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
         .collect();
     tab_drag_move(cx, window, target, true, false);
     bench::draw(cx, window);
-    up(cx, target);
+    tab_drag_up(cx, window, target);
+    assert_tab_drag_drop(cx, window, target_column, &expected, &keys[1]);
+    bench::close(cx, window);
+    cx.set_global(panes);
+    samples
+}
+
+fn tab_drag_down(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    position: ev_gui::Point<ev_gui::Pixels>,
+) {
+    // event listeners update Root themselves; do not hold its entity lease.
+    ev_gui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::MouseDown(ev_gui::MouseDownEvent {
+                    button: ev_gui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+}
+
+fn tab_drag_up(cx: &mut App, window: WindowHandle<Root>, position: ev_gui::Point<ev_gui::Pixels>) {
+    ev_gui::AnyWindowHandle::from(window)
+        .update(cx, |_, window, cx| {
+            window.dispatch_event(
+                ev_gui::PlatformInput::MouseUp(ev_gui::MouseUpEvent {
+                    button: ev_gui::MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    assert!(
+        cx.active_drag::<super::workbench_ui::PaneTab>().is_none(),
+        "mouse up ends drag"
+    );
+    bench::draw(cx, window);
+}
+
+fn assert_tab_drag_drop(
+    cx: &mut App,
+    window: WindowHandle<Root>,
+    target_column: u64,
+    expected: &super::workbench::Surface,
+    peer: &super::Key,
+) {
+    use super::workbench::Surface;
     window
         .update(cx, |root, _, _| {
             assert_eq!(
@@ -1199,16 +1221,13 @@ fn tab_drag(cx: &mut App, refresh: bool, crossing: bool) -> Vec<Sample> {
             );
             let column = &root.workbench.columns[0];
             assert_eq!(column.id, target_column, "drop reaches the verified peer");
-            assert!(column.tabs.contains(&expected));
-            assert!(column.tabs.contains(&Surface::Session(keys[1].clone())));
-            assert_eq!(column.active.as_ref(), Some(&expected));
-            assert_eq!(root.workbench.focused.as_ref(), Some(&expected));
+            assert!(column.tabs.contains(expected));
+            assert!(column.tabs.contains(&Surface::Session(peer.clone())));
+            assert_eq!(column.active.as_ref(), Some(expected));
+            assert_eq!(root.workbench.focused.as_ref(), Some(expected));
             assert_eq!(root.retained.len(), 2, "drop preserves retained owners");
         })
         .unwrap();
-    bench::close(cx, window);
-    cx.set_global(panes);
-    samples
 }
 
 fn tab_drag_move(
@@ -1224,7 +1243,7 @@ fn tab_drag_move(
                 ev_gui::PlatformInput::MouseMove(ev_gui::MouseMoveEvent {
                     position,
                     pressed_button: pressed.then_some(ev_gui::MouseButton::Left),
-                    modifiers: Default::default(),
+                    modifiers: ev_gui::Modifiers::default(),
                 }),
                 cx,
             );

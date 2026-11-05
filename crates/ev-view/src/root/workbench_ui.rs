@@ -231,31 +231,7 @@ impl Root {
                         }
                     },
                 ))
-                .child(
-                    div()
-                        .id(("peer-divider", id))
-                        .debug_selector(move || format!("peer-divider-{id}"))
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(6.))
-                        .cursor_col_resize()
-                        .hover(|edge| edge.bg(theme::border()))
-                        .on_drag(
-                            PeerEdge {
-                                id,
-                                start: std::rc::Rc::default(),
-                            },
-                            move |edge, _, window, cx| {
-                                *edge.start.borrow_mut() = PeerResize {
-                                    pointer: f32::from(window.mouse_position().x),
-                                    widths: widths.borrow().clone(),
-                                };
-                                cx.new(|_| edge.clone())
-                            },
-                        ),
-                );
+                .child(Self::peer_divider(id, widths));
         }
         if self.tab_destination == Some(column_id) {
             pane = pane.child(
@@ -272,6 +248,35 @@ impl Root {
             );
         }
         pane.into_any_element()
+    }
+
+    fn peer_divider(
+        id: u64,
+        widths: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
+    ) -> impl IntoElement {
+        div()
+            .id(("peer-divider", id))
+            .debug_selector(move || format!("peer-divider-{id}"))
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(6.))
+            .cursor_col_resize()
+            .hover(|edge| edge.bg(theme::border()))
+            .on_drag(
+                PeerEdge {
+                    id,
+                    start: std::rc::Rc::default(),
+                },
+                move |edge, _, window, cx| {
+                    *edge.start.borrow_mut() = PeerResize {
+                        pointer: f32::from(window.mouse_position().x),
+                        widths: widths.borrow().clone(),
+                    };
+                    cx.new(|_| edge.clone())
+                },
+            )
     }
 
     fn surface(&mut self, surface: &Surface, cx: &mut Context<Self>) -> AnyElement {
@@ -1203,7 +1208,7 @@ mod tests {
             assert!(owner.read(cx).dirty_file(cx));
             assert_eq!(owner.read(cx).box_text(cx), "composer draft");
             assert_eq!(root.tabs, [key(5)]);
-            assert!(root.closed_tabs.is_empty());
+            assert_eq!(root.closed_tabs, [] as [Key; 0]);
         });
     }
 
@@ -1241,7 +1246,7 @@ mod tests {
         let row = cx.debug_bounds("workbench-columns").unwrap();
         let target = cx.debug_bounds("peer-column-2").unwrap();
         root.read_with(cx, |root, _| {
-            assert!(root.workbench_scroll.offset().x < px(0.))
+            assert!(root.workbench_scroll.offset().x < px(0.));
         });
         let to = ev_gui::point(
             (target.left().max(row.left()) + target.right().min(row.right())) / 2.,
@@ -1263,7 +1268,7 @@ mod tests {
             assert_eq!(
                 root.tab_destination, None,
                 "clipped panes cannot become targets outside the viewport"
-            )
+            );
         });
         cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
         cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
@@ -1391,37 +1396,7 @@ mod tests {
                     root.read_with(cx, |root, _| root.tab_destination)
                 );
                 assert!(cx.debug_bounds("tab-body-cue").is_some());
-                let renders = |cx: &mut ev_gui::VisualTestContext| {
-                    root.read_with(cx, |root, cx| {
-                        (
-                            root.peer_tab_views
-                                .values()
-                                .map(|strip| strip.read(cx).renders)
-                                .sum::<usize>(),
-                            root.retained
-                                .values()
-                                .map(|view| view.read(cx).transcript_render_count(cx))
-                                .sum::<usize>(),
-                        )
-                    })
-                };
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear());
-                let cached = renders(cx);
-                for offset in 1..5 {
-                    cx.simulate_mouse_move(
-                        to + ev_gui::point(px(offset as f32), px(0.)),
-                        Some(ev_gui::MouseButton::Left),
-                        modifiers,
-                    );
-                    cx.run_until_parked();
-                    cx.update(|window, cx| window.draw(cx).clear());
-                    assert_eq!(
-                        renders(cx),
-                        cached,
-                        "movement within a destination reuses strips and transcripts"
-                    );
-                }
+                assert_cached_tab_hover(&root, cx, to);
                 root.read_with(cx, |root, _| {
                     assert_eq!(
                         root.workbench, before,
@@ -1429,31 +1404,9 @@ mod tests {
                     );
                     assert_eq!(root.tabs, tabs);
                     assert_eq!(root.retained, owners);
-                    assert!(root.closed_tabs.is_empty());
+                    assert_eq!(root.closed_tabs, [] as [Key; 0]);
                 });
-                // leaving all panes clears the semantic destination, not just the preview.
-                cx.simulate_mouse_move(
-                    ev_gui::point(px(1.), px(1.)),
-                    Some(ev_gui::MouseButton::Left),
-                    modifiers,
-                );
-                cx.run_until_parked();
-                cx.redraw();
-                assert!(cx.debug_bounds("tab-append-cue").is_none());
-                cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
-                cx.run_until_parked();
-                if cancel {
-                    cx.simulate_keystrokes("escape");
-                    cx.run_until_parked();
-                    cx.redraw();
-                    assert!(cx.debug_bounds("tab-append-cue").is_none());
-                    assert!(cx.debug_bounds("tab-body-cue").is_none());
-                }
-                cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
-                cx.run_until_parked();
-                cx.redraw();
-                assert!(cx.debug_bounds("tab-append-cue").is_none());
-                assert!(cx.debug_bounds("tab-body-cue").is_none());
+                finish_tab_drag(cx, to, cancel);
                 root.read_with(cx, |root, cx| {
                     if cancel {
                         assert_eq!(root.workbench, before, "Escape then release must not move");
@@ -1469,10 +1422,80 @@ mod tests {
                     }
                     assert_eq!(root.tabs, tabs);
                     assert_eq!(root.retained, owners);
-                    assert!(root.closed_tabs.is_empty());
+                    assert_eq!(root.closed_tabs, [] as [Key; 0]);
                     assert_eq!(owners[&key(source)].read(cx).box_text(cx), "drag draft");
                 });
             }
+        }
+    }
+
+    fn finish_tab_drag(
+        cx: &mut ev_gui::VisualTestContext,
+        to: ev_gui::Point<ev_gui::Pixels>,
+        cancel: bool,
+    ) {
+        let modifiers = ev_gui::Modifiers::default();
+        // leaving all panes clears the semantic destination, not just the preview.
+        cx.simulate_mouse_move(
+            ev_gui::point(px(1.), px(1.)),
+            Some(ev_gui::MouseButton::Left),
+            modifiers,
+        );
+        cx.run_until_parked();
+        cx.redraw();
+        assert!(cx.debug_bounds("tab-append-cue").is_none());
+        cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), modifiers);
+        cx.run_until_parked();
+        if cancel {
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            cx.redraw();
+            assert!(cx.debug_bounds("tab-append-cue").is_none());
+            assert!(cx.debug_bounds("tab-body-cue").is_none());
+        }
+        cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        cx.redraw();
+        assert!(cx.debug_bounds("tab-append-cue").is_none());
+        assert!(cx.debug_bounds("tab-body-cue").is_none());
+    }
+
+    fn assert_cached_tab_hover(
+        root: &ev_gui::Entity<Root>,
+        cx: &mut ev_gui::VisualTestContext,
+        to: ev_gui::Point<ev_gui::Pixels>,
+    ) {
+        let modifiers = ev_gui::Modifiers::default();
+        let renders = |cx: &mut ev_gui::VisualTestContext| {
+            root.read_with(cx, |root, cx| {
+                (
+                    root.peer_tab_views
+                        .values()
+                        .map(|strip| strip.read(cx).renders)
+                        .sum::<usize>(),
+                    root.retained
+                        .values()
+                        .map(|view| view.read(cx).transcript_render_count(cx))
+                        .sum::<usize>(),
+                )
+            })
+        };
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let cached = renders(cx);
+        for offset in 1..5_u16 {
+            cx.simulate_mouse_move(
+                to + ev_gui::point(px(f32::from(offset)), px(0.)),
+                Some(ev_gui::MouseButton::Left),
+                modifiers,
+            );
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            assert_eq!(
+                renders(cx),
+                cached,
+                "movement within a destination reuses strips and transcripts"
+            );
         }
     }
 
