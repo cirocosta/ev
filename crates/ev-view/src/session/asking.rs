@@ -461,6 +461,7 @@ mod tests {
             view.transcript.state.question = None;
             view.sync_question(cx);
             view.transcript.state.planning = Some(ev_protocol::PlanningState {
+                proposal: None,
                 enabled: true,
                 path: "plan.md".into(),
             });

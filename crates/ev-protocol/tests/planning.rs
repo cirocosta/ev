@@ -148,3 +148,134 @@ fn builtin_planning_context_is_not_displayed_as_a_human_prompt() {
     assert_eq!(turn.items.len(), 1);
     assert!(matches!(&turn.items[0], ev_protocol::Item::User {text, ..} if text == "my request"));
 }
+
+#[test]
+fn presented_plan_folds_and_implementation_exits_atomically() {
+    let mut state = state();
+    for (seq, kind, payload) in [
+        (2, "planning", json!({"enabled":true})),
+        (3, "turn.start", json!({"id":"t"})),
+        (
+            4,
+            "message",
+            json!({"role":"assistant","tool_calls":[{"id":"p","name":"present_plan","arguments":{}}]}),
+        ),
+        (
+            5,
+            "message",
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"v1"}}}),
+        ),
+        (6, "turn.end", json!({"id":"t","status":"done"})),
+        (
+            7,
+            "input",
+            json!({"id":"implementation","text":"Implement the saved plan.","mode":"steer","implementation":{"version":"v1","content":"# Plan"}}),
+        ),
+    ] {
+        // dotted event names use underscored payload names.
+        let mut value = json!({"seq":seq,"time":"2026-10-18T12:00:00Z","type":kind});
+        value[kind.replace('.', "_")] = payload;
+        state
+            .apply(&serde_json::from_value(value).unwrap())
+            .unwrap();
+    }
+    assert!(!state.planning.as_ref().unwrap().enabled);
+    assert_eq!(state.queue().len(), 1);
+    assert_eq!(
+        state.planning.as_ref().unwrap().path,
+        ".ev.local/plans/abc.md"
+    );
+}
+
+fn planning_turn() -> State {
+    let mut state = state();
+    state
+        .apply(&event(2, "planning", json!({"enabled":true})))
+        .unwrap();
+    state.apply(&serde_json::from_value(json!({"seq":3,"time":"2026-10-18T12:00:00Z","type":"turn.start","turn_start":{"id":"t"}})).unwrap()).unwrap();
+    state.apply(&event(4, "message", json!({"role":"assistant","tool_calls":[{"id":"p","name":"present_plan","arguments":{}}]}))).unwrap();
+    state
+}
+
+#[test]
+fn proposal_requires_correlated_success_and_is_invalidated_conservatively() {
+    for flag in ["failed", "skipped", "interrupted"] {
+        let mut state = planning_turn();
+        let mut message =
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"v1"}}});
+        message[flag] = json!(true);
+        state.apply(&event(5, "message", message)).unwrap();
+        assert!(
+            state.planning.as_ref().unwrap().proposal.is_none(),
+            "{flag}"
+        );
+    }
+    for invalidation in [
+        event(5, "input", json!({"id":"new","text":"revise","mode":"steer"})),
+        event(5, "planning", json!({"enabled":true})),
+        serde_json::from_value(json!({"seq":5,"time":"2026-10-18T12:00:00Z","type":"file.edit","file_edit":{"client":"human","edit":{"path":"/work/.ev.local/plans/abc.md","before_hash":"a".repeat(16),"after_hash":"b".repeat(16)}}})).unwrap(),
+    ] {
+        let mut state = planning_turn();
+        state.apply(&invalidation).unwrap();
+        state.apply(&event(6,"message",json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"late"}}}))).unwrap();
+        assert!(state.planning.as_ref().unwrap().proposal.is_none());
+    }
+    let mut state = planning_turn();
+    state
+        .apply(&event(
+            5,
+            "message",
+            json!({"role":"tool","tool_call_id":"foreign","facts":{"proposal":{"version":"v1"}}}),
+        ))
+        .unwrap();
+    assert!(state.planning.as_ref().unwrap().proposal.is_none());
+    state
+        .apply(&event(
+            6,
+            "message",
+            json!({"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"v1"}}}),
+        ))
+        .unwrap();
+    assert_eq!(
+        state
+            .planning
+            .as_ref()
+            .unwrap()
+            .proposal
+            .as_ref()
+            .unwrap()
+            .version,
+        "v1"
+    );
+    state.apply(&serde_json::from_value(json!({"seq":7,"time":"2026-10-18T12:00:00Z","type":"turn.end","turn_end":{"id":"t","status":"interrupted"}})).unwrap()).unwrap();
+    assert!(state.planning.as_ref().unwrap().proposal.is_none());
+}
+
+#[test]
+fn implementation_shape_is_strict_and_envelope_is_bounded() {
+    for bad in [
+        json!({"version":"v","content":"p","path":"x"}),
+        json!({"version":"v"}),
+        json!("x"),
+    ] {
+        assert!(
+            serde_json::from_value::<ev_protocol::Input>(json!({"implementation":bad})).is_err()
+        );
+    }
+    let mut input = ev_protocol::Input {
+        id: "i".into(),
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: "steer".into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            version: "v".into(),
+            content: "\u{1}".repeat(ev_protocol::MAX_PLAN_BYTES),
+        }),
+        ..Default::default()
+    };
+    assert!(input.check_implementation().is_ok());
+    assert!(serde_json::to_vec(&input).unwrap().len() < 2 * 1024 * 1024);
+    input.implementation.as_mut().unwrap().content.push('x');
+    assert!(input.check_implementation().is_err());
+    input.text.clear();
+    assert!(input.check_implementation().is_err());
+}

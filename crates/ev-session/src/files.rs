@@ -214,6 +214,26 @@ impl Session {
         let target = accessible_target(&cwd, path)?;
         Ok((OpenFile::captured(&target, path)?.read()?, target))
     }
+    /// Keep native target coordination through the caller's final journal append.
+    pub(crate) fn with_plan_file<T>(
+        &self,
+        cwd: &str,
+        path: &str,
+        accept: impl FnOnce(ev_protocol::FileContent) -> Result<T>,
+    ) -> Result<T> {
+        self.verify_workspace()?;
+        ev_tools::files::coordination::coordinate(&Path::new(cwd).join(path), |_| {
+            let value = OpenFile::open(cwd, path)?.read()?;
+            let file: ev_protocol::FileContent = serde_json::from_value(value)?;
+            if file.content.trim().is_empty() || file.content.len() > ev_protocol::MAX_PLAN_BYTES {
+                return Err(SessionError::invalid(
+                    "plan must be nonempty UTF-8 text of at most 256 KiB",
+                ));
+            }
+            accept(file)
+        })
+        .map_err(|error| SessionError::unavailable(error.to_string()))?
+    }
     pub fn skill_root(&self, location: &str) -> Result<String> {
         self.verify_workspace()?;
         let catalog = {

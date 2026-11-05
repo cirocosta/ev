@@ -320,6 +320,7 @@ mod tests {
             v.client = client;
             v.transcript.state.planning = Some(ev_protocol::PlanningState {
                 enabled: false,
+                proposal: None,
                 path: ".ev.local/plans/session.md".into(),
             });
             v.refresh_plan(cx);

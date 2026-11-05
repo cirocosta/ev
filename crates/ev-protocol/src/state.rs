@@ -74,6 +74,7 @@ pub struct State {
     diagram_target: Option<Box<crate::DiagramRepair>>,
     diagram_attempts: u64,
     diagram_pending: Option<Box<crate::DiagramRepair>>,
+    planning_calls: Vec<String>,
     queue: Vec<Input>,
     seen: HashMap<String, u64>,
     observation_sources: Vec<(u64, crate::Time)>,
@@ -445,14 +446,33 @@ impl State {
 
     fn apply_file_edit(&mut self, e: &Event) -> Result<(), String> {
         self.check_file_edit_event(e)?;
+        if let (Some(planning), Some(edit)) = (&self.planning, &e.file_edit) {
+            let absolute = format!(
+                "{}/{}",
+                self.session.cwd.trim_end_matches('/'),
+                planning.path
+            );
+            if edit.edit.path == planning.path || edit.edit.path == absolute {
+                self.clear_proposal();
+            }
+        }
         self.messages += 1;
         Ok(())
     }
 
+    fn clear_proposal(&mut self) {
+        if let Some(planning) = &mut self.planning {
+            planning.proposal = None;
+        }
+        self.planning_calls.clear();
+    }
+
     fn apply_planning(&mut self, e: &Event) -> Result<(), String> {
         let change = e.planning.as_ref().ok_or("missing planning")?;
+        self.clear_proposal();
         self.planning = Some(crate::PlanningState {
             enabled: change.enabled,
+            proposal: None,
             path: format!(".ev.local/plans/{}.md", self.session.id),
         });
         Ok(())
@@ -522,6 +542,12 @@ impl State {
     fn apply_input(&mut self, seq: u64, input: Option<Cow<'_, Input>>) -> Result<(), String> {
         self.check_input_event(input.as_deref())?;
         let input = input.expect("validated input");
+        self.clear_proposal();
+        if input.implementation.is_some()
+            && let Some(planning) = &mut self.planning
+        {
+            planning.enabled = false;
+        }
         for d in &mut self.delegations {
             d.paused = false;
         }
@@ -548,6 +574,7 @@ impl State {
     fn apply_turn_start(&mut self, e: &Event) -> Result<(), String> {
         self.check_turn_start_event(e)?;
         let start = e.turn_start.as_ref().expect("validated turn start");
+        self.planning_calls.clear();
         self.thinking = None;
         self.thinking_closed.clear();
         self.thinking_budget = crate::ThinkingBudget::default();
@@ -573,6 +600,35 @@ impl State {
     fn apply_message(&mut self, e: &Event) -> Result<(), String> {
         self.check_message_event(e)?;
         let message = e.message.as_ref().expect("validated message");
+        if message.role == crate::ROLE_ASSISTANT
+            && self.planning.as_ref().is_some_and(|p| p.enabled)
+        {
+            self.planning_calls.extend(
+                message
+                    .tool_calls
+                    .iter()
+                    .filter(|c| c.name == "present_plan")
+                    .map(|c| c.id.clone()),
+            );
+        }
+        if message.role == ROLE_TOOL {
+            let pending = self
+                .planning_calls
+                .iter()
+                .any(|id| id == &message.tool_call_id);
+            self.planning_calls.retain(|id| id != &message.tool_call_id);
+            if pending
+                && !message.failed
+                && !message.skipped
+                && !message.interrupted
+                && self.queue.is_empty()
+                && let Some(proposal) = message.facts.as_ref().and_then(|f| f.proposal.as_ref())
+                && !proposal.version.is_empty()
+                && let Some(planning) = self.planning.as_mut().filter(|p| p.enabled)
+            {
+                planning.proposal = Some(proposal.clone());
+            }
+        }
         if !message.input.is_empty() {
             self.dequeue(&message.input);
         }
@@ -688,6 +744,10 @@ impl State {
     fn apply_turn_end(&mut self, e: &Event) -> Result<(), String> {
         self.check_turn_end_event(e)?;
         let end = e.turn_end.as_ref().expect("validated turn end");
+        if end.status != "done" {
+            self.clear_proposal();
+        }
+        self.planning_calls.clear();
         if end.reason == crate::EndReason::Compaction {
             self.compaction_paused = Some(end.id.clone());
         }

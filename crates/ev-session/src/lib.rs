@@ -24,6 +24,7 @@ mod peers;
 #[cfg(feature = "perf")]
 #[doc(hidden)]
 pub mod perf;
+mod planning;
 mod pods;
 mod prompts;
 mod questions;
@@ -1323,6 +1324,12 @@ impl Session {
     }
     pub fn submit(self: &Arc<Self>, client: &str, mut input: Input) -> Result<()> {
         validate_id(&input.id)?;
+        input
+            .check_implementation()
+            .map_err(SessionError::invalid)?;
+        if input.implementation.is_some() {
+            return self.implement_plan(client, input);
+        }
         if input.mode != "steer" && input.mode != "queue" {
             return Err(SessionError::invalid("input mode must be steer or queue"));
         }
@@ -1612,29 +1619,14 @@ impl Session {
         self.verify_workspace()?;
         let mut owner = lock(&self.inner);
         self.action(&owner, client)?;
-        if owner.state.turn.is_some()
-            || !owner.state.queue().is_empty()
-            || owner.saving
-            || owner
-                .state
-                .view
-                .delegations
-                .iter()
-                .any(|delegation| !delegation.terminal() || !delegation.delivered)
-        {
-            return Err(SessionError::conflict(
-                "planning mode can change only between turns with no pending child results",
-            ));
-        }
-        if owner
+        owner
             .state
             .view
-            .goal
-            .as_ref()
-            .is_some_and(|goal| goal.status == "working")
-        {
+            .planning_switch_ready()
+            .map_err(SessionError::conflict)?;
+        if owner.saving {
             return Err(SessionError::conflict(
-                "pause the working goal before changing planning mode",
+                "wait for the file save before changing Plan mode",
             ));
         }
         if owner
@@ -2126,6 +2118,12 @@ fn resubmitted(owner: &Inner, seq: u64, input: &Input) -> Result<()> {
         .unwrap_or_default();
     let recorded = &recorded["input"];
     if text(recorded, "id") != input.id {
+        // a generated input cannot be an exact retry of a saved-plan handoff.
+        if input.implementation.is_some() {
+            return Err(SessionError::conflict(
+                "this input id already names a different request",
+            ));
+        }
         // an input the journal holds elsewhere, as one a goal queued.
         return Ok(());
     }

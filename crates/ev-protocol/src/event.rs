@@ -132,6 +132,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &["read_file", "glob_files", "grep_files"];
 pub const CODEMODE_FORBIDDEN: &[&str] = &[
     CODEMODE_TOOL,
     "plan",
+    "present_plan",
     "ask",
     "subagent",
     "memory",
@@ -570,6 +571,8 @@ pub struct Input {
     /// turn is still paused. Ordinary input clears a pause without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<Box<str>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementation: Option<PlanImplementation>,
     pub id: String,
     pub text: String,
     pub mode: String,
@@ -876,6 +879,8 @@ pub struct Facts {
     pub search: Option<SearchFacts>,
     pub subagent: Option<SubagentFacts>,
     pub plan: Option<Plan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<PlanProposal>,
     /// What a memory call wrote or found; dropped when malformed.
     #[serde(deserialize_with = "lenient")]
     pub memory: Option<MemoryFacts>,
@@ -2183,6 +2188,85 @@ pub struct Planning {
 pub struct PlanningState {
     pub enabled: bool,
     pub path: String,
+    pub proposal: Option<PlanProposal>,
+}
+
+/// The saved revision explicitly presented by the native planning loop.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "serde_json::Value")]
+pub struct PlanProposal {
+    pub version: String,
+}
+
+/// Immutable evidence of the saved plan the user requested to implement.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "serde_json::Value")]
+pub struct PlanImplementation {
+    pub version: String,
+    pub content: String,
+}
+
+impl TryFrom<serde_json::Value> for PlanProposal {
+    type Error = String;
+    fn try_from(value: serde_json::Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .ok_or("proposal must be an object containing only version")?;
+        Ok(Self {
+            version: object
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("proposal version must be a string")?
+                .into(),
+        })
+    }
+}
+impl TryFrom<serde_json::Value> for PlanImplementation {
+    type Error = String;
+    fn try_from(value: serde_json::Value) -> Result<Self, String> {
+        let object = value
+            .as_object()
+            .filter(|o| o.len() == 2)
+            .ok_or("implementation must be an object containing only version and content")?;
+        Ok(Self {
+            version: object
+                .get("version")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("implementation version must be a string")?
+                .into(),
+            content: object
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("implementation content must be a string")?
+                .into(),
+        })
+    }
+}
+
+pub const MAX_PLAN_BYTES: usize = 256 * 1024;
+pub const IMPLEMENT_PLAN_TEXT: &str = "Implement the saved plan.";
+
+impl Input {
+    pub fn check_implementation(&self) -> Result<(), String> {
+        let Some(plan) = &self.implementation else {
+            return Ok(());
+        };
+        if self.mode != STEER
+            || self.text != IMPLEMENT_PLAN_TEXT
+            || self.resume.is_some()
+            || self.review.is_some()
+            || self.voice.is_some()
+            || !self.attachments.is_empty()
+            || plan.version.is_empty()
+            || plan.content.trim().is_empty()
+            || plan.content.len() > MAX_PLAN_BYTES
+            || plan.content.contains('\0')
+        {
+            return Err("implementation requires a saved nonempty plan of at most 256 KiB, steer mode, fixed text, and no other metadata".into());
+        }
+        Ok(())
+    }
 }
 
 /// A session described in a few words by a routine that reads its log.

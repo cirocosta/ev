@@ -27,6 +27,8 @@ pub(super) struct MessageFields<'a> {
     pub input: Cow<'a, str>,
     pub failed: bool,
     pub planning: bool,
+    pub skipped: bool,
+    pub interrupted: bool,
     pub voice: bool,
     /// `facts.edit.path` of a tool result, when `facts.edit` is set.
     pub edit: Option<Cow<'a, str>>,
@@ -44,6 +46,8 @@ impl<'a> MessageFields<'a> {
             input: text(m, "input").into(),
             failed: flag(m, "failed"),
             planning: flag(m, "planning"),
+            skipped: flag(m, "skipped"),
+            interrupted: flag(m, "interrupted"),
             voice: flag(m, "voice"),
             edit: edit.then(|| text(&facts["edit"], "path").into()),
         }
@@ -99,8 +103,12 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         return None;
     }
     let Map(m) = record.message;
-    let (edit, plan) = m.facts.map_or((None, None), |Map(facts)| {
-        (facts.edit.map(|Map(edit)| edit.path), facts.plan)
+    let (edit, plan, proposal) = m.facts.map_or((None, None, None), |Map(facts)| {
+        (
+            facts.edit.map(|Map(edit)| edit.path),
+            facts.plan,
+            facts.proposal,
+        )
     });
     let edit = edit.filter(|_| m.role == "tool");
     let fields = MessageFields {
@@ -110,10 +118,12 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         input: m.input,
         failed: m.failed,
         planning: m.planning,
+        skipped: m.skipped,
+        interrupted: m.interrupted,
         voice: m.voice,
         edit,
     };
-    let message = view_message(&fields, plan);
+    let message = view_message(&fields, plan, proposal);
     Some((message_event(record.seq, record.time, message), fields))
 }
 
@@ -121,21 +131,35 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
 /// The view reads only the role, input, failure, plan, and a delegation
 /// result's text (`State::apply_message`), and [`decode`] takes no
 /// delegation result; the rest stays empty rather than copied.
-fn view_message(fields: &MessageFields<'_>, plan: Option<Plan>) -> crate::Message {
+fn view_message(
+    fields: &MessageFields<'_>,
+    plan: Option<Plan>,
+    proposal: Option<crate::PlanProposal>,
+) -> crate::Message {
     crate::Message {
         delegation: String::new(),
         mail: String::new(),
         role: fields.role.as_ref().into(),
         text: String::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: String::new(),
+        tool_calls: fields
+            .tool_calls
+            .iter()
+            .filter(|(_, name)| *name == "present_plan")
+            .map(|(id, name)| crate::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: Value::Null,
+            })
+            .collect(),
+        tool_call_id: fields.tool_call_id.as_ref().into(),
         input: fields.input.as_ref().into(),
         failed: fields.failed,
-        interrupted: false,
-        skipped: false,
-        facts: plan.map(|plan| {
+        interrupted: fields.interrupted,
+        skipped: fields.skipped,
+        facts: (plan.is_some() || proposal.is_some()).then(|| {
             Box::new(crate::Facts {
-                plan: Some(plan),
+                plan,
+                proposal,
                 ..crate::Facts::default()
             })
         }),
@@ -283,6 +307,7 @@ struct FactsLine<'a> {
     search: Option<SearchFacts>,
     subagent: Option<SubagentFacts>,
     plan: Option<Plan>,
+    proposal: Option<crate::PlanProposal>,
     memory: Option<Unread>,
 }
 /// `crate::ShellFacts`, checked.
@@ -424,6 +449,7 @@ fn lines_cover_every_field(
         search: _,
         subagent: _,
         plan: _,
+        proposal: _,
         memory: _,
     } = facts;
     let crate::ShellFacts {
@@ -915,6 +941,49 @@ mod tests {
         assert!(messages > 150, "{messages}");
         assert_eq!(decoded, messages);
         assert!(lines > 1000, "{lines}");
+    }
+
+    #[test]
+    fn proposal_lines_preserve_identity_facts_and_result_flags() {
+        let mut state = AuthoritativeState::default();
+        let mut seq = 0;
+        for (kind, payload) in [
+            ("session", json!({"id":"abc","cwd":"/work"})),
+            ("planning", json!({"enabled":true})),
+            ("turn.start", json!({"id":"turn"})),
+            (
+                "message",
+                json!({"role":"assistant","tool_calls":[{"id":"p","name":"present_plan","arguments":{}}]}),
+            ),
+        ] {
+            seq += 1;
+            let mut raw = json!({"seq":seq,"time":"2026-10-18T12:00:00Z","type":kind});
+            raw[kind.replace('.', "_")] = payload;
+            let text = raw.to_string();
+            fold_both(&state, &text);
+            state
+                .apply_text(&text, &Bytes::from(format!("{text}\n")))
+                .unwrap();
+        }
+        for flag in [None, Some("failed"), Some("skipped"), Some("interrupted")] {
+            let mut raw = json!({"seq":5,"time":"2026-10-18T12:00:00Z","type":"message","message":{"role":"tool","tool_call_id":"p","facts":{"proposal":{"version":"v1"}}}});
+            if let Some(flag) = flag {
+                raw["message"][flag] = json!(true);
+            }
+            let text = raw.to_string();
+            assert!(fold_both(&state, &text));
+            let mut replay = state.clone();
+            replay
+                .apply_text(&text, &Bytes::from(format!("{text}\n")))
+                .unwrap();
+            assert_eq!(
+                replay.view.planning.as_ref().unwrap().proposal.is_some(),
+                flag.is_none()
+            );
+            for mutation in mutations(&raw) {
+                fold_both(&state, &mutation);
+            }
+        }
     }
 
     /// A message decodes from its line when written as its writers write

@@ -2249,3 +2249,53 @@ async fn a_damaged_journal_fails_no_listing() {
         }
     }
 }
+
+#[tokio::test]
+async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits() {
+    let (root, app) = fixture(true);
+    let id = "cccccccccccccccccccccccccccccccc";
+    let _ = request(
+        app.clone(),
+        "POST",
+        "/v1/sessions",
+        &json!({"id":id,"cwd":root.path()}).to_string(),
+    )
+    .await;
+    for implementation in [
+        json!({"version":"v"}),
+        json!({"version":"v","content":"p","path":"elsewhere"}),
+        json!("bad"),
+    ] {
+        let body = json!({"id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":"","implementation":implementation}).to_string();
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/inputs"),
+            &body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    for (content, status) in [
+        (
+            "\u{1}".repeat(ev_protocol::MAX_PLAN_BYTES),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "x".repeat(ev_protocol::MAX_PLAN_BYTES + 1),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let body = json!({"id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":{"version":"v","content":content}}).to_string();
+        assert!(body.len() < 2 * 1024 * 1024);
+        let response = request(
+            app.clone(),
+            "POST",
+            &format!("/v1/sessions/{id}/inputs"),
+            &body,
+        )
+        .await;
+        assert_eq!(response.status(), status);
+    }
+    assert_eq!(app.sessions.get(id).unwrap().events().len(), 1);
+}

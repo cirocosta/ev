@@ -239,6 +239,7 @@ impl SessionView {
             attachments,
             voice: None,
             resume: None,
+            implementation: None,
         };
         self.sending.push(input.clone());
         self.submitting = Some(revision);

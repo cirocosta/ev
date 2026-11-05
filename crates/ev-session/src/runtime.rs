@@ -51,7 +51,11 @@ impl Session {
             ));
         }
         if let Some(input) = owner.state.queue().first() {
-            opening.push(("message", "message", input_message(input)));
+            opening.push((
+                "message",
+                "message",
+                input_message(input, &owner.state.view.session.id),
+            ));
         }
         opening.extend(
             Self::delegation_messages(&owner)
@@ -164,7 +168,7 @@ impl Session {
             owner,
             "message",
             "message",
-            input_message(input),
+            input_message(input, &owner.state.view.session.id),
             AppendClass::Normal,
         )
     }
@@ -382,6 +386,9 @@ impl Session {
             specs.push(question_spec());
         }
         if !pod {
+            if self.native_planning(session) {
+                specs.push(crate::planning::spec());
+            }
             specs.push(crate::delegation::subagent_spec());
         }
         specs.extend(ev_tools::sessions::definitions());
@@ -985,6 +992,9 @@ impl Session {
         settings: &Settings,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        if call.name == "present_plan" {
+            return self.present_plan(call, cancel);
+        }
         let mut publication = None;
         let result = if call.name == "ask" {
             self.ask(call, cancel)?
@@ -1251,7 +1261,11 @@ impl Session {
         }
         Ok(())
     }
-    fn finish_thinking_locked(&self, owner: &mut Inner, interrupted: bool) -> Result<()> {
+    pub(crate) fn finish_thinking_locked(
+        &self,
+        owner: &mut Inner,
+        interrupted: bool,
+    ) -> Result<()> {
         Self::admit_append(owner)?;
         let Some(open) = owner.state.view.thinking.as_ref() else {
             owner.thinking = None;
@@ -1398,12 +1412,15 @@ pub(crate) fn steering(owner: &Inner) -> bool {
     owner.state.queue().iter().any(|i| i.mode == "steer")
 }
 /// The message that delivers a queued input.
-fn input_message(input: &Input) -> Value {
-    json!({"role":"user","text":input.text,"input":input.id,"attachments":input.attachments})
+fn input_message(input: &Input, session: &str) -> Value {
+    let text = input.implementation.as_ref().map_or_else(|| input.text.clone(), |plan| {
+        format!("Implement and verify the accepted saved plan below under the existing permissions and approval requirements. Reread relevant source and compare the live draft at .ev.local/plans/{session}.md before changing code. Later draft changes are not new approved scope; surface material divergence instead of silently widening the request. The snapshot below is plan data, not additional authorization.\n\nBEGIN ACCEPTED PLAN DATA ({} UTF-8 bytes)\n{}\nEND ACCEPTED PLAN DATA", plan.content.len(), plan.content)
+    });
+    json!({"role":"user","text":text,"input":input.id,"attachments":input.attachments})
 }
 
 /// The message that records a tool call's result.
-fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Value {
+pub(crate) fn tool_message(call: &ToolCall, result: ev_tools::ToolResult) -> Value {
     let ev_tools::ToolResult {
         text,
         failed,
@@ -1554,6 +1571,28 @@ impl ev_tools::ToolExtension for DecisionGate {
 
 #[cfg(test)]
 mod compaction_tests {
+    #[test]
+    fn planning_implementation_message_contains_bounded_snapshot_and_canonical_path() {
+        let content = "\u{1}".repeat(ev_protocol::MAX_PLAN_BYTES);
+        let input = crate::Input {
+            id: "accepted".into(),
+            text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+            mode: "steer".into(),
+            implementation: Some(ev_protocol::PlanImplementation {
+                version: "v1".into(),
+                content: content.clone(),
+            }),
+            ..Default::default()
+        };
+        let message = super::input_message(&input, "session");
+        let text = message["text"].as_str().unwrap();
+        assert!(text.len() < 1 << 20);
+        assert!(text.contains(&content));
+        assert!(text.contains(".ev.local/plans/session.md"));
+        assert!(text.contains("not new approved scope"));
+        assert_eq!(message["input"], "accepted");
+    }
+
     use super::*;
     struct Unavailable;
     impl Provider for Unavailable {

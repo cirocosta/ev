@@ -16,7 +16,7 @@ impl Session {
     )]
     pub(crate) fn prepare_context(&self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
-        let (turn, catalog, messages) = {
+        let (turn, catalog, messages, session) = {
             let mut owner = lock(&self.inner);
             let Some(turn) = owner.state.turn.clone() else {
                 return Ok(());
@@ -33,8 +33,14 @@ impl Session {
                 journal, requests, ..
             } = &mut *owner;
             requests.update(&turn, journal.lines());
-            (turn, catalog, requests.messages.clone())
+            (
+                turn,
+                catalog,
+                requests.messages.clone(),
+                owner.state.session.clone(),
+            )
         };
+        let native_planning = self.native_planning(&session);
         let input = messages
             .iter()
             .filter(|message| !text(message, "input").is_empty())
@@ -107,7 +113,13 @@ impl Session {
         }
         let body = planning.filter(|planning| planning.enabled).map_or_else(
             || NORMAL_PLANNING.into(),
-            |planning| planning_context(&planning.path),
+            |planning| {
+                let mut body = planning_context(&planning.path);
+                if native_planning {
+                    body.push_str(" Resolve material implementation choices; state explicit assumptions and defaults for the rest. Keep the objective, key changes, validation, and consequential assumptions concise. After saving a complete proposal, call present_plan, then briefly summarize it. Do not ask whether to proceed. The user must choose Implement here (or /plan implement) for the exact saved revision, or explicitly leave Plan mode. New discussion clears readiness: revise and present again. Remain in Plan mode even if prose asks you to implement. Never confuse presentation with approval or execution.");
+                }
+                body
+            },
         );
         let latest = owner.state.last_planning(start).map(MessageRecord::value);
         if latest.as_deref().map(|message| text(message, "text")) != Some(body.as_str()) {
@@ -380,6 +392,65 @@ mod tests {
             captured
         );
     }
+    #[test]
+    fn planning_guidance_is_capability_gated_and_reinjected_after_compaction() {
+        for provider in ["codex", "claude"] {
+            let fixture = Fixture::new();
+            fixture
+                .session
+                .configure(
+                    "human",
+                    ev_protocol::Change {
+                        provider: provider.into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            fixture.record("planning", "planning", json!({"enabled":true}));
+            fixture.begin("research");
+            let cancel = AtomicBool::new(false);
+            fixture.session.prepare_context(&cancel).unwrap();
+            let body = text(
+                &lock(&fixture.session.inner)
+                    .state
+                    .message_records
+                    .last()
+                    .unwrap()
+                    .value(),
+                "text",
+            )
+            .to_owned();
+            assert_eq!(
+                body.contains("call present_plan"),
+                provider == "codex",
+                "{provider}"
+            );
+            fixture.record(
+                "message",
+                "message",
+                json!({"role":"assistant","text":"researched"}),
+            );
+            fixture.record(
+                "compact",
+                "compact",
+                json!({"start":2,"summary":"research"}),
+            );
+            fixture.session.prepare_context(&cancel).unwrap();
+            assert_eq!(
+                text(
+                    &lock(&fixture.session.inner)
+                        .state
+                        .message_records
+                        .last()
+                        .unwrap()
+                        .value(),
+                    "text"
+                ),
+                body
+            );
+        }
+    }
+
     #[test]
     fn steering_loads_a_new_skill_and_planning_off_restores_current_policy() {
         let fixture = Fixture::new();
