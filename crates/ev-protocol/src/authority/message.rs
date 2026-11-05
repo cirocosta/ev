@@ -27,8 +27,6 @@ pub(super) struct MessageFields<'a> {
     pub input: Cow<'a, str>,
     pub failed: bool,
     pub planning: bool,
-    pub skipped: bool,
-    pub interrupted: bool,
     pub voice: bool,
     /// `facts.edit.path` of a tool result, when `facts.edit` is set.
     pub edit: Option<Cow<'a, str>>,
@@ -46,8 +44,6 @@ impl<'a> MessageFields<'a> {
             input: text(m, "input").into(),
             failed: flag(m, "failed"),
             planning: flag(m, "planning"),
-            skipped: flag(m, "skipped"),
-            interrupted: flag(m, "interrupted"),
             voice: flag(m, "voice"),
             edit: edit.then(|| text(&facts["edit"], "path").into()),
         }
@@ -118,12 +114,10 @@ pub(super) fn decode(text: &str) -> Option<(Event, MessageFields<'_>)> {
         input: m.input,
         failed: m.failed,
         planning: m.planning,
-        skipped: m.skipped,
-        interrupted: m.interrupted,
         voice: m.voice,
         edit,
     };
-    let message = view_message(&fields, plan, proposal);
+    let message = view_message(&fields, plan, proposal, m.skipped, m.interrupted);
     Some((message_event(record.seq, record.time, message), fields))
 }
 
@@ -135,6 +129,8 @@ fn view_message(
     fields: &MessageFields<'_>,
     plan: Option<Plan>,
     proposal: Option<crate::PlanProposal>,
+    skipped: bool,
+    interrupted: bool,
 ) -> crate::Message {
     crate::Message {
         delegation: String::new(),
@@ -154,8 +150,8 @@ fn view_message(
         tool_call_id: fields.tool_call_id.as_ref().into(),
         input: fields.input.as_ref().into(),
         failed: fields.failed,
-        interrupted: fields.interrupted,
-        skipped: fields.skipped,
+        interrupted,
+        skipped,
         facts: (plan.is_some() || proposal.is_some()).then(|| {
             Box::new(crate::Facts {
                 plan,

@@ -256,12 +256,15 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
     for bad in [
         json!({"version":"v","content":"p","path":"x"}),
         json!({"version":"v"}),
+        json!(["v", "p"]),
         json!("x"),
     ] {
         assert!(
             serde_json::from_value::<ev_protocol::Input>(json!({"implementation":bad})).is_err()
         );
     }
+    // derived struct deserialization also accepts arrays; these wire values must be objects.
+    assert!(serde_json::from_value::<ev_protocol::PlanProposal>(json!(["v"])).is_err());
     let mut input = ev_protocol::Input {
         id: "i".into(),
         text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
