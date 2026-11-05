@@ -129,6 +129,7 @@ pub(crate) fn submit(call: &Call) -> Reply {
         "attachments",
         "voice",
         "resume",
+        "implementation",
     ])?;
     session.submit(&call.client, input.into())?;
     Ok(done())
@@ -448,6 +449,7 @@ struct InputRequest {
     text: String,
     mode: String,
     resume: Option<Box<str>>,
+    implementation: Option<ev_protocol::PlanImplementation>,
     review: Option<ev_protocol::Review>,
     attachments: Vec<ev_protocol::Attachment>,
     voice: Option<ev_protocol::VoiceInput>,
@@ -459,6 +461,7 @@ impl From<InputRequest> for Input {
             text: value.text,
             mode: value.mode,
             resume: value.resume,
+            implementation: value.implementation,
             review: value.review,
             attachments: value.attachments,
             voice: value.voice,

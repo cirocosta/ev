@@ -1829,6 +1829,7 @@ mod tests {
             assert!(v.dirty_file(cx));
             v.client = client;
             v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                proposal: None,
                 enabled: false,
                 path: file.path.clone(),
             });
@@ -1918,6 +1919,7 @@ mod tests {
                 .update(cx, |e, cx| e.saved("draft".into(), cx));
             v.client = client;
             v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                proposal: None,
                 enabled: false,
                 path: path.into(),
             });

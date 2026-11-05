@@ -1271,3 +1271,56 @@ fn goal_changes_map_onto_the_goal_resource() {
     assert_eq!(requests[2].1, serde_json::json!({"paused":true}));
     assert_eq!(requests[3].1, serde_json::json!({"paused":false}));
 }
+
+#[test]
+fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallback() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "viewer",
+    );
+    let input = Input {
+        id: "stable".into(),
+        text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+        mode: "steer".into(),
+        implementation: Some(ev_protocol::PlanImplementation {
+            version: "v1".into(),
+            content: "# Accepted\nplan".into(),
+        }),
+        ..Default::default()
+    };
+    let expected = input.clone();
+    let server = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for attempt in 0..2 {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                head.push_str(&line);
+            }
+            assert!(head.starts_with("POST /v1/sessions/s/inputs HTTP/1.1\r\n"));
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(serde_json::from_slice::<Input>(&body).unwrap(), expected);
+            bodies.push(body);
+            if attempt == 1 {
+                let body = r#"{"code":"invalid","error":"unknown field implementation"}"#;
+                write!(conn,"HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+        }
+        assert_eq!(bodies[0], bodies[1]);
+    });
+    assert!(client.submit("s", &input).is_err());
+    server.join().unwrap();
+}
