@@ -64,6 +64,7 @@ enum Update {
     Finished(Completion),
     Located(Box<Located>),
     Print(String),
+    ImplementationAttempt(Box<Input>),
     Closed,
     Voice(Box<ev_client::VoiceSignal>),
     WatchVoice(Client),
@@ -168,6 +169,7 @@ struct Ui<'a> {
     controller: String,
     state: ev_protocol::State,
     retry_input: Option<Input>,
+    implementation_pending: bool,
     transition: bool,
     retry_decision: Option<RetryDraft>,
     retry_reply: Option<RetryDraft>,
@@ -317,6 +319,7 @@ impl<'a> Ui<'a> {
             controller,
             state: ev_protocol::State::default(),
             retry_input: None,
+            implementation_pending: false,
             transition: false,
             retry_decision: None,
             retry_reply: None,
@@ -405,6 +408,16 @@ impl<'a> Ui<'a> {
             self.controller.clear();
         }
         match failure {
+            Failure::Implementation => {
+                self.implementation_pending = false;
+                if matches!(error, Error::Client(error) if error.code().is_some_and(|code| matches!(code, "conflict" | "invalid" | "not_controller")))
+                {
+                    self.retry_input = None;
+                    self.print("ev: implementation refused; review the saved plan and present it again before retrying")?;
+                } else {
+                    self.print("ev: implementation was not confirmed; /plan implement retries the exact attempted snapshot")?;
+                }
+            }
             Failure::Transition => self.transition = false,
             Failure::Fork(refused) => {
                 self.transition = false;
@@ -521,6 +534,11 @@ impl<'a> Ui<'a> {
                 self.args.set_remote(machine);
                 self.switch(session)?;
             }
+            Update::ImplementationAttempt(input) => {
+                if !self.state.seen(&input.id) {
+                    self.retry_input = Some(*input);
+                }
+            }
             Update::Follow(Signal::Event(event)) => self.event(*event)?,
             Update::Follow(Signal::Lost(error)) => {
                 self.print(&format!("ev: disconnected; reconnecting: {error}"))?;
@@ -566,6 +584,7 @@ impl<'a> Ui<'a> {
             .store(self.generation, Ordering::Release);
         self.forget_history();
         self.retry_input = None;
+        self.implementation_pending = false;
         self.controller = self.client.id().to_owned();
         self.turn.clone_from(&session.turn);
         self.goal = session
@@ -590,10 +609,19 @@ impl<'a> Ui<'a> {
                 .apply(event)
                 .map_err(|error| Error::Message(format!("invalid session history: {error}")))?;
         }
+        self.planning = self.state.planning.as_ref().is_some_and(|p| p.enabled);
         // an acknowledged retry is done; its text leaves an unchanged draft.
         let acknowledged = match event.kind.as_str() {
             "input" => event.input.as_ref().and_then(|input| {
-                Some(self.retry_input.take_if(|retry| retry.id == input.id)?.text)
+                if input.implementation.is_some() {
+                    self.implementation_pending = false;
+                }
+                let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
+                Some(if retry.implementation.is_some() {
+                    "/plan implement".into()
+                } else {
+                    retry.text
+                })
             }),
             "decision" => event.decision.as_ref().and_then(|decision| {
                 Some(

@@ -6,11 +6,15 @@ use super::requests::{Failure, Lane, RetryDraft, no_session};
 use super::{Envelope, ForkAttempt, Ui, Update, replies};
 use crate::{Error, Result};
 
-const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
+const HELP: &str = "Keys: Enter sends and steers; Tab queues; Ctrl-J inserts a newline; Esc interrupts; Up/Down recall input; Ctrl-C clears; Ctrl-D on an empty draft detaches; Ctrl-Z suspends.\nCommands: /new, /resume [ID], /close, /provider [NAME [MODEL]], /model [ID], /effort [LEVEL], /fork [PROMPT], /plan [on|off|implement], /goal OBJECTIVE|pause|resume|clear, /voice [status|mute|unmute|off], /quit, /help\nOmit arguments to /provider, /model, or /effort to show the current setting.";
 
 impl Ui<'_> {
     pub(super) fn submit(&mut self, text: &str, mode: &str) -> Result<()> {
-        let input = match self.retry_input.as_ref().filter(|retry| retry.text == text) {
+        let input = match self
+            .retry_input
+            .as_ref()
+            .filter(|retry| retry.implementation.is_none() && retry.text == text)
+        {
             Some(retry) => retry.clone(),
             None => Input {
                 id: ev_client::new_input_id(),
@@ -29,6 +33,75 @@ impl Ui<'_> {
                 self.remember(text);
             }
             Err(failure) => self.queue_full("request queue is full; draft kept", failure)?,
+        }
+        Ok(())
+    }
+
+    fn implement_plan(&mut self) -> Result<()> {
+        if self.implementation_pending {
+            return self.print(
+                "ev: implementation request is pending; wait for confirmation or reconnect",
+            );
+        }
+        let retry = self
+            .retry_input
+            .as_ref()
+            .filter(|input| input.implementation.is_some())
+            .cloned();
+        if retry.is_none() {
+            if self.retry_input.is_some() {
+                return self.print("ev: resolve the unsent message before implementing");
+            }
+            if let Err(error) = self.state.planning_switch_ready() {
+                return self.print(&format!("ev: {error}"));
+            }
+        }
+        let planning = self.state.planning.clone();
+        if retry.is_none()
+            && !planning
+                .as_ref()
+                .is_some_and(|p| p.enabled && p.proposal.is_some())
+        {
+            return self.print(
+                "ev: review the saved plan and have the model present it before /plan implement",
+            );
+        }
+        let report = self.reporter();
+        self.implementation_pending = true;
+        if let Err(failure) =
+            self.schedule(Lane::Normal, Failure::Implementation, move |client, id| {
+                let input = match retry {
+                    Some(input) => input,
+                    None => {
+                        let planning = planning.unwrap();
+                        let file = client.file(&id, &planning.path)?;
+                        if file.version != planning.proposal.unwrap().version {
+                            return Err(Error::Message(
+                                "plan changed; review and present it again".into(),
+                            ));
+                        }
+                        Input {
+                            id: ev_client::new_input_id(),
+                            text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                            mode: "steer".into(),
+                            implementation: Some(ev_protocol::PlanImplementation {
+                                version: file.version,
+                                content: file.content,
+                            }),
+                            ..Default::default()
+                        }
+                    }
+                };
+                input.check_implementation().map_err(Error::Message)?;
+                report(Update::ImplementationAttempt(Box::new(input.clone())));
+                no_session(client.submit(&id, &input))
+            })
+        {
+            self.implementation_pending = false;
+            self.queue_full(
+                "request queue is full; implementation was not submitted",
+                failure,
+            )?;
         }
         Ok(())
     }
@@ -349,6 +422,9 @@ impl Ui<'_> {
                 });
             }
             ["/model" | "/effort" | "/provider", ..] => self.configure(&words)?,
+            ["/plan", "implement"] => {
+                self.implement_plan()?;
+            }
             ["/plan"] | ["/plan", "on" | "off"] => {
                 let enabled = words.get(1).map_or(!self.planning, |word| *word == "on");
                 self.action(Lane::Normal, move |client, id| {

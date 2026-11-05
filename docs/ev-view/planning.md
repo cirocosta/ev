@@ -1,0 +1,69 @@
+# Plan mode and implementation
+
+Plan mode keeps design discussion separate from implementation. The shared draft
+is an ordinary Markdown file at `.ev.local/plans/<session-id>.md`, relative to the
+session directory. Entering mode does not create the file or start a turn.
+
+## Review a saved proposal
+
+1. Enter `/plan` (or `/plan on`) and send the design request.
+2. Discuss consequential choices. The model drafts early, rereads human edits,
+   and resolves material decisions before presenting the saved revision.
+3. Open the document link to review or edit the draft. Save human edits before
+   asking the model to revise or present it again.
+4. When the idle session shows **Plan ready**, choose **Implement here**, or send
+   `/plan implement` in the viewer or terminal.
+
+Readiness is explicit: the native model calls `present_plan` after saving the
+proposal. A file's existence or assistant prose alone does not mark it ready.
+The progress-checklist `plan` tool remains separate from this document.
+The viewer does not duplicate the document in a second preview card.
+
+## What Implement here accepts
+
+The action submits one typed input containing the exact saved version and text
+reviewed by the client. The server checks that both still match the canonical
+file and the presented proposal. One durable input record leaves Plan mode and
+requests implementation in the same session. There is no intermediate mode-off
+request. Later draft changes do not expand the accepted scope: the model must
+compare the live draft and surface material divergence.
+
+Finish or resolve local messages, attachments, review comments, editor drafts,
+pending saves, and uncertain save outcomes first. Implementation requires an
+idle, open session with no pending queue or child results. Pause working or
+auditing goals first. If another client controls the session, the viewer asks
+for an explicit take-control confirmation.
+
+A changed saved revision needs review and another presentation. A new message,
+human draft save, explicit mode change, or failed/interrupted planning turn
+clears readiness. External file changes are detected by saved-version checks;
+use **Recheck** when changing the file outside ev. There is no background poller.
+
+## Retries, recovery, and permissions
+
+A lost reply does not prove failure. Retry implementation with the retained input
+identity and immutable attempted snapshot. The server deduplicates an exact
+retry even after the file changes or mode exits; reusing an ID for different
+content conflicts. A definitive refusal requires resolving the problem and
+reviewing/presenting again. Nothing retries a new implementation request on its
+own.
+
+Reconnect restores readiness from the event log. Restart remains conservative:
+an accepted input that had not dispatched can be discarded during recovery,
+and interrupted tools retain unknown outcomes. Acceptance is not a promise of
+eventual execution. Check the feed before requesting work again.
+
+Plan mode is guidance, not a sandbox or permission escalation. Implementation
+keeps existing permissions and effect approvals. `/plan off` only leaves the
+mode; it does not itself request implementation. The document remains available.
+The terminal's bare `/plan` retains its toggle behavior; the viewer's bare
+`/plan` enters mode.
+
+## Runtime support
+
+Explicit presentation is available in ev-owned native tool loops with native
+canonical file access. Pod sessions and hosted Claude do not offer
+`present_plan`; hosted Claude keeps its existing planning guidance and tools.
+There is no provider bridge for this workflow. A proposal already presented in
+a native loop can still be accepted after changing provider configuration:
+implementation admission belongs to the session, not the model provider.

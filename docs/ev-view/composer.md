@@ -60,7 +60,7 @@ From top to bottom, `Composer::render` draws:
 - Waiting rows: input on its way (`Sending`) or recorded and not yet run
   (`Queued`, or `Steering` while a turn runs). Recorded rows have a remove
   button that calls `SessionView::discard`.
-- A Plan mode line with the plan's path; clicking it opens the plan.
+- A [Plan mode line](planning.md) with a document link and Implement here for a ready saved proposal.
 - A "Resume answering" link after you left a question form.
 - Command chips while the box holds a `/` command, or a "Send review" chip
   while review comments wait (see [feed.md](feed.md)).
@@ -136,7 +136,7 @@ highlight and wrap, Tab or Enter picks, and Esc clears the box.
 | `/model`, `/effort` | Switch the model or reasoning effort |
 | `/stop` | Stop the running turn |
 | `/goal` | Keep working toward an objective until Jev verifies it |
-| `/plan` | Plan before implementing (`/plan on`, `/plan off`) |
+| `/plan` | Plan before implementing (`on`, `off`, `implement`); see [Plan mode](planning.md) |
 | `/voice` | Talk to this session (`on`, `off`, `end`, `mute`, `unmute`) |
 | `/fork` | [Compose a fork](forks.md) from the last message |
 | `/fold`, `/unfold`, `/timeline`, `/changes`, `/files` | Change what the session view shows |

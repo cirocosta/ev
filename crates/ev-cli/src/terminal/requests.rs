@@ -19,6 +19,7 @@ pub(super) struct RetryDraft {
 }
 pub(super) enum Failure {
     Report,
+    Implementation,
     Transition,
     Decision(RetryDraft),
     Input(Box<Input>),
