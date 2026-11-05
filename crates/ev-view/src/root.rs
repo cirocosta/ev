@@ -891,6 +891,7 @@ impl Root {
                 Rc::new(titles.collect())
             })
             .clone();
+        let agent_listings = crate::session::agent_tip::listings(machines);
         let all: Vec<Entry> = machines
             .iter()
             .filter_map(|m| Some((m.server.machine.as_str(), m.sessions.as_deref().ok()?)))
@@ -912,6 +913,7 @@ impl Root {
                 *label = self.project_label(key);
             }
             view.update(cx, |view, cx| {
+                view.set_agent_listings(agent_listings.clone());
                 view.set_label(label, titles.clone(), cx);
                 view.set_trail(trail, cx);
                 view.set_verdict(verdict, cx);

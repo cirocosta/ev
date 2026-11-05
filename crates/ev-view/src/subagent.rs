@@ -229,6 +229,18 @@ impl Child {
         (!self.activity.is_empty()).then(|| (self.activity.clone(), String::new()))
     }
 
+    /// The connection label and whether session details are only last known.
+    pub(crate) fn connection_status(&self) -> Option<(&'static str, bool)> {
+        match &self.state {
+            State::Unlisted => Some(("Not connected", false)),
+            State::Missing => Some(("Starting", false)),
+            State::Connecting => Some(("Connecting", false)),
+            State::Lost(_) => Some(("Reconnecting", true)),
+            State::Ended(Some(_)) => Some(("Disconnected", true)),
+            State::Live | State::Ended(None) => None,
+        }
+    }
+
     /// What shows while the child has no steps to show.
     pub fn status(&self) -> String {
         match &self.state {

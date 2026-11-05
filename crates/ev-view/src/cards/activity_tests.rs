@@ -92,6 +92,21 @@ fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext)
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert!(cx.debug_bounds("activity-child-session-id").is_some());
+    for field in [
+        "activity-child-machine",
+        "activity-child-started",
+        "activity-child-model",
+        "activity-child-provider",
+        "activity-child-effort",
+    ] {
+        assert!(
+            cx.debug_bounds(field).is_some(),
+            "the tooltip shows {field} even when its value is unavailable"
+        );
+    }
+    let tip = cx.debug_bounds("activity-child-tooltip").unwrap();
+    assert!(tip.size.width <= px(440.));
+    assert!(tip.size.height <= px(320.));
     assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), label);
 }
 

@@ -201,6 +201,7 @@ pub struct SessionView {
     clients: Clients,
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
+    agent_listings: Rc<[agent_tip::Listing]>,
     full_surfaces: Rc<HashSet<crate::SessionKey>>,
     editor: Entity<Editor>,
     initial: Option<initial::State>,
@@ -531,6 +532,7 @@ impl SessionView {
             client,
             clients,
             children: HashMap::new(),
+            agent_listings: Rc::default(),
             full_surfaces: Rc::new(HashSet::new()),
             _editor: Self::box_events(&editor, cx),
             editor,
@@ -800,6 +802,7 @@ pub fn short(id: &str) -> &str {
 #[path = "timeline/interaction_tests.rs"]
 mod flame_interaction_tests;
 
+pub(crate) mod agent_tip;
 mod anchoring;
 mod annotating;
 mod asking;

@@ -1767,7 +1767,9 @@ fn session_link_named(
     task: String,
     name: String,
 ) -> Stateful<Div> {
-    let identity = format!("{machine} · {session}");
+    let tooltip = view.clone();
+    let tooltip_machine = machine.clone();
+    let tooltip_session = session.clone();
     let mouse = view.clone();
     let link_id = if name == "another session" {
         "peer-name"
@@ -1779,11 +1781,10 @@ fn session_link_named(
         .ml_1()
         .flex_none()
         .tooltip(move |_, cx| {
-            cx.new(|_| ChildTip {
-                identity: identity.clone(),
-                task: task.clone(),
-            })
-            .into()
+            let tip = tooltip
+                .read(cx)
+                .agent_tip(&tooltip_machine, &tooltip_session, &task);
+            cx.new(|_| tip).into()
         })
         .rounded_md()
         .text_color(theme::link())
@@ -1801,41 +1802,6 @@ fn session_link_named(
             });
         })
         .child(name)
-}
-
-struct ChildTip {
-    identity: String,
-    task: String,
-}
-
-impl ev_gui::Render for ChildTip {
-    fn render(
-        &mut self,
-        _: &mut ev_gui::Window,
-        _: &mut ev_gui::Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id("activity-child-tooltip")
-            .debug_selector(|| "activity-child-tooltip".into())
-            .max_w(px(480.))
-            .max_h(px(320.))
-            .overflow_y_scroll()
-            .p_2()
-            .rounded_sm()
-            .bg(theme::raised())
-            .text_xs()
-            .text_color(theme::text())
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .debug_selector(|| "activity-child-session-id".into())
-                    .font_family(theme::MONO)
-                    .child(self.identity.clone()),
-            )
-            .child(self.task.clone())
-    }
 }
 
 /// The line under a subagent call while its child has no steps to show.

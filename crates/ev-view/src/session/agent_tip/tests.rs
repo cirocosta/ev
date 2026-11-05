@@ -1,0 +1,232 @@
+use super::*;
+use ev_gui::{Entity, TestAppContext};
+use serde_json::json;
+
+fn view(cx: &mut TestAppContext) -> Entity<SessionView> {
+    cx.new(|cx| crate::session::closed_view("local", "parent", cx))
+}
+
+fn listed(id: &str, provider: &str) -> SessionInfo {
+    serde_json::from_value(json!({
+        "id": id, "cwd": "/work", "status": "running",
+        "created": "2026-10-18T12:00:00Z", "updated": "2026-10-18T12:01:00Z",
+        "provider": provider, "model": "listed-model", "effort": "high"
+    }))
+    .unwrap()
+}
+
+fn listing(machine: &str, sessions: Vec<SessionInfo>, stale: bool) -> Listing {
+    Listing {
+        machine: machine.into(),
+        sessions: Arc::new(sessions),
+        stale,
+    }
+}
+
+#[ev_gui::test]
+fn completed_agent_uses_machine_qualified_listing_without_following(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        view.set_agent_listings(
+            vec![
+                listing("remote", vec![listed("child", "remote-provider")], false),
+                listing("local", vec![listed("child", "local-provider")], false),
+            ]
+            .into(),
+        );
+        let tip = view.agent_tip("", "child", "Review\n  the changes");
+        assert_eq!(tip.machine, "local");
+        assert_eq!(tip.provider, "local-provider");
+        assert_eq!(tip.model, "listed-model");
+        assert_eq!(tip.effort, "high");
+        assert_eq!(tip.status, "Running");
+        assert!(tip.created.is_some());
+        assert_eq!(tip.task, "Review the changes");
+        assert_eq!(view.children.len(), 0, "hover never starts a follow");
+    });
+}
+
+#[ev_gui::test]
+fn agent_prefix_requires_a_unique_listing_match(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        view.set_agent_listings(
+            vec![listing("local", vec![listed("child-one", "p")], false)].into(),
+        );
+        assert_eq!(view.agent_tip("local", "child", "").session, "child-one");
+        assert_eq!(view.agent_tip("local", "", "").status, "Unavailable");
+        view.set_agent_listings(
+            vec![listing(
+                "local",
+                vec![listed("child-one", "p"), listed("child-two", "q")],
+                false,
+            )]
+            .into(),
+        );
+        let ambiguous = view.agent_tip("local", "child", "");
+        assert_eq!(ambiguous.provider, "");
+        assert_eq!(ambiguous.status, "Unavailable");
+        assert_eq!(view.agent_tip("local", "child-two", "").provider, "q");
+    });
+}
+
+#[ev_gui::test]
+fn agent_tip_marks_stale_and_missing_fields_without_inventing_defaults(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        let older: SessionInfo = serde_json::from_value(json!({
+            "id":"child", "cwd":"/work", "status":"idle", "updated":"2026-10-18T12:01:00Z"
+        }))
+        .unwrap();
+        view.set_agent_listings(vec![listing("local", vec![older], true)].into());
+        let tip = view.agent_tip("local", "child", "");
+        assert!(tip.stale);
+        assert_eq!(tip.status, "Idle");
+        assert!(tip.created.is_none());
+        assert_eq!(tip.provider, "");
+        assert_eq!(tip.model, "");
+        assert_eq!(tip.effort, "");
+        let missing = view.agent_tip("other", "child", "");
+        assert_eq!(missing.status, "Unavailable");
+        assert!(!missing.stale);
+    });
+}
+
+#[ev_gui::test]
+fn followed_agent_overrides_listing_and_reports_lost_connection(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        view.set_agent_listings(vec![listing("local", vec![listed("child", "old")], true)].into());
+        let mut child = crate::subagent::Child::new("local".into(), "child".into());
+        child.transcript.state.session = serde_json::from_value(json!({
+            "id":"child", "cwd":"/work", "settings":{"provider":"new", "model":"current", "effort":"low"}
+        })).unwrap();
+        child.transcript.state.turn = Some("turn".into());
+        assert_eq!(child.connection_status(), Some(("Not connected", false)));
+        child.apply(vec![crate::feed::Followed::Signal(ev_client::Signal::Connected)]);
+        view.children.insert((0, 0), child);
+        let tip = view.agent_tip("local", "child", "");
+        assert_eq!(tip.provider, "new");
+        assert_eq!(tip.model, "current");
+        assert_eq!(tip.effort, "low");
+        assert_eq!(tip.status, "Running");
+        assert!(!tip.stale);
+        let state = &mut view.children.get_mut(&(0, 0)).unwrap().transcript.state;
+        state.turn = None;
+        state.delegations.push(ev_protocol::DelegationState { status: "running".into(), ..Default::default() });
+        assert_eq!(view.agent_tip("local", "child", "").status, "Running", "background work agrees with the session header");
+        view.children.get_mut(&(0, 0)).unwrap().apply(vec![crate::feed::Followed::Signal(ev_client::Signal::Lost("offline".into()))]);
+        let tip = view.agent_tip("local", "child", "");
+        assert_eq!(tip.status, "Reconnecting");
+        assert!(tip.stale);
+    });
+}
+
+#[ev_gui::test]
+fn repeated_agent_links_use_the_newest_followed_state(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        for (item, seq, provider) in [(0, 4, "old"), (1, 9, "new")] {
+            let mut child = crate::subagent::Child::new("local".into(), "child".into());
+            child.transcript.state.session = serde_json::from_value(json!({
+                "id":"child", "cwd":"/work", "settings":{"provider":provider}
+            }))
+            .unwrap();
+            child.transcript.state.last_seq = seq;
+            child.apply(vec![crate::feed::Followed::Signal(
+                ev_client::Signal::Connected,
+            )]);
+            view.children.insert((0, item), child);
+        }
+        assert_eq!(view.agent_tip("local", "child", "").provider, "new");
+    });
+}
+
+#[ev_gui::test]
+fn unlisted_agent_uses_durable_delegation_status(cx: &mut TestAppContext) {
+    let view = view(cx);
+    view.update(cx, |view, _| {
+        for (status, expected) in [
+            ("done", "Done"),
+            ("error", "Failed"),
+            ("interrupted", "Stopped"),
+        ] {
+            view.transcript.state.delegations = vec![ev_protocol::DelegationState {
+                child: "child".into(),
+                status: status.into(),
+                ..Default::default()
+            }];
+            let tip = view.agent_tip("local", "child", "");
+            assert_eq!(tip.status, expected);
+            assert_eq!(
+                tip.tone,
+                if status == "error" {
+                    attention::Tone::Failed
+                } else {
+                    attention::Tone::Idle
+                }
+            );
+            assert_eq!(tip.provider, "");
+            assert_eq!(view.agent_tip("remote", "child", "").status, "Unavailable");
+        }
+    });
+}
+
+#[test]
+fn task_preview_is_bounded_and_collapses_whitespace() {
+    assert_eq!(preview("Review\n\tthese changes"), "Review these changes");
+    assert_eq!(
+        preview("Review\u{202e} these changes"),
+        "Review these changes"
+    );
+    let text = preview(&"界".repeat(10_000));
+    assert_eq!(text.chars().count(), 323);
+    assert!(text.ends_with("..."));
+}
+
+#[ev_gui::test]
+fn agent_tip_fits_narrow_windows_in_both_appearances(cx: &mut TestAppContext) {
+    for dark in [false, true] {
+        for (width, height) in [(360., 240.), (360., 500.), (1000., 240.), (1000., 500.)] {
+            let view = view(cx);
+            let mut tip = view.read_with(cx, |view, _| {
+                view.agent_tip("local", "child", &"Long task ".repeat(1000))
+            });
+            tip.model = "model-name-".repeat(100);
+            tip.provider = "provider-".repeat(100);
+            tip.effort = "high".into();
+            let (_, cx) = cx.add_window_view(|_, _| tip);
+            cx.simulate_resize(ev_gui::size(px(width), px(height)));
+            let previous = theme::is_dark();
+            theme::set_dark(dark);
+            cx.run_until_parked();
+            cx.redraw();
+            theme::set_dark(previous);
+            let bounds = cx.debug_bounds("activity-child-tooltip").unwrap();
+            assert!(bounds.size.width <= px(width - 16.));
+            assert!(bounds.size.width <= px(400.));
+            assert!(
+                bounds.size.height <= px(320.).min(px(height - 16.)),
+                "{bounds:?}"
+            );
+            if height >= 320. {
+                let task = cx.debug_bounds("activity-child-tooltip-task").unwrap();
+                assert!(task.size.height <= px(40.), "task is clamped: {task:?}");
+            } else {
+                assert!(cx.debug_bounds("activity-child-tooltip-task").is_none());
+            }
+            for field in [
+                "activity-child-model",
+                "activity-child-provider",
+                "activity-child-effort",
+            ] {
+                let row = cx.debug_bounds(field).unwrap();
+                assert!(row.left() >= bounds.left() && row.right() <= bounds.right());
+                assert!(
+                    row.bottom() <= bounds.bottom(),
+                    "metadata stays visible: {row:?}"
+                );
+            }
+        }
+    }
+}

@@ -112,7 +112,7 @@ fn display_atom(text: &str) -> String {
     shown.trim().to_string()
 }
 
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
