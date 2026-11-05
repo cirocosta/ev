@@ -172,6 +172,18 @@ impl Session {
                 "plan is not ready at that saved revision; review and present it again",
             ));
         }
+        if intent.goal
+            && owner
+                .state
+                .view
+                .goal
+                .as_ref()
+                .is_some_and(|g| g.status == ev_protocol::GOAL_PAUSED)
+        {
+            return Err(SessionError::conflict(
+                "clear the paused goal before goal-backed implementation",
+            ));
+        }
         Ok((
             text(&owner.state.session, "cwd").to_owned(),
             planning.path.clone(),
@@ -197,6 +209,11 @@ impl Session {
                 }
                 self.implementation_ready(&owner, client, input)?
             };
+            if input.implementation.as_ref().unwrap().goal && !self.goals_available() {
+                return Err(SessionError::conflict(
+                    "goal-backed implementation needs a completion auditor; configure decisions in Settings > Defaults, or use ordinary /plan implement",
+                ));
+            }
             self.with_plan_file(&cwd, &path, |file| {
                 #[cfg(test)]
                 after_read();
@@ -264,6 +281,21 @@ mod tests {
     use super::*;
     use crate::{Config, Manager, new_id};
 
+    struct Auditor;
+    impl crate::GoalAuditor for Auditor {
+        fn audit(
+            &self,
+            _: &[serde_json::Value],
+            _: &ev_protocol::Goal,
+            _: &AtomicBool,
+        ) -> Result<ev_protocol::Verdict> {
+            Ok(ev_protocol::Verdict {
+                verdict: "verified".into(),
+                ..Default::default()
+            })
+        }
+    }
+
     struct Fixture {
         root: std::path::PathBuf,
         manager: Manager,
@@ -272,9 +304,24 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
+            Self::with_goal(false)
+        }
+        fn with_goal(goal: bool) -> Self {
             let root = std::env::temp_dir().join(format!("ev-planning-{}", new_id()));
             std::fs::create_dir_all(root.join(".ev.local/plans")).unwrap();
-            let manager = Manager::open(Config::new(root.join("sessions"))).unwrap();
+            let mut config = Config::new(root.join("sessions"));
+            config.config_directory = root.join("home");
+            config.user_home = root.clone();
+            config.provider = Arc::new(ev_provider::Factory {
+                home: config.config_directory.clone(),
+                codex_home: root.join("codex"),
+                environment: std::collections::BTreeMap::new(),
+                version: "test".into(),
+            });
+            if goal {
+                config.auditor = Some(Arc::new(Auditor));
+            }
+            let manager = Manager::open(config).unwrap();
             let id = new_id();
             let session = manager
                 .create_raw(
@@ -340,6 +387,7 @@ mod tests {
                 text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                 mode: "steer".into(),
                 implementation: Some(ev_protocol::PlanImplementation {
+                    goal: false,
                     version: text(&file, "version").into(),
                     content: text(&file, "content").into(),
                 }),
@@ -355,6 +403,78 @@ mod tests {
             lock(&self.session.inner).cancel = None;
             self.manager.shutdown().unwrap();
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn planning_goal_handoff_is_atomic_and_retry_preserves_choice_and_snapshot() {
+        let f = Fixture::with_goal(true);
+        f.present();
+        f.hold_dispatch();
+        let mut input = f.input();
+        input.implementation.as_mut().unwrap().goal = true;
+        let before = lock(&f.session.inner).state.last_seq;
+        f.session.submit("human", input.clone()).unwrap();
+        let owner = lock(&f.session.inner);
+        assert_eq!(owner.state.last_seq, before + 1);
+        assert!(!owner.state.view.planning.as_ref().unwrap().enabled);
+        assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
+        let goal = owner.state.view.goal.as_ref().unwrap();
+        assert_eq!(goal.id, input.id);
+        assert_eq!(goal.since, before + 1);
+        assert_eq!(goal.budget, ev_protocol::DEFAULT_GOAL_BUDGET);
+        assert_eq!(
+            goal.objective,
+            input.implementation.as_ref().unwrap().content
+        );
+        drop(owner);
+        std::fs::remove_file(f.root.join(&f.path)).unwrap();
+        f.session.submit("other-controller", input.clone()).unwrap();
+        input.implementation.as_mut().unwrap().goal = false;
+        assert_eq!(
+            f.session.submit("human", input).unwrap_err().code,
+            crate::ErrorCode::Conflict
+        );
+        assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
+    }
+
+    #[test]
+    fn planning_goal_handoff_refuses_unavailable_auditor_and_paused_goal_without_mutation() {
+        for auditor in [false, true] {
+            let f = Fixture::with_goal(auditor);
+            f.present();
+            f.hold_dispatch();
+            if auditor {
+                f.append(
+                    "goal",
+                    "goal",
+                    json!({"id":"existing","action":"set","objective":"keep this"}),
+                );
+                f.append("goal", "goal", json!({"id":"existing","action":"pause"}));
+            }
+            let mut input = f.input();
+            input.implementation.as_mut().unwrap().goal = true;
+            let before = lock(&f.session.inner).state.last_seq;
+            let error = f.session.submit("human", input.clone()).unwrap_err();
+            assert_eq!(error.code, crate::ErrorCode::Conflict);
+            assert!(error.to_string().contains(if auditor {
+                "clear the paused goal"
+            } else {
+                "completion auditor"
+            }));
+            assert_eq!(lock(&f.session.inner).state.last_seq, before);
+            assert!(
+                lock(&f.session.inner)
+                    .state
+                    .view
+                    .planning
+                    .as_ref()
+                    .unwrap()
+                    .enabled
+            );
+            input.implementation.as_mut().unwrap().goal = false;
+            f.session.submit("human", input).unwrap();
+            assert_eq!(lock(&f.session.inner).state.last_seq, before + 1);
         }
     }
 
@@ -672,10 +792,11 @@ mod tests {
 
     #[test]
     fn planning_restart_discards_undispatched_implementation_and_exact_retry_does_not_run_it() {
-        let f = Fixture::new();
+        let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let input = f.input();
+        let mut input = f.input();
+        input.implementation.as_mut().unwrap().goal = true;
         f.session.submit("human", input.clone()).unwrap();
         lock(&f.session.inner).cancel = None;
         f.manager.shutdown().unwrap();
@@ -684,6 +805,7 @@ mod tests {
         let session = manager.get(&id).unwrap();
         let owner = lock(&session.inner);
         assert!(!owner.state.view.planning.as_ref().unwrap().enabled);
+        assert_eq!(owner.state.view.goal.as_ref().unwrap().status, "paused");
         assert_eq!(owner.state.queue(), []);
         assert!(
             owner
@@ -704,10 +826,11 @@ mod tests {
 
     #[test]
     fn planning_fork_after_implementation_keeps_snapshot_but_not_live_readiness() {
-        let f = Fixture::new();
+        let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let input = f.input();
+        let mut input = f.input();
+        input.implementation.as_mut().unwrap().goal = true;
         f.session.submit("human", input.clone()).unwrap();
         lock(&f.session.inner).cancel = None;
         f.append("turn.start", "turn_start", json!({"id":"implementing"}));
@@ -727,6 +850,7 @@ mod tests {
         let fork = f.manager.fork(&source, &new_id(), boundary).unwrap();
         let owner = lock(&fork.inner);
         assert!(owner.state.view.planning.is_none());
+        assert!(owner.state.view.goal.is_none());
         assert_eq!(owner.state.queue(), []);
         assert!(
             owner
@@ -739,10 +863,11 @@ mod tests {
 
     #[test]
     fn planning_handoff_read_race_keeps_uncertain_append_retryable() {
-        let f = Fixture::new();
+        let f = Fixture::with_goal(true);
         f.present();
         f.hold_dispatch();
-        let input = f.input();
+        let mut input = f.input();
+        input.implementation.as_mut().unwrap().goal = true;
         let concurrent = input.clone();
         let session = f.session.clone();
         AFTER_READ.with(|hook| {
@@ -780,6 +905,10 @@ mod tests {
         f.session.submit("human", input.clone()).unwrap();
         let owner = lock(&f.session.inner);
         assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
+        assert_eq!(
+            owner.state.view.goal.as_ref().unwrap().objective,
+            input.implementation.as_ref().unwrap().content
+        );
         assert_eq!(
             owner
                 .journal

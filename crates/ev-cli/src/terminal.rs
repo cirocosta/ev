@@ -628,8 +628,13 @@ impl<'a> Ui<'a> {
                     self.implementation_pending = false;
                 }
                 let retry = self.retry_input.take_if(|retry| retry.id == input.id)?;
-                Some(if retry.implementation.is_some() {
-                    "/plan implement".into()
+                Some(if let Some(plan) = retry.implementation {
+                    if plan.goal {
+                        "/plan implement goal"
+                    } else {
+                        "/plan implement"
+                    }
+                    .into()
                 } else {
                     retry.text
                 })

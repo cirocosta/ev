@@ -1579,6 +1579,7 @@ mod compaction_tests {
             text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
             mode: "steer".into(),
             implementation: Some(ev_protocol::PlanImplementation {
+                goal: false,
                 version: "v1".into(),
                 content: content.clone(),
             }),

@@ -212,6 +212,10 @@ fn plan_suggestions(arg: &str) -> Vec<Suggestion> {
             "implement",
             "Implement the exact saved proposal in this session",
         ),
+        (
+            "implement goal",
+            "Implement the saved proposal until independently verified",
+        ),
     ]
     .into_iter()
     .filter(|(name, _)| name.starts_with(arg))
@@ -463,6 +467,7 @@ mod tests {
                 Pick::With(Command::Plan, "on".into()),
                 Pick::With(Command::Plan, "off".into()),
                 Pick::With(Command::Plan, "implement".into()),
+                Pick::With(Command::Plan, "implement goal".into()),
             ]
         );
         assert_eq!(

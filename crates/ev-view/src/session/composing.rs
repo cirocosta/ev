@@ -576,9 +576,10 @@ impl SessionView {
                 self.set_box(&again, cx);
             }
             self.confirm = Some(confirmation);
+            let implementation = value.as_deref().is_some_and(|v| v.starts_with("implement"));
             let what = match command {
                 Command::Goal => "change the goal",
-                Command::Plan if value.as_deref() == Some("implement") => "implement the plan",
+                Command::Plan if implementation => "implement the plan",
                 Command::Plan => "change Plan mode",
                 Command::Voice => "start voice",
                 _ => "stop the turn",
@@ -626,8 +627,10 @@ impl SessionView {
                 self.start_naming(Field::Title, Surface::Bar, cx);
             }
             (Command::Goal, Some(value)) => self.change_goal(&value, claim, draft),
-            (Command::Plan, Some(value)) if value.trim() == "implement" => {
-                self.implement_plan(claim, draft, cx);
+            (Command::Plan, Some(value))
+                if matches!(value.trim(), "implement" | "implement goal") =>
+            {
+                self.implement_plan(claim, value.trim() == "implement goal", draft, cx);
             }
             (Command::Plan, value) => self.change_planning(value.as_deref(), claim, draft),
             (Command::Voice, value) => self.voice_command(value.as_deref(), claim, draft, cx),
@@ -673,7 +676,8 @@ impl SessionView {
             None | Some("" | "on") => true,
             Some("off") => false,
             _ => {
-                self.notice = Some("Use /plan, /plan on, /plan off, or /plan implement".into());
+                self.notice =
+                    Some("Use /plan, /plan on, /plan off, or /plan implement [goal]".into());
                 return;
             }
         };

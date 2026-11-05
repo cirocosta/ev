@@ -546,6 +546,18 @@ impl State {
         if input.implementation.is_some()
             && let Some(planning) = &mut self.planning
         {
+            if planning.enabled
+                && let Some(plan) = input.implementation.as_ref().filter(|p| p.goal)
+            {
+                self.goal = Some(crate::Goal::set(
+                    &crate::GoalChange {
+                        id: input.id.clone(),
+                        objective: plan.content.clone(),
+                        ..Default::default()
+                    },
+                    seq,
+                ));
+            }
             planning.enabled = false;
         }
         for d in &mut self.delegations {

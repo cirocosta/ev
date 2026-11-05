@@ -60,7 +60,7 @@ From top to bottom, `Composer::render` draws:
 - Waiting rows: input on its way (`Sending`) or recorded and not yet run
   (`Queued`, or `Steering` while a turn runs). Recorded rows have a remove
   button that calls `SessionView::discard`.
-- A [Plan mode line](planning.md) with a document link and Implement here for a ready saved proposal.
+- A [Plan mode line](planning.md) with a document link, Implement here, and optional Implement until verified action.
 - A "Resume answering" link after you left a question form.
 - Command chips while the box holds a `/` command, or a "Send review" chip
   while review comments wait (see [feed.md](feed.md)).
