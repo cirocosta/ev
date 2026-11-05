@@ -20,6 +20,9 @@ pub(super) struct Draft {
     active: bool,
     pending: bool,
     state: Availability,
+    file: Option<ev_protocol::FileContent>,
+    attempt: Option<ev_protocol::Input>,
+    submitting: bool,
 }
 
 impl SessionView {
@@ -27,6 +30,7 @@ impl SessionView {
         self.plan_draft.generation += 1;
         self.plan_draft.pending = false;
         self.plan_draft.state = Availability::Unchecked;
+        self.plan_draft.file = None;
     }
 
     pub(super) fn refresh_plan(&mut self, cx: &mut Context<Self>) {
@@ -50,7 +54,7 @@ impl SessionView {
             let request_session = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.file(&request_session, &request_path).map(|_| ()) })
+                .spawn(async move { client.file(&request_session, &request_path) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.plan_draft.active = false;
@@ -68,7 +72,10 @@ impl SessionView {
                     view.refresh_plan(cx);
                 } else if current {
                     view.plan_draft.state = match result {
-                        Ok(()) => Availability::Available,
+                        Ok(file) => {
+                            view.plan_draft.file = Some(file);
+                            Availability::Available
+                        }
                         Err(ev_client::Error::Refused { status: 404, .. }) => Availability::Missing,
                         Err(_) => Availability::Failed,
                     };
@@ -80,8 +87,125 @@ impl SessionView {
         .detach();
     }
 
+    pub(super) fn settle_plan_attempt(&mut self) {
+        if self
+            .plan_draft
+            .attempt
+            .as_ref()
+            .is_some_and(|input| self.transcript.state.seen(&input.id))
+        {
+            self.plan_draft.attempt = None;
+            self.plan_draft.submitting = false;
+        }
+    }
+
+    pub(super) fn implement_plan(
+        &mut self,
+        claim: bool,
+        draft: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle_plan_attempt();
+        let composer = self.editor.read(cx).text().trim();
+        let command_draft = draft.is_some() && composer == "/plan implement";
+        if self.plan_draft.submitting
+            || self.dictation.is_some()
+            || self.fork_composer.is_some()
+            || !self.fork_recoveries.is_empty()
+            || self.file_blocks_close(cx)
+            || self.plan_editor_uncertain()
+            || (!composer.is_empty() && !command_draft)
+            || self.dirty_draft(cx)
+            || !self.attaching.pending.is_empty()
+            || self.has_image_edit(cx)
+            || !self.sending.is_empty()
+            || self.submitting.is_some()
+            || (!self.reviewing.drafts.comments.is_empty() || self.reviewing.composing.is_some())
+        {
+            self.notice = Some("Finish pending sends/saves and resolve local drafts, attachments, review comments, or uncertain file saves before implementing. Your work is kept.".into());
+            return;
+        }
+        let input = if let Some(attempt) = &self.plan_draft.attempt {
+            attempt.clone()
+        } else {
+            if let Err(notice) = self.transcript.state.planning_switch_ready() {
+                self.notice = Some(notice);
+                return;
+            }
+            let Some((proposal, file)) = self
+                .transcript
+                .state
+                .planning
+                .as_ref()
+                .filter(|p| p.enabled)
+                .and_then(|p| p.proposal.as_ref())
+                .zip(self.plan_draft.file.as_ref())
+                .filter(|(p, f)| {
+                    self.plan_draft.state == Availability::Available && p.version == f.version
+                })
+            else {
+                self.notice = Some("Review the saved plan and have the model present it again before implementing.".into());
+                self.refresh_plan(cx);
+                return;
+            };
+            ev_protocol::Input {
+                id: ev_client::new_input_id(),
+                text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
+                mode: "steer".into(),
+                implementation: Some(ev_protocol::PlanImplementation {
+                    version: proposal.version.clone(),
+                    content: file.content.clone(),
+                }),
+                ..Default::default()
+            }
+        };
+        self.plan_draft.attempt = Some(input.clone());
+        self.plan_draft.submitting = true;
+        self.sending.push(input.clone());
+        self.notice = None;
+        let sent = input.clone();
+        self.run(
+            claim,
+            move |client, session| client.submit(session, &sent),
+            move |view, result, cx| {
+                view.settle_plan_attempt();
+                match result {
+                    Ok(()) => view.finish_draft(draft, true, cx),
+                    Err(error) => {
+                        view.sending.retain(|s| s.id != input.id);
+                        view.plan_draft.submitting = false;
+                        if !view.transcript.state.seen(&input.id) {
+                            view.failed(
+                                "implement the plan (retry preserves the exact attempted revision)",
+                                &error,
+                            );
+                            if error.code().is_some_and(|code| {
+                                matches!(code, "conflict" | "invalid" | "not_controller")
+                            }) {
+                                view.plan_draft.attempt = None;
+                            }
+                            view.refresh_plan(cx);
+                        }
+                    }
+                }
+                view.panes.redraw_box(cx);
+                cx.notify();
+            },
+        );
+        self.panes.redraw_box(cx);
+        cx.notify();
+    }
+
     pub(super) fn planning_document(&self, view: &Entity<Self>) -> Option<AnyElement> {
         let plan = self.transcript.state.planning.as_ref()?;
+        let matching = plan.enabled
+            && plan.proposal.as_ref().is_some_and(|proposal| {
+                self.plan_draft.state == Availability::Available
+                    && self.plan_draft.file.as_ref().is_some_and(|file| {
+                        file.version == proposal.version && !file.content.trim().is_empty()
+                    })
+            });
+        let ready = matching && self.transcript.state.planning_switch_ready().is_ok();
         let mut row = div()
             .flex()
             .items_center()
@@ -96,7 +220,13 @@ impl SessionView {
                     } else {
                         theme::faint()
                     })
-                    .child(if plan.enabled { "Plan mode" } else { "Plan" }),
+                    .child(if ready {
+                        "Plan ready"
+                    } else if plan.enabled {
+                        "Plan mode"
+                    } else {
+                        "Plan"
+                    }),
             );
         if self.plan_draft.state == Availability::Available {
             let view = view.clone();
@@ -119,6 +249,39 @@ impl SessionView {
                         Availability::Missing => "Plan draft not created yet",
                         Availability::Failed => "Plan draft check failed",
                         Availability::Available => unreachable!(),
+                    }),
+            );
+        }
+        if plan.enabled
+            && plan.proposal.is_some()
+            && self.plan_draft.state == Availability::Available
+            && !matching
+        {
+            row = row.child(
+                div()
+                    .text_color(theme::muted())
+                    .child("Plan changed; review and present it again"),
+            );
+        }
+        if (ready && self.transcript.state.planning_switch_ready().is_ok())
+            || self.plan_draft.attempt.is_some()
+        {
+            let view = view.clone();
+            row = row.child(
+                clickable("planning-implement")
+                    .debug_selector(|| "planning-implement".into())
+                    .text_color(theme::planning())
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |v, cx| {
+                            v.command(crate::commands::Command::Plan, Some("implement".into()), cx)
+                        })
+                    })
+                    .child(if self.plan_draft.submitting {
+                        "Implementing…"
+                    } else if self.plan_draft.attempt.is_some() {
+                        "Retry implementation"
+                    } else {
+                        "Implement here"
                     }),
             );
         }
@@ -230,6 +393,118 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn planning_implementation_keeps_snapshot_on_lost_reply_and_preserves_local_work() {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+            "viewer",
+        );
+        let worker = std::thread::spawn(move || {
+            let mut posts = Vec::new();
+            while posts.len() < 4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                if head.starts_with("GET ") {
+                    let body = r##"{"path":".ev.local/plans/session.md","content":"# Changed","version":"v2"}"##;
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                } else {
+                    assert!(head.starts_with("POST /v1/sessions/session/inputs "));
+                    posts.push(body);
+                    if posts.len() == 4 {
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            assert!(posts.iter().all(|p| p == &posts[0]));
+            serde_json::from_slice::<ev_protocol::Input>(&posts[0]).unwrap()
+        });
+        let mut cx = TestAppContext::single();
+        let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
+        events(&view, &mut cx, &["session", "planning"]);
+        view.update(&mut cx, |v, cx| {
+            v.client = client;
+            let planning = v.transcript.state.planning.as_mut().unwrap();
+            planning.enabled = true;
+            planning.proposal = Some(ev_protocol::PlanProposal {
+                version: "v1".into(),
+            });
+            v.plan_draft.file = Some(ev_protocol::FileContent {
+                path: planning.path.clone(),
+                content: "# Accepted".into(),
+                version: "v1".into(),
+                git_head: None,
+            });
+            v.plan_draft.state = Availability::Available;
+            v.implement_plan(false, None, cx);
+            assert!(v.plan_draft.submitting);
+            // repeated clicks never enqueue a second identity.
+            v.implement_plan(false, None, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if view.read_with(&cx, |v, _| {
+                !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        view.update(&mut cx, |v, cx| {
+            assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
+            let attempt = v.plan_draft.attempt.clone().unwrap();
+            v.set_box("keep my draft", cx);
+            v.implement_plan(false, None, cx);
+            assert!(!v.plan_draft.submitting);
+            assert_eq!(v.box_text(cx), "keep my draft");
+            assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
+            v.set_box("", cx);
+            v.implement_plan(false, None, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            cx.run_until_parked();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let sent = worker.join().unwrap();
+        assert_eq!(sent.implementation.unwrap().content, "# Accepted");
+        view.read_with(&cx, |v, _| {
+            assert!(v.transcript.state.planning.as_ref().unwrap().enabled)
+        });
+        cx.run_until_parked();
     }
 
     #[test]
