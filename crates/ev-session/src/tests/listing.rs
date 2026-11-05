@@ -43,6 +43,22 @@ fn shares_what_it_would_build(manager: &Manager) {
 }
 
 #[test]
+fn summaries_name_the_default_provider_for_legacy_sessions() {
+    for provider in [None, Some(""), Some("custom")] {
+        let mut state = AuthoritativeState::default();
+        state.session = json!({"id":"a", "cwd":"/work", "settings":{"model":"m", "effort":"low"}});
+        if let Some(provider) = provider {
+            state.session["settings"]["provider"] = json!(provider);
+        }
+        let summary = summarize_durable(&state);
+        assert_eq!(
+            summary["provider"],
+            provider.filter(|p| !p.is_empty()).unwrap_or("codex")
+        );
+    }
+}
+
+#[test]
 fn kept_summaries_follow_every_change_a_listing_shows() {
     let script = Script::new(vec![
         Message {
@@ -61,6 +77,8 @@ fn kept_summaries_follow_every_change_a_listing_shows() {
         },
     ]);
     let (root, manager, session) = fixture(&script);
+    assert_eq!(session.info()["provider"], "test");
+    assert_eq!(session.info()["model"], "test-model");
     // nothing changed: the kept summary stands, and needs no lock.
     session.info();
     let before = manager.listing_generation();

@@ -422,8 +422,11 @@ fn listing_decodes_creation_time_and_accepts_older_servers() {
     let mut value: serde_json::Value = serde_json::from_str(raw).unwrap();
     let older: SessionInfo = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(older.created, None);
+    assert_eq!(older.provider, "");
     value["created"] = "2026-10-20T12:00:00Z".into();
+    value["provider"] = "ai-model-router".into();
     let current: SessionInfo = serde_json::from_value(value).unwrap();
+    assert_eq!(current.provider, "ai-model-router");
     assert_eq!(
         current.created.unwrap().to_rfc3339(),
         "2026-10-20T12:00:00+00:00"

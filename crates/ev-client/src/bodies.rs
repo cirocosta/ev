@@ -212,7 +212,9 @@ pub struct SessionInfo {
     /// it.
     #[serde(default)]
     pub plan: Option<PlanProgress>,
-    /// The model and effort of the next turn, from servers that list them.
+    /// The provider, model and effort configured for the next turn.
+    #[serde(default)]
+    pub provider: String,
     #[serde(default)]
     pub model: String,
     #[serde(default)]

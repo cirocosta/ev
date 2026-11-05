@@ -2414,6 +2414,12 @@ fn summarize(
     object.insert("pending_bug_reports".into(), json!(bugs::pending(state)));
     object.insert("settled".into(), json!(unload::settled(state)));
     object.insert("activity".into(), json!(activity));
+    // an omitted provider selects the codex connection.
+    let provider = state.session["settings"]["provider"]
+        .as_str()
+        .filter(|p| !p.is_empty())
+        .unwrap_or("codex");
+    object.insert("provider".into(), json!(provider));
     for field in ["model", "effort"] {
         object.insert(field.into(), state.session["settings"][field].clone());
     }

@@ -280,6 +280,7 @@ mod tests {
             label: None,
             meta: None,
             plan: None,
+            provider: String::new(),
             model: String::new(),
             effort: String::new(),
             turn: String::new(),
