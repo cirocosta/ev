@@ -255,6 +255,10 @@ impl SessionView {
         self.dirty_file(cx) || self.dirty_draft(cx) || self.files.operation == Operation::Save
     }
 
+    pub(super) fn plan_editor_uncertain(&self) -> bool {
+        !self.files.notice.is_empty() && self.files.recovery != Recovery::Unavailable
+    }
+
     pub(crate) fn file_save_pending(&self) -> bool {
         self.files.operation == Operation::Save
     }
@@ -842,6 +846,7 @@ impl SessionView {
                     Ok(file) => {
                         editor.update(cx, |editor, cx| editor.saved(snapshot, cx));
                         view.file_saved(file, close, closing_focus, cx);
+                        view.refresh_plan(cx);
                     }
                     Err(error) => {
                         view.file_save_failed(error.code(), &error.to_string());

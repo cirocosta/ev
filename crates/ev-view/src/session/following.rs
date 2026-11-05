@@ -318,6 +318,7 @@ impl SessionView {
                         && matches!(
                             kind,
                             "planning"
+                                | ev_protocol::TYPE_FILE_EDIT
                                 | TYPE_TURN_END
                                 | TYPE_WORKSPACE_BASE
                                 | TYPE_WORKSPACE_READY
@@ -375,6 +376,7 @@ impl SessionView {
                 Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
         }
+        self.settle_plan_attempt();
         if check_plan && self.replayed {
             self.refresh_plan(cx);
         }
