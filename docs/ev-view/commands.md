@@ -255,7 +255,7 @@ Typing `/` in the message box shows suggestion chips from
 | `/new`, `/stop` | Start a session in this directory; stop the running turn |
 | `/model`, `/effort` | Switch the model or reasoning effort; lists choices |
 | `/goal` | Keep working toward an objective until Jev verifies it |
-| `/plan` | Plan before implementing; `/plan on` or `/plan off` |
+| `/plan` | Plan before implementing; `on`, `off`, or [`implement`](planning.md) |
 | `/voice` | Talk to this session |
 | `/fold`, `/unfold`, `/timeline` | Fold or unfold every turn; toggle the timeline |
 | `/changes`, `/files` | Toggle Changes; browse the workspace files |

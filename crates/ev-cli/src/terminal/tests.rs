@@ -939,3 +939,115 @@ fn streamed_preview_is_bounded_by_characters_and_last_line() {
         format!("[{}] ", "é".repeat(72))
     );
 }
+
+#[test]
+fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = Client::new(
+        ev_client::Endpoint::Tcp(listener.local_addr().unwrap().to_string()),
+        "test-client",
+    );
+    let worker = std::thread::spawn(move || {
+        let mut posts = Vec::new();
+        while posts.len() < 4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                head.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let response = if head.starts_with("GET ") {
+                assert!(posts.is_empty(), "retry must not fetch a newer snapshot");
+                Some((
+                    "200 OK",
+                    r##"{"path":".ev.local/plans/abc.md","content":"# Accepted","version":"v1"}"##,
+                ))
+            } else {
+                assert!(head.starts_with("POST /v1/sessions/abc/inputs "));
+                posts.push(body);
+                (posts.len() == 4).then_some((
+                    "409 Conflict",
+                    r#"{"code":"conflict","error":"review again"}"#,
+                ))
+            };
+            if let Some((status, body)) = response {
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        }
+        assert!(posts.iter().all(|p| p == &posts[0]));
+        serde_json::from_slice::<Input>(&posts[0]).unwrap()
+    });
+    let app = test_app();
+    let (sender, updates) = mpsc::sync_channel(64);
+    let info = serde_json::from_value(serde_json::json!({"id":"abc","cwd":"/tmp","status":"idle","updated":"2026-10-23T00:00:00Z"})).unwrap();
+    let mut ui = Ui::new(&app, client, info, Args::default(), String::new(), sender);
+    ui.state.planning = Some(ev_protocol::PlanningState {
+        enabled: true,
+        path: ".ev.local/plans/abc.md".into(),
+        proposal: Some(ev_protocol::PlanProposal {
+            version: "v1".into(),
+        }),
+    });
+    ui.live = true;
+    ui.controller = "test-client".into();
+    ui.send_line("/plan implement".into(), "steer").unwrap();
+    while ui.implementation_pending {
+        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+    }
+    assert_eq!(
+        ui.retry_input
+            .as_ref()
+            .unwrap()
+            .implementation
+            .as_ref()
+            .unwrap()
+            .version,
+        "v1"
+    );
+    assert!(
+        ui.draft.is_empty(),
+        "fixed implementation text must not become an ordinary draft"
+    );
+    ui.state
+        .planning
+        .as_mut()
+        .unwrap()
+        .proposal
+        .as_mut()
+        .unwrap()
+        .version = "v2".into();
+    ui.send_line("/plan implement".into(), "steer").unwrap();
+    while ui.implementation_pending {
+        ui.receive(updates.recv_timeout(Duration::from_secs(5)).unwrap())
+            .unwrap();
+    }
+    assert!(
+        ui.retry_input.is_none(),
+        "a definitive refusal must permit a newly presented revision"
+    );
+    assert_eq!(
+        worker.join().unwrap().implementation.unwrap().content,
+        "# Accepted"
+    );
+}

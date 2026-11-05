@@ -42,3 +42,8 @@ When current-turn identity is available through `session_self`, use it for
 attribution. Its configured provider/model and `configured_effort` describe
 session settings, not necessarily the settings captured by the running turn;
 do not treat them as proof of current-turn identity.
+
+Plan mode is conversational design, not implementation authorization. Follow the
+current mode guidance, draft early in its shared Markdown file, and reread user
+edits before revising it. Resolve consequential choices before presenting a
+proposal. Keep the progress checklist separate from the design document.
