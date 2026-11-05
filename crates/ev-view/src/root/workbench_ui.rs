@@ -1341,6 +1341,12 @@ mod tests {
             let (root, cx) = cx.add_window_view(|_, cx| {
                 let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
                 root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
+                // keep threaded follow events out of this cache-only movement assertion.
+                for id in 5..8 {
+                    let owner = key(id);
+                    let view = cx.new(|cx| crate::session::closed_view("mac", &owner.1, cx));
+                    root.retained.insert(owner, view);
+                }
                 root.select_tab(&key(5), cx);
                 root.select_tab(&key(6), cx);
                 root.workbench.beside(&key(6));
