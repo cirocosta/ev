@@ -2266,7 +2266,7 @@ async fn planning_implementation_http_is_strict_and_escape_heavy_snapshot_fits()
         json!({"version":"v","content":"p","path":"elsewhere"}),
         json!("bad"),
     ] {
-        let body = json!({"id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":"","implementation":implementation}).to_string();
+        let body = json!({"id":"dddddddddddddddddddddddddddddddd","mode":"steer","text":ev_protocol::IMPLEMENT_PLAN_TEXT,"implementation":implementation}).to_string();
         let response = request(
             app.clone(),
             "POST",

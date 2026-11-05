@@ -168,24 +168,23 @@ impl SessionView {
             claim,
             move |client, session| client.submit(session, &sent),
             move |view, result, cx| {
+                let accepted = result.is_ok() || view.transcript.state.seen(&input.id);
+                view.finish_draft(draft, accepted, cx);
                 view.settle_plan_attempt();
-                match result {
-                    Ok(()) => view.finish_draft(draft, true, cx),
-                    Err(error) => {
-                        view.sending.retain(|s| s.id != input.id);
-                        view.plan_draft.submitting = false;
-                        if !view.transcript.state.seen(&input.id) {
-                            view.failed(
-                                "implement the plan (retry preserves the exact attempted revision)",
-                                &error,
-                            );
-                            if error.code().is_some_and(|code| {
-                                matches!(code, "conflict" | "invalid" | "not_controller")
-                            }) {
-                                view.plan_draft.attempt = None;
-                            }
-                            view.refresh_plan(cx);
+                if let Err(error) = result {
+                    view.sending.retain(|s| s.id != input.id);
+                    view.plan_draft.submitting = false;
+                    if !accepted {
+                        view.failed(
+                            "implement the plan (retry preserves the exact attempted revision)",
+                            &error,
+                        );
+                        if error.code().is_some_and(|code| {
+                            matches!(code, "conflict" | "invalid" | "not_controller")
+                        }) {
+                            view.plan_draft.attempt = None;
                         }
+                        view.refresh_plan(cx);
                     }
                 }
                 view.panes.redraw_box(cx);
@@ -208,6 +207,8 @@ impl SessionView {
         let ready = matching && self.transcript.state.planning_switch_ready().is_ok();
         let mut row = div()
             .flex()
+            .flex_wrap()
+            .min_w_0()
             .items_center()
             .gap_2()
             .px_2()
@@ -232,6 +233,9 @@ impl SessionView {
             let view = view.clone();
             row = row.child(
                 clickable("planning-document")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .debug_selector(|| "planning-document".into())
                     .text_color(theme::muted())
                     .hover(|s| s.text_color(theme::planning()))
@@ -259,6 +263,7 @@ impl SessionView {
         {
             row = row.child(
                 div()
+                    .debug_selector(|| "planning-changed".into())
                     .text_color(theme::muted())
                     .child("Plan changed; review and present it again"),
             );
@@ -289,6 +294,7 @@ impl SessionView {
         Some(
             row.child(
                 clickable("planning-recheck")
+                    .debug_selector(|| "planning-recheck".into())
                     .text_color(theme::muted())
                     .on_click(move |_, _, cx| view.update(cx, Self::refresh_plan))
                     .child("Recheck"),
@@ -442,13 +448,8 @@ mod tests {
                     if posts.len() == 4 {
                         let body = r#"{"code":"unavailable","error":"storage outcome unresolved"}"#;
                         write!(stream, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-                    } else if posts.len() == 5 {
-                        write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        )
-                        .unwrap();
                     }
+                    // all other replies are lost, including the confirmed final input.
                 }
             }
             assert!(posts.iter().all(|p| p == &posts[0]));
@@ -459,89 +460,120 @@ mod tests {
 
     #[test]
     fn planning_implementation_keeps_snapshot_on_lost_reply_and_preserves_local_work() {
-        let (client, worker) = implementation_client();
-        let mut cx = TestAppContext::single();
-        let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
-        events(&view, &mut cx, &["session", "planning"]);
-        view.update(&mut cx, |v, cx| {
-            v.client = client;
-            let planning = v.transcript.state.planning.as_mut().unwrap();
-            planning.enabled = true;
-            planning.proposal = Some(ev_protocol::PlanProposal {
-                version: "v1".into(),
+        for newer_draft in [None, Some("newer draft")] {
+            let (client, worker) = implementation_client();
+            let (completed, completion) = std::sync::mpsc::channel();
+            let mut cx = TestAppContext::single();
+            let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
+            events(&view, &mut cx, &["session", "planning"]);
+            view.update(&mut cx, |v, cx| {
+                v.client = client;
+                let planning = v.transcript.state.planning.as_mut().unwrap();
+                planning.enabled = true;
+                planning.proposal = Some(ev_protocol::PlanProposal {
+                    version: "v1".into(),
+                });
+                v.plan_draft.file = Some(ev_protocol::FileContent {
+                    path: planning.path.clone(),
+                    content: "# Accepted".into(),
+                    version: "v1".into(),
+                    git_head: None,
+                });
+                v.plan_draft.state = Availability::Available;
+                v.implement_plan(false, None, cx);
+                assert!(v.plan_draft.submitting);
+                // repeated clicks never enqueue a second identity.
+                v.implement_plan(false, None, cx);
             });
-            v.plan_draft.file = Some(ev_protocol::FileContent {
-                path: planning.path.clone(),
-                content: "# Accepted".into(),
-                version: "v1".into(),
-                git_head: None,
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if view.read_with(&cx, |v, _| {
+                    !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            view.update(&mut cx, |v, cx| {
+                assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
+                let attempt = v.plan_draft.attempt.clone().unwrap();
+                v.set_box("keep my draft", cx);
+                v.implement_plan(false, None, cx);
+                assert!(!v.plan_draft.submitting);
+                assert_eq!(v.box_text(cx), "keep my draft");
+                assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
+                v.set_box("", cx);
+                v.implement_plan(false, None, cx);
             });
-            v.plan_draft.state = Availability::Available;
-            v.implement_plan(false, None, cx);
-            assert!(v.plan_draft.submitting);
-            // repeated clicks never enqueue a second identity.
-            v.implement_plan(false, None, cx);
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            cx.run_until_parked();
-            if view.read_with(&cx, |v, _| {
-                !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
-            }) {
-                break;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if view.read_with(&cx, |v, _| {
+                    !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
             }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        view.update(&mut cx, |v, cx| {
-            assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
-            let attempt = v.plan_draft.attempt.clone().unwrap();
-            v.set_box("keep my draft", cx);
-            v.implement_plan(false, None, cx);
-            assert!(!v.plan_draft.submitting);
-            assert_eq!(v.box_text(cx), "keep my draft");
-            assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
-            v.set_box("", cx);
-            v.implement_plan(false, None, cx);
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            cx.run_until_parked();
-            if view.read_with(&cx, |v, _| {
-                !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
-            }) {
-                break;
+            view.update(&mut cx, |v, cx| {
+                assert_eq!(
+                    v.plan_draft
+                        .attempt
+                        .as_ref()
+                        .unwrap()
+                        .implementation
+                        .as_ref()
+                        .unwrap()
+                        .version,
+                    "v1",
+                    "unavailable must retain the attempted revision, not the refreshed file"
+                );
+                v.set_box("/plan implement", cx);
+                let (revision, _) = v.editor.read(cx).draft_snapshot().unwrap();
+                v.implement_plan(false, Some(revision), cx);
+                if let Some(text) = newer_draft {
+                    v.set_box(text, cx);
+                }
+                let input = v.plan_draft.attempt.clone().unwrap();
+                let event = json!({
+                    "seq":v.transcript.state.last_seq + 1,
+                    "time":"2026-10-29T12:00:00Z", "type":"input", "input":input,
+                });
+                v.apply(
+                    vec![Followed::Signal(ev_client::Signal::Event(Box::new(
+                        serde_json::from_value(event).unwrap(),
+                    )))],
+                    cx,
+                );
+                assert!(v.transcript.state.seen(&input.id));
+                v.run(
+                    false,
+                    |_, _| Ok(()),
+                    move |_, _, _| completed.send(()).unwrap(),
+                );
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while completion.try_recv().is_err() {
+                cx.run_until_parked();
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(2));
             }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        view.update(&mut cx, |v, cx| {
-            assert_eq!(
-                v.plan_draft
-                    .attempt
-                    .as_ref()
-                    .unwrap()
-                    .implementation
-                    .as_ref()
-                    .unwrap()
-                    .version,
-                "v1",
-                "unavailable must retain the attempted revision, not the refreshed file"
-            );
-            v.implement_plan(false, None, cx);
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !worker.is_finished() {
+            let sent = worker.join().unwrap();
+            assert_eq!(sent.implementation.unwrap().content, "# Accepted");
+            view.read_with(&cx, |v, cx| {
+                assert!(!v.transcript.state.planning.as_ref().unwrap().enabled);
+                assert_eq!(
+                    v.box_text(cx),
+                    newer_draft.unwrap_or(""),
+                    "confirmation must clear only the submitted command revision even when the HTTP reply is lost"
+                );
+                assert!(v.plan_draft.attempt.is_none());
+            });
             cx.run_until_parked();
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(2));
         }
-        let sent = worker.join().unwrap();
-        assert_eq!(sent.implementation.unwrap().content, "# Accepted");
-        view.read_with(&cx, |v, _| {
-            assert!(v.transcript.state.planning.as_ref().unwrap().enabled);
-        });
-        cx.run_until_parked();
     }
 
     #[test]
@@ -621,6 +653,61 @@ mod tests {
         assert_eq!(worker.join().unwrap(), 5);
         events(&view, &mut cx, &["session", "planning", "live"]);
         settle(&view, &mut cx, Availability::Failed);
+    }
+
+    #[ev_gui::test]
+    fn planning_row_keeps_actions_inside_narrow_composer(cx: &mut TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| crate::session::closed_view("machine", "session", cx));
+        cx.simulate_resize(ev_gui::size(ev_gui::px(400.), ev_gui::px(820.)));
+        view.update(cx, |v, _| {
+            let path = format!(
+                "/private/tmp/{}/.ev.local/plans/session.md",
+                "workspace/".repeat(12)
+            );
+            v.transcript.state.planning = Some(ev_protocol::PlanningState {
+                enabled: true,
+                proposal: Some(ev_protocol::PlanProposal {
+                    version: "v1".into(),
+                }),
+                path: path.clone(),
+            });
+            v.plan_draft.file = Some(ev_protocol::FileContent {
+                path,
+                content: "# Plan".into(),
+                version: "v1".into(),
+                git_head: None,
+            });
+            v.plan_draft.state = Availability::Available;
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        for selector in [
+            "planning-document",
+            "planning-implement",
+            "planning-recheck",
+        ] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.right() <= ev_gui::px(400.), "{selector}: {bounds:?}");
+            assert!(
+                bounds.size.width > ev_gui::px(0.),
+                "{selector} must stay visible"
+            );
+        }
+        view.update(cx, |v, cx| {
+            v.plan_draft.file.as_mut().unwrap().version = "v2".into();
+            v.panes.redraw_box(cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds("planning-implement").is_none());
+        for selector in ["planning-document", "planning-changed", "planning-recheck"] {
+            let bounds = cx.debug_bounds(selector).unwrap();
+            assert!(bounds.right() <= ev_gui::px(400.), "{selector}: {bounds:?}");
+            assert!(
+                bounds.size.width > ev_gui::px(0.),
+                "{selector} must stay visible"
+            );
+        }
     }
 
     #[ev_gui::test]
