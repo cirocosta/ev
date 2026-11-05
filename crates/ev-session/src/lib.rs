@@ -1328,7 +1328,7 @@ impl Session {
             .check_implementation()
             .map_err(SessionError::invalid)?;
         if input.implementation.is_some() {
-            return self.implement_plan(client, input);
+            return self.implement_plan(client, &input);
         }
         if input.mode != "steer" && input.mode != "queue" {
             return Err(SessionError::invalid("input mode must be steer or queue"));

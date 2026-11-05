@@ -273,8 +273,8 @@ impl SessionView {
                     .text_color(theme::planning())
                     .on_click(move |_, _, cx| {
                         view.update(cx, |v, cx| {
-                            v.command(crate::commands::Command::Plan, Some("implement".into()), cx)
-                        })
+                            v.command(crate::commands::Command::Plan, Some("implement".into()), cx);
+                        });
                     })
                     .child(if self.plan_draft.submitting {
                         "Implementing…"
@@ -395,8 +395,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn planning_implementation_keeps_snapshot_on_lost_reply_and_preserves_local_work() {
+    fn implementation_client() -> (
+        ev_client::Client,
+        std::thread::JoinHandle<ev_protocol::Input>,
+    ) {
         use std::io::{BufRead as _, Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let client = ev_client::Client::new(
@@ -405,7 +407,7 @@ mod tests {
         );
         let worker = std::thread::spawn(move || {
             let mut posts = Vec::new();
-            while posts.len() < 4 {
+            while posts.len() < 5 {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
@@ -438,6 +440,9 @@ mod tests {
                     assert!(head.starts_with("POST /v1/sessions/session/inputs "));
                     posts.push(body);
                     if posts.len() == 4 {
+                        let body = r#"{"code":"unavailable","error":"storage outcome unresolved"}"#;
+                        write!(stream, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    } else if posts.len() == 5 {
                         write!(
                             stream,
                             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -449,6 +454,12 @@ mod tests {
             assert!(posts.iter().all(|p| p == &posts[0]));
             serde_json::from_slice::<ev_protocol::Input>(&posts[0]).unwrap()
         });
+        (client, worker)
+    }
+
+    #[test]
+    fn planning_implementation_keeps_snapshot_on_lost_reply_and_preserves_local_work() {
+        let (client, worker) = implementation_client();
         let mut cx = TestAppContext::single();
         let view = cx.new(|cx| crate::session::closed_view("machine", "session", cx));
         events(&view, &mut cx, &["session", "planning"]);
@@ -494,6 +505,32 @@ mod tests {
             v.implement_plan(false, None, cx);
         });
         let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if view.read_with(&cx, |v, _| {
+                !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        view.update(&mut cx, |v, cx| {
+            assert_eq!(
+                v.plan_draft
+                    .attempt
+                    .as_ref()
+                    .unwrap()
+                    .implementation
+                    .as_ref()
+                    .unwrap()
+                    .version,
+                "v1",
+                "unavailable must retain the attempted revision, not the refreshed file"
+            );
+            v.implement_plan(false, None, cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
         while !worker.is_finished() {
             cx.run_until_parked();
             assert!(Instant::now() < deadline);
@@ -502,7 +539,7 @@ mod tests {
         let sent = worker.join().unwrap();
         assert_eq!(sent.implementation.unwrap().content, "# Accepted");
         view.read_with(&cx, |v, _| {
-            assert!(v.transcript.state.planning.as_ref().unwrap().enabled)
+            assert!(v.transcript.state.planning.as_ref().unwrap().enabled);
         });
         cx.run_until_parked();
     }

@@ -37,7 +37,7 @@ impl Session {
             .is_ok_and(|connection| connection.adapter != "claude")
     }
 
-    fn presentation_ready(&self, owner: &Inner, turn: &str, cancel: &AtomicBool) -> Result<()> {
+    fn presentation_ready(owner: &Inner, turn: &str, cancel: &AtomicBool) -> Result<()> {
         crate::check_loaded(owner)?;
         if owner.ending()
             || cancel.load(Ordering::Acquire)
@@ -77,7 +77,7 @@ impl Session {
             }
             let owner = lock(&self.inner);
             let turn = owner.state.turn.clone().unwrap_or_default();
-            self.presentation_ready(&owner, &turn, cancel)?;
+            Self::presentation_ready(&owner, &turn, cancel)?;
             if !owner
                 .state
                 .open_calls()
@@ -104,7 +104,7 @@ impl Session {
             #[cfg(test)]
             after_read();
             let mut owner = lock(&self.inner);
-            let result = match self.presentation_ready(&owner, &turn, cancel) {
+            let result = match Self::presentation_ready(&owner, &turn, cancel) {
                 Ok(()) => ev_tools::ToolResult {
                     text: "The saved plan was presented for review. Plan mode remains on; the user can choose Implement here.".into(),
                     facts: Some(ev_protocol::Facts {
@@ -178,57 +178,65 @@ impl Session {
         ))
     }
 
-    pub(crate) fn implement_plan(self: &Arc<Self>, client: &str, input: Input) -> Result<()> {
-        let (cwd, path) = {
-            let mut owner = lock(&self.inner);
-            if let Some(seq) = owner.state.view.input_source(&input.id) {
-                return crate::resubmitted(&owner, seq, &input);
-            }
-            self.action(&owner, client)?;
-            if owner.broken.is_some() {
-                self.repair_storage(&mut owner)?;
-            }
-            if let Some(seq) = owner.state.view.input_source(&input.id) {
-                crate::resubmitted(&owner, seq, &input)?;
-                drop(owner);
-                self.start_turn();
-                return Ok(());
-            }
-            self.implementation_ready(&owner, client, &input)?
-        };
-        let outcome = self.with_plan_file(&cwd, &path, |file| {
-            #[cfg(test)]
-            after_read();
-            let mut owner = lock(&self.inner);
-            if let Some(seq) = owner.state.view.input_source(&input.id) {
-                return crate::resubmitted(&owner, seq, &input);
-            }
-            self.implementation_ready(&owner, client, &input)?;
-            let intent = input.implementation.as_ref().unwrap();
-            if file.version != intent.version || file.content != intent.content {
-                return Err(SessionError::conflict(
-                    "saved plan changed; reload, review and present it again",
-                ));
-            }
-            self.append(
-                &mut owner,
-                "input",
-                "input",
-                json!(input),
-                AppendClass::Normal,
-            )?;
-            self.changed.notify_all();
+    pub(crate) fn implement_plan(self: &Arc<Self>, client: &str, input: &Input) -> Result<()> {
+        let outcome = (|| {
+            let (cwd, path) = {
+                let mut owner = lock(&self.inner);
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    return crate::resubmitted(&owner, seq, input);
+                }
+                self.action(&owner, client)?;
+                if owner.broken.is_some() {
+                    self.repair_storage(&mut owner)?;
+                }
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    crate::resubmitted(&owner, seq, input)?;
+                    drop(owner);
+                    self.start_turn();
+                    return Ok(());
+                }
+                self.implementation_ready(&owner, client, input)?
+            };
+            self.with_plan_file(&cwd, &path, |file| {
+                #[cfg(test)]
+                after_read();
+                let mut owner = lock(&self.inner);
+                if let Some(seq) = owner.state.view.input_source(&input.id) {
+                    return crate::resubmitted(&owner, seq, input);
+                }
+                self.implementation_ready(&owner, client, input)?;
+                let intent = input.implementation.as_ref().unwrap();
+                if file.version != intent.version || file.content != intent.content {
+                    return Err(SessionError::conflict(
+                        "saved plan changed; reload, review and present it again",
+                    ));
+                }
+                self.append(
+                    &mut owner,
+                    "input",
+                    "input",
+                    json!(input),
+                    AppendClass::Normal,
+                )?;
+                self.changed.notify_all();
+                Ok(())
+            })?;
+            self.start_turn();
             Ok(())
-        });
+        })();
         if let Err(error) = outcome {
-            // another exact submission may have accepted while this reader waited.
+            // include admission, repair and read errors: none resolves an uncertain append.
             let owner = lock(&self.inner);
             if let Some(seq) = owner.state.view.input_source(&input.id) {
-                return crate::resubmitted(&owner, seq, &input);
+                return crate::resubmitted(&owner, seq, input);
+            }
+            if owner.broken.is_some() || owner.journal.pending() {
+                return Err(SessionError::unavailable(format!(
+                    "implementation outcome is unresolved; retry the exact input after storage settles: {error}"
+                )));
             }
             return Err(error);
         }
-        self.start_turn();
         Ok(())
     }
 }
@@ -385,10 +393,16 @@ mod tests {
         let before = lock(&f.session.inner).state.last_seq;
         let mut bad = input.clone();
         bad.implementation.as_mut().unwrap().content.push('x');
-        assert!(f.session.submit("human", bad).is_err());
+        assert_eq!(
+            f.session.submit("human", bad).unwrap_err().code,
+            crate::ErrorCode::Conflict
+        );
         let mut bad = input.clone();
         bad.implementation.as_mut().unwrap().version.push('x');
-        assert!(f.session.submit("human", bad).is_err());
+        assert_eq!(
+            f.session.submit("human", bad).unwrap_err().code,
+            crate::ErrorCode::Conflict
+        );
         for gate in [
             "save", "control", "goal", "child", "turn", "closed", "queue",
         ] {
@@ -402,7 +416,7 @@ mod tests {
                         owner.state.view.goal = Some(ev_protocol::Goal {
                             status: "auditing".into(),
                             ..Default::default()
-                        })
+                        });
                     }
                     "child" => owner
                         .state
@@ -437,7 +451,10 @@ mod tests {
         }
         assert_eq!(lock(&f.session.inner).state.last_seq, before);
         std::fs::write(f.root.join(&f.path), "changed externally").unwrap();
-        assert!(f.session.submit("human", input).is_err());
+        assert_eq!(
+            f.session.submit("human", input).unwrap_err().code,
+            crate::ErrorCode::Conflict
+        );
         assert!(
             lock(&f.session.inner)
                 .state
@@ -556,7 +573,7 @@ mod tests {
                         )
                         .unwrap(),
                     _ => unreachable!(),
-                }))
+                }));
             });
             f.session.present_plan(&call, &cancel).unwrap();
             let mut owner = lock(&f.session.inner);
@@ -591,10 +608,10 @@ mod tests {
         let (sender, saved) = std::sync::mpsc::channel();
         AFTER_READ.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                let saver = session.clone();
+                let writer = session.clone();
                 sender
                     .send(std::thread::spawn(move || {
-                        saver.save_file(
+                        writer.save_file(
                             "human",
                             json!({"path":path,"version":version,"content":"# Human revision"}),
                         )
@@ -608,7 +625,7 @@ mod tests {
                     );
                     std::thread::yield_now();
                 }
-            }))
+            }));
         });
         f.session
             .present_plan(&call, &AtomicBool::new(false))
@@ -655,7 +672,7 @@ mod tests {
         let session = manager.get(&id).unwrap();
         let owner = lock(&session.inner);
         assert!(!owner.state.view.planning.as_ref().unwrap().enabled);
-        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.queue(), []);
         assert!(
             owner
                 .journal
@@ -698,13 +715,66 @@ mod tests {
         let fork = f.manager.fork(&source, &new_id(), boundary).unwrap();
         let owner = lock(&fork.inner);
         assert!(owner.state.view.planning.is_none());
-        assert!(owner.state.queue().is_empty());
+        assert_eq!(owner.state.queue(), []);
         assert!(
             owner
                 .journal
                 .records(0)
                 .any(|record| record["input"]["implementation"]["content"]
                     == input.implementation.as_ref().unwrap().content)
+        );
+    }
+
+    #[test]
+    fn planning_handoff_read_race_keeps_uncertain_append_retryable() {
+        let f = Fixture::new();
+        f.present();
+        f.hold_dispatch();
+        let input = f.input();
+        let concurrent = input.clone();
+        let session = f.session.clone();
+        AFTER_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let mut owner = lock(&session.inner);
+                owner.journal.fail_next_sync();
+                // another reader accepted this exact input while our file read was in flight.
+                assert!(
+                    session
+                        .append(
+                            &mut owner,
+                            "input",
+                            "input",
+                            json!(concurrent),
+                            AppendClass::Normal
+                        )
+                        .is_err()
+                );
+                owner.controller = "other-controller".into();
+            }));
+        });
+        assert_eq!(
+            f.session.submit("human", input.clone()).unwrap_err().code,
+            crate::ErrorCode::Unavailable
+        );
+        {
+            let mut owner = lock(&f.session.inner);
+            assert!(owner.journal.pending());
+            assert!(!owner.state.view.seen(&input.id));
+            assert!(owner.state.turn.is_none());
+            owner.cancel = None;
+            f.session.repair_storage(&mut owner).unwrap();
+            owner.cancel = Some(Arc::new(AtomicBool::new(false)));
+        }
+        f.session.submit("human", input.clone()).unwrap();
+        let owner = lock(&f.session.inner);
+        assert_eq!(owner.state.queue(), std::slice::from_ref(&input));
+        assert_eq!(
+            owner
+                .journal
+                .records(0)
+                .filter(|record| record["input"]["id"] == input.id)
+                .count(),
+            1
         );
     }
 
@@ -723,9 +793,25 @@ mod tests {
                     owner.journal.fail_next_write_after(12);
                 }
             }
-            assert!(f.session.submit("human", input.clone()).is_err());
+            assert_eq!(
+                f.session.submit("human", input.clone()).unwrap_err().code,
+                crate::ErrorCode::Unavailable
+            );
+            // neither a temporarily blocked repair nor lost control resolves the append.
+            lock(&f.session.inner).controller = "human".into();
+            for client in ["human", "other-controller"] {
+                assert_eq!(
+                    f.session.submit(client, input.clone()).unwrap_err().code,
+                    crate::ErrorCode::Unavailable,
+                    "retain the exact attempt until repair: {client}"
+                );
+            }
             {
                 let mut owner = lock(&f.session.inner);
+                assert!(owner.journal.pending());
+                assert!(!owner.state.view.seen(&input.id));
+                assert!(owner.state.turn.is_none());
+                assert_eq!(owner.state.queue(), []);
                 owner.cancel = None;
                 f.session.repair_storage(&mut owner).unwrap();
                 owner.cancel = Some(Arc::new(AtomicBool::new(false)));
