@@ -205,6 +205,11 @@ impl SessionView {
                     })
             });
         let ready = matching && self.transcript.state.planning_switch_ready().is_ok();
+        let (label, color) = match (ready, plan.enabled) {
+            (true, _) => ("Plan ready", theme::planning()),
+            (false, true) => ("Plan mode", theme::planning()),
+            (false, false) => ("Plan", theme::faint()),
+        };
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -214,21 +219,7 @@ impl SessionView {
             .px_2()
             .pb_1()
             .text_xs()
-            .child(
-                div()
-                    .text_color(if plan.enabled {
-                        theme::planning()
-                    } else {
-                        theme::faint()
-                    })
-                    .child(if ready {
-                        "Plan ready"
-                    } else if plan.enabled {
-                        "Plan mode"
-                    } else {
-                        "Plan"
-                    }),
-            );
+            .child(div().text_color(color).child(label));
         if self.plan_draft.state == Availability::Available {
             let view = view.clone();
             row = row.child(
@@ -268,9 +259,7 @@ impl SessionView {
                     .child("Plan changed; review and present it again"),
             );
         }
-        if (ready && self.transcript.state.planning_switch_ready().is_ok())
-            || self.plan_draft.attempt.is_some()
-        {
+        if ready || self.plan_draft.attempt.is_some() {
             let view = view.clone();
             row = row.child(
                 clickable("planning-implement")
@@ -390,7 +379,9 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             cx.run_until_parked();
-            if view.read_with(cx, |v, _| v.plan_draft.state == state) {
+            if view.read_with(cx, |v, _| {
+                !v.plan_draft.submitting && v.plan_draft.state == state
+            }) {
                 return;
             }
             assert!(
@@ -485,17 +476,7 @@ mod tests {
                 // repeated clicks never enqueue a second identity.
                 v.implement_plan(false, None, cx);
             });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                cx.run_until_parked();
-                if view.read_with(&cx, |v, _| {
-                    !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
-                }) {
-                    break;
-                }
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
                 assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
                 let attempt = v.plan_draft.attempt.clone().unwrap();
@@ -507,17 +488,7 @@ mod tests {
                 v.set_box("", cx);
                 v.implement_plan(false, None, cx);
             });
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                cx.run_until_parked();
-                if view.read_with(&cx, |v, _| {
-                    !v.plan_draft.submitting && v.plan_draft.state == Availability::Available
-                }) {
-                    break;
-                }
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
                 assert_eq!(
                     v.plan_draft
