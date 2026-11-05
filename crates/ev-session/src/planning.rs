@@ -235,6 +235,11 @@ impl Session {
                     "implementation outcome is unresolved; retry the exact input after storage settles: {error}"
                 )));
             }
+            if error.code == crate::ErrorCode::NotFound {
+                return Err(SessionError::conflict(
+                    "saved plan is missing; recreate, review and present it again",
+                ));
+            }
             return Err(error);
         }
         Ok(())
@@ -452,9 +457,16 @@ mod tests {
         assert_eq!(lock(&f.session.inner).state.last_seq, before);
         std::fs::write(f.root.join(&f.path), "changed externally").unwrap();
         assert_eq!(
-            f.session.submit("human", input).unwrap_err().code,
+            f.session.submit("human", input.clone()).unwrap_err().code,
             crate::ErrorCode::Conflict
         );
+        std::fs::remove_file(f.root.join(&f.path)).unwrap();
+        assert_eq!(
+            f.session.submit("human", input).unwrap_err().code,
+            crate::ErrorCode::Conflict,
+            "a deleted draft definitively refuses the handoff instead of trapping clients in retry"
+        );
+        assert_eq!(lock(&f.session.inner).state.last_seq, before);
         assert!(
             lock(&f.session.inner)
                 .state
