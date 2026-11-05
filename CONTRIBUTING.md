@@ -126,6 +126,11 @@ for the complete viewer gate. Follow the one-way viewer dependencies in the
 document/editor/UI, document to editor/UI, and editor to UI. Keep session and
 card policy in the application, not reusable components.
 
+When changing feed rows, cards, or styling, use the
+[synthetic feed showcase](docs/ev-view/showcase.md) on macOS with
+`cargo run -p ev-view -- showcase`. It helps compare states, widths, and
+appearances without running tools or models. Use it alongside headless tests.
+
 Test what can break: durable state, recovery, authorization, concurrency,
 cancellation, resource cleanup, and client/server integration. Prefer deterministic
 fixtures and local loopback services. Test failures rather than duplicating the
