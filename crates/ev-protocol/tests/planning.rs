@@ -257,6 +257,10 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
         json!({"version":"v","content":"p","path":"x"}),
         json!({"version":"v"}),
         json!(["v", "p"]),
+        json!(["v", "p", true]),
+        json!({"version":"v","content":"p","goal":"yes"}),
+        json!({"version":"v","content":"p","goal":null}),
+        json!({"version":"v","content":"p","goal":true,"other":true}),
         json!("x"),
     ] {
         assert!(
@@ -270,6 +274,7 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
         text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
         mode: "steer".into(),
         implementation: Some(ev_protocol::PlanImplementation {
+            goal: false,
             version: "v".into(),
             content: "\u{1}".repeat(ev_protocol::MAX_PLAN_BYTES),
         }),
@@ -277,7 +282,20 @@ fn implementation_shape_is_strict_and_envelope_is_bounded() {
     };
     assert!(input.check_implementation().is_ok());
     assert!(serde_json::to_vec(&input).unwrap().len() < 2 * 1024 * 1024);
+    assert!(
+        serde_json::to_value(&input).unwrap()["implementation"]
+            .get("goal")
+            .is_none()
+    );
+    input.implementation.as_mut().unwrap().goal = true;
+    assert!(input.check_implementation().unwrap_err().contains("16 KiB"));
+    input.implementation.as_mut().unwrap().content = "x".repeat(16 * 1024);
+    assert!(input.check_implementation().is_ok());
     input.implementation.as_mut().unwrap().content.push('x');
+    assert!(input.check_implementation().is_err());
+    input.implementation.as_mut().unwrap().goal = false;
+    assert!(input.check_implementation().is_ok());
+    input.implementation.as_mut().unwrap().content = "x".repeat(ev_protocol::MAX_PLAN_BYTES + 1);
     assert!(input.check_implementation().is_err());
     input.text.clear();
     assert!(input.check_implementation().is_err());

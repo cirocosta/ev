@@ -331,6 +331,7 @@ fn goal_revision(owner: &Inner) -> u64 {
         .find(|e| text(e, "type") == "goal" && text(&e["goal"], "action") != "audit")
         .and_then(|e| e["seq"].as_u64())
         .unwrap_or(0)
+        .max(owner.state.view.goal.as_ref().map_or(0, |goal| goal.since))
 }
 
 /// The input a resume names for its prompt, so a repeat finds it queued.
@@ -379,5 +380,72 @@ fn repeats(owner: &Inner, action: &str, change: &Value) -> Result<bool> {
         "pause" => Ok(goal.is_some_and(|goal| goal.status == "paused")),
         "clear" => Ok(goal.is_none_or(|goal| goal.status == "cleared")),
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_input_starts_goal_revision_and_edits_advance_it() {
+        let root = std::env::temp_dir().join(format!("ev-plan-goal-revision-{}", new_id()));
+        let manager = crate::Manager::open(crate::Config::new(root.clone())).unwrap();
+        let session = manager
+            .create_raw(json!({"id":new_id(),"cwd":"/tmp","settings":{"provider":"codex","permissions":"ask"}}), Vec::new())
+            .unwrap();
+        let mut owner = lock(&session.inner);
+        session
+            .append(
+                &mut owner,
+                "planning",
+                "planning",
+                json!({"enabled":true}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        session
+            .append(
+                &mut owner,
+                "input",
+                "input",
+                json!({
+                    "id":new_id(), "mode":"steer", "text":ev_protocol::IMPLEMENT_PLAN_TEXT,
+                    "implementation":{"version":"v1","content":"# Accepted","goal":true}
+                }),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        let accepted = owner.state.last_seq;
+        assert_eq!(goal_revision(&owner), accepted);
+        let id = owner.state.view.goal.as_ref().unwrap().id.clone();
+        session
+            .append(
+                &mut owner,
+                "goal",
+                "goal",
+                json!({"id":id,"action":"audit","verdict":{"verdict":"not_done"}}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        assert_eq!(
+            goal_revision(&owner),
+            accepted,
+            "an audit does not change the objective"
+        );
+        session
+            .append(
+                &mut owner,
+                "goal",
+                "goal",
+                json!({"id":id,"action":"edit","objective":"new scope"}),
+                AppendClass::Normal,
+            )
+            .unwrap();
+        assert_eq!(goal_revision(&owner), owner.state.last_seq);
+        assert!(goal_revision(&owner) > accepted);
+        drop(owner);
+        manager.shutdown().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

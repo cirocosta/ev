@@ -12,14 +12,24 @@ session directory. Entering mode does not create the file or start a turn.
 3. Open the document link to review or edit the draft. Save human edits before
    asking the model to revise or present it again.
 4. When the idle session shows **Plan ready**, choose **Implement here**, or send
-   `/plan implement` in the viewer or terminal.
+   `/plan implement` in the viewer or terminal. To opt into the existing audited
+   goal loop, choose **Implement until verified**, or `/plan implement goal`.
 
 Readiness is explicit: the native model calls `present_plan` after saving the
 proposal. A file's existence or assistant prose alone does not mark it ready.
 The progress-checklist `plan` tool remains separate from this document.
 The viewer does not duplicate the document in a second preview card.
 
-## What Implement here accepts
+## Write a useful plan
+
+Native planning guidance suggests an Objective (reason and outcome), Scope
+(observable behavior and non-goals), Approach (decisions and rationale), and
+Verification (observable acceptance criteria and checks), plus material risks or
+assumptions. Combine or omit irrelevant sections. A WHEN/THEN scenario is optional;
+put verification beside steps when sequencing matters. These are writing
+conventions, not a required schema, parser, or external dependency.
+
+## What implementation accepts
 
 The action submits one typed input containing the exact saved version and text
 reviewed by the client. The server checks that both still match the canonical
@@ -27,6 +37,22 @@ file and the presented proposal. One durable input record leaves Plan mode and
 requests implementation in the same session. There is no intermediate mode-off
 request. Later draft changes do not expand the accepted scope: the model must
 compare the live draft and surface material divergence.
+
+Ordinary implementation accepts plans up to 256 KiB. Goal-backed implementation
+uses the full accepted text as the immutable initial goal objective and accepts
+up to 16 KiB (UTF-8 bytes). Larger plans are refused before acceptance: shorten
+and present the plan again, or choose ordinary implementation. Nothing silently
+summarizes or truncates the objective. Later explicit goal edits follow the
+existing goal policy; edits to the plan file do not edit the goal.
+
+Goal-backed execution requires an available Decisions completion auditor and
+explicit user opt-in. The model may recommend it for multi-cycle work but cannot
+enable it. It uses the existing default budget of eight audited turns, not an
+unlimited run. Uncertain audits, interruptions, errors, restart, or exhausted
+budgets can pause the goal; inspect the feed and resolve blockers before resuming.
+It does not raise provider budgets or change configuration or permissions.
+Clear an existing paused goal before accepting a goal-backed plan; verified or
+cleared goals can be replaced. Ordinary implementation does not replace goals.
 
 Finish or resolve local messages, attachments, review comments, editor drafts,
 pending saves, and uncertain save outcomes first. Implementation requires an
@@ -43,10 +69,13 @@ use **Recheck** when changing the file outside ev. There is no background poller
 
 A lost reply does not prove failure. Retry implementation with the retained input
 identity and immutable attempted snapshot. The server deduplicates an exact
-retry even after the file changes or mode exits; reusing an ID for different
-content conflicts. A definitive refusal requires resolving the problem and
-reviewing/presenting again. Nothing retries a new implementation request on its
-own.
+retry even after the file changes, mode exits, or auditor configuration changes;
+reusing an ID for different content or a different goal choice conflicts. A
+retained uncertain attempt keeps its original choice even if you use the other
+implementation action to retry. A definitive refusal releases the retained attempt;
+resolve the indicated blocker before trying again. If the auditor is unavailable,
+you can choose ordinary implementation of the same ready revision. A changed plan
+still needs review and presentation. Nothing retries a new request on its own.
 
 Reconnect restores readiness from the event log. Restart remains conservative:
 an accepted input that had not dispatched can be discarded during recovery,

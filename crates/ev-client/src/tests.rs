@@ -1284,6 +1284,7 @@ fn planning_implementation_transport_retries_exact_snapshot_without_mode_fallbac
         text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
         mode: "steer".into(),
         implementation: Some(ev_protocol::PlanImplementation {
+            goal: true,
             version: "v1".into(),
             content: "# Accepted\nplan".into(),
         }),

@@ -1,8 +1,14 @@
 //! Derived availability of the session's Plan draft.
 
 use super::SessionView;
-use crate::{cards::clickable, theme};
-use ev_gui::{AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*};
+use crate::{
+    cards::{self, clickable},
+    icons::Icon,
+    theme,
+};
+use ev_gui::{
+    AnyElement, Context, Entity, IntoElement, ParentElement, Styled, div, prelude::*, px,
+};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 enum Availability {
@@ -102,12 +108,14 @@ impl SessionView {
     pub(super) fn implement_plan(
         &mut self,
         claim: bool,
+        goal: bool,
         draft: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         self.settle_plan_attempt();
         let composer = self.editor.read(cx).text().trim();
-        let command_draft = draft.is_some() && composer == "/plan implement";
+        let command_draft =
+            draft.is_some() && matches!(composer, "/plan implement" | "/plan implement goal");
         if self.plan_draft.submitting
             || self.dictation.is_some()
             || self.fork_composer.is_some()
@@ -153,6 +161,7 @@ impl SessionView {
                 text: ev_protocol::IMPLEMENT_PLAN_TEXT.into(),
                 mode: "steer".into(),
                 implementation: Some(ev_protocol::PlanImplementation {
+                    goal,
                     version: proposal.version.clone(),
                     content: file.content.clone(),
                 }),
@@ -175,10 +184,7 @@ impl SessionView {
                     view.sending.retain(|s| s.id != input.id);
                     view.plan_draft.submitting = false;
                     if !accepted {
-                        view.failed(
-                            "implement the plan (retry preserves the exact attempted revision)",
-                            &error,
-                        );
+                        view.failed("implement the plan", &error);
                         if error.code().is_some_and(|code| {
                             matches!(code, "conflict" | "invalid" | "not_controller")
                         }) {
@@ -193,6 +199,30 @@ impl SessionView {
         );
         self.panes.redraw_box(cx);
         cx.notify();
+    }
+
+    fn implementation_action(view: &Entity<Self>, goal: bool, label: &'static str) -> AnyElement {
+        let view = view.clone();
+        let id = if goal {
+            "planning-implement-goal"
+        } else {
+            "planning-implement"
+        };
+        clickable(id)
+            .debug_selector(move || id.into())
+            .text_color(if goal {
+                theme::muted()
+            } else {
+                theme::planning()
+            })
+            .on_click(move |_, _, cx| {
+                view.update(cx, |v, cx| {
+                    let value = if goal { "implement goal" } else { "implement" };
+                    v.command(crate::commands::Command::Plan, Some(value.into()), cx);
+                });
+            })
+            .child(label)
+            .into_any_element()
     }
 
     pub(super) fn planning_document(&self, view: &Entity<Self>) -> Option<AnyElement> {
@@ -260,33 +290,35 @@ impl SessionView {
             );
         }
         if ready || self.plan_draft.attempt.is_some() {
-            let view = view.clone();
-            row = row.child(
-                clickable("planning-implement")
-                    .debug_selector(|| "planning-implement".into())
-                    .text_color(theme::planning())
-                    .on_click(move |_, _, cx| {
-                        view.update(cx, |v, cx| {
-                            v.command(crate::commands::Command::Plan, Some("implement".into()), cx);
-                        });
-                    })
-                    .child(if self.plan_draft.submitting {
-                        "Implementing…"
-                    } else if self.plan_draft.attempt.is_some() {
-                        "Retry implementation"
-                    } else {
-                        "Implement here"
-                    }),
-            );
+            row = row.child(Self::implementation_action(
+                view,
+                false,
+                if self.plan_draft.submitting {
+                    "Implementing…"
+                } else if self.plan_draft.attempt.is_some() {
+                    "Retry implementation"
+                } else {
+                    "Implement here"
+                },
+            ));
+        }
+        if ready && self.plan_draft.attempt.is_none() {
+            row = row.child(Self::implementation_action(
+                view,
+                true,
+                "Implement until verified",
+            ));
         }
         let view = view.clone();
         Some(
             row.child(
-                clickable("planning-recheck")
+                cards::icon_button("planning-recheck", Icon::RotateCw, theme::muted())
                     .debug_selector(|| "planning-recheck".into())
-                    .text_color(theme::muted())
-                    .on_click(move |_, _, cx| view.update(cx, Self::refresh_plan))
-                    .child("Recheck"),
+                    .size(px(24.))
+                    .p_0()
+                    .flex_none()
+                    .tooltip(|_, cx| cx.new(|_| cards::Tip("Recheck plan")).into())
+                    .on_click(move |_, _, cx| view.update(cx, Self::refresh_plan)),
             )
             .into_any_element(),
         )
@@ -471,22 +503,26 @@ mod tests {
                     git_head: None,
                 });
                 v.plan_draft.state = Availability::Available;
-                v.implement_plan(false, None, cx);
+                v.command(
+                    crate::commands::Command::Plan,
+                    Some("implement goal".into()),
+                    cx,
+                );
                 assert!(v.plan_draft.submitting);
                 // repeated clicks never enqueue a second identity.
-                v.implement_plan(false, None, cx);
+                v.implement_plan(false, false, None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
                 assert_eq!(v.plan_draft.file.as_ref().unwrap().version, "v2");
                 let attempt = v.plan_draft.attempt.clone().unwrap();
                 v.set_box("keep my draft", cx);
-                v.implement_plan(false, None, cx);
+                v.implement_plan(false, false, None, cx);
                 assert!(!v.plan_draft.submitting);
                 assert_eq!(v.box_text(cx), "keep my draft");
                 assert_eq!(v.plan_draft.attempt.as_ref(), Some(&attempt));
                 v.set_box("", cx);
-                v.implement_plan(false, None, cx);
+                v.implement_plan(false, false, None, cx);
             });
             settle(&view, &mut cx, Availability::Available);
             view.update(&mut cx, |v, cx| {
@@ -504,7 +540,7 @@ mod tests {
                 );
                 v.set_box("/plan implement", cx);
                 let (revision, _) = v.editor.read(cx).draft_snapshot().unwrap();
-                v.implement_plan(false, Some(revision), cx);
+                v.implement_plan(false, false, Some(revision), cx);
                 if let Some(text) = newer_draft {
                     v.set_box(text, cx);
                 }
@@ -533,7 +569,9 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
             let sent = worker.join().unwrap();
-            assert_eq!(sent.implementation.unwrap().content, "# Accepted");
+            let plan = sent.implementation.unwrap();
+            assert!(plan.goal);
+            assert_eq!(plan.content, "# Accepted");
             view.read_with(&cx, |v, cx| {
                 assert!(!v.transcript.state.planning.as_ref().unwrap().enabled);
                 assert_eq!(
@@ -655,6 +693,7 @@ mod tests {
         for selector in [
             "planning-document",
             "planning-implement",
+            "planning-implement-goal",
             "planning-recheck",
         ] {
             let bounds = cx.debug_bounds(selector).unwrap();
@@ -671,6 +710,7 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear());
         assert!(cx.debug_bounds("planning-implement").is_none());
+        assert!(cx.debug_bounds("planning-implement-goal").is_none());
         for selector in ["planning-document", "planning-changed", "planning-recheck"] {
             let bounds = cx.debug_bounds(selector).unwrap();
             assert!(bounds.right() <= ev_gui::px(400.), "{selector}: {bounds:?}");

@@ -2204,6 +2204,9 @@ pub struct PlanProposal {
 pub struct PlanImplementation {
     pub version: String,
     pub content: String,
+    /// opt into the audited goal loop for this accepted snapshot.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub goal: bool,
 }
 
 impl TryFrom<serde_json::Value> for PlanProposal {
@@ -2227,9 +2230,20 @@ impl TryFrom<serde_json::Value> for PlanImplementation {
     fn try_from(value: serde_json::Value) -> Result<Self, String> {
         let object = value
             .as_object()
-            .filter(|o| o.len() == 2)
-            .ok_or("implementation must be an object containing only version and content")?;
+            .filter(|o| {
+                o.keys()
+                    .all(|key| matches!(key.as_str(), "version" | "content" | "goal"))
+            })
+            .ok_or(
+                "implementation must be an object containing version, content, and optionally goal",
+            )?;
+        let goal = object.get("goal").map_or(Ok(false), |value| {
+            value
+                .as_bool()
+                .ok_or("implementation goal must be a boolean")
+        })?;
         Ok(Self {
+            goal,
             version: object
                 .get("version")
                 .and_then(serde_json::Value::as_str)
@@ -2252,6 +2266,9 @@ impl Input {
         let Some(plan) = &self.implementation else {
             return Ok(());
         };
+        if plan.goal && plan.content.len() > 16 * 1024 {
+            return Err("goal-backed implementation requires a plan of at most 16 KiB; shorten and present it again, or use ordinary /plan implement".into());
+        }
         if self.mode != STEER
             || self.text != IMPLEMENT_PLAN_TEXT
             || self.resume.is_some()

@@ -1022,7 +1022,8 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
     });
     ui.live = true;
     ui.controller = "test-client".into();
-    ui.send_line("/plan implement".into(), "steer").unwrap();
+    ui.send_line("/plan implement goal".into(), "steer")
+        .unwrap();
     ui.draft.set("revise this instead");
     ui.send_line("revise this instead".into(), "steer").unwrap();
     assert_eq!(
@@ -1044,6 +1045,7 @@ fn planning_command_retries_exact_snapshot_then_releases_definitive_refusal() {
         "v1"
     );
     let attempted = ui.retry_input.clone().unwrap();
+    assert!(attempted.implementation.as_ref().unwrap().goal);
     ui.send_line("revise this instead".into(), "steer").unwrap();
     assert_eq!(
         &*ui.draft, "revise this instead",
