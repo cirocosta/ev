@@ -1307,6 +1307,7 @@ fn wait_ref_deadline_spans_polls_and_describes_the_last_one() {
     {
         let mut world = world.lock().unwrap();
         add(&mut world, "window", "box", "Box");
+        world.nodes.get_mut("box").unwrap().value = Some("ready".into());
     }
     let w = handle(&mut computer);
     let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
@@ -1319,11 +1320,9 @@ fn wait_ref_deadline_spans_polls_and_describes_the_last_one() {
     assert_eq!(result["error"]["code"], "TIMEOUT");
     // the timeout reports the last poll's observation, not the interval and
     // not permanent absence.
+    let message = result["error"]["message"].as_str().unwrap();
     assert!(
-        result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("last poll"),
+        message.contains("last poll") && message.contains("value: ready"),
         "{result}"
     );
     assert!(began.elapsed() < Duration::from_millis(300));
@@ -1350,6 +1349,8 @@ fn wait_ref_cancellation_between_polls_stops_without_a_further_poll() {
         json!({"action":"wait","ref":reference,"value":"absent","timeout_ms":5000}),
     );
     assert_eq!(result["error"]["code"], "CANCELLED");
+    // exactly one poll: the window read plus the node read, with no pause.
+    assert_eq!(world.lock().unwrap().reads - before, 2);
     assert!(began.elapsed() < Duration::from_millis(300));
 }
 

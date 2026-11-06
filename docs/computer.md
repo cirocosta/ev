@@ -43,10 +43,10 @@ change ref validation, scope, paging or completeness rules.
 or `focused`, optionally prefixed with `!`. Unsupported/unknown state does not satisfy either
 polarity. With `ref` instead of a search, `wait` polls that node: every poll re-resolves the
 ref with normal identity validation, so an identity change fails with `STALE_REF` immediately
-rather than re-matching. An optional `value` predicate uses the same `match` semantics as
+rather than re-matching. It is an existence/readiness check that succeeds at the first poll
+where the ref resolves fresh. An optional `value` predicate uses the same `match` semantics as
 names and never matches an omitted value; the state vocabulary applies unchanged. One
-`timeout_ms` spans all polls; the timeout describes the last poll, not permanent absence.
-Success returns the last observed node data.
+`timeout_ms` spans all polls; the timeout describes the last poll, not permanent absence. Success returns the last observed node data.
 
 Each observation reports visited/returned counts, `complete`, `truncated`, and a reason.
 `snapshot`, `find`, and `wait` accept `max_nodes:1..500` (default 500) to bound traversal
