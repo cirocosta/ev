@@ -4,8 +4,7 @@ use crate::{
     ForegroundExecutor, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Size,
-    Timer, WindowAppearance, WindowBounds, WindowParams, platform::PlatformInputHandler, point, px,
-    size,
+    WindowAppearance, WindowBounds, WindowParams, platform::PlatformInputHandler, point, px, size,
 };
 use block::ConcreteBlock;
 use cocoa::{
@@ -2090,7 +2089,7 @@ async fn synthetic_drag(
     event: MouseMoveEvent,
 ) {
     loop {
-        Timer::after(Duration::from_millis(16)).await;
+        smol::Timer::after(Duration::from_millis(16)).await;
         if let Some(window_state) = window_state.upgrade() {
             let mut lock = window_state.lock();
             if lock.synthetic_drag_counter == drag_id {
