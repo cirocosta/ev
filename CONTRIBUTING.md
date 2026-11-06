@@ -26,6 +26,29 @@ comments that explain why, preserving proper names.
 Keep commits focused. Use lowercase `area: summary` subjects of at most 50
 characters, and wrap bodies at 72 characters.
 
+## Computer tool documentation contract
+
+For every computer-use change, check these surfaces in the same commit and
+update each affected surface:
+
+1. The `spec("computer", ...)` description sentences in
+   `crates/ev-tools/src/integrations.rs`.
+2. `Request::schema()` field descriptions in
+   `crates/ev-computer/src/desktop/request.rs`, including action-conditioned
+   constraints in the flat schema.
+3. The operations table and the relevant prose in [the computer guide](docs/computer.md).
+   Delivery semantics belong in the guide, not the tool description.
+4. The verbs in `crates/ev-view/src/tools/labels.rs` when adding or renaming an
+   action.
+5. A contradiction sweep across all these surfaces. No surviving sentence may
+   contradict the new behavior. For example, replace "verify focus yourself"
+   when expected-focus window guards land; do not leave the old instruction
+   beside the new contract.
+
+The computer documentation-contract tests in `ev-tools` enforce operations-table
+coverage and selected current description/schema/guide invariants. They do not
+replace the checklist or establish native behavior.
+
 ## Ownership and execution
 
 A session is its event log. Durable transitions belong to the authoritative fold

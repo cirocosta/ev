@@ -376,6 +376,68 @@ mod computer_tests {
     use serde_json::Value;
 
     #[test]
+    fn computer_documentation_contract_covers_every_action_in_operations_table() {
+        let guide = include_str!("../../../docs/computer.md");
+        let operations = guide
+            .split_once("## Operations\n")
+            .unwrap()
+            .1
+            .split_once("\n\nNative support")
+            .unwrap()
+            .0;
+        let table: Vec<_> = operations
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .collect();
+        assert!(!table.is_empty(), "computer operations table is missing");
+        for action in ev_computer::desktop::ACTIONS {
+            assert!(
+                table.iter().any(|row| row.contains(&format!("`{action}`"))),
+                "computer operations table is missing {action}"
+            );
+        }
+    }
+
+    #[test]
+    fn computer_documentation_contract_preserves_compact_defaults() {
+        let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
+        let spec = tools.specs().remove(0);
+        assert!(spec.description.contains(
+            "Compact snapshot/find/wait rows omit only false name_truncated, null value and empty actions/states; get stays full."
+        ));
+        assert!(
+            spec.description
+                .contains("Defaults: snapshot depth 3/max20, search20/max50")
+        );
+        assert_eq!(
+            spec.parameters["properties"]["projection"]["description"],
+            "snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"
+        );
+        let guide = include_str!("../../../docs/computer.md");
+        assert!(guide.contains("`snapshot` defaults to a depth-3 skeleton."));
+        assert!(guide.contains("(default\n`full`)"));
+        assert!(guide.contains(
+            "They omit only `name_truncated:false`, `value:null`, `states:{}`,\nand `actions:[]`"
+        ));
+    }
+
+    #[test]
+    fn computer_documentation_contract_preserves_delivery_and_visibility_honesty() {
+        let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
+        let description = tools.specs().remove(0).description;
+        // no settling contract exists yet; pin only the current dispatch/completion distinction.
+        assert!(description.contains(
+            "Successful mutations normally report delivered_unverified: dispatch succeeded; verify the outcome with get/observation, then continue without replaying the mutation."
+        ));
+        let guide = include_str!("../../../docs/computer.md");
+        assert!(
+            guide.contains("native dispatch is not proof of application or\nbusiness completion.")
+        );
+        assert!(guide.contains("Unsupported/unknown state does not satisfy either polarity."));
+        assert!(guide.contains("Visible crops can include unrelated content."));
+    }
+
+    #[test]
     fn computer_error_envelopes_normalize_invalid_actions() {
         let tools = ComputerTools::new(
             "invalid-action",
