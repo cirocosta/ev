@@ -154,11 +154,6 @@ impl LayoutTree {
     }
 
     #[inline]
-    pub fn style(&self, node: NodeId) -> &Style {
-        &self.styles[node.ix()]
-    }
-
-    #[inline]
     pub fn parent(&self, node: NodeId) -> Option<NodeId> {
         let parent = self.links[node.ix()].parent;
         (parent != NONE).then_some(NodeId(parent))

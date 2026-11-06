@@ -147,7 +147,7 @@ impl ObjectFit {
 
 /// The CSS styling that can be applied to an element via the `Styled` trait
 #[derive(Clone, Refineable, Debug)]
-#[refineable(Debug, PartialEq)]
+#[refineable(Debug)]
 pub struct Style {
     /// What layout strategy should be used?
     pub display: Display,
@@ -333,7 +333,7 @@ pub enum TextAlign {
 
 /// The properties that can be used to style text in ev-gui
 #[derive(Refineable, Clone, Debug, PartialEq)]
-#[refineable(Debug, PartialEq)]
+#[refineable(Debug)]
 pub struct TextStyle {
     /// The color of the text
     pub color: Hsla,

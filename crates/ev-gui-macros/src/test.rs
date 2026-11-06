@@ -91,22 +91,6 @@ fn generate_test_function(
                 {
                     let last_segment = ty.path.segments.last();
                     match last_segment.map(|s| s.ident.to_string()).as_deref() {
-                        Some("App") => {
-                            let cx_varname = format_ident!("cx_{}", ix);
-                            let cx_varname_lock = format_ident!("cx_{}_lock", ix);
-                            cx_vars.extend(quote!(
-                                let mut #cx_varname = ev_gui::TestAppContext::build(dispatcher.clone());
-                                let mut #cx_varname_lock = #cx_varname.app.borrow_mut();
-                            ));
-                            inner_fn_args.extend(quote!(&mut #cx_varname_lock,));
-                            cx_teardowns.extend(quote!(
-                                drop(#cx_varname_lock);
-                                dispatcher.run_until_parked();
-                                #cx_varname.update(|cx| cx.quit());
-                                dispatcher.run_until_parked();
-                            ));
-                            continue;
-                        }
                         Some("TestAppContext") => {
                             let cx_varname = format_ident!("cx_{}", ix);
                             cx_vars.extend(quote!(

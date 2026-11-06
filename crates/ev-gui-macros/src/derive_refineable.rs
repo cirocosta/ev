@@ -18,14 +18,11 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let refineable_attr = attrs.iter().find(|attr| attr.path().is_ident("refineable"));
 
     let mut impl_debug_on_refinement = false;
-    let mut refinement_traits_to_derive = vec![];
 
     if let Some(refineable_attr) = refineable_attr {
         let _ = refineable_attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("Debug") {
                 impl_debug_on_refinement = true;
-            } else {
-                refinement_traits_to_derive.push(meta.path);
             }
             Ok(())
         });
@@ -128,29 +125,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         })
         .collect();
 
-    let from_refinement_assignments: Vec<TokenStream2> = fields
-        .iter()
-        .map(|field| {
-            let name = &field.ident;
-            let is_refineable = is_refineable_field(field);
-            let is_optional = is_optional_field(field);
-
-            if is_refineable {
-                quote! {
-                    #name: value.#name.into(),
-                }
-            } else if is_optional {
-                quote! {
-                    #name: value.#name.map(|v| v.into()),
-                }
-            } else {
-                quote! {
-                    #name: value.#name.map(|v| v.into()).unwrap_or_default(),
-                }
-            }
-        })
-        .collect();
-
     let debug_impl = if impl_debug_on_refinement {
         let refinement_field_debugs: Vec<TokenStream2> = fields
             .iter()
@@ -186,15 +160,9 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
-    let mut derive_stream = quote! {};
-    for trait_to_derive in refinement_traits_to_derive {
-        derive_stream.extend(quote! { #[derive(#trait_to_derive)] })
-    }
-
     let r#gen = quote! {
         /// A refinable version of [`#ident`], see that documentation for details.
         #[derive(Clone)]
-        #derive_stream
         pub struct #refinement_ident #impl_generics {
             #(
                 #[allow(missing_docs)]
@@ -219,16 +187,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
 
             fn refine(&mut self, refinement: &Self::Refinement) {
                 #( #refinement_refine_assignments )*
-            }
-        }
-
-        impl #impl_generics From<#refinement_ident #ty_generics> for #ident #ty_generics
-            #where_clause
-        {
-            fn from(value: #refinement_ident #ty_generics) -> Self {
-                Self {
-                    #( #from_refinement_assignments )*
-                }
             }
         }
 

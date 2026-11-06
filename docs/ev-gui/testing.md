@@ -30,7 +30,7 @@ Viewer crates enable the feature only for their tests:
 ev-gui = { workspace = true, features = ["test-support"] }
 ```
 
-`test-support` turns on `backtrace` and `rand`. Code gated on `#[cfg(any(test, feature =
+`test-support` turns on `rand`. Code gated on `#[cfg(any(test, feature =
 "test-support"))]` includes `TestAppContext`, `BackgroundExecutor::block_test`
 and the clock controls, `debug_selector` bounds, and one behavior change: at
 the end of every effect flush, the app draws each window whose invalidator
@@ -43,14 +43,13 @@ The macro wraps your function in a plain `#[test]` that calls
 `ev_gui::run_test` ([test.rs](../../crates/ev-gui/src/test.rs)). For each
 seed it builds a `TestDispatcher` from `StdRng::seed_from_u64(seed)`, makes
 the contexts your parameters ask for, runs the body, then tears down: run
-until parked, forbid parking, `quit()`, run until parked again.
+until parked, `quit()`, run until parked again.
 
 Parameters it understands:
 
 | Parameter | Sync test | Async test |
 | --- | --- | --- |
 | `&mut TestAppContext` (one per parameter, sharing one dispatcher) | yes | yes |
-| `&mut App` | yes | no |
 
 An `async fn` test runs through `executor.block_test(...)`. The macro takes no
 arguments. The `SEED` and `ITERATIONS` environment variables pick the seeds, and
