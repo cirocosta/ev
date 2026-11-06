@@ -1315,6 +1315,100 @@ fn cleanup_continues_after_one_release_failure() {
     assert_eq!(releases, vec![0, 55]);
 }
 
+#[test]
+fn cancelled_chord_releases_held_input_with_a_fresh_cleanup_context() {
+    // the interrupt lands after the first posted event of a multi-event
+    // chord. cleanup must run anyway, from a fresh uncancelled context, and
+    // a release that fails escalates to uncertain + reset once posts landed:
+    // a refactor that skips cleanup when the outer context is cancelled, or
+    // reuses its flag for the release, regresses here.
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = 0;
+    let mut releases: Vec<crate::Input> = Vec::new();
+    let mut cleanup_cancelled = false;
+    let error = super::sequence::deliver(
+        crate::input::key_inputs("Cmd+Shift+A").unwrap(),
+        &cx,
+        |input, cleanup, cleanup_cx| {
+            if cleanup {
+                cleanup_cancelled |= cleanup_cx.cancelled.load(Ordering::Acquire);
+                releases.push(input.clone());
+                Err(Failure::new("TIMEOUT", "release reply lost").uncertain())
+            } else {
+                posts += 1;
+                if posts == 1 {
+                    cancel.store(true, Ordering::Release);
+                }
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(posts, 1, "the interrupt lands before the second post");
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "key_up");
+    assert_eq!(releases[0].key, 55);
+    assert_eq!(releases[0].flags, 0);
+    assert_eq!(releases[0].text, "");
+    assert!(!cleanup_cancelled);
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "uncertain");
+    assert!(error.reset);
+    assert_eq!(error.posts, Some(1));
+    assert!(error.message.contains("CANCELLED"), "{error}");
+    assert!(error.message.contains("1 input releases failed"), "{error}");
+    assert!(error.message.contains("held state uncertain"), "{error}");
+}
+
+#[test]
+fn cancelled_drag_releases_the_held_button_at_the_anchor() {
+    // a drag interrupted after its button went down (and no up ever posted)
+    // still releases the button, from a fresh uncancelled cleanup context,
+    // at the anchor: no waypoint landed, so the last confirmed position is
+    // the down point. the confirmed release keeps the envelope uncertain
+    // with the post count and without a reset.
+    let cancel = AtomicBool::new(false);
+    let cx = Context {
+        cancelled: &cancel,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut posts = 0;
+    let mut releases: Vec<crate::Input> = Vec::new();
+    let mut cleanup_cancelled = false;
+    let error = super::sequence::deliver(drag_events(), &cx, |input, cleanup, cleanup_cx| {
+        if cleanup {
+            cleanup_cancelled |= cleanup_cx.cancelled.load(Ordering::Acquire);
+            releases.push(input.clone());
+            Ok(())
+        } else {
+            posts += 1;
+            if posts == 2 {
+                cancel.store(true, Ordering::Release);
+            }
+            Ok(())
+        }
+    })
+    .unwrap_err();
+    assert_eq!(
+        posts, 2,
+        "move and down landed; the interrupt stops the drag"
+    );
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].kind, "up");
+    assert_eq!(releases[0].point, crate::Point { x: 10.0, y: 10.0 });
+    assert_eq!(releases[0].text, "");
+    assert!(!cleanup_cancelled);
+    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.delivery, "uncertain");
+    assert_eq!(error.posts, Some(2));
+    assert!(!error.reset);
+    assert!(!error.message.contains("guarded drop rejected"), "{error}");
+}
+
 fn pointer_input(kind: &str, x: f64, y: f64) -> crate::Input {
     crate::Input {
         kind: kind.into(),
