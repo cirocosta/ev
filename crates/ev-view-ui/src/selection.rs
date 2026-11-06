@@ -697,6 +697,12 @@ impl Selection {
     }
 }
 
+/// Whether two texts match; a text kept from the last frame is the same
+/// allocation, which saves comparing its bytes every frame.
+fn same(a: &str, b: &str) -> bool {
+    std::ptr::eq(a, b) || a == b
+}
+
 fn ordered(a: Position, b: Position) -> (Position, Position) {
     if a <= b { (a, b) } else { (b, a) }
 }
@@ -778,9 +784,9 @@ impl Selection {
         let frame = self.0.borrow();
         let mut state = frame.state.as_ref().unwrap().borrow_mut();
         if !state.source.is_empty()
-            && !(0..frame.len())
-                .map(|index| frame.logical(index).0)
-                .eq(state.source.iter())
+            && (state.source.len() != frame.len()
+                || !(0..frame.len())
+                    .all(|index| same(&state.source[index], frame.logical(index).0)))
         {
             let count = frame.len();
             let low = state.anchor.min(state.end).leaf;
@@ -788,7 +794,7 @@ impl Selection {
             let unchanged = frame.backing.is_some()
                 && state.source.len() == count
                 && high < count
-                && (low..=high).all(|index| state.source[index] == *frame.logical(index).0);
+                && (low..=high).all(|index| same(&state.source[index], frame.logical(index).0));
             if unchanged {
                 // preview slots stay stable when images change; only selected text must match.
                 state.source = (0..count)

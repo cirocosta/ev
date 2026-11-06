@@ -170,6 +170,8 @@ pub struct Editor {
     horizontal_scroll: Pixels,
     /// Counts changes to the text, so a layout of older text is not used.
     revision: u64,
+    /// The text as drawn and the revision it was copied at.
+    shown: Option<(u64, SharedString)>,
     selecting: bool,
     /// Where a run of up and down moves aims, so it keeps its column.
     goal: Option<Pixels>,
@@ -209,6 +211,7 @@ impl Editor {
             shaped: None,
             horizontal_scroll: px(0.),
             revision: 0,
+            shown: None,
             selecting: false,
             goal: None,
             suggesting: false,
@@ -451,6 +454,22 @@ impl Editor {
         self.reversed = false;
         self.marked = None;
         cx.notify();
+    }
+
+    /// The text as drawn, masked if secret: a copy per revision, not per frame.
+    fn shown(&mut self) -> SharedString {
+        if let Some((revision, shown)) = &self.shown
+            && *revision == self.revision
+        {
+            return shown.clone();
+        }
+        let shown = if self.secret {
+            SharedString::new("*".repeat(self.text.len()))
+        } else {
+            SharedString::new(self.text.as_str())
+        };
+        self.shown = Some((self.revision, shown.clone()));
+        shown
     }
 
     /// The layout of the text as it is now; none while the placeholder
@@ -1155,20 +1174,14 @@ impl IntoElement for EditorElement {
 }
 
 impl EditorElement {
-    fn prepare(&self, window: &Window, cx: &App) -> Prepared {
+    fn prepare(&self, window: &Window, cx: &mut App) -> Prepared {
+        let shown = self.editor.update(cx, |editor, _| editor.shown());
         let editor = self.editor.read(cx);
         let style = window.text_style();
-        let (text, color): (SharedString, ev_gui::Hsla) = if editor.text.is_empty() {
+        let (text, color): (SharedString, ev_gui::Hsla) = if shown.is_empty() {
             (editor.placeholder.clone(), theme::faint().into())
         } else {
-            (
-                if editor.secret {
-                    "*".repeat(editor.text.len()).into()
-                } else {
-                    editor.text.clone().into()
-                },
-                style.color,
-            )
+            (shown, style.color)
         };
         let run = TextRun {
             len: text.len(),

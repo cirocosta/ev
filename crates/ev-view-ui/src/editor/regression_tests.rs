@@ -337,3 +337,51 @@ fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
         });
     });
 }
+
+/// The drawn text is copied once per revision, so an edit that skipped the
+/// revision would draw stale text.
+#[ev_gui::test]
+fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).new_session());
+    let edits: [fn(&mut Editor, &mut Window, &mut Context<Editor>); 8] = [
+        |e, _, cx| e.set_text("one @r", cx),
+        |e, w, cx| e.replace_text_in_range(None, "two", w, cx),
+        |e, w, cx| e.replace_and_mark_text_in_range(None, "語", None, w, cx),
+        |e, w, cx| e.replace_text_in_range(None, "three", w, cx),
+        |e, _, cx| e.open_mentions(cx),
+        |e, _, cx| {
+            let end = e.text.len();
+            e.insert_mention(end - 1..end, "repo", "id".into(), cx);
+        },
+        |e, _, cx| {
+            e.begin_dictation(1, cx);
+            e.preview_dictation(1, "spoken", cx);
+        },
+        |e, _, cx| e.cancel_dictation(cx),
+    ];
+    let mut drawn = Vec::new();
+    for edit in edits {
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                edit(e, window, cx);
+                drawn.push(e.text.clone());
+            });
+            window.draw(cx).clear();
+        });
+        editor.read_with(cx, |e, _| {
+            assert_eq!(e.last_painted_text().unwrap().1, e.text);
+        });
+    }
+    assert!(drawn.windows(2).all(|pair| pair[0] != pair[1]));
+    let (first, second) = cx.update(|window, cx| {
+        let element = EditorElement {
+            editor: editor.clone(),
+        };
+        (element.prepare(window, cx), element.prepare(window, cx))
+    });
+    assert_eq!(
+        first.text.as_ptr(),
+        second.text.as_ptr(),
+        "one revision, one copy"
+    );
+}
