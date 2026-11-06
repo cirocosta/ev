@@ -470,6 +470,10 @@ impl Selection {
             }
             return Slot(at);
         }
+        // past every leaf, so that `place` leaves it unselectable.
+        if frame.backing.is_some() {
+            return Slot(frame.len());
+        }
         frame.texts.push(leaf);
         Slot(frame.texts.len() - 1)
     }
@@ -1675,6 +1679,48 @@ mod tests {
             1,
             "normal scroll selection is unchanged"
         );
+    }
+
+    /// Two blocks in a shared index, the second grown past its range.
+    struct Outgrown(Option<Selection>);
+    impl Render for Outgrown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            scope_as("outgrown".into(), |selection| {
+                self.0 = Some(selection.clone());
+                let texts = ["first", "second"].map(|text| (text.into(), Join::BLOCK));
+                selection.reserve_shared(texts.as_slice().into());
+                let first = selection.refill(0..1, || {
+                    selection.text(StyledText::new("first"), "first", Join::BLOCK)
+                });
+                let second = selection.refill(1..2, || {
+                    let held = selection.text(StyledText::new("second"), "second", Join::BLOCK);
+                    let grown = selection.text(StyledText::new("grown"), "grown", Join::BLOCK);
+                    div().child(held).child(grown).into_any_element()
+                });
+                div()
+                    .w(px(160.))
+                    .child(first)
+                    .child(second)
+                    .into_any_element()
+            })
+        }
+    }
+
+    #[ev_gui::test]
+    fn a_block_that_outgrew_its_range_leaves_the_others_selectable(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Outgrown(None));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let selected = view.read_with(cx, |v, _| v.0.clone().unwrap());
+        for (leaf, text) in ["first", "second"].into_iter().enumerate() {
+            assert_eq!(selected.0.borrow().sparse[&leaf].layout.text(), text);
+        }
+        drag(
+            cx,
+            selected.position_for_test(0, 0).unwrap(),
+            selected.position_for_test(1, 3).unwrap(),
+        );
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("first\n\nsec"));
     }
 
     #[ev_gui::test]
