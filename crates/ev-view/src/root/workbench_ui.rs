@@ -363,6 +363,7 @@ impl Root {
     pub(super) fn peer_tabs(
         &self,
         column: &super::workbench::Column,
+        scroll: &ev_gui::ScrollHandle,
         reveal_active: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -378,7 +379,7 @@ impl Root {
             .id(("peer-tabs", id))
             .debug_selector(move || format!("peer-tabs-{id}"))
             .overflow_x_scroll()
-            .track_scroll(&self.peer_tab_scroll[&id])
+            .track_scroll(scroll)
             .w_full()
             .min_w_0()
             .flex()
@@ -448,6 +449,10 @@ mod tests {
     use ev_gui::TestAppContext;
     fn key(id: usize) -> Key {
         ("mac".into(), format!("{id:032x}"))
+    }
+
+    fn peer_tab_offset(root: &Root, cx: &ev_gui::App) -> ev_gui::Point<ev_gui::Pixels> {
+        root.peer_tab_views[&1].read(cx).scroll.offset()
     }
 
     #[ev_gui::test]
@@ -1274,10 +1279,18 @@ mod tests {
         });
         cx.simulate_resize(ev_gui::size(px(1450.), px(900.)));
         peer_tab_frames(cx);
-        let single_offset = root.read_with(cx, |root, _| root.tab_scroll.offset());
+        let single_offset = root.read_with(cx, |root, cx| {
+            root.tab_view.as_ref().unwrap().read(cx).scroll.offset()
+        });
         cx.redraw();
         assert_eq!(
-            root.read_with(cx, |root, _| root.tab_scroll.offset()),
+            root.read_with(cx, |root, cx| root
+                .tab_view
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .scroll
+                .offset()),
             single_offset
         );
         let single = cx.debug_bounds("conversation-tabs").unwrap();
@@ -1306,12 +1319,9 @@ mod tests {
     #[ev_gui::test]
     fn context_dock_split_reveals_retained_active_peer_tab(cx: &mut TestAppContext) {
         let (root, cx, source) = context_dock_split(cx);
-        let mounted_offset = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        let mounted_offset = root.read_with(cx, peer_tab_offset);
         cx.redraw();
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
-            mounted_offset
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset), mounted_offset);
         let mounted_strip = cx.debug_bounds("peer-tabs-1").unwrap();
         let mounted_tab = cx
             .debug_bounds("peer-tab-00000000000000000000000000000007")
@@ -1335,10 +1345,7 @@ mod tests {
             touch_phase: ev_gui::TouchPhase::Moved,
         });
         peer_tab_frames(cx);
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset().x),
-            px(0.)
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset).x, px(0.));
         cx.simulate_keystrokes("cmd-alt-[");
         peer_tab_frames(cx);
         root.read_with(cx, |root, cx| {
@@ -1348,10 +1355,10 @@ mod tests {
             assert_eq!(source.read(cx).box_text(cx), "retained C draft");
         });
         cx.update(|window, cx| assert!(source.read(cx).box_focused(window, cx)));
-        let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        let settled = root.read_with(cx, peer_tab_offset);
         cx.redraw();
         assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
+            root.read_with(cx, peer_tab_offset),
             settled,
             "sampling must not finish the reveal"
         );
@@ -1376,7 +1383,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-alt-[");
         peer_tab_frames(cx);
         assert!(source.read_with(cx, |view, cx| view.box_text(cx) == "retained C draft"));
-        let settled = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        let settled = root.read_with(cx, peer_tab_offset);
         cx.redraw();
         let strip = cx.debug_bounds("peer-tabs-1").unwrap();
         // a reader can deliberately scroll away from the active tab. ordinary
@@ -1388,7 +1395,7 @@ mod tests {
             touch_phase: ev_gui::TouchPhase::Moved,
         });
         peer_tab_frames(cx);
-        let manual = root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset());
+        let manual = root.read_with(cx, peer_tab_offset);
         assert_eq!(manual.x, px(0.));
         assert_ne!(manual, settled);
         root.update(cx, |_, cx| cx.notify());
@@ -1398,28 +1405,16 @@ mod tests {
             source.read_with(cx, crate::session::SessionView::box_text),
             "retained C draftx"
         );
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
-            manual
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset), manual);
         cx.redraw();
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
-            manual
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset), manual);
         cx.simulate_keystrokes("cmd-alt-]");
         peer_tab_frames(cx);
         cx.simulate_keystrokes("cmd-alt-[");
         peer_tab_frames(cx);
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
-            settled
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset), settled);
         cx.redraw();
-        assert_eq!(
-            root.read_with(cx, |root, _| root.peer_tab_scroll[&1].offset()),
-            settled
-        );
+        assert_eq!(root.read_with(cx, peer_tab_offset), settled);
         let tab = cx
             .debug_bounds("peer-tab-00000000000000000000000000000007")
             .unwrap();

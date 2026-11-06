@@ -32,6 +32,7 @@ pub(super) struct Strip {
     shown: u64,
     column: Option<u64>,
     reveal_active: bool,
+    pub(super) scroll: ev_gui::ScrollHandle,
     #[cfg(test)]
     pub(super) renders: usize,
 }
@@ -50,6 +51,7 @@ impl Strip {
             shown: !shown,
             column,
             reveal_active,
+            scroll: ev_gui::ScrollHandle::new(),
             #[cfg(test)]
             renders: 0,
         }
@@ -67,13 +69,16 @@ impl Render for Strip {
                 if let Some(id) = self.column {
                     let root = &*root;
                     return match root.workbench.columns.iter().find(|c| c.id == id) {
-                        Some(column) => {
-                            root.peer_tabs(column, std::mem::take(&mut self.reveal_active), cx)
-                        }
+                        Some(column) => root.peer_tabs(
+                            column,
+                            &self.scroll,
+                            std::mem::take(&mut self.reveal_active),
+                            cx,
+                        ),
                         None => div().into_any_element(),
                     };
                 }
-                root.tab_strip(cx).into_any_element()
+                root.tab_strip(&self.scroll, cx).into_any_element()
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -109,7 +114,6 @@ impl Root {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyView {
-        self.peer_tab_scroll.entry(column.id).or_default();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (window.appearance() as u8).hash(&mut hash);
         column.active.hash(&mut hash);
@@ -171,7 +175,11 @@ impl Root {
             })
     }
 
-    pub(super) fn tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn tab_strip(
+        &self,
+        scroll: &ev_gui::ScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let root = cx.entity().downgrade();
         crate::cards::drag_region("conversation-tabs")
             .debug_selector(|| "conversation-tabs".into())
@@ -197,7 +205,7 @@ impl Root {
                     .min_w_0()
                     .h_full()
                     .overflow_x_scroll()
-                    .track_scroll(&self.tab_scroll)
+                    .track_scroll(scroll)
                     .children(self.workbench.local_tabs().iter().enumerate().map(
                         |(index, key)| {
                             self.conversation_tab(
@@ -484,13 +492,11 @@ impl Root {
                 .local_tabs()
                 .iter()
                 .position(|tab| tab == &key)
-            && let Some(strip) = self.tab_view.as_ref().map(ev_gui::Entity::downgrade)
+            && let Some(strip) = self.tab_view.clone()
         {
-            self.tab_scroll.scroll_to_item(index);
+            strip.read(cx).scroll.scroll_to_item(index);
             // notifying during prepaint cannot schedule the next display frame.
-            cx.defer(move |cx| {
-                let _ = strip.update(cx, |_, cx| cx.notify());
-            });
+            cx.defer(move |cx| strip.update(cx, |_, cx| cx.notify()));
         }
     }
 
@@ -513,13 +519,11 @@ impl Root {
         let Some(index) = column.tabs.iter().position(|tab| tab == key) else {
             return;
         };
-        if let Some(scroll) = self.peer_tab_scroll.get(&id) {
-            scroll.scroll_to_item(index);
-        }
         if requested.is_some() {
             self.tab_reveal = None;
         }
         if let Some(view) = self.peer_tab_views.get(&id).cloned() {
+            view.read(cx).scroll.scroll_to_item(index);
             cx.defer(move |cx| view.update(cx, |_, cx| cx.notify()));
         }
     }

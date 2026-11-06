@@ -1354,12 +1354,20 @@ fn conversation_tabs_reveal_selection_on_cold_mount(cx: &mut TestAppContext) {
             cx.simulate_modifiers_change(Modifiers::default());
         }
         cx.run_until_parked();
-        let settled = root.read_with(cx, |root, _| root.tab_scroll.offset());
+        let settled = root.read_with(cx, |root, cx| {
+            root.tab_view.as_ref().unwrap().read(cx).scroll.offset()
+        });
         // cached paint can omit debug selectors. a fresh sampling paint must
         // not repair a scroll that failed to settle during ordinary frames.
         cx.redraw();
         assert_eq!(
-            root.read_with(cx, |root, _| root.tab_scroll.offset()),
+            root.read_with(cx, |root, cx| root
+                .tab_view
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .scroll
+                .offset()),
             settled,
             "{phase}: sampling must not finish the reveal"
         );

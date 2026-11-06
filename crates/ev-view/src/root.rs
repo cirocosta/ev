@@ -158,8 +158,6 @@ pub struct Root {
     exit_prompt: Option<Task<()>>,
     tab_view: Option<Entity<tabs::Strip>>,
     peer_tab_views: HashMap<u64, Entity<tabs::Strip>>,
-    peer_tab_scroll: HashMap<u64, ev_gui::ScrollHandle>,
-    tab_scroll: ev_gui::ScrollHandle,
     /// reveal after the mounted strip has established its viewport.
     tab_reveal: Option<workbench::Surface>,
     /// Open conversations, the one used last at the end.
@@ -485,8 +483,6 @@ impl Root {
             palette: palette::State::Closed,
             tab_view: None,
             peer_tab_views: HashMap::new(),
-            peer_tab_scroll: HashMap::new(),
-            tab_scroll: ev_gui::ScrollHandle::new(),
             tab_reveal: None,
             tab_used: Vec::new(),
             page: None,
