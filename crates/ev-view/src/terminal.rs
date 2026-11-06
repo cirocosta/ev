@@ -129,7 +129,9 @@ enum Action {
 }
 
 pub(crate) struct Terminal {
-    command: String,
+    command: SharedString,
+    output: SharedString,
+    hidden: usize,
     timing: Option<String>,
     metadata: Option<String>,
     experiment: bool,
@@ -148,13 +150,15 @@ pub(crate) struct Terminal {
 
 impl Terminal {
     pub(crate) fn new(
-        command: String,
+        command: &str,
         copy: Rc<dyn Fn(&mut App)>,
         originals: Rc<dyn Fn(&mut App)>,
     ) -> Self {
         Self {
-            title: command_title(&command),
-            command,
+            title: command_title(command),
+            command: format!("$ {command}").into(),
+            output: SharedString::default(),
+            hidden: 0,
             timing: None,
             metadata: None,
             experiment: false,
@@ -257,28 +261,34 @@ impl Terminal {
             self.tail.observe(observation);
         }
         self.seen = process.observations.len();
+        self.refresh_output();
         cx.notify();
+    }
+
+    // what a render shows changes only with the tail or the expansion.
+    fn refresh_output(&mut self) {
+        let shown = preview(&self.tail.text);
+        self.hidden = self.tail.text.len() - shown.len();
+        self.output = if self.expanded {
+            self.tail.text.as_str()
+        } else {
+            shown
+        }
+        .to_owned()
+        .into();
     }
 
     fn act(&mut self, action: Action, cx: &mut Context<Self>) {
         match action {
-            Action::Collapse => {
-                self.collapsed = !self.collapsed;
-                (self.resize)(cx);
-            }
+            Action::Collapse => self.collapsed = !self.collapsed,
             Action::Expand => {
                 self.expanded = !self.expanded;
-                (self.resize)(cx);
+                self.refresh_output();
             }
-            Action::Copy => {
-                (self.copy)(cx);
-                (self.resize)(cx);
-            }
-            Action::Originals => {
-                (self.originals)(cx);
-                (self.resize)(cx);
-            }
+            Action::Copy => (self.copy)(cx),
+            Action::Originals => (self.originals)(cx),
         }
+        (self.resize)(cx);
         cx.notify();
     }
 
@@ -298,10 +308,12 @@ impl Terminal {
             .px_2()
             .py_1()
             .when(matches!(action, Action::Collapse), |d| {
-                d.h(px(24.)).py_0().flex().items_center()
-            })
-            .when(matches!(action, Action::Collapse), |d| {
-                d.px_0().w(px(crate::cards::DISCLOSURE_WIDTH))
+                d.h(px(24.))
+                    .py_0()
+                    .flex()
+                    .items_center()
+                    .px_0()
+                    .w(px(crate::cards::DISCLOSURE_WIDTH))
             })
             .rounded_md()
             .text_size(px(11.5))
@@ -338,14 +350,6 @@ impl Terminal {
 
     fn output(&self) -> impl IntoElement + use<> {
         selection::scope_as("process-terminal-transcript".into(), |selected| {
-            let command: SharedString = format!("$ {}", self.command).into();
-            let output: SharedString = if self.expanded {
-                self.tail.text.as_str()
-            } else {
-                preview(&self.tail.text)
-            }
-            .to_owned()
-            .into();
             div()
                 .w_full()
                 .font_family(theme::MONO)
@@ -357,8 +361,8 @@ impl Terminal {
                         .py_1()
                         .debug_selector(|| "terminal-command".into())
                         .child(selected.text(
-                            StyledText::new(command.clone()),
-                            command,
+                            StyledText::new(self.command.clone()),
+                            self.command.clone(),
                             selection::Join::BLOCK,
                         )),
                 )
@@ -378,12 +382,12 @@ impl Terminal {
                         .id("terminal-output")
                         .debug_selector(|| "terminal-output".into())
                         .w_full()
-                        .when(!output.is_empty(), |d| {
+                        .when(!self.output.is_empty(), |d| {
                             d.pl_3()
                                 .pb_2()
                                 .child(div().text_color(theme::muted()).child(selected.text(
-                                    StyledText::new(output.clone()),
-                                    output,
+                                    StyledText::new(self.output.clone()),
+                                    self.output.clone(),
                                     selection::Join::LINE,
                                 )))
                         }),
@@ -501,16 +505,13 @@ impl Render for Terminal {
                         .border_color(theme::border())
                         .children(self.metadata())
                         .child(self.output())
-                        .when(preview(&self.tail.text).len() < self.tail.text.len(), |d| {
+                        .when(self.hidden > 0, |d| {
                             d.child(Self::button(
                                 "expand-terminal",
                                 if self.expanded {
                                     "Show less".to_owned()
                                 } else {
-                                    format!(
-                                        "Show more · {} bytes hidden",
-                                        self.tail.text.len() - preview(&self.tail.text).len()
-                                    )
+                                    format!("Show more · {} bytes hidden", self.hidden)
                                 },
                                 Action::Expand,
                                 cx,

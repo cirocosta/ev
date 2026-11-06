@@ -15,11 +15,7 @@ fn observation(output: &str) -> ShellObservation {
 #[ev_gui::test]
 fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| {
-        Terminal::new(
-            "a long synthetic command".into(),
-            Rc::new(|_| {}),
-            Rc::new(|_| {}),
-        )
+        Terminal::new("a long synthetic command", Rc::new(|_| {}), Rc::new(|_| {}))
     });
     view.update(cx, |view, cx| {
         view.tail.observed = true;
@@ -46,7 +42,7 @@ fn narrow_terminal_keeps_controls_inside_its_surface(cx: &mut ev_gui::TestAppCon
 #[ev_gui::test]
 fn terminal_header_and_chevron_each_toggle_once(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
-        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+        cx.add_window_view(|_, _| Terminal::new("demo", Rc::new(|_| {}), Rc::new(|_| {})));
     cx.update(|window, cx| window.draw(cx).clear());
     let title = cx.debug_bounds("terminal-title").unwrap();
     cx.simulate_click(title.center(), ev_gui::Modifiers::default());
@@ -64,7 +60,7 @@ fn terminal_header_and_chevron_each_toggle_once(cx: &mut ev_gui::TestAppContext)
 #[ev_gui::test]
 fn terminal_starts_collapsed_and_preserves_choice_on_sync(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
-        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+        cx.add_window_view(|_, _| Terminal::new("demo", Rc::new(|_| {}), Rc::new(|_| {})));
     cx.update(|window, cx| window.draw(cx).clear());
     view.read_with(cx, |view, _| assert!(view.collapsed));
     assert!(cx.debug_bounds("terminal-output").is_none());
@@ -130,7 +126,7 @@ fn truncated_suffix_never_joins_a_previous_partial_line() {
 #[ev_gui::test]
 fn replay_regression_resets_output_and_completion(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
-        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+        cx.add_window_view(|_, _| Terminal::new("demo", Rc::new(|_| {}), Rc::new(|_| {})));
     let mut done = observation("old output");
     done.exit_code = Some(7);
     let mut process = ShellProcess {
@@ -145,6 +141,7 @@ fn replay_regression_resets_output_and_completion(cx: &mut ev_gui::TestAppContex
     view.update(cx, |view, cx| {
         view.sync(&process, cx);
         assert_eq!(view.tail.text, "");
+        assert_eq!(view.output, "");
         assert_eq!(view.tail.status(), "Awaiting observation");
     });
     for chunk in ["new", " output"] {
@@ -152,7 +149,10 @@ fn replay_regression_resets_output_and_completion(cx: &mut ev_gui::TestAppContex
         process.revision += 1;
         view.update(cx, |view, cx| view.sync(&process, cx));
     }
-    view.read_with(cx, |view, _| assert_eq!(view.tail.text, "new output"));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.tail.text, "new output");
+        assert_eq!(view.output, "new output");
+    });
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn observation_is_not_realtime_liveness_and_late_bytes_keep_completion() {
 
 #[test]
 fn successful_terminal_uses_existing_timing_and_keeps_failure_details() {
-    let mut terminal = Terminal::new("true".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+    let mut terminal = Terminal::new("true", Rc::new(|_| {}), Rc::new(|_| {}));
     let mut done = observation("");
     done.running = Some(false);
     done.exit_code = Some(0);
@@ -201,7 +201,7 @@ fn suffix_sync_preserves_preview_and_callbacks(cx: &mut ev_gui::TestAppContext) 
         let copy = copied.clone();
         let original = originals.clone();
         Terminal::new(
-            "printf hello".into(),
+            "printf hello",
             Rc::new(move |_| copy.set(copy.get() + 1)),
             Rc::new(move |_| original.set(original.get() + 1)),
         )
@@ -275,7 +275,7 @@ fn preview_bounds_lines_and_utf8_bytes() {
 #[ev_gui::test]
 fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
-        cx.add_window_view(|_, _| Terminal::new("demo".into(), Rc::new(|_| {}), Rc::new(|_| {})));
+        cx.add_window_view(|_, _| Terminal::new("demo", Rc::new(|_| {}), Rc::new(|_| {})));
     let process = ShellProcess {
         origin: (0, 0),
         id: "p1".into(),
@@ -321,7 +321,7 @@ fn appended_completion_remains_explicitly_hidden_until_expansion() {
 fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut ev_gui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| {
         Terminal::new(
-            "git status --short; ".repeat(80),
+            &"git status --short; ".repeat(80),
             Rc::new(|_| {}),
             Rc::new(|_| {}),
         )
@@ -368,7 +368,7 @@ fn terminal_actions_only_appear_inside_expansion(cx: &mut ev_gui::TestAppContext
         let copy = copied.clone();
         let original = originals.clone();
         Terminal::new(
-            "python3 - <<'PY'\nprint('😀')\nPY".into(),
+            "python3 - <<'PY'\nprint('😀')\nPY",
             Rc::new(move |_| copy.set(copy.get() + 1)),
             Rc::new(move |_| original.set(original.get() + 1)),
         )
@@ -389,7 +389,7 @@ fn terminal_actions_only_appear_inside_expansion(cx: &mut ev_gui::TestAppContext
     assert_eq!(copied.get(), 1);
     assert_eq!(originals.get(), 1);
     view.read_with(cx, |view, _| {
-        assert_eq!(view.command, "python3 - <<'PY'\nprint('😀')\nPY");
+        assert_eq!(view.command, "$ python3 - <<'PY'\nprint('😀')\nPY");
     });
 }
 
@@ -401,7 +401,7 @@ fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut ev_gui::TestApp
         let copy = copied.clone();
         let original = originals.clone();
         Terminal::new(
-            "printf hello".into(),
+            "printf hello",
             Rc::new(move |_| copy.set(copy.get() + 1)),
             Rc::new(move |_| original.set(original.get() + 1)),
         )
@@ -431,7 +431,7 @@ fn expanded_terminal_actions_support_keyboard_traversal(cx: &mut ev_gui::TestApp
 #[ev_gui::test]
 fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, _| {
-        let mut terminal = Terminal::new("printf exact".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+        let mut terminal = Terminal::new("printf exact", Rc::new(|_| {}), Rc::new(|_| {}));
         terminal.set_metadata(
             Some("Hypothesis: exact bytes\nExpected: exact".into()),
             true,
@@ -444,7 +444,7 @@ fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestApp
     cx.update(|window, cx| window.draw(cx).clear());
     assert!(cx.debug_bounds("terminal-experiment-details").is_some());
     view.read_with(cx, |view, _| {
-        assert_eq!(view.command, "printf exact");
+        assert_eq!(view.command, "$ printf exact");
         assert_eq!(
             view.metadata.as_deref(),
             Some("Hypothesis: exact bytes\nExpected: exact")
@@ -454,7 +454,7 @@ fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestApp
 
 #[test]
 fn action_titles_preserve_process_evidence_and_experiment_identity() {
-    let mut terminal = Terminal::new("cargo test".into(), Rc::new(|_| {}), Rc::new(|_| {}));
+    let mut terminal = Terminal::new("cargo test", Rc::new(|_| {}), Rc::new(|_| {}));
     assert_eq!(terminal.action_title(), "Requested command cargo test");
     terminal.tail.observed = true;
     assert_eq!(terminal.action_title(), "Observed command cargo test");

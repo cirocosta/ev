@@ -152,8 +152,7 @@ impl SessionView {
                     command(
                         self.transcript_of(key).expect("origin transcript"),
                         process.origin,
-                    )
-                    .to_owned(),
+                    ),
                     Rc::new(move |cx| {
                         let _ = copy.update(cx, |view, cx| view.copy_terminal(key, cx));
                     }),
