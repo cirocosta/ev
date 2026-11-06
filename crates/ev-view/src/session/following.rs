@@ -251,9 +251,13 @@ impl SessionView {
             folded,
             summary_memo,
         } = prefolded;
-        // a fold under way holds back everything else, and a new follow
-        // drops one.
-        debug_assert!(self.prefolding.is_none() && self.pristine());
+        // a fold under way holds back everything else, a new follow drops
+        // one, and none of the log folds here first. a voice line can have
+        // landed meanwhile: it goes with this transcript, and shows when
+        // the log records it, as a replay that holds it already does.
+        debug_assert!(
+            self.prefolding.is_none() && !self.replayed && self.transcript.state.last_seq == 0
+        );
         self.transcript = transcript;
         self.summary_memo = summary_memo;
         self.apply_with(batch, Fold::Done(folded.into_iter()), cx);

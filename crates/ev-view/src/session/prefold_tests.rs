@@ -335,6 +335,55 @@ fn a_new_follow_keeps_the_text_of_its_replay() {
     }
 }
 
+/// A voice line can land while the first replay is on its way. The replay
+/// is the whole log, so its fold takes the view; a line only this client
+/// has heard shows again once the log records it.
+#[test]
+fn a_line_spoken_before_the_first_replay_yields_to_the_log() {
+    let mut cx = ev_gui::TestAppContext::single();
+    let events = fixture("multiturn.jsonl");
+    let here = cx.new(|cx| {
+        let mut view = view(cx);
+        view.apply_with(replay(&events), Fold::Here, cx);
+        view
+    });
+    let (here_transcript, here_rows, here) = here.read_with(&cx, |view, _| {
+        (view.transcript.clone(), view.rows.clone(), state(view))
+    });
+    let line = "spoken while replaying";
+    let voiced = |view: &SessionView| {
+        (view.transcript.entries.iter()).any(|entry| {
+            matches!(entry, ev_protocol::Entry::Note(ev_protocol::Note::Voice { voice, .. })
+                if voice.text == line)
+        })
+    };
+    cx.new(|cx| {
+        let mut view = view(cx);
+        let now = chrono::Utc::now().fixed_offset();
+        view.transcript.spoken(now, "user", line);
+        view.relayout(false);
+        assert!(voiced(&view), "the line shows at once");
+        let mut folder = Prefolder::default();
+        let rest = replay(&events)
+            .into_iter()
+            .map(|message| folder.push_owned(message))
+            .collect();
+        view.apply_replay(vec![Followed::Replay(rest)], folder.finish(), cx);
+        assert!(view.transcript == here_transcript, "the log's text");
+        assert_eq!(view.rows, here_rows);
+        assert_same(&here, &state(&view), "spoken before replay");
+        let recorded = serde_json::json!({
+            "type": "voice", "seq": view.transcript.state.last_seq + 1,
+            "time": "2026-10-18T12:00:00Z",
+            "voice": {"action": "utterance", "role": "user", "text": line}
+        });
+        let recorded = Box::new(serde_json::from_value(recorded).unwrap());
+        view.apply(vec![Followed::Signal(Signal::Event(recorded))], cx);
+        assert!(voiced(&view), "the log's record shows the line");
+        view
+    });
+}
+
 /// Fails at the first difference, with a little of each side around it.
 fn assert_same(here: &str, away: &str, name: &str) {
     if let Some(at) = here.bytes().zip(away.bytes()).position(|(a, b)| a != b) {
