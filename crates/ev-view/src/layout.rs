@@ -1,7 +1,8 @@
 //! How the window splits: the sidebar's width, the inspector's width and
 //! whether they show, shared by every session and kept across launches.
 
-use std::path::PathBuf;
+use std::path::Path;
+use std::rc::Rc;
 
 use ev_gui::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -33,15 +34,16 @@ pub const SIDEBAR: f32 = 272.;
 const SIDEBAR_NARROWEST: f32 = 200.;
 const SIDEBAR_WIDEST: f32 = 480.;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panes {
     pub sidebar: f32,
     pub sidebar_open: bool,
     pub inspector: f32,
     pub inspector_open: bool,
+    /// shared: every frame reads the panes through `of` several times.
     #[serde(skip)]
-    path: Option<PathBuf>,
+    path: Option<Rc<Path>>,
 }
 
 impl Default for Panes {
@@ -65,7 +67,7 @@ impl Panes {
         let mut panes: Panes = crate::record::load(path.as_deref()).unwrap_or_default();
         panes.inspector = panes.inspector.clamp(NARROWEST, WIDEST);
         panes.sidebar = panes.sidebar.clamp(SIDEBAR_NARROWEST, SIDEBAR_WIDEST);
-        panes.path = path;
+        panes.path = path.map(Rc::from);
         panes
     }
 
@@ -163,30 +165,19 @@ impl Panes {
     /// Writes the record, once a drag ends.
     pub fn save(cx: &App) {
         let panes = Self::of(cx);
-        let Some(path) = panes.path.clone() else {
+        let Some(path) = &panes.path else {
             return;
         };
         if let Ok(bytes) = serde_json::to_vec(&panes) {
-            crate::record::save((path, bytes));
+            crate::record::save((path.to_path_buf(), bytes));
         }
     }
 
     fn change(cx: &mut App, f: impl FnOnce(&mut Self)) {
-        let mut panes = Self::of(cx);
-        let before = (
-            panes.sidebar,
-            panes.sidebar_open,
-            panes.inspector,
-            panes.inspector_open,
-        );
+        let before = Self::of(cx);
+        let mut panes = before.clone();
         f(&mut panes);
-        if (
-            panes.sidebar,
-            panes.sidebar_open,
-            panes.inspector,
-            panes.inspector_open,
-        ) != before
-        {
+        if panes != before {
             cx.set_global(panes);
         }
     }
