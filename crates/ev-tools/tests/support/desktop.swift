@@ -17,13 +17,24 @@ var drags = 0
 var ups = 0
 var drops = 0
 let window = NSWindow(contentRect: NSRect(x: 150, y: 150, width: 560, height: 420), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-window.title = "ev accessible macOS fixture"
+window.title = (try? String(contentsOf: root.appendingPathComponent("title"), encoding: .utf8)) ?? "ev accessible macOS fixture"
 window.setAccessibilityIdentifier("window-a")
 let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 420))
 let editor = NSTextField(frame: NSRect(x: 20, y: 370, width: 520, height: 28))
 editor.setAccessibilityLabel("Editor")
 editor.setAccessibilityIdentifier("editor-a")
 content.addSubview(editor)
+final class DragSurface: NSView {
+    override func mouseDown(with _: NSEvent) {}
+    override func mouseDragged(with _: NSEvent) {}
+    override func mouseUp(with _: NSEvent) {}
+}
+
+let dragSource = DragSurface(frame: NSRect(x: 400, y: 290, width: 100, height: 24))
+dragSource.setAccessibilityElement(true)
+dragSource.setAccessibilityRole(.group)
+dragSource.setAccessibilityLabel("Drag source")
+content.addSubview(dragSource)
 let label = NSTextField(labelWithString: "Ready"); label.frame = NSRect(x: 20, y: 290, width: 300, height: 24); content.addSubview(label)
 final class Target: NSObject { @objc func activate(_: Any?) {
     clicks += 1; label.stringValue = "Activated \(clicks)"
@@ -47,7 +58,7 @@ let dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .l
     case .leftMouseDragged: drags += 1
     case .leftMouseUp:
         ups += 1
-        let point = window.contentView.convert(event.locationInWindow, from: nil)
+        let point = content.convert(event.locationInWindow, from: nil)
         let refused = FileManager.default.fileExists(atPath: root.appendingPathComponent("cancel-drop").path)
         if !refused, label.frame.contains(point) {
             drops += 1

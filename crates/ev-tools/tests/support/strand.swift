@@ -17,10 +17,16 @@ guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
     exit(3)
 }
 
+guard let source = CGEventSource(stateID: .privateState) else {
+    fputs("create private input event source\n", stderr)
+    exit(4)
+}
+
+source.localEventsSuppressionInterval = 0
 let point = CGPoint(x: x, y: y)
 // the move parks the pointer on the fixture so the later synthesized release
 // is delivered to the owned app and counted.
-guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
+guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
     fputs("create input event\n", stderr)
     exit(4)
 }
@@ -28,7 +34,7 @@ guard let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCur
 move.post(tap: .cghidEventTap)
 // immediate exit can lose queued events (pattern of the helper's dispatchEvent).
 Thread.sleep(forTimeInterval: 0.25)
-guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) else {
+guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left) else {
     fputs("create input event\n", stderr)
     exit(4)
 }
