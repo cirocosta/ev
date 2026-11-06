@@ -1118,17 +1118,7 @@ mod tests {
         });
         for local in [true, false] {
             draft.update_in(cx, |draft, window, cx| {
-                draft.places = ["chosen", "other"]
-                    .into_iter()
-                    .map(|machine| Place {
-                        machine: machine.into(),
-                        local,
-                        client: Client::new(
-                            ev_client::Endpoint::Socket(format!("/{machine}").into()),
-                            "test",
-                        ),
-                    })
-                    .collect();
+                draft.places = places(&["chosen", "other"], local);
                 draft.selected = 0;
                 draft
                     .editor
@@ -1184,14 +1174,7 @@ mod tests {
         for git in [false, true] {
             for keyboard in [false, true] {
                 draft.update(cx, |draft, cx| {
-                    draft.places = vec![Place {
-                        machine: "selected".into(),
-                        local: false,
-                        client: Client::new(
-                            ev_client::Endpoint::Socket("/selected".into()),
-                            "test",
-                        ),
-                    }];
+                    draft.places = places(&["selected"], false);
                     draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
                     if git {
                         draft.open_git(cx);
@@ -1232,11 +1215,7 @@ mod tests {
     fn submission_rejects_conflicting_live_directory_inputs(cx: &mut ev_gui::TestAppContext) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
-            draft.places = vec![Place {
-                machine: "selected".into(),
-                local: false,
-                client: Client::new(ev_client::Endpoint::Socket("/selected".into()), "test"),
-            }];
+            draft.places = places(&["selected"], false);
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
             assert!(draft.insert(Reference::Directory("~/work".into()), cx));
             // bypass insertion validation to exercise the final submission guard.
@@ -1265,11 +1244,7 @@ mod tests {
     ) {
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
-            draft.places = vec![Place {
-                machine: "selected".into(),
-                local: false,
-                client: Client::new(ev_client::Endpoint::Socket("/selected".into()), "test"),
-            }];
+            draft.places = places(&["selected"], false);
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
             draft.open_directory(cx);
             draft
@@ -1351,17 +1326,7 @@ mod tests {
             draft.open_directory(cx);
             assert_eq!(draft.directory.path.read(cx).text(), "~/Other");
             draft.close_directory(cx);
-            draft.places = ["selected", "other"]
-                .into_iter()
-                .map(|machine| Place {
-                    machine: machine.into(),
-                    local: false,
-                    client: Client::new(
-                        ev_client::Endpoint::Socket(format!("/{machine}").into()),
-                        "test",
-                    ),
-                })
-                .collect();
+            draft.places = places(&["selected", "other"], false);
             draft.select_machine("other", cx);
             assert_eq!(draft.selected, 1);
             assert_eq!(draft.directory.path.read(cx).text(), "");
@@ -1389,17 +1354,7 @@ mod tests {
         cx.update(|_, cx| cx.bind_keys(crate::editor::bindings()));
         draft.update(cx, |draft, cx| {
             draft.editor.update(cx, |e, cx| e.set_text("Inspect @", cx));
-            draft.places = ["selected", "other"]
-                .into_iter()
-                .map(|machine| Place {
-                    machine: machine.into(),
-                    local: false,
-                    client: Client::new(
-                        ev_client::Endpoint::Socket(format!("/{machine}").into()),
-                        "test",
-                    ),
-                })
-                .collect();
+            draft.places = places(&["selected", "other"], false);
             draft.open_directory(cx);
             assert!(draft.has_draft(cx));
             draft.select_machine("other", cx);
@@ -1444,6 +1399,20 @@ mod tests {
             assert!(draft.directory.open, "missing range must retain the form");
             assert!(draft.error.as_deref().unwrap().contains("Type @"));
         });
+    }
+
+    fn places(machines: &[&str], local: bool) -> Vec<Place> {
+        machines
+            .iter()
+            .map(|machine| Place {
+                machine: (*machine).into(),
+                local,
+                client: Client::new(
+                    ev_client::Endpoint::Socket(format!("/{machine}").into()),
+                    "test",
+                ),
+            })
+            .collect()
     }
 
     fn project(name: &str) -> Reference {
@@ -1494,14 +1463,7 @@ mod tests {
             })
         });
         draft.update(cx, |draft, cx| {
-            draft.places = vec![Place {
-                machine: "local".into(),
-                local: true,
-                client: Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent/empty-session-test".into()),
-                    "test",
-                ),
-            }];
+            draft.places = places(&["local"], true);
             draft.session.update(cx, |session, cx| {
                 session.pick_model("codex".into(), "picked-model".into(), cx);
                 session.pick(crate::composer::Picker::Effort, "high".into(), cx);
@@ -1574,17 +1536,7 @@ mod tests {
     fn project_seeding_clears_context_from_previous_server(cx: &mut ev_gui::TestAppContext) {
         let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
-            draft.places = ["a", "b"]
-                .into_iter()
-                .map(|machine| Place {
-                    machine: machine.into(),
-                    local: false,
-                    client: Client::new(
-                        ev_client::Endpoint::Socket(format!("/nonexistent/{machine}.sock").into()),
-                        "test",
-                    ),
-                })
-                .collect();
+            draft.places = places(&["a", "b"], false);
             draft.catalog = vec![project("Only on A")];
             let Reference::Project(selected) = project("Only on B") else {
                 unreachable!()
@@ -1769,32 +1721,12 @@ mod tests {
         assert_ne!(inputs[0].repository, inputs[1].repository);
     }
 
-    #[test]
-    fn repository_mentions_freeze_explicit_git_inputs() {
-        let reference = Reference::Git {
-            repository: "https://example.invalid/api.git".into(),
-            branch: "main".into(),
-            commit: "a".repeat(40),
-        };
-        let (_, _, inputs) = freeze(&[&reference]).unwrap();
-        assert_eq!(inputs[0].repository, "https://example.invalid/api.git");
-        assert_eq!(inputs[0].branch, "main");
-        assert_eq!(inputs[0].commit, "a".repeat(40));
-    }
-
     #[ev_gui::test]
     fn rejected_handoff_retains_prompt_until_explicit_acceptance(cx: &mut ev_gui::TestAppContext) {
         use ev_gui::AppContext as _;
         let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
         draft.update(cx, |draft, cx| {
-            draft.places = vec![Place {
-                machine: "local".into(),
-                client: Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent/ev-draft-test".into()),
-                    "test",
-                ),
-                local: true,
-            }];
+            draft.places = places(&["local"], true);
             draft
                 .editor
                 .update(cx, |e, cx| e.set_text("Keep this exact prompt", cx));

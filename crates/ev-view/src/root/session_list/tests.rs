@@ -10,6 +10,15 @@ fn session(id: &str, project: &str, age: i64) -> ev_client::SessionInfo {
     }))
     .unwrap()
 }
+fn child(id: &str, project: &str, age: i64, parent: &str) -> ev_client::SessionInfo {
+    let mut child = session(id, project, age);
+    child.parent = Some(ev_protocol::Parent {
+        session: parent.into(),
+        machine: "mac".into(),
+        call: "c".into(),
+    });
+    child
+}
 fn root(cx: &mut TestAppContext, sessions: Vec<ev_client::SessionInfo>) -> ev_gui::Entity<Root> {
     cx.new(|cx| {
         let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
@@ -40,15 +49,7 @@ fn ids(root: &mut Root) -> Vec<String> {
 fn subagent_overflow_is_three_rows_and_search_and_reveal_still_reach_every_child() {
     let mut cx = TestAppContext::single();
     let mut sessions = vec![session("parent", "alpha", 90)];
-    sessions.extend((0..6).map(|n| {
-        let mut child = session(&format!("child-{n}"), "alpha", 10);
-        child.parent = Some(ev_protocol::Parent {
-            session: "parent".into(),
-            machine: "mac".into(),
-            call: n.to_string(),
-        });
-        child
-    }));
+    sessions.extend((0..6).map(|n| child(&format!("child-{n}"), "alpha", 10, "parent")));
     let root = root(&mut cx, sessions);
     root.update(&mut cx, |root, _| {
         let key = ("mac".into(), "parent".into());
@@ -356,12 +357,7 @@ fn rendered_review_row_routes_to_archives(cx: &mut TestAppContext) {
 
 #[ev_gui::test]
 fn filtered_results_show_children_without_an_ignored_fold_control(cx: &mut TestAppContext) {
-    let mut child = session("child", "alpha", 1);
-    child.parent = Some(ev_protocol::Parent {
-        session: "parent".into(),
-        machine: "mac".into(),
-        call: "c".into(),
-    });
+    let child = child("child", "alpha", 1, "parent");
     let (root, cx) = feed_window(cx, vec![session("parent", "alpha", 2), child]);
     root.update(cx, |root, cx| {
         root.session_filter_event(&Event::Project(Some("\0project:alpha".into())), cx);
@@ -399,12 +395,7 @@ fn reveal_keeps_each_compatible_filter() {
 #[test]
 fn matching_child_is_reachable_when_its_parent_does_not_match() {
     let mut cx = TestAppContext::single();
-    let mut child = session("child", "beta", 10);
-    child.parent = Some(ev_protocol::Parent {
-        session: "parent".into(),
-        machine: "mac".into(),
-        call: "c".into(),
-    });
+    let child = child("child", "beta", 10, "parent");
     let root = root(&mut cx, vec![session("parent", "alpha", 90), child]);
     root.update(&mut cx, |root, _| {
         root.activity.project = Some("\0project:beta".into());
@@ -420,23 +411,13 @@ fn filtered_feed_preserves_archive_ownership_and_reveals_matching_children() {
     let mut cx = TestAppContext::single();
     let mut archived = session("archived", "alpha", 90);
     archived.status = "closed".into();
-    let mut agent = session("agent", "beta", 30);
-    agent.parent = Some(ev_protocol::Parent {
-        session: "archived".into(),
-        machine: "mac".into(),
-        call: "c".into(),
-    });
+    let agent = child("agent", "beta", 30, "archived");
     let mut fork = session("fork", "beta", 20);
     fork.fork = Some(ev_protocol::Fork {
         session: "archived".into(),
         seq: 3,
     });
-    let mut child = session("child", "beta", 10);
-    child.parent = Some(ev_protocol::Parent {
-        session: "parent".into(),
-        machine: "mac".into(),
-        call: "c".into(),
-    });
+    let child = child("child", "beta", 10, "parent");
     let root = root(
         &mut cx,
         vec![archived, agent, fork, session("parent", "beta", 40), child],
@@ -463,13 +444,8 @@ fn filtered_feed_preserves_archive_ownership_and_reveals_matching_children() {
 #[test]
 fn active_child_promotes_its_branch_without_duplicating_it() {
     let mut cx = TestAppContext::single();
-    let mut child = session("child", "beta", 80);
+    let mut child = child("child", "beta", 80, "parent");
     child.status = "running".into();
-    child.parent = Some(ev_protocol::Parent {
-        session: "parent".into(),
-        machine: "mac".into(),
-        call: "c".into(),
-    });
     let root = root(
         &mut cx,
         vec![

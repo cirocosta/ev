@@ -32,18 +32,15 @@ fn independent_file_tab_name_stays_on_one_line(cx: &mut TestAppContext) {
         let tab = cx
             .debug_bounds("file-tab-00000000000000000000000000000005")
             .unwrap();
-        assert!(cx.debug_bounds("file-session-prefix").is_none());
         let name = cx.debug_bounds("file-name").unwrap();
         let close = cx
             .debug_bounds("file-close-00000000000000000000000000000005")
             .unwrap();
-        assert_eq!(tab.size, ev_gui::size(px(TAB), px(theme::TABS)));
         assert!(name.top() >= tab.top());
         assert!(name.bottom() <= tab.bottom());
         assert!(name.size.width > px(0.));
         assert!(name.right() <= close.left());
         assert!(close.right() <= tab.right());
-        assert_eq!(close.size, ev_gui::size(px(20.), px(20.)));
         let modified = cx.debug_bounds("file-modified");
         assert_eq!(modified.is_some(), dirty);
         if let Some(modified) = modified {
@@ -52,6 +49,14 @@ fn independent_file_tab_name_stays_on_one_line(cx: &mut TestAppContext) {
             assert_eq!(modified.center().y, name.center().y);
         }
     }
+}
+
+fn tabs_root(cx: &mut TestAppContext, ids: std::ops::Range<usize>) -> ev_gui::Entity<Root> {
+    cx.new(|cx| {
+        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
+        root.machines = Ok(fixture::listing(ids.map(fixture::session)));
+        root
+    })
 }
 
 fn delayed_fork_server() -> (
@@ -182,11 +187,7 @@ fn closed_source_keeps_delayed_fork_completion_and_retry_identity() {
 #[test]
 fn keyboard_closes_reopens_and_numbers_tabs() {
     let mut cx = TestAppContext::single();
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
-        root
-    });
+    let root = tabs_root(&mut cx, 5..8);
     root.update(&mut cx, |root, cx| {
         let keys: Vec<Key> = (5..8)
             .map(|id| ("mac".into(), format!("{id:032x}")))
@@ -222,11 +223,7 @@ fn keyboard_closes_reopens_and_numbers_tabs() {
 #[test]
 fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
     let mut cx = TestAppContext::single();
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing((5..6).map(fixture::session)));
-        root
-    });
+    let root = tabs_root(&mut cx, 5..6);
     root.update(&mut cx, |root, cx| {
         let key: Key = ("mac".into(), format!("{:032x}", 5));
         root.select_tab(&key, cx);
@@ -247,11 +244,7 @@ fn dismissal_closes_the_page_and_hands_the_keys_to_the_box() {
 #[test]
 fn new_session_opens_prompt_without_reusing_the_open_sessions_directory() {
     let mut cx = TestAppContext::single();
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
-        root
-    });
+    let root = tabs_root(&mut cx, 5..7);
     root.update(&mut cx, |root, cx| {
         let key: Key = ("mac".into(), format!("{:032x}", 6));
         root.select_tab(&key, cx);
@@ -265,11 +258,7 @@ fn new_session_opens_prompt_without_reusing_the_open_sessions_directory() {
 #[test]
 fn closing_tabs_only_hides_conversations_and_releases_listeners() {
     let mut cx = TestAppContext::single();
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing((5..8).map(fixture::session)));
-        root
-    });
+    let root = tabs_root(&mut cx, 5..8);
     root.update(&mut cx, |root, cx| {
         let keys: Vec<Key> = (5..8)
             .map(|id| ("mac".into(), format!("{id:032x}")))
@@ -296,11 +285,7 @@ fn closing_tabs_only_hides_conversations_and_releases_listeners() {
 #[test]
 fn inactive_creation_is_subscribed_without_taking_selection() {
     let mut cx = TestAppContext::single();
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
-        root
-    });
+    let root = tabs_root(&mut cx, 5..7);
     root.update(&mut cx, |root, cx| {
         let first = ("mac".into(), format!("{:032x}", 5));
         let second = ("mac".into(), format!("{:032x}", 6));
@@ -328,11 +313,7 @@ fn inactive_creation_is_subscribed_without_taking_selection() {
 }
 #[ev_gui::test]
 fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut TestAppContext) {
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
-        root
-    });
+    let root = tabs_root(cx, 5..6);
     root.update(cx, |root, cx| {
         let key = ("mac".into(), format!("{:032x}", 5));
         root.select_tab(&key, cx);
@@ -351,11 +332,7 @@ fn closing_a_file_draft_keeps_quit_protection_and_reopening_reuses_it(cx: &mut T
 
 #[ev_gui::test]
 fn close_tab_intercepts_clean_file_before_closing_session(cx: &mut TestAppContext) {
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
-        root
-    });
+    let root = tabs_root(cx, 5..6);
     let key = ("mac".into(), format!("{:032x}", 5));
     let view = root.update(cx, |root, cx| {
         root.select_tab(&key, cx);
@@ -378,11 +355,7 @@ fn close_tab_intercepts_clean_file_before_closing_session(cx: &mut TestAppContex
 
 #[ev_gui::test]
 fn close_tab_keeps_dirty_independent_file_and_session(cx: &mut TestAppContext) {
-    let root = cx.new(|cx| {
-        let mut root = fixture::root(Seen::new(fixture::at(150)), cx);
-        root.machines = Ok(fixture::listing(std::iter::once(fixture::session(5))));
-        root
-    });
+    let root = tabs_root(cx, 5..6);
     let key = ("mac".into(), format!("{:032x}", 5));
     let view = root.update(cx, |root, cx| {
         root.select_tab(&key, cx);

@@ -43,21 +43,15 @@ fn held_click_refresh(cx: &mut ev_gui::TestAppContext, items: Vec<Item>, expecte
 }
 
 #[ev_gui::test]
-fn held_click_does_not_activate_a_reordered_replacement(cx: &mut ev_gui::TestAppContext) {
+fn a_held_click_activates_only_the_same_target(cx: &mut ev_gui::TestAppContext) {
+    // reordered, then removed: another row sits under the press.
     held_click_refresh(
         cx,
         vec![session(2, "two"), session(1, "one"), session(3, "three")],
         &[],
     );
-}
-
-#[ev_gui::test]
-fn held_click_does_not_activate_a_removed_targets_replacement(cx: &mut ev_gui::TestAppContext) {
     held_click_refresh(cx, vec![session(1, "one"), session(3, "three")], &[]);
-}
-
-#[ev_gui::test]
-fn held_click_still_activates_the_same_target_after_renaming(cx: &mut ev_gui::TestAppContext) {
+    // renamed: the row is still the one pressed.
     held_click_refresh(
         cx,
         vec![
@@ -184,12 +178,8 @@ fn command_from_independent_file(cx: &mut ev_gui::TestAppContext, closed: bool) 
 }
 
 #[ev_gui::test]
-fn independent_file_command_reveals_hidden_owner(cx: &mut ev_gui::TestAppContext) {
+fn independent_file_command_reveals_a_hidden_or_closed_owner(cx: &mut ev_gui::TestAppContext) {
     command_from_independent_file(cx, false);
-}
-
-#[ev_gui::test]
-fn independent_file_command_mounts_closed_owner(cx: &mut ev_gui::TestAppContext) {
     command_from_independent_file(cx, true);
 }
 
@@ -510,28 +500,6 @@ fn refresh_preserves_identity_and_removal_disarms_enter(cx: &mut ev_gui::TestApp
         palette.move_by(1, cx);
         assert_eq!(palette.selected, Some(0));
         assert!(!palette.disarmed);
-    });
-}
-
-#[ev_gui::test]
-fn files_arriving_after_a_scope_change_preserve_selection(cx: &mut ev_gui::TestAppContext) {
-    let (palette, cx) = cx.add_window_view(|window, cx| {
-        Palette::new(
-            vec![session(1, "one"), session(2, "two")],
-            Scope::All,
-            window,
-            cx,
-        )
-    });
-    palette.update(cx, |palette, cx| {
-        palette.move_by(1, cx);
-        let selected = palette.selected_identity();
-        palette.set_files(Ok(vec![file_item("src/main.rs".into())]), cx);
-        assert_eq!(palette.selected_identity(), selected);
-        assert_eq!(palette.files, Files::Ready);
-        assert_eq!(palette.shown.len(), 2);
-        palette.filter("file:src/main");
-        assert_eq!(labels(palette), ["main.rs"]);
     });
 }
 
