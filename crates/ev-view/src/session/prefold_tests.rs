@@ -224,6 +224,44 @@ fn replays_folded_as_they_arrive_leave_the_view_as_folding_here_does() {
     }
 }
 
+/// A closed session's stream stops with no live frame; every row of its
+/// replay shows all the same, on a view a reconnect's reset laid out too.
+#[test]
+fn a_replay_with_no_live_frame_lays_out_as_folding_here_does() {
+    let mut cx = ev_gui::TestAppContext::single();
+    for (name, events) in fixtures() {
+        let stopped = || {
+            let mut replay = replay(&events);
+            replay.pop();
+            replay
+        };
+        let here = cx.new(|cx| {
+            let mut view = view(cx);
+            view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+            let mut batch = stopped();
+            batch.push(Followed::Ended(None));
+            view.apply_with(batch, Fold::Here, cx);
+            view
+        });
+        let away = cx.new(|cx| {
+            let mut view = view(cx);
+            view.apply(vec![Followed::Signal(Signal::Reset)], cx);
+            let mut folder = Prefolder::default();
+            let rest = stopped()
+                .into_iter()
+                .map(|message| folder.push_owned(message))
+                .collect();
+            let batch = vec![Followed::Replay(rest), Followed::Ended(None)];
+            view.apply_replay(batch, folder.finish(), cx);
+            view
+        });
+        cx.run_until_parked();
+        let here = here.read_with(&cx, |view, _| view.rows.clone());
+        let away = away.read_with(&cx, |view, _| view.rows.clone());
+        assert_eq!(here, away, "{name}");
+    }
+}
+
 /// Fails at the first difference, with a little of each side around it.
 fn assert_same(here: &str, away: &str, name: &str) {
     if let Some(at) = here.bytes().zip(away.bytes()).position(|(a, b)| a != b) {

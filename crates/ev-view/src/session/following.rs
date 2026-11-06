@@ -384,12 +384,14 @@ impl SessionView {
         if ended && was_replayed {
             self.refresh_visible_explorer(cx);
         }
-        // completing replay opens earlier turns, not just the last entry.
+        // completing replay opens earlier turns, not just the last entry; a
+        // folded replay's entries are all new, live frame or not.
         let from = if lifecycle
             || setup_changed
             || fork_created
             || mail_delivered
             || (!was_replayed && self.replayed)
+            || matches!(fold, Fold::Done(_))
         {
             0
         } else {
