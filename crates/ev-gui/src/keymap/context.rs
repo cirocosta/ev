@@ -1,6 +1,5 @@
 use crate::SharedString;
 use anyhow::{Context as _, Result};
-use std::fmt;
 
 /// The identifiers an element in the tree contributes to resolving whether an
 /// action should be dispatched at that point.
@@ -33,12 +32,6 @@ impl KeyContext {
     }
 }
 
-impl fmt::Debug for KeyContext {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.join(" "))
-    }
-}
-
 /// A datastructure for resolving whether an action should be dispatched
 /// Representing a small language for describing which contexts correspond
 /// to which actions.
@@ -53,16 +46,6 @@ pub enum KeyBindingContextPredicate {
         Box<KeyBindingContextPredicate>,
         Box<KeyBindingContextPredicate>,
     ),
-}
-
-impl fmt::Display for KeyBindingContextPredicate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Identifier(name) => write!(f, "{}", name),
-            Self::Not(pred) => write!(f, "!{}", pred),
-            Self::And(left, right) => write!(f, "({} && {})", left, right),
-        }
-    }
 }
 
 impl KeyBindingContextPredicate {

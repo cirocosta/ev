@@ -52,13 +52,3 @@ impl KeyBinding {
         self.context_predicate.as_ref().map(|rc| rc.clone())
     }
 }
-
-impl std::fmt::Debug for KeyBinding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeyBinding")
-            .field("keystroke", &self.keystroke)
-            .field("context_predicate", &self.context_predicate)
-            .field("action", &self.action.name())
-            .finish()
-    }
-}

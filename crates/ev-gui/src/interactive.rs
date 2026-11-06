@@ -158,12 +158,6 @@ pub enum ClickEvent {
     Keyboard,
 }
 
-impl Default for ClickEvent {
-    fn default() -> Self {
-        ClickEvent::Keyboard
-    }
-}
-
 impl ClickEvent {
     /// Returns the modifiers that were held during the click event
     ///
@@ -226,12 +220,6 @@ pub enum NavigationDirection {
 
     /// The forward button.
     Forward,
-}
-
-impl Default for NavigationDirection {
-    fn default() -> Self {
-        Self::Back
-    }
 }
 
 /// A mouse move event from the platform

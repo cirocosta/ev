@@ -947,8 +947,6 @@ pub struct TransformationMatrix {
     pub translation: [f32; 2],
 }
 
-impl Eq for TransformationMatrix {}
-
 impl TransformationMatrix {
     /// The unit matrix, has no effect.
     pub fn unit() -> Self {

@@ -43,7 +43,6 @@ smol = { version = "2.0" }
 stacksafe = { version = "0.1" }
 strum = { version = "0.27.2", features = ["derive"] }
 usvg = { version = "0.45.0", default-features = false }
-uuid = { version = "1.1.2", features = ["v4"] }
 waker-fn = { version = "1.2.0" }
 
 [dev-dependencies]
@@ -53,7 +52,6 @@ rand = { version = "0.9" }
 block = { version = "0.1" }
 cocoa = { version = "=0.26.0" }
 core-foundation = { version = "=0.10.0" }
-core-foundation-sys = { version = "0.8.6" }
 core-graphics = { version = "0.24" }
 core-text = { version = "21" }
 font-kit = { version = "0.14.1-zed", package = "zed-font-kit" }

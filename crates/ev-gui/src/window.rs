@@ -33,7 +33,7 @@ use std::{
     cell::{Cell, RefCell},
     cmp,
     fmt::{Debug, Display},
-    hash::{Hash, Hasher},
+    hash::Hash,
     marker::PhantomData,
     mem,
     ops::{DerefMut, Range},
@@ -44,7 +44,6 @@ use std::{
     },
     time::Instant,
 };
-use uuid::Uuid;
 
 #[cfg(test)]
 mod cached_dependency_tests;
@@ -3491,12 +3490,6 @@ impl WindowId {
     }
 }
 
-impl From<u64> for WindowId {
-    fn from(value: u64) -> Self {
-        WindowId(slotmap::KeyData::from_ffi(value))
-    }
-}
-
 /// A handle to a window with a specific root view type.
 /// Note that this does not keep the window alive on its own.
 #[derive(Deref, DerefMut)]
@@ -3505,14 +3498,6 @@ pub struct WindowHandle<V> {
     #[deref_mut]
     pub(crate) any_handle: AnyWindowHandle,
     state_type: PhantomData<fn(V) -> V>,
-}
-
-impl<V> Debug for WindowHandle<V> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WindowHandle")
-            .field("any_handle", &self.any_handle.id.as_u64())
-            .finish()
-    }
 }
 
 impl<V: 'static + Render> WindowHandle<V> {
@@ -3607,14 +3592,6 @@ impl<V> PartialEq for WindowHandle<V> {
     }
 }
 
-impl<V> Eq for WindowHandle<V> {}
-
-impl<V> Hash for WindowHandle<V> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.any_handle.hash(state);
-    }
-}
-
 impl<V: 'static> From<WindowHandle<V>> for AnyWindowHandle {
     fn from(val: WindowHandle<V>) -> Self {
         val.any_handle
@@ -3684,7 +3661,6 @@ pub enum ElementId {
     /// A string based ID.
     Name(SharedString),
     /// A UUID.
-    Uuid(Uuid),
     /// An ID that's equated with a focus handle.
     FocusHandle(FocusId),
     /// A combination of a name and an integer.
@@ -3705,7 +3681,6 @@ impl Display for ElementId {
             ElementId::Name(name) => write!(f, "{}", name)?,
             ElementId::FocusHandle(_) => write!(f, "FocusHandle")?,
             ElementId::NamedInteger(s, i) => write!(f, "{}-{}", s, i)?,
-            ElementId::Uuid(uuid) => write!(f, "{}", uuid)?,
             ElementId::Path(path) => write!(f, "{}", path.display())?,
             ElementId::CodeLocation(location) => write!(f, "{}", location)?,
             ElementId::NamedChild(id, name) => write!(f, "{}-{}", id, name)?,
@@ -3733,21 +3708,9 @@ impl From<usize> for ElementId {
     }
 }
 
-impl From<i32> for ElementId {
-    fn from(id: i32) -> Self {
-        Self::Integer(id as u64)
-    }
-}
-
 impl From<SharedString> for ElementId {
     fn from(name: SharedString) -> Self {
         ElementId::Name(name)
-    }
-}
-
-impl From<Arc<std::path::Path>> for ElementId {
-    fn from(path: Arc<std::path::Path>) -> Self {
-        ElementId::Path(path)
     }
 }
 
@@ -3775,33 +3738,15 @@ impl From<(&'static str, usize)> for ElementId {
     }
 }
 
-impl From<(SharedString, usize)> for ElementId {
-    fn from((name, id): (SharedString, usize)) -> Self {
-        ElementId::NamedInteger(name, id as u64)
-    }
-}
-
 impl From<(&'static str, u64)> for ElementId {
     fn from((name, id): (&'static str, u64)) -> Self {
         ElementId::NamedInteger(name.into(), id)
     }
 }
 
-impl From<Uuid> for ElementId {
-    fn from(value: Uuid) -> Self {
-        Self::Uuid(value)
-    }
-}
-
 impl From<(&'static str, u32)> for ElementId {
     fn from((name, id): (&'static str, u32)) -> Self {
         ElementId::NamedInteger(name.into(), id.into())
-    }
-}
-
-impl<T: Into<SharedString>> From<(ElementId, T)> for ElementId {
-    fn from((id, name): (ElementId, T)) -> Self {
-        ElementId::NamedChild(Box::new(id), name.into())
     }
 }
 

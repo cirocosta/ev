@@ -132,8 +132,6 @@ impl PartialEq for AnyView {
     }
 }
 
-impl Eq for AnyView {}
-
 impl Element for AnyView {
     type RequestLayoutState = Option<AnyElement>;
     type PrepaintState = Option<AnyElement>;

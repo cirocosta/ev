@@ -118,12 +118,6 @@ pub trait PlatformDisplay: Send + Sync + Debug {
 #[derive(PartialEq, Eq, Hash, Copy, Clone)]
 pub struct DisplayId(pub(crate) u32);
 
-impl From<DisplayId> for u32 {
-    fn from(id: DisplayId) -> Self {
-        id.0
-    }
-}
-
 impl Debug for DisplayId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "DisplayId({})", self.0)
@@ -713,12 +707,6 @@ pub enum WindowBounds {
     Fullscreen(Bounds<Pixels>),
 }
 
-impl Default for WindowBounds {
-    fn default() -> Self {
-        WindowBounds::Windowed(Bounds::default())
-    }
-}
-
 impl WindowBounds {
     /// Retrieve the inner bounds
     pub fn get_bounds(&self) -> Bounds<Pixels> {
@@ -784,12 +772,6 @@ pub enum WindowAppearance {
     ///
     /// On macOS, this corresponds to the `NSAppearanceNameVibrantDark` appearance.
     VibrantDark,
-}
-
-impl Default for WindowAppearance {
-    fn default() -> Self {
-        Self::Light
-    }
 }
 
 /// The options that can be configured for a file dialog prompt
@@ -1029,18 +1011,6 @@ impl From<ClipboardEntry> for ClipboardItem {
     }
 }
 
-impl From<String> for ClipboardItem {
-    fn from(value: String) -> Self {
-        Self::from(ClipboardEntry::from(value))
-    }
-}
-
-impl From<Image> for ClipboardItem {
-    fn from(value: Image) -> Self {
-        Self::from(ClipboardEntry::from(value))
-    }
-}
-
 /// One of the editor's supported image formats (e.g. PNG, JPEG) - used when dealing with images in the clipboard
 #[derive(Clone, Copy, Debug, Eq, PartialEq, EnumIter, Hash)]
 pub enum ImageFormat {
@@ -1079,12 +1049,6 @@ pub(crate) fn hash<T: Hash>(data: &T) -> u64 {
     let mut hasher = rustc_hash::FxHasher::default();
     data.hash(&mut hasher);
     hasher.finish()
-}
-
-impl Hash for Image {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u64(self.id);
-    }
 }
 
 impl Image {

@@ -38,7 +38,7 @@ use crate::{
 pub(crate) use smallvec::SmallVec;
 use std::{
     any::{Any, type_name},
-    fmt::{self, Debug, Display},
+    fmt::Debug,
     hash::{Hash, Hasher},
     mem, panic,
 };
@@ -260,12 +260,6 @@ impl<C: RenderOnce> IntoElement for Component<C> {
 /// 64-bit hash collision.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Hash)]
 pub struct GlobalElementId(pub(crate) u64);
-
-impl Display for GlobalElementId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:016x}", self.0)
-    }
-}
 
 /// The ids of the element being drawn and of its ancestors, with the
 /// identity of each prefix, so an element's identity costs one hash of

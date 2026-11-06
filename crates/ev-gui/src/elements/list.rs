@@ -52,12 +52,6 @@ impl List {
 #[derive(Clone)]
 pub struct ListState(Rc<RefCell<StateInner>>);
 
-impl std::fmt::Debug for ListState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ListState")
-    }
-}
-
 struct StateInner {
     last_layout_bounds: Option<Bounds<Pixels>>,
     last_padding: Option<Edges<Pixels>>,
@@ -763,15 +757,6 @@ impl StateInner {
     }
 
     // Scrollbar support
-}
-
-impl std::fmt::Debug for ListItem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unmeasured(_) => write!(f, "Unrendered"),
-            Self::Measured(size) => f.debug_struct("Rendered").field("size", size).finish(),
-        }
-    }
 }
 
 /// An offset into the list's items, in terms of the item index and the number

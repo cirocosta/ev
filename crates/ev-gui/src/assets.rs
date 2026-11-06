@@ -48,8 +48,6 @@ impl PartialEq for RenderImage {
     }
 }
 
-impl Eq for RenderImage {}
-
 impl RenderImage {
     /// Create a new image from BGRA pixels.
     pub fn new(data: RgbaImage) -> Self {

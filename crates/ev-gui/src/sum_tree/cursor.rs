@@ -35,21 +35,6 @@ pub struct Cursor<'a, 'b, T: Item, D> {
     cx: <T::Summary as Summary>::Context<'b>,
 }
 
-impl<T: Item + fmt::Debug, D: fmt::Debug> fmt::Debug for Cursor<'_, '_, T, D>
-where
-    T::Summary: fmt::Debug,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Cursor")
-            .field("tree", &self.tree)
-            .field("stack", &self.stack)
-            .field("position", &self.position)
-            .field("did_seek", &self.did_seek)
-            .field("at_end", &self.at_end)
-            .finish()
-    }
-}
-
 pub struct Iter<'a, T: Item> {
     tree: &'a SumTree<T>,
     stack: ArrayVec<StackEntry<'a, T, ()>, 16>,
@@ -607,11 +592,5 @@ impl<D> End<D> {
 impl<'a, S: Summary, D: Dimension<'a, S>> SeekTarget<'a, S, D> for End<D> {
     fn cmp(&self, _: &D, _: S::Context<'_>) -> Ordering {
         Ordering::Greater
-    }
-}
-
-impl<D> fmt::Debug for End<D> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("End").finish()
     }
 }

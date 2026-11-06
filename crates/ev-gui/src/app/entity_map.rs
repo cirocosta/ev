@@ -285,12 +285,6 @@ impl Drop for AnyEntity {
     }
 }
 
-impl<T> From<Entity<T>> for AnyEntity {
-    fn from(entity: Entity<T>) -> Self {
-        entity.any_entity
-    }
-}
-
 impl Hash for AnyEntity {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entity_id.hash(state);
@@ -432,12 +426,6 @@ impl<T> std::fmt::Debug for Entity<T> {
     }
 }
 
-impl<T> Hash for Entity<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.any_entity.hash(state);
-    }
-}
-
 impl<T> PartialEq for Entity<T> {
     fn eq(&self, other: &Self) -> bool {
         self.any_entity == other.any_entity
@@ -445,18 +433,6 @@ impl<T> PartialEq for Entity<T> {
 }
 
 impl<T> Eq for Entity<T> {}
-
-impl<T> PartialEq<WeakEntity<T>> for Entity<T> {
-    fn eq(&self, other: &WeakEntity<T>) -> bool {
-        self.any_entity.entity_id() == other.entity_id()
-    }
-}
-
-impl<T: 'static> Ord for Entity<T> {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.entity_id().cmp(&other.entity_id())
-    }
-}
 
 impl<T: 'static> PartialOrd for Entity<T> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -498,21 +474,6 @@ impl AnyWeakEntity {
     }
 }
 
-impl std::fmt::Debug for AnyWeakEntity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(type_name::<Self>())
-            .field("entity_id", &self.entity_id)
-            .field("entity_type", &self.entity_type)
-            .finish()
-    }
-}
-
-impl<T> From<WeakEntity<T>> for AnyWeakEntity {
-    fn from(entity: WeakEntity<T>) -> Self {
-        entity.any_entity
-    }
-}
-
 impl Hash for AnyWeakEntity {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entity_id.hash(state);
@@ -546,15 +507,6 @@ pub struct WeakEntity<T> {
     #[deref_mut]
     any_entity: AnyWeakEntity,
     entity_type: PhantomData<fn(T) -> T>,
-}
-
-impl<T> std::fmt::Debug for WeakEntity<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(type_name::<Self>())
-            .field("entity_id", &self.any_entity.entity_id)
-            .field("entity_type", &type_name::<T>())
-            .finish()
-    }
 }
 
 impl<T> Clone for WeakEntity<T> {
@@ -610,12 +562,6 @@ impl<T: 'static> WeakEntity<T> {
     }
 }
 
-impl<T> Hash for WeakEntity<T> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.any_entity.hash(state);
-    }
-}
-
 impl<T> PartialEq for WeakEntity<T> {
     fn eq(&self, other: &Self) -> bool {
         self.any_entity == other.any_entity
@@ -623,18 +569,6 @@ impl<T> PartialEq for WeakEntity<T> {
 }
 
 impl<T> Eq for WeakEntity<T> {}
-
-impl<T> PartialEq<Entity<T>> for WeakEntity<T> {
-    fn eq(&self, other: &Entity<T>) -> bool {
-        self.entity_id() == other.any_entity.entity_id()
-    }
-}
-
-impl<T: 'static> Ord for WeakEntity<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.entity_id().cmp(&other.entity_id())
-    }
-}
 
 impl<T: 'static> PartialOrd for WeakEntity<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {

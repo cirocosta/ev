@@ -15,7 +15,6 @@ use crate::{
     StrikethroughStyle, UnderlineStyle, px,
 };
 use anyhow::{Context as _, anyhow};
-use core::fmt;
 use derive_more::{Add, Deref, FromStr, Sub};
 use itertools::Itertools;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
@@ -24,7 +23,7 @@ use smallvec::{SmallVec, smallvec};
 use std::{
     borrow::Cow,
     cmp,
-    fmt::{Debug, Display, Formatter},
+    fmt::Debug,
     hash::{Hash, Hasher},
     mem,
     ops::{Deref, DerefMut, Range},
@@ -670,18 +669,6 @@ impl DerefMut for LineWrapperHandle {
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Add, Sub, FromStr)]
 pub struct FontWeight(pub f32);
 
-impl Display for FontWeight {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl From<f32> for FontWeight {
-    fn from(weight: f32) -> Self {
-        FontWeight(weight)
-    }
-}
-
 impl Default for FontWeight {
     #[inline]
     fn default() -> FontWeight {
@@ -718,12 +705,6 @@ pub enum FontStyle {
     Italic,
     /// A typically-sloped version of the regular face.
     Oblique,
-}
-
-impl Display for FontStyle {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        Debug::fmt(self, f)
-    }
 }
 
 /// A styled run of text, for use in [`crate::TextLayout`].

@@ -1737,7 +1737,6 @@ dependencies = [
  "cbindgen",
  "cocoa",
  "core-foundation 0.10.0",
- "core-foundation-sys",
  "core-graphics",
  "core-text",
  "ctor",
@@ -1768,7 +1767,6 @@ dependencies = [
  "stacksafe",
  "strum",
  "usvg",
- "uuid",
  "waker-fn",
  "zed-font-kit",
 ]

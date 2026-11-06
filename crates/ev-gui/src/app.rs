@@ -1176,7 +1176,7 @@ impl AppContext for App {
             let entity = build_entity(&mut Context::new_context(cx, slot.downgrade()));
 
             cx.push_effect(Effect::EntityCreated {
-                entity: handle.clone().into_any(),
+                _entity: handle.clone().into_any(),
             });
 
             cx.entities.insert(slot, entity);
@@ -1272,23 +1272,8 @@ pub(crate) enum Effect {
     /// Keeps a new entity alive until its turn in the queue, even if its
     /// handle is dropped in the update that created it.
     EntityCreated {
-        entity: AnyEntity,
+        _entity: AnyEntity,
     },
-}
-
-impl std::fmt::Debug for Effect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Effect::Notify { emitter } => write!(f, "Notify({})", emitter),
-            Effect::Emit { emitter, .. } => write!(f, "Emit({:?})", emitter),
-            Effect::RefreshWindows => write!(f, "RefreshWindows"),
-            Effect::NotifyGlobalObservers { global_type } => {
-                write!(f, "NotifyGlobalObservers({:?})", global_type)
-            }
-            Effect::Defer { .. } => write!(f, "Defer(..)"),
-            Effect::EntityCreated { entity, .. } => write!(f, "EntityCreated({:?})", entity),
-        }
-    }
 }
 
 /// Wraps a global variable value during `update_global` while the value has been moved to the stack.

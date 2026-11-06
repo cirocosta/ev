@@ -1,7 +1,4 @@
-use std::{
-    error::Error,
-    fmt::{Display, Write},
-};
+use std::{error::Error, fmt::Display};
 
 /// This is a helper trait so that we can simplify the implementation of some functions
 pub trait AsKeystroke {
@@ -305,20 +302,6 @@ fn is_printable_key(key: &str) -> bool {
     )
 }
 
-impl std::fmt::Display for Keystroke {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        display_modifiers(&self.modifiers, f)?;
-        display_key(&self.key, f)
-    }
-}
-
-impl std::fmt::Display for KeybindingKeystroke {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        display_modifiers(self.modifiers(), f)?;
-        display_key(self.key(), f)
-    }
-}
-
 /// The state of the modifier keys at some point in time
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default, Hash)]
 pub struct Modifiers {
@@ -382,15 +365,6 @@ impl Modifiers {
     }
 }
 
-impl std::ops::BitOr for Modifiers {
-    type Output = Self;
-
-    fn bitor(mut self, other: Self) -> Self::Output {
-        self |= other;
-        self
-    }
-}
-
 impl std::ops::BitOrAssign for Modifiers {
     fn bitor_assign(&mut self, other: Self) {
         self.control |= other.control;
@@ -401,14 +375,6 @@ impl std::ops::BitOrAssign for Modifiers {
     }
 }
 
-impl std::ops::BitXor for Modifiers {
-    type Output = Self;
-    fn bitxor(mut self, rhs: Self) -> Self::Output {
-        self ^= rhs;
-        self
-    }
-}
-
 impl std::ops::BitXorAssign for Modifiers {
     fn bitxor_assign(&mut self, other: Self) {
         self.control ^= other.control;
@@ -416,14 +382,6 @@ impl std::ops::BitXorAssign for Modifiers {
         self.shift ^= other.shift;
         self.platform ^= other.platform;
         self.function ^= other.function;
-    }
-}
-
-impl std::ops::BitAnd for Modifiers {
-    type Output = Self;
-    fn bitand(mut self, rhs: Self) -> Self::Output {
-        self &= rhs;
-        self
     }
 }
 
@@ -454,69 +412,6 @@ impl AsKeystroke for KeybindingKeystroke {
     fn as_keystroke(&self) -> &Keystroke {
         &self.inner
     }
-}
-
-fn display_modifiers(modifiers: &Modifiers, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    if modifiers.control {
-        #[cfg(target_os = "macos")]
-        f.write_char('^')?;
-
-        #[cfg(not(target_os = "macos"))]
-        write!(f, "ctrl-")?;
-    }
-    if modifiers.alt {
-        #[cfg(target_os = "macos")]
-        f.write_char('⌥')?;
-
-        #[cfg(not(target_os = "macos"))]
-        write!(f, "alt-")?;
-    }
-    if modifiers.platform {
-        #[cfg(target_os = "macos")]
-        f.write_char('⌘')?;
-
-        #[cfg(not(target_os = "macos"))]
-        f.write_char('❖')?;
-    }
-    if modifiers.shift {
-        #[cfg(target_os = "macos")]
-        f.write_char('⇧')?;
-
-        #[cfg(not(target_os = "macos"))]
-        write!(f, "shift-")?;
-    }
-    Ok(())
-}
-
-fn display_key(key: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    let key = match key {
-        #[cfg(target_os = "macos")]
-        "backspace" => '⌫',
-        #[cfg(target_os = "macos")]
-        "up" => '↑',
-        #[cfg(target_os = "macos")]
-        "down" => '↓',
-        #[cfg(target_os = "macos")]
-        "left" => '←',
-        #[cfg(target_os = "macos")]
-        "right" => '→',
-        #[cfg(target_os = "macos")]
-        "tab" => '⇥',
-        #[cfg(target_os = "macos")]
-        "escape" => '⎋',
-        #[cfg(target_os = "macos")]
-        "shift" => '⇧',
-        #[cfg(target_os = "macos")]
-        "control" => '⌃',
-        #[cfg(target_os = "macos")]
-        "alt" => '⌥',
-        #[cfg(target_os = "macos")]
-        "platform" => '⌘',
-
-        key if key.len() == 1 => key.chars().next().unwrap().to_ascii_uppercase(),
-        key => return f.write_str(key),
-    };
-    f.write_char(key)
 }
 
 #[inline]

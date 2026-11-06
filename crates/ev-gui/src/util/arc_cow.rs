@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
-    fmt::{self, Debug},
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -93,12 +92,6 @@ impl<'a> From<Cow<'a, str>> for ArcCow<'a, str> {
     }
 }
 
-impl<T> From<Vec<T>> for ArcCow<'_, [T]> {
-    fn from(vec: Vec<T>) -> Self {
-        ArcCow::Owned(Arc::from(vec))
-    }
-}
-
 impl<'a> From<&'a str> for ArcCow<'a, [u8]> {
     fn from(s: &'a str) -> Self {
         ArcCow::Borrowed(s.as_bytes())
@@ -130,15 +123,6 @@ impl<T: ?Sized> AsRef<T> for ArcCow<'_, T> {
         match self {
             ArcCow::Borrowed(borrowed) => borrowed,
             ArcCow::Owned(owned) => owned.as_ref(),
-        }
-    }
-}
-
-impl<T: ?Sized + Debug> Debug for ArcCow<'_, T> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            ArcCow::Borrowed(borrowed) => Debug::fmt(borrowed, f),
-            ArcCow::Owned(owned) => Debug::fmt(&**owned, f),
         }
     }
 }
