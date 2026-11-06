@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use ev_client::{SESSION_CLOSED, SessionInfo};
 
 use super::Key;
+use super::sidebar::At;
 use crate::crumbs::{Crumb, Trail};
 use crate::feed::MachineSessions;
 use crate::session::short;
@@ -99,6 +100,15 @@ pub(super) fn listed<'a>(
         .filter_map(|m| m.sessions.as_deref().ok())
         .flatten()
         .find(|s| s.id == *id)
+}
+
+/// The session at an address of `machines`.
+pub(super) fn entry_at(machines: &[MachineSessions], (mi, si): At) -> Option<Entry<'_>> {
+    let m = machines.get(mi)?;
+    Some((
+        m.server.machine.as_str(),
+        m.sessions.as_deref().ok()?.get(si)?,
+    ))
 }
 
 /// Whether `child` is a subagent session that `parent` started. Session

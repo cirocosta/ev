@@ -15,16 +15,10 @@ use crate::crumbs::Reveal;
 
 impl Root {
     pub(super) fn activate_session_row(&mut self, key: super::Key, cx: &mut Context<Self>) {
-        let Some(record) = self.machines.as_ref().ok().and_then(|machines| {
-            let machine = machines.iter().find(|m| m.server.machine == key.0)?;
-            let session = machine
-                .sessions
-                .as_ref()
-                .ok()?
-                .iter()
-                .find(|s| s.id == key.1)?;
-            Some(archived(session) || session.review.is_some())
-        }) else {
+        let Some(record) = self
+            .listed(&key)
+            .map(|session| archived(session) || session.review.is_some())
+        else {
             return;
         };
         self.sidebar_cursor = Some(key.clone());
@@ -232,10 +226,8 @@ impl Root {
         self.session_list_messages(machines, &mut rows);
         let found = match place {
             Some(Reveal::Project(key)) => rows.iter().position(|row| match *row {
-                Side::Session { at: (mi, si), .. } => machines[mi]
-                    .sessions
-                    .as_ref()
-                    .is_ok_and(|s| listing::project_key(&s[si]) == key.as_str()),
+                Side::Session { at, .. } => listing::entry_at(machines, at)
+                    .is_some_and(|(_, s)| listing::project_key(s) == key.as_str()),
                 _ => false,
             }),
             Some(Reveal::Cluster) => Some(0),
@@ -335,6 +327,19 @@ impl Root {
         }
     }
 
+    /// Where the list's keyboard stops: each session row, with its machine
+    /// and id.
+    fn session_stops(&self) -> impl Iterator<Item = (usize, &str, &str)> {
+        let machines = self.machines.as_deref().unwrap_or_default();
+        self.side.iter().enumerate().filter_map(move |(ix, row)| {
+            let Side::Session { at, .. } = *row else {
+                return None;
+            };
+            let (machine, session) = listing::entry_at(machines, at)?;
+            Some((ix, machine, session.id.as_str()))
+        })
+    }
+
     pub(super) fn session_list_key(
         &mut self,
         event: &KeyDownEvent,
@@ -353,37 +358,34 @@ impl Root {
         if !self.sidebar_focus.is_focused(window) {
             return;
         }
-        let keys: Vec<_> = self
-            .side
-            .iter()
-            .enumerate()
-            .filter_map(|(ix, row)| {
-                let Side::Session { at: (mi, si), .. } = *row else {
-                    return None;
-                };
-                let machine = self.machines.as_ref().ok()?.get(mi)?;
-                let session = machine.sessions.as_ref().ok()?.get(si)?;
-                Some((ix, (machine.server.machine.clone(), session.id.clone())))
-            })
-            .collect();
         match event.keystroke.key.as_str() {
-            "up" | "down" if !keys.is_empty() => {
+            "up" | "down" => {
+                let stops: Vec<_> = self.session_stops().collect();
+                if stops.is_empty() {
+                    return;
+                }
                 let current = self.sidebar_cursor.as_ref().or(self.selected.as_ref());
-                let at = keys.iter().position(|(_, key)| Some(key) == current);
+                let at = stops.iter().position(|&(_, machine, id)| {
+                    current.is_some_and(|key| key.0 == machine && key.1 == id)
+                });
                 let next = if event.keystroke.key == "up" {
                     at.unwrap_or(1).saturating_sub(1)
                 } else {
-                    at.map_or(0, |at| (at + 1).min(keys.len() - 1))
+                    at.map_or(0, |at| (at + 1).min(stops.len() - 1))
                 };
-                self.sidebar_cursor = Some(keys[next].1.clone());
-                self.sidebar_list.scroll_to_reveal_item(keys[next].0);
+                let (ix, machine, id) = stops[next];
+                self.sidebar_cursor = Some((machine.to_owned(), id.to_owned()));
+                self.sidebar_list.scroll_to_reveal_item(ix);
             }
             "enter" => {
                 if let Some(key) = self
                     .sidebar_cursor
                     .as_ref()
                     .or(self.selected.as_ref())
-                    .filter(|key| keys.iter().any(|(_, visible)| visible == *key))
+                    .filter(|key| {
+                        self.session_stops()
+                            .any(|(_, machine, id)| key.0 == machine && key.1 == id)
+                    })
                     .cloned()
                 {
                     self.activate_session_row(key, cx);

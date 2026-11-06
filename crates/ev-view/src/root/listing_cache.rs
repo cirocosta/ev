@@ -137,13 +137,7 @@ impl Orders {
         };
         addresses
             .iter()
-            .filter_map(|&(mi, si)| {
-                let machine = machines.get(mi)?;
-                Some((
-                    machine.server.machine.as_str(),
-                    machine.sessions.as_deref().ok()?.get(si)?,
-                ))
-            })
+            .filter_map(|&at| listing::entry_at(machines, at))
             .collect()
     }
 

@@ -7,8 +7,8 @@ use ev_gui::{
 
 use super::ancestry::STEP;
 use super::card::{self, Hover};
-use super::listing::{Entry, archived};
-use super::sidebar::{At, ROW_HEIGHT, SIDE_PAD, Side};
+use super::listing::{Entry, archived, entry_at};
+use super::sidebar::{ROW_HEIGHT, SIDE_PAD, Side};
 use super::starting::State;
 use super::{Key, Page, Root};
 use crate::attention::{self, Mark};
@@ -104,13 +104,6 @@ impl Root {
             .as_ref()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let entry = |(mi, si): At| -> Option<Entry> {
-            let m = machines.get(mi)?;
-            Some((
-                m.server.machine.as_str(),
-                m.sessions.as_deref().ok()?.get(si)?,
-            ))
-        };
         let body = match row {
             Side::Setup { id, title, state } => self.setup_row(id, title, *state, cx),
             Side::Message(text, danger) => message(text, *danger),
@@ -119,7 +112,7 @@ impl Root {
                 remaining,
                 expanded,
             } => {
-                let Some((machine, session)) = entry(*at) else {
+                let Some((machine, session)) = entry_at(machines, *at) else {
                     return div().into_any_element();
                 };
                 let key = (machine.to_string(), session.id.clone());
@@ -157,7 +150,7 @@ impl Root {
                 hidden,
                 parent_gone,
                 ..
-            } => match entry(*at) {
+            } => match entry_at(machines, *at) {
                 Some(entry) => {
                     let now = chrono::Utc::now().fixed_offset();
                     let fold = (*descendants, *unfolded);

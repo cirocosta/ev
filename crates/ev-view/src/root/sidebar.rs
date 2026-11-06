@@ -7,7 +7,7 @@ use ev_gui::{AnyElement, Context, ListOffset, ParentElement, Styled, div, list, 
 
 use super::Root;
 use super::ancestry::Forest;
-use super::listing::{Entry, project_key};
+use super::listing::{Entry, entry_at, project_key};
 use crate::attention::Mark;
 use crate::cards::drag_region;
 use crate::crumbs::Reveal;
@@ -263,34 +263,26 @@ impl Root {
         let row = self
             .side
             .get(self.sidebar_list.logical_scroll_top().item_ix)?;
-        let Side::Session { at: (mi, si), .. } = *row else {
+        let Side::Session { at, .. } = *row else {
             return None;
         };
-        let m = self.machines.as_ref().ok()?.get(mi)?;
-        let s = m.sessions.as_deref().ok()?.get(si)?;
+        let (machine, s) = entry_at(self.machines.as_ref().ok()?, at)?;
         Some(SideAnchor {
-            machine: m.server.machine.clone(),
+            machine: machine.to_owned(),
             id: s.id.clone(),
         })
     }
 
     /// Whether `row` shows the noted conversation.
     fn shows(&self, row: &Side, anchor: &SideAnchor) -> bool {
-        let Side::Session { at: (mi, si), .. } = *row else {
+        let Side::Session { at, .. } = *row else {
             return false;
         };
         self.machines
             .as_ref()
             .ok()
-            .and_then(|ms| ms.get(mi))
-            .is_some_and(|m| {
-                m.server.machine == anchor.machine
-                    && m.sessions
-                        .as_ref()
-                        .ok()
-                        .and_then(|ss| ss.get(si))
-                        .is_some_and(|s| s.id == anchor.id)
-            })
+            .and_then(|machines| entry_at(machines, at))
+            .is_some_and(|(machine, s)| machine == anchor.machine && s.id == anchor.id)
     }
 
     /// Has the list measure only the rows that changed. A reader whose
@@ -373,14 +365,12 @@ impl Root {
             let mut hidden = Mark::Quiet;
             for row in &rows[start + 1 + PREVIEW..] {
                 if let Side::Session {
-                    at: (mi, si),
-                    hidden: folded,
-                    ..
+                    at, hidden: folded, ..
                 } = *row
                 {
-                    let session = &machines[mi].sessions.as_ref().expect("listed session")[si];
+                    let (machine, session) = entry_at(machines, at).expect("listed session");
                     hidden = hidden.min(folded).min(crate::attention::mark(
-                        &machines[mi].server.machine,
+                        machine,
                         session,
                         Some(&self.seen),
                     ));
