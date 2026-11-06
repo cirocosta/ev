@@ -38,16 +38,10 @@ type Draw = fn(
 pub(super) struct Pane {
     session: WeakEntity<SessionView>,
     draw: Draw,
-    #[cfg(test)]
-    renders: usize,
 }
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        {
-            self.renders += 1;
-        }
         let draw = self.draw;
         match self.session.upgrade() {
             Some(session) => {
@@ -291,12 +285,7 @@ impl Panes {
         let session = cx.weak_entity();
         let mut pane = |draw: Draw| {
             let session = session.clone();
-            cx.new(|_| Pane {
-                session,
-                draw,
-                #[cfg(test)]
-                renders: 0,
-            })
+            cx.new(|_| Pane { session, draw })
         };
         let bar = pane(|view, _, window, cx| {
             let width = f32::from(view.surface_size(window).width);
@@ -369,17 +358,20 @@ impl Panes {
 
     #[cfg(test)]
     pub(super) fn chrome_renders(&self, cx: &App) -> (usize, usize) {
-        (self.bar.read(cx).renders, self.inspector.read(cx).renders)
+        (
+            cx.view_renders(self.bar.entity_id()),
+            cx.view_renders(self.inspector.entity_id()),
+        )
     }
 
     #[cfg(test)]
     pub(super) fn transcript_renders(&self, cx: &App) -> usize {
-        self.transcript.read(cx).renders
+        cx.view_renders(self.transcript.entity_id())
     }
 
     #[cfg(test)]
     pub(super) fn composer_renders(&self, cx: &App) -> usize {
-        self.composer.read(cx).renders
+        cx.view_renders(self.composer.entity_id())
     }
 
     #[cfg(test)]
@@ -942,7 +934,7 @@ mod tests {
     fn renders(view: &Entity<SessionView>, cx: &mut VisualTestContext) -> [usize; 3] {
         view.read_with(cx, |view, cx| {
             let p = &view.panes;
-            [&p.bar, &p.transcript, &p.inspector].map(|pane| pane.read(cx).renders)
+            [&p.bar, &p.transcript, &p.inspector].map(|pane| cx.view_renders(pane.entity_id()))
         })
     }
 
@@ -1229,7 +1221,7 @@ mod tests {
         view.read_with(cx, |view, cx| {
             let panes = &view.panes;
             assert!(!panes.size.stale.get(), "the box drew at another height");
-            (panes.composer.read(cx).renders, panes.size.height.get())
+            (panes.composer_renders(cx), panes.size.height.get())
         })
     }
 

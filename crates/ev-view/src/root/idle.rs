@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use ev_client::Signal;
 use ev_gui::{
-    Animation, AnyView, AppContext as _, Context, IntoElement, Modifiers, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div,
+    Animation, AnyView, AppContext as _, Context, Entity, IntoElement, Modifiers, Render,
+    Styled as _, TestAppContext, VisualTestContext, Window, div,
 };
 
 use super::fixture::{SESSIONS, at, listing, session};
@@ -290,14 +290,23 @@ fn animations_are_counted() {
     );
 }
 
-/// Counts its renders, standing in for the session view.
-struct Probe(usize);
+/// Stands in for the session view.
+struct Probe;
 
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl ev_gui::IntoElement {
-        self.0 += 1;
         ev_gui::div()
     }
+}
+
+fn renders<V: 'static>(view: &Entity<V>, cx: &VisualTestContext) -> usize {
+    view.read_with(cx, |_, cx| cx.view_renders(view.entity_id()))
+}
+
+fn tab_renders(root: &Entity<Root>, cx: &VisualTestContext) -> usize {
+    root.read_with(cx, |root, cx| {
+        cx.view_renders(root.tab_view.as_ref().unwrap().entity_id())
+    })
 }
 
 /// Sidebar status labels ask for no animation frames, even with pending approvals.
@@ -313,7 +322,7 @@ fn sidebar_status_labels_do_not_request_animation() {
 
     let mut cx = TestAppContext::single();
     let (root, cx) = window(&mut cx, listing((0..SESSIONS).map(session)), true);
-    let probe = cx.new(|_| Probe(0));
+    let probe = cx.new(|_| Probe);
     root.update(cx, |root, _| {
         root.probe = Some(AnyView::from(probe.clone()));
     });
@@ -322,16 +331,11 @@ fn sidebar_status_labels_do_not_request_animation() {
     let (toasts, sidebar) = root.read_with(cx, |root, _| {
         (root.toasts.clone(), root.sidebar_view.clone())
     });
-    let count = |cx: &mut VisualTestContext| {
-        (
-            probe.read_with(cx, |p, _| p.0),
-            sidebar.read_with(cx, |s, _| s.renders),
-        )
-    };
-    let drawn = sidebar.read_with(cx, |s, _| s.renders);
+    let count = |cx: &mut VisualTestContext| (renders(&probe, cx), renders(&sidebar, cx));
+    let drawn = renders(&sidebar, cx);
     frame(&root, cx);
     assert_eq!(
-        sidebar.read_with(cx, |s, _| s.renders),
+        renders(&sidebar, cx),
         drawn + 1,
         "a change of the root draws the sidebar once"
     );
@@ -420,7 +424,7 @@ fn notifications_redraw_only_themselves() {
         .map(session)
         .filter(|s| !matches!(s.status.as_str(), "approval" | "question"));
     let (root, cx) = window(&mut cx, listing(quiet), true);
-    let probe = cx.new(|_| Probe(0));
+    let probe = cx.new(|_| Probe);
     root.update(cx, |root, cx| {
         root.probe = Some(AnyView::from(probe.clone()));
         root.inbox.update(cx, |inbox, _| {
@@ -435,10 +439,7 @@ fn notifications_redraw_only_themselves() {
             root.toasts.clone(),
         )
     });
-    let before = (
-        probe.read_with(cx, |p, _| p.0),
-        sidebar.read_with(cx, |s, _| s.renders),
-    );
+    let before = (renders(&probe, cx), renders(&sidebar, cx));
     let mut n = crate::notify::fixture(1).remove(0);
     n.read = false;
     inbox.update(cx, |inbox, cx| {
@@ -456,10 +457,7 @@ fn notifications_redraw_only_themselves() {
     let viewport = cx.update(|window, _| window.viewport_size());
     assert_eq!(bounds.right(), viewport.width - ev_gui::px(8.));
     assert_eq!(bounds.bottom(), viewport.height - ev_gui::px(12.));
-    let after = (
-        probe.read_with(cx, |p, _| p.0),
-        sidebar.read_with(cx, |s, _| s.renders),
-    );
+    let after = (renders(&probe, cx), renders(&sidebar, cx));
     assert_eq!(
         after, before,
         "a notification redrew the sidebar or the session"
@@ -490,10 +488,7 @@ fn notifications_redraw_only_themselves() {
         "local feedback toasts"
     );
     assert_eq!(
-        (
-            probe.read_with(cx, |p, _| p.0),
-            sidebar.read_with(cx, |s, _| s.renders)
-        ),
+        (renders(&probe, cx), renders(&sidebar, cx)),
         before,
         "local feedback redrew the sidebar or the session"
     );
@@ -644,13 +639,13 @@ fn an_overlay_frame_leaves_the_empty_pane() {
     frame(&root, cx);
     let (toasts, empty) =
         root.read_with(cx, |root, _| (root.toasts.clone(), root.empty_view.clone()));
-    let before = empty.read_with(cx, |e, _| e.renders);
+    let before = renders(&empty, cx);
     assert!(before > 0, "the empty pane never drew");
     for _ in 0..30 {
         toasts.update(cx, |_, cx| cx.notify());
     }
     assert_eq!(
-        empty.read_with(cx, |e, _| e.renders),
+        renders(&empty, cx),
         before,
         "an overlay frame drew the empty pane again"
     );
@@ -1406,41 +1401,31 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
-    let renders = root.read_with(cx, |root, cx| {
-        root.tab_view.as_ref().unwrap().read(cx).renders
-    });
+    let drawn = tab_renders(&root, cx);
     for _ in 0..3 {
         root.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
     }
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.tab_view.as_ref().unwrap().read(cx).renders, renders);
-    });
+    assert_eq!(tab_renders(&root, cx), drawn);
     let session = root.read_with(cx, |root, _| root.session.clone().unwrap());
     cx.update(|window, cx| session.read(cx).focus_box(window, cx));
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear());
-    let renders = root.read_with(cx, |root, cx| {
-        root.tab_view.as_ref().unwrap().read(cx).renders
-    });
+    let drawn = tab_renders(&root, cx);
     cx.simulate_input("retained draft");
     cx.run_until_parked();
     assert_eq!(
         session.read_with(cx, SessionView::box_text),
         "retained draft"
     );
-    root.read_with(cx, |root, cx| {
-        assert_eq!(
-            root.tab_view.as_ref().unwrap().read(cx).renders,
-            renders,
-            "typing must reuse the tab row"
-        );
-    });
+    assert_eq!(
+        tab_renders(&root, cx),
+        drawn,
+        "typing must reuse the tab row"
+    );
     for change in 0..4 {
-        let before = root.read_with(cx, |root, cx| {
-            root.tab_view.as_ref().unwrap().read(cx).renders
-        });
+        let before = tab_renders(&root, cx);
         root.update(cx, |root, cx| {
             match change {
                 0 => {
@@ -1463,9 +1448,7 @@ fn conversation_tabs_cache_only_until_presentation_changes(cx: &mut TestAppConte
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        root.read_with(cx, |root, cx| {
-            assert!(root.tab_view.as_ref().unwrap().read(cx).renders > before);
-        });
+        assert!(tab_renders(&root, cx) > before);
     }
 }
 

@@ -842,7 +842,7 @@ mod tests {
                 root.workbench
                     .columns
                     .iter()
-                    .map(|column| root.peer_tab_views[&column.id].read(cx).renders)
+                    .map(|column| cx.view_renders(root.peer_tab_views[&column.id].entity_id()))
                     .collect::<Vec<_>>()
             })
         };
@@ -1441,7 +1441,8 @@ mod tests {
         cx.simulate_resize(ev_gui::size(px(1800.), px(900.)));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear());
-        let renders = |root: &Root, cx: &ev_gui::App| root.peer_tab_views[&2].read(cx).renders;
+        let renders =
+            |root: &Root, cx: &ev_gui::App| cx.view_renders(root.peer_tab_views[&2].entity_id());
         let before = root.read_with(cx, renders);
         root.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();

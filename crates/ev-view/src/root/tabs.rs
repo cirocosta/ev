@@ -33,8 +33,6 @@ pub(super) struct Strip {
     column: Option<u64>,
     reveal_active: bool,
     pub(super) scroll: ev_gui::ScrollHandle,
-    #[cfg(test)]
-    pub(super) renders: usize,
 }
 
 impl Strip {
@@ -52,18 +50,12 @@ impl Strip {
             column,
             reveal_active,
             scroll: ev_gui::ScrollHandle::new(),
-            #[cfg(test)]
-            renders: 0,
         }
     }
 }
 
 impl Render for Strip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        {
-            self.renders += 1;
-        }
         self.root
             .update(cx, |root, cx| {
                 if let Some(id) = self.column {

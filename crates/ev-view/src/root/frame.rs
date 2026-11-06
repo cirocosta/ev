@@ -468,8 +468,6 @@ fn overlay(view: AnyView, cover: bool) -> AnyElement {
 pub(super) struct Part {
     root: WeakEntity<Root>,
     draw: fn(&mut Root, &mut Context<Root>) -> AnyElement,
-    /// How many times it drew, for tests.
-    pub(super) renders: usize,
     _root: Subscription,
 }
 
@@ -482,7 +480,6 @@ impl Part {
         Self {
             root: root.downgrade(),
             draw,
-            renders: 0,
             _root: cx.observe(root, |_, _, cx| cx.notify()),
         }
     }
@@ -490,7 +487,6 @@ impl Part {
 
 impl Render for Part {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
         self.root
             .update(cx, self.draw)
             .unwrap_or_else(|_| div().into_any_element())
