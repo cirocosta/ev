@@ -148,6 +148,7 @@ pub enum Launch {
 
 pub struct Owner {
     pub requests: async_channel::Receiver<Request>,
+    address: SocketAddr,
     endpoint: PathBuf,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -157,7 +158,9 @@ pub struct Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
+        // only a connection wakes a blocked accept; without one, joining could hang quit.
+        let woken = TcpStream::connect_timeout(&self.address, Duration::from_millis(100)).is_ok();
+        if woken && let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
         let _ = fs::remove_file(&self.endpoint);
@@ -243,11 +246,11 @@ fn read_endpoint(path: &Path) -> io::Result<Endpoint> {
 
 fn own(scope: &Scope, lease: File) -> io::Result<Owner> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
     let token = random_token()?;
     let metadata = Endpoint {
         identity: scope.identity.clone(),
-        port: listener.local_addr()?.port(),
+        port: address.port(),
         token: token.clone(),
     };
     let bytes = serde_json::to_vec(&metadata)?;
@@ -273,21 +276,18 @@ fn own(scope: &Scope, lease: File) -> io::Result<Owner> {
     let worker = thread::Builder::new()
         .name("viewer-launches".into())
         .spawn(move || {
-            while !done.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = accept(&mut stream, &token, &send);
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => break,
+            for stream in listener.incoming() {
+                if done.load(Ordering::Acquire) {
+                    break;
                 }
+                let Ok(mut stream) = stream else { break };
+                let _ = accept(&mut stream, &token, &send);
             }
         });
     match worker {
         Ok(worker) => Ok(Owner {
             requests,
+            address,
             endpoint,
             stop,
             worker: Some(worker),
@@ -305,7 +305,6 @@ fn accept(
     token: &str,
     send: &async_channel::Sender<Request>,
 ) -> io::Result<()> {
-    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let deadline = Instant::now() + TIMEOUT;
@@ -543,6 +542,18 @@ mod tests {
                 .contains("delivery may be uncertain (not retried)")
         );
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn failed_wake_does_not_hang_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let scope = Scope::new(temp.path(), vec![]).unwrap();
+        let mut owner = owner(&scope);
+        // nothing listens on port 0, so the worker stays blocked in accept.
+        owner.address.set_port(0);
+        let endpoint = owner.endpoint.clone();
+        drop(owner);
+        assert!(!endpoint.exists());
     }
 
     #[cfg(unix)]
