@@ -115,8 +115,30 @@ impl MachineView {
         refresh: Option<feed::Refresh>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let task = feed::deliver(feed::health(server.client.clone()), cx, Self::apply);
+        let poll = feed::deliver(feed::health(server.client.clone()), cx, Self::apply);
         let memory = cx.new(|cx| MemoryPanel::new(server.client.clone(), Scope::Machine, cx));
+        let provider_metrics = cx.new(|cx| ProviderMetrics::new(server.client.clone(), cx));
+        Self::assemble(
+            server,
+            sessions,
+            refresh,
+            memory,
+            provider_metrics,
+            poll,
+            cx,
+        )
+    }
+
+    /// The view around parts that `new` runs and fixtures leave detached.
+    fn assemble(
+        server: &Server,
+        sessions: Result<std::sync::Arc<Vec<SessionInfo>>, String>,
+        refresh: Option<feed::Refresh>,
+        memory: Entity<MemoryPanel>,
+        provider_metrics: Entity<ProviderMetrics>,
+        poll: Task<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let memory_events = cx.subscribe(&memory, |_, _, open: &OpenSource, cx| {
             cx.emit(OpenSession {
                 machine: open.machine.clone(),
@@ -148,60 +170,36 @@ impl MachineView {
             session_page: 0,
             activity: None,
             report: None,
-            provider_metrics: cx.new(|cx| ProviderMetrics::new(server.client.clone(), cx)),
-            poll: task,
+            provider_metrics,
+            poll,
         }
     }
 
     /// Supplies listener ownership to render fixtures without polling a server.
     #[cfg(any(test, feature = "perf"))]
     pub(crate) fn commands_fixture(cx: &mut Context<Self>) -> Self {
-        let memory = cx.new(|_| {
-            MemoryPanel::detached(
-                ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent".into()),
-                    "fixture",
-                ),
-                Scope::Machine,
-            )
-        });
-        let memory_events = cx.subscribe(&memory, |_, _, _: &OpenSource, _| {});
-        let scroll = ev_gui::ScrollHandle::new();
-        Self {
-            sessions_anchor: ev_gui::ScrollAnchor::for_handle(scroll.clone()),
-            scroll,
-            client: ev_client::Client::new(
-                ev_client::Endpoint::Socket("/nonexistent".into()),
-                "fixture",
-            ),
-            refresh: None,
-            refreshing: false,
-            refresh_error: None,
-            refresh_task: None,
+        let client = ev_client::Client::new(
+            ev_client::Endpoint::Socket("/nonexistent".into()),
+            "fixture",
+        );
+        let memory = cx.new(|_| MemoryPanel::detached(client.clone(), Scope::Machine));
+        let provider_metrics = cx.new(|_| ProviderMetrics::detached(client.clone()));
+        let server = Server {
             machine: "fixture-machine".into(),
+            client,
+            local: false,
             host: None,
-            providers: None,
-            providers_stale: false,
             build: String::new(),
-            build_disconnected: false,
-            error: None,
-            history: History::default(),
-            commands: processes::Expanded::default(),
-            sessions: Ok(std::sync::Arc::default()),
-            work_projects: Vec::new(),
-            session_page: 0,
-            activity: None,
-            report: None,
+        };
+        Self::assemble(
+            &server,
+            Ok(std::sync::Arc::default()),
+            None,
             memory,
-            _memory_events: memory_events,
-            provider_metrics: cx.new(|_| {
-                ProviderMetrics::detached(ev_client::Client::new(
-                    ev_client::Endpoint::Socket("/nonexistent".into()),
-                    "fixture",
-                ))
-            }),
-            poll: Task::ready(()),
-        }
+            provider_metrics,
+            Task::ready(()),
+            cx,
+        )
     }
 
     fn apply(&mut self, update: Health, cx: &mut Context<Self>) {
