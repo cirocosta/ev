@@ -1162,17 +1162,13 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         let row = cx.debug_bounds("explorer-row-0").unwrap();
-        cx.simulate_mouse_down(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.run_until_parked();
+        let right_click = |cx: &mut VisualTestContext| {
+            let (button, none) = (ev_gui::MouseButton::Right, ev_gui::Modifiers::default());
+            cx.simulate_mouse_down(row.center(), button, none);
+            cx.simulate_mouse_up(row.center(), button, none);
+            cx.run_until_parked();
+        };
+        right_click(cx);
         assert!(cx.debug_bounds("entry-menu").is_some());
         view.read_with(cx, |v, cx| {
             assert!(!v.exploring.expanded.contains("folder"));
@@ -1181,33 +1177,13 @@ pub(super) mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(cx.debug_bounds("entry-menu").is_none());
-        cx.simulate_mouse_down(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.run_until_parked();
+        right_click(cx);
         let open = cx.debug_bounds("entry-open").unwrap();
         cx.simulate_click(open.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |v, _| assert!(v.exploring.expanded.contains("folder")));
         // open a fresh menu and dismiss it outside, without activating its row.
-        cx.simulate_mouse_down(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            row.center(),
-            ev_gui::MouseButton::Right,
-            ev_gui::Modifiers::default(),
-        );
-        cx.run_until_parked();
+        right_click(cx);
         let header = cx.debug_bounds("inspector-tab-Details").unwrap();
         cx.simulate_click(header.center(), ev_gui::Modifiers::default());
         cx.run_until_parked();

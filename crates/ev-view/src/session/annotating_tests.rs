@@ -425,9 +425,10 @@ async fn canceled_save_cannot_replace_a_reopened_editor(cx: &mut TestAppContext)
 }
 
 #[ev_gui::test]
-async fn removed_target_refuses_completion(cx: &mut TestAppContext) {
+async fn removed_target_refuses_completion_and_preserves_search(cx: &mut TestAppContext) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
+    start_search(&view, cx);
     let key = open_pending(&view, cx).await;
     view.update(cx, |v, cx| {
         arm(v, 100);
@@ -443,6 +444,7 @@ async fn removed_target_refuses_completion(cx: &mut TestAppContext) {
                 .any(|p| p.state == Upload::Ready(attachment("orphan")))
         );
     });
+    assert_search(&view, cx);
 }
 
 #[ev_gui::test]
@@ -738,22 +740,6 @@ async fn failed_annotation_preserves_search_and_preview(cx: &mut TestAppContext)
     });
 }
 
-#[ev_gui::test]
-async fn removed_annotation_target_preserves_search(cx: &mut TestAppContext) {
-    let (client, _requests) = server(false);
-    let (view, cx) = setup(cx, client);
-    start_search(&view, cx);
-    let key = open_pending(&view, cx).await;
-    view.update(cx, |v, cx| {
-        arm(v, 100);
-        v.remove_attachment(key, cx);
-        v.markup_saved(100, Ok(saved("orphan")), cx);
-        assert!(v.attaching.markup.is_some());
-        assert!(v.attaching.preview.is_some());
-    });
-    assert_search(&view, cx);
-}
-
 async fn annotation_blocks_pane_entrypoints(cx: &mut TestAppContext, searching: bool) {
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
@@ -810,7 +796,7 @@ async fn markup_blocks_direct_pane_entrypoints_with_search(cx: &mut TestAppConte
 }
 
 #[ev_gui::test]
-fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
+fn annotation_copy_preserves_restored_and_interrupted_attachments(cx: &mut TestAppContext) {
     let (view, cx) = setup(
         cx,
         ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
@@ -829,16 +815,7 @@ fn annotation_copy_preserves_restored_attachments(cx: &mut TestAppContext) {
             v.attaching.pending[1].state,
             Upload::Ready(attachment("copy"))
         );
-    });
-}
-
-#[ev_gui::test]
-fn annotation_copy_preserves_interrupted_uploads(cx: &mut TestAppContext) {
-    let (view, cx) = setup(
-        cx,
-        ev_client::Client::new(ev_client::Endpoint::Tcp("127.0.0.1:1".into()), "test"),
-    );
-    view.update(cx, |v, cx| {
+        v.attaching.pending.clear();
         v.attaching.restore_interrupted(&["interrupted.png".into()]);
         let (prepared, bytes, copy) = saved("copy");
         assert!(v.commit_markup(None, &prepared, bytes, copy, cx));
