@@ -507,13 +507,23 @@ fn follow_waiting(
         let mut waits = not_found_waits.iter();
         // the first replay goes over whole, once it ends.
         let mut replay = Some(Vec::new());
+        // asking again goes on from what the view holds: the client's own
+        // cursor ends with its follow. a log now shorter refuses this one,
+        // which starts the follow over through a reset.
+        let mut after = 0;
         let result = loop {
-            let result = client.follow(&session, 0, |signal| match signal {
+            let result = client.follow(&session, after, |signal| match signal {
                 // a quiet session's stream ends once its view is gone,
                 // not at its next event, which may never come.
                 Signal::KeepAlive if tx.is_closed() => ControlFlow::Break(()),
                 Signal::KeepAlive => ControlFlow::Continue(()),
                 signal => {
+                    match &signal {
+                        Signal::Event(e) if e.persisted() => after = e.seq,
+                        Signal::Unreadable(seq, _) => after = *seq,
+                        Signal::Reset => after = 0,
+                        _ => {}
+                    }
                     let message = Followed::Signal(signal);
                     match &mut replay {
                         Some(held) => {
@@ -1314,6 +1324,90 @@ mod replay_tests {
         assert!(matches!(rx.recv_blocking(), Ok(Followed::Ended(None))));
         let requests = server.join().unwrap();
         assert!(requests[1].contains("after=0 "), "{requests:?}");
+    }
+
+    /// What the follow sends, spread out, up to `count` persisted events or
+    /// a deadline, so that a follow that goes wrong fails a test's asserts.
+    fn collect(rx: &Receiver<Followed>, count: usize) -> Vec<Followed> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        while seqs(&got).len() < count && Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(message) => got.extend(Followed::flatten(vec![message])),
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        got
+    }
+
+    fn seqs(got: &[Followed]) -> Vec<u64> {
+        got.iter()
+            .filter_map(|m| match m {
+                Followed::Signal(Signal::Event(e)) if e.persisted() => Some(e.seq),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn resets(got: &[Followed]) -> usize {
+        (got.iter())
+            .filter(|m| matches!(m, Followed::Signal(Signal::Reset)))
+            .count()
+    }
+
+    /// A first replay of two events, through its live frame.
+    fn replayed() -> String {
+        format!(
+            "{}\n{}\n{}\n",
+            session(),
+            message(),
+            line(r#"{"time":"TIME","type":"live","live":{}}"#)
+        )
+    }
+
+    /// A follow past its replay asks again from the last event it
+    /// delivered: a 404 from a proxy in front of the server does not make
+    /// it replay the log onto a view that holds it.
+    #[test]
+    fn a_404_on_a_reconnect_keeps_the_cursor() {
+        let (client, server) = answer(vec![stream(&replayed()), not_found(), stream(&event(3))]);
+
+        let rx = super::follow(client, "s".into());
+        let got = collect(&rx, 3);
+        drop(rx);
+
+        assert_eq!(seqs(&got), [1, 2, 3]);
+        assert_eq!(resets(&got), 0);
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains("after=2 "), "{requests:?}");
+        assert!(requests[2].contains("after=2 "), "{requests:?}");
+    }
+
+    /// The log stays the authority: a server whose log is shorter than the
+    /// cursor refuses it, and the follow starts over through a reset.
+    #[test]
+    fn a_retry_past_the_end_of_the_log_resets() {
+        let body = r#"{"error":"the log is shorter","code":"cursor"}"#;
+        let shorter = format!(
+            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let (client, server) = answer(vec![
+            stream(&replayed()),
+            not_found(),
+            shorter,
+            stream(&(session() + "\n")),
+        ]);
+
+        let rx = super::follow(client, "s".into());
+        let got = collect(&rx, 3);
+        drop(rx);
+
+        assert_eq!(seqs(&got), [1, 2, 1]);
+        assert_eq!(resets(&got), 1);
+        let requests = server.join().unwrap();
+        assert!(requests[2].contains("after=2 "), "{requests:?}");
+        assert!(requests[3].contains("after=0 "), "{requests:?}");
     }
 
     /// A session that never appears ends the follow, as missing, once the
