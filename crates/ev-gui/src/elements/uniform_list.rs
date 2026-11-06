@@ -147,33 +147,11 @@ impl Element for UniformList {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let max_items = self.item_count;
-        let item_size = self.measure_item(None, window, cx);
         let layout_id =
             self.interactivity
-                .request_layout(global_id, window, cx, |style, window, _| {
+                .request_layout(global_id, window, cx, |style, window, cx| {
                     window.with_text_style(style.text_style().cloned(), |window| {
-                        window.request_measured_layout(
-                            style,
-                            move |known_dimensions, available_space, _window, _cx| {
-                                let desired_height = item_size.height * max_items;
-                                let width = known_dimensions.width.unwrap_or(match available_space
-                                    .width
-                                {
-                                    AvailableSpace::Definite(x) => x,
-                                    AvailableSpace::MinContent | AvailableSpace::MaxContent => {
-                                        item_size.width
-                                    }
-                                });
-                                let height = match available_space.height {
-                                    AvailableSpace::Definite(height) => desired_height.min(height),
-                                    AvailableSpace::MinContent | AvailableSpace::MaxContent => {
-                                        desired_height
-                                    }
-                                };
-                                size(width, height)
-                            },
-                        )
+                        window.request_layout(style, None, cx)
                     })
                 });
 
@@ -394,5 +372,44 @@ impl UniformList {
 impl InteractiveElement for UniformList {
     fn interactivity(&mut self) -> &mut crate::Interactivity {
         &mut self.interactivity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px, uniform_list,
+    };
+
+    struct Tall;
+
+    impl Render for Tall {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = |range: std::ops::Range<usize>, _: &mut Window, _: &mut _| {
+                range.map(|_| div().h(px(20.))).collect::<Vec<_>>()
+            };
+            div().size_full().flex().flex_col().child(
+                div().flex_1().child(
+                    uniform_list("rows", 1000, rows)
+                        .size_full()
+                        .debug_selector(|| "rows".into()),
+                ),
+            )
+        }
+    }
+
+    /// The list takes the room it is given and scrolls, however much it holds.
+    #[crate::test]
+    fn a_long_list_stays_within_a_flex_parent(cx: &mut TestAppContext) {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| Tall))
+                .unwrap()
+        });
+        let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+        cx.run_until_parked();
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let list = cx.debug_bounds("rows").unwrap();
+        assert_eq!(list.size.height, viewport.height);
     }
 }
