@@ -143,8 +143,6 @@ pub struct Shortcuts {
     focus_loss: Option<Subscription>,
     intercepted: bool,
     _subscriptions: Vec<Subscription>,
-    #[cfg(test)]
-    child_bounds: std::rc::Rc<std::cell::RefCell<Vec<ev_gui::Bounds<ev_gui::Pixels>>>>,
 }
 
 impl Shortcuts {
@@ -180,8 +178,6 @@ impl Shortcuts {
             focus_loss: None,
             intercepted: false,
             _subscriptions: subscriptions,
-            #[cfg(test)]
-            child_bounds: std::rc::Rc::default(),
         }
     }
 
@@ -496,13 +492,7 @@ impl Render for Shortcuts {
             owner.error.clone().unwrap_or_default()
         };
         let query = self.search.read(cx).text().to_lowercase();
-        let content = div();
-        #[cfg(test)]
-        let content = content.on_children_prepainted({
-            let bounds = self.child_bounds.clone();
-            move |children, _, _| *bounds.borrow_mut() = children
-        });
-        let mut content = content.id("shortcuts").size_full().flex().flex_col().gap_3().p_4()
+        let mut content = div().id("shortcuts").size_full().flex().flex_col().gap_3().p_4()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
             // the search editor binds Tab before raw key handlers run.
@@ -518,7 +508,7 @@ impl Render for Shortcuts {
             }))
             .child("Keyboard Shortcuts")
             .child("Single-stroke shortcuts in ev-view only. Record, then Save or Cancel. Escape can be recorded.")
-            .child(div().flex_shrink_0().child(self.search.clone()))
+            .child(div().flex_shrink_0().debug_selector(|| "shortcuts-search".into()).child(self.search.clone()))
             .child(div().child(status).child(self.button(0, "reload-shortcuts".into(), "Retry / Reload", cx)));
 
         if self.recording.is_some() {
