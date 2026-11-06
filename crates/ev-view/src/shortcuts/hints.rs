@@ -4,9 +4,8 @@ use super::{
     model::{CATALOG, Overrides, effective},
 };
 use ev_gui::{App, SharedString};
-use std::borrow::Cow;
 
-pub fn key(id: &str, cx: &App) -> Option<Cow<'static, str>> {
+pub fn key(id: &str, cx: &App) -> Option<String> {
     if cx.has_global::<Shared>() {
         key_with(id, &cx.global::<Shared>().0.read(cx).active)
     } else {
@@ -14,9 +13,9 @@ pub fn key(id: &str, cx: &App) -> Option<Cow<'static, str>> {
     }
 }
 
-fn key_with(id: &str, values: &Overrides) -> Option<Cow<'static, str>> {
+fn key_with(id: &str, values: &Overrides) -> Option<String> {
     let entry = CATALOG.iter().find(|entry| entry.id == id)?;
-    effective(entry, values).map(|key| Cow::Owned(label(key)))
+    effective(entry, values).map(label)
 }
 
 fn label(key: &str) -> String {
@@ -59,10 +58,7 @@ pub fn composer(empty: bool, voice: bool, dictating: bool, cx: &App) -> SharedSt
     }
 }
 
-fn composer_with(
-    send: Option<Cow<'static, str>>,
-    queue: Option<Cow<'static, str>>,
-) -> SharedString {
+fn composer_with(send: Option<String>, queue: Option<String>) -> SharedString {
     if send.as_deref() == Some("Enter") && queue.as_deref() == Some("Cmd-Enter") {
         return "Enter to send, Cmd-Enter to queue".into();
     }
@@ -108,7 +104,7 @@ pub fn takeover(id: &str, what: &str, fallback: &str, cx: &App) -> String {
     takeover_with(key(id, cx), what, fallback)
 }
 
-fn takeover_with(key: Option<Cow<'static, str>>, what: &str, fallback: &str) -> String {
+fn takeover_with(key: Option<String>, what: &str, fallback: &str) -> String {
     key.map_or_else(
         || format!("{fallback} to take control and {what}."),
         |k| format!("Press {k} again to take control and {what}."),

@@ -30,9 +30,7 @@ pub fn actions(cx: &App) -> Vec<(&'static str, String, Box<dyn ev_gui::Action>)>
         .iter()
         .filter(|entry| !entry.composer && entry.id != "app.palette")
         .map(|entry| {
-            let key = hints::key(entry.id, cx)
-                .map(std::borrow::Cow::into_owned)
-                .unwrap_or_default();
+            let key = hints::key(entry.id, cx).unwrap_or_default();
             // only the action is used here, including for unbound entries.
             let action = (entry.binding)(entry.default.unwrap_or("cmd-e"))
                 .action()
