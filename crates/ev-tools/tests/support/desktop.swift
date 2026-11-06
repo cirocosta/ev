@@ -10,6 +10,7 @@ var clicks = 0
 var rowCount = 100
 var sample = 0
 var downs = 0
+var keyDowns = 0
 var drags = 0
 var ups = 0
 var drops = 0
@@ -55,6 +56,14 @@ let dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .l
 }
 
 _ = dragMonitor
+/// the keyboard detector: counts key downs that actually reach this app, so a
+/// guarded dispatch that lands in the wrong window is visible in the state.
+let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+    keyDowns += 1
+    return event
+}
+
+_ = keyMonitor
 let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
     MainActor.assumeIsolated {
         let grow = root.appendingPathComponent("large-tree")
@@ -85,7 +94,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         }
         let selection = (window.firstResponder as? NSTextView)?.selectedRange() ?? NSRange(location: 0, length: 0)
         sample += 1
-        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount, "downs": downs, "drags": drags, "ups": ups, "drops": drops]
+        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount, "downs": downs, "keyDowns": keyDowns, "drags": drags, "ups": ups, "drops": drops]
         if let bytes = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
             try? bytes.write(to: root.appendingPathComponent("state.json"), options: .atomic)
         }
