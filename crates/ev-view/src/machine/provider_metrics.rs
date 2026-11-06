@@ -40,7 +40,7 @@ pub(super) struct ProviderMetrics {
     detail: String,
     error: Option<String>,
     received: bool,
-    select_window: Option<std::sync::Arc<std::sync::Mutex<&'static str>>>,
+    select_window: Option<std::sync::mpsc::Sender<&'static str>>,
     poll: Task<()>,
     controls: Option<[ev_gui::FocusHandle; 3]>,
 }
@@ -74,8 +74,8 @@ impl ProviderMetrics {
         self.start(cx);
     }
     fn start(&mut self, cx: &mut Context<Self>) {
-        let (updates, selection) = feed::provider_metrics(self.client.clone(), self.window);
-        self.select_window = Some(selection);
+        let (updates, select) = feed::provider_metrics(self.client.clone(), self.window);
+        self.select_window = Some(select);
         self.poll = feed::deliver(updates, cx, Self::apply);
     }
     fn select(&mut self, window: &'static str, cx: &mut Context<Self>) {
@@ -87,8 +87,8 @@ impl ProviderMetrics {
         self.received = false;
         self.error = None;
         self.detail.clear();
-        if let Some(selection) = &self.select_window {
-            *selection.lock().expect("metrics selection lock") = window;
+        if let Some(select) = &self.select_window {
+            let _ = select.send(window);
         }
         cx.notify();
     }
@@ -450,12 +450,12 @@ mod tests {
     ) {
         let entity = cx.new(|_| view());
         entity.update(cx, |view, cx| {
-            let selection = std::sync::Arc::new(std::sync::Mutex::new("15m"));
-            view.select_window = Some(selection.clone());
+            let (select, selected) = std::sync::mpsc::channel();
+            view.select_window = Some(select);
             view.received = true;
             view.rows.push(Row::default());
             view.select("1h", cx);
-            assert_eq!(*selection.lock().unwrap(), "1h");
+            assert_eq!(selected.try_recv().unwrap(), "1h");
             assert!(view.rows.is_empty());
             assert!(!view.received);
             view.accept(feed::ProviderMetricsUpdate {

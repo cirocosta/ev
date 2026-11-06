@@ -22,6 +22,7 @@ use ev_protocol::Version;
 
 const LIST_EVERY: Duration = Duration::from_secs(5);
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
+const METRICS_EVERY: Duration = Duration::from_secs(3);
 const DISCOVER_EVERY: Duration = Duration::from_secs(60);
 /// How far back a machine's activity goes.
 const ACTIVITY_WINDOW: &str = "1h";
@@ -360,7 +361,7 @@ pub struct Health {
 pub fn health(client: Client) -> Receiver<Health> {
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || {
-        loop {
+        while !tx.is_closed() {
             let info = client.info();
             // a machine that cannot answer cannot say what it did either.
             let activity = match &info {
@@ -648,40 +649,31 @@ pub(crate) struct ProviderMetricsUpdate {
     pub result: Result<ev_client::provider_metrics::ProviderMetrics, Error>,
 }
 
-/// One bounded worker per panel; selection changes reuse it, and receiver drop
-/// ends polling after the current timeout-bounded client request.
+/// One bounded worker per panel; a selection wakes it to ask again, and
+/// dropping the selection sender ends polling after the current
+/// timeout-bounded client request.
 pub(crate) fn provider_metrics(
     client: Client,
-    window: &'static str,
-) -> (
-    Receiver<ProviderMetricsUpdate>,
-    Arc<std::sync::Mutex<&'static str>>,
-) {
+    mut window: &'static str,
+) -> (Receiver<ProviderMetricsUpdate>, mpsc::Sender<&'static str>) {
     let (tx, rx) = async_channel::bounded(1);
-    let selection = Arc::new(std::sync::Mutex::new(window));
-    let selected = selection.clone();
+    let (select, selected) = mpsc::channel();
     thread::spawn(move || {
-        while !tx.is_closed() {
-            let window = *selected.lock().expect("metrics selection lock");
-            let result = client.provider_metrics(window);
-            if tx
-                .send_blocking(ProviderMetricsUpdate { window, result })
-                .is_err()
-            {
-                return;
-            }
-            for _ in 0..30 {
-                if tx.is_closed() {
-                    return;
-                }
-                if *selected.lock().expect("metrics selection lock") != window {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
+        while tx
+            .send_blocking(ProviderMetricsUpdate {
+                window,
+                result: client.provider_metrics(window),
+            })
+            .is_ok()
+        {
+            match selected.recv_timeout(METRICS_EVERY) {
+                Ok(next) => window = selected.try_iter().last().unwrap_or(next),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     });
-    (rx, selection)
+    (rx, select)
 }
 
 /// Hands each message of a feed to the view, until the view or the
@@ -923,6 +915,22 @@ mod tests {
                 .unwrap_err()
                 .contains("closed")
         );
+    }
+
+    #[test]
+    fn metrics_selection_wakes_the_worker_and_its_drop_stops_it() {
+        let (updates, select) = provider_metrics(
+            Client::new(Endpoint::Socket("/nonexistent".into()), "t"),
+            "15m",
+        );
+        assert_eq!(updates.recv_blocking().unwrap().window, "15m");
+        let asked = Instant::now();
+        select.send("1h").unwrap();
+        assert_eq!(updates.recv_blocking().unwrap().window, "1h");
+        drop(select);
+        assert!(updates.recv_blocking().is_err(), "the worker must stop");
+        // both happened without waiting out a polling interval.
+        assert!(asked.elapsed() < METRICS_EVERY);
     }
 
     fn ids(m: &MachineSessions) -> Vec<String> {
