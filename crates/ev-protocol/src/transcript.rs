@@ -1252,10 +1252,7 @@ impl Transcript {
         if let Some(item) = source_item {
             // the fold accepts only consecutive sequences, so this dense index
             // is bounded by the number of events, never by an untrusted cursor.
-            if let Ok(seq) = usize::try_from(seq) {
-                self.sources.resize(seq + 1, None);
-                self.sources[seq] = Some((entry, item));
-            }
+            self.set_source(seq, (entry, item));
             if let Some(input_seq) = input_seq.and_then(|seq| usize::try_from(seq).ok()) {
                 self.sources[input_seq] = Some((entry, item));
             }
@@ -1295,10 +1292,7 @@ impl Transcript {
         let Some(approval) = e.approval.as_deref().cloned() else {
             return;
         };
-        if let Some(turn) = self.entries.iter_mut().rev().find_map(|e| match e {
-            Entry::Turn(t) => Some(t),
-            Entry::Note(_) | Entry::Setup(_) => None,
-        }) {
+        if let Some(turn) = self.entries.iter_mut().rev().find_map(turn_of_mut) {
             turn.items.push(Item::Approval {
                 time: e.time,
                 approval,
@@ -1316,10 +1310,7 @@ impl Transcript {
             .entries
             .iter_mut()
             .rev()
-            .filter_map(|e| match e {
-                Entry::Turn(t) => Some(t),
-                Entry::Note(_) | Entry::Setup(_) => None,
-            })
+            .filter_map(turn_of_mut)
             .flat_map(|t| t.items.iter_mut().rev())
         {
             if let Item::Approval {
@@ -1473,6 +1464,13 @@ fn shows(result: &ToolResult, d: &crate::DelegationState) -> bool {
 }
 
 fn turn_of(entry: &Entry) -> Option<&Turn> {
+    match entry {
+        Entry::Turn(turn) => Some(turn),
+        Entry::Setup(_) | Entry::Note(_) => None,
+    }
+}
+
+fn turn_of_mut(entry: &mut Entry) -> Option<&mut Turn> {
     match entry {
         Entry::Turn(turn) => Some(turn),
         Entry::Setup(_) | Entry::Note(_) => None,
