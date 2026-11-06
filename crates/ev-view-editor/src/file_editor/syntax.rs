@@ -100,9 +100,9 @@ impl Language {
             Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
-            Self::JavaScript | Self::Jsx | Self::TypeScript | Self::Tsx => {
-                self.javascript_grammar()
-            }
+            Self::JavaScript | Self::Jsx => tree_sitter_javascript::LANGUAGE.into(),
+            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Self::Json => tree_sitter_json::LANGUAGE.into(),
             Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             Self::Shell => tree_sitter_bash::LANGUAGE.into(),
@@ -111,8 +111,14 @@ impl Language {
     }
 
     fn query(self) -> String {
+        let js = tree_sitter_javascript::HIGHLIGHT_QUERY;
+        let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
+        let ts = tree_sitter_typescript::HIGHLIGHTS_QUERY;
         match self {
-            Self::JavaScript | Self::Jsx | Self::TypeScript | Self::Tsx => self.javascript_query(),
+            Self::JavaScript => js.into(),
+            Self::Jsx => format!("{js}\n{jsx}"),
+            Self::TypeScript => format!("{js}\n{ts}"),
+            Self::Tsx => format!("{js}\n{jsx}\n{ts}"),
             Self::Go => tree_sitter_go::HIGHLIGHTS_QUERY.into(),
             Self::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY.into(),
             Self::Python => tree_sitter_python::HIGHLIGHTS_QUERY.into(),
@@ -120,25 +126,6 @@ impl Language {
             Self::Yaml => tree_sitter_yaml::HIGHLIGHTS_QUERY.into(),
             Self::Shell => tree_sitter_bash::HIGHLIGHT_QUERY.into(),
             Self::Markdown => tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.into(),
-        }
-    }
-
-    fn javascript_grammar(self) -> tree_sitter::Language {
-        match self {
-            Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-            _ => tree_sitter_javascript::LANGUAGE.into(),
-        }
-    }
-
-    fn javascript_query(self) -> String {
-        let js = tree_sitter_javascript::HIGHLIGHT_QUERY;
-        let jsx = tree_sitter_javascript::JSX_HIGHLIGHT_QUERY;
-        match self {
-            Self::Jsx => format!("{js}\n{jsx}"),
-            Self::TypeScript => format!("{js}\n{}", tree_sitter_typescript::HIGHLIGHTS_QUERY),
-            Self::Tsx => format!("{js}\n{jsx}\n{}", tree_sitter_typescript::HIGHLIGHTS_QUERY),
-            _ => js.into(),
         }
     }
 }
@@ -233,22 +220,13 @@ impl Edit {
                 && old_text.is_char_boundary(range.end)
         );
         let start_position = point(&old_text[..range.start]);
-        let inserted_end = point(inserted);
-        let new_end_position = Point::new(
-            start_position.row + inserted_end.row,
-            if inserted_end.row == 0 {
-                start_position.column + inserted_end.column
-            } else {
-                inserted_end.column
-            },
-        );
         let input = InputEdit {
             start_byte: range.start,
             old_end_byte: range.end,
             new_end_byte: range.start + inserted.len(),
             start_position,
             old_end_position: advance_point(start_position, &old_text[range.clone()]),
-            new_end_position,
+            new_end_position: advance_point(start_position, inserted),
         };
         Self {
             range,
