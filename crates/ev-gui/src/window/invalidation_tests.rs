@@ -515,3 +515,32 @@ fn a_drag_ending_restores_cursors_in_every_window(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn quads(cx: &mut VisualTestContext) -> usize {
+    cx.update(|window, _| window.rendered_frame.scene.quads.len())
+}
+
+/// A target's highlight goes when the files leave, though its view is cached.
+#[ev_gui::test]
+fn a_file_drag_leaving_clears_the_highlight(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let target = body(
+            |_| {
+                div()
+                    .size_full()
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(rgb(0xff0000)))
+                    .on_drop(|_: &ExternalPaths, _, _| {})
+            },
+            cx,
+        );
+        Root(vec![target])
+    });
+    cx.simulate_event(FileDropEvent::Entered {
+        position: point(px(50.), px(25.)),
+        paths: ExternalPaths::default(),
+    });
+    assert_eq!(quads(cx), 1);
+    cx.simulate_event(FileDropEvent::Exited);
+    draw(cx);
+    assert_eq!(quads(cx), 0);
+}
