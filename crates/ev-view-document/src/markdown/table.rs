@@ -208,7 +208,7 @@ impl Widths {
         if m.head.len() != head.len() {
             m.head = head
                 .iter()
-                .map(|cell| measure(cell, Face::Medium, head_text))
+                .map(|cell| measure(cell, Face::MEDIUM, head_text))
                 .collect();
             m.rows.clear();
         }
@@ -221,7 +221,7 @@ impl Widths {
             let widths = (
                 len,
                 row.iter()
-                    .map(|c| measure(c, Face::Regular, cell_text))
+                    .map(|c| measure(c, Face::default(), cell_text))
                     .collect(),
             );
             if i < m.rows.len() {
@@ -330,44 +330,40 @@ fn fit_with_cap(natural: &[Size], room: f32, cap: f32) -> Vec<f32> {
 
 /// The faces of the bundled fonts that tables set text in: bold is
 /// medium, and code is mono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Face {
-    Regular,
-    Italic,
-    Medium,
-    Mono,
-    MonoMedium,
-    MonoItalic,
-    MonoMediumItalic,
-    MediumItalic,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Face {
+    mono: bool,
+    medium: bool,
+    italic: bool,
 }
 
 impl Face {
+    const MEDIUM: Face = Face {
+        mono: false,
+        medium: true,
+        italic: false,
+    };
+
     fn font(self) -> ev_gui::Font {
-        let (family, weight, style) = match self {
-            Face::Regular => (theme::SANS, FontWeight::NORMAL, FontStyle::Normal),
-            Face::Italic => (theme::SANS, FontWeight::NORMAL, FontStyle::Italic),
-            Face::Medium => (theme::SANS, FontWeight::MEDIUM, FontStyle::Normal),
-            Face::Mono => (theme::MONO, FontWeight::NORMAL, FontStyle::Normal),
-            Face::MonoMedium => (theme::MONO, FontWeight::MEDIUM, FontStyle::Normal),
-            Face::MonoItalic => (theme::MONO, FontWeight::NORMAL, FontStyle::Italic),
-            Face::MonoMediumItalic => (theme::MONO, FontWeight::MEDIUM, FontStyle::Italic),
-            Face::MediumItalic => (theme::SANS, FontWeight::MEDIUM, FontStyle::Italic),
-        };
         ev_gui::Font {
-            weight,
-            style,
-            ..ev_gui::font(family)
+            weight: if self.medium {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::NORMAL
+            },
+            style: if self.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            ..ev_gui::font(if self.mono { theme::MONO } else { theme::SANS })
         }
     }
 
     /// The advance of an average character in ems, for when no text
     /// system measures, as in tests.
     fn average(self) -> f32 {
-        match self {
-            Face::Regular | Face::Italic => 0.56,
-            _ => 0.6,
-        }
+        if self.mono || self.medium { 0.6 } else { 0.56 }
     }
 }
 
@@ -437,23 +433,19 @@ fn measure(cell: &Inline, base: Face, size: f32) -> Size {
     })
 }
 
+/// Whether `span` covers the character of `cell` at byte `at`.
+fn has(cell: &Inline, at: usize, span: Span) -> bool {
+    cell.spans
+        .iter()
+        .any(|(range, s)| *s == span && range.contains(&at))
+}
+
 /// The face of the character of `cell` at byte `at`.
 fn face_at(cell: &Inline, at: usize, base: Face) -> Face {
-    let styled = |span| {
-        cell.spans
-            .iter()
-            .any(|(range, s)| *s == span && range.contains(&at))
-    };
-    let strong = styled(Span::Strong) || base == Face::Medium;
-    match (styled(Span::Code), strong, styled(Span::Emphasis)) {
-        (true, true, true) => Face::MonoMediumItalic,
-        (true, true, false) => Face::MonoMedium,
-        (true, false, true) => Face::MonoItalic,
-        (true, false, false) => Face::Mono,
-        (false, true, true) => Face::MediumItalic,
-        (false, true, false) => Face::Medium,
-        (false, false, true) => Face::Italic,
-        (false, false, false) => base,
+    Face {
+        mono: has(cell, at, Span::Code),
+        medium: base.medium || has(cell, at, Span::Strong),
+        italic: has(cell, at, Span::Emphasis),
     }
 }
 
@@ -473,13 +465,8 @@ fn cell_text(cell: &Inline, text: SharedString, base: Face, color: Rgba) -> Styl
         .windows(2)
         .map(|w| {
             let at = w[0];
-            let has = |span| {
-                cell.spans
-                    .iter()
-                    .any(|(range, s)| *s == span && range.contains(&at))
-            };
             let face = face_at(cell, at, base);
-            let color = if has(Span::Link) {
+            let color = if has(cell, at, Span::Link) {
                 theme::link()
             } else {
                 color
@@ -490,7 +477,7 @@ fn cell_text(cell: &Inline, text: SharedString, base: Face, color: Rgba) -> Styl
                 color: color.into(),
                 background_color: None,
                 underline: None,
-                strikethrough: has(Span::Strike).then_some(StrikethroughStyle {
+                strikethrough: has(cell, at, Span::Strike).then_some(StrikethroughStyle {
                     thickness: px(1.),
                     ..Default::default()
                 }),
@@ -592,9 +579,9 @@ pub(super) fn render(
     };
     let row = |cells: &[Inline], header: bool, rule_below: bool| {
         let (base, color, size) = if header {
-            (Face::Medium, theme::muted(), head_text)
+            (Face::MEDIUM, theme::muted(), head_text)
         } else {
-            (Face::Regular, theme::text(), cell_text)
+            (Face::default(), theme::text(), cell_text)
         };
         crate::border::single(
             div()
@@ -1001,9 +988,18 @@ mod html_style_tests {
             ],
             links: Vec::new(),
         };
-        assert_eq!(face_at(&cell, 0, Face::Regular), Face::Mono);
-        let face = face_at(&cell, 3, Face::Regular);
-        assert_eq!(face, Face::MonoMediumItalic);
+        let base = Face::default();
+        let mono = Face { mono: true, ..base };
+        assert_eq!(face_at(&cell, 0, base), mono);
+        let face = face_at(&cell, 3, base);
+        assert_eq!(
+            face,
+            Face {
+                mono: true,
+                medium: true,
+                italic: true,
+            }
+        );
         assert_eq!(face.font().family.as_ref(), theme::MONO);
         assert_eq!(face.font().weight, FontWeight::MEDIUM);
         assert_eq!(face.font().style, FontStyle::Italic);
@@ -1019,8 +1015,8 @@ mod html_style_tests {
             ..Inline::default()
         };
         assert_eq!(
-            measure(&one, Face::Regular, 13.5),
-            measure(&many, Face::Regular, 13.5)
+            measure(&one, Face::default(), 13.5),
+            measure(&many, Face::default(), 13.5)
         );
     }
 }
