@@ -108,11 +108,7 @@ pub(super) struct Starting {
 impl EventEmitter<Action> for Starting {}
 
 impl Starting {
-    fn new(title: String, path: Option<&str>, cx: &mut Context<Self>) -> Self {
-        Self::with_composer(title, path, None, cx)
-    }
-
-    fn with_composer(
+    fn new(
         title: String,
         path: Option<&str>,
         composer: Option<Entity<crate::session::SessionView>>,
@@ -587,12 +583,8 @@ impl Root {
                 .update(cx, |view, cx| view.prepare_empty(&origin.images, cx));
         }
         let view = cx.new(|cx| {
-            let mut view = match &origin {
-                Some(origin) => {
-                    Starting::with_composer(title.clone(), path, Some(origin.view.clone()), cx)
-                }
-                None => Starting::new(title.clone(), path, cx),
-            };
+            let composer = origin.as_ref().map(|origin| origin.view.clone());
+            let mut view = Starting::new(title.clone(), path, composer, cx);
             view.queued = initial;
             view
         });
@@ -1103,7 +1095,8 @@ mod tests {
 
     #[ev_gui::test]
     fn draft_editor_uses_the_setup_window_and_restores_focus(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Starting::new("New session".into(), None, None, cx));
         view.update(cx, |view, cx| {
             view.editor
                 .update(cx, |_, cx| cx.emit(EditorEvent::EditDraft));
@@ -1123,7 +1116,7 @@ mod tests {
     #[ev_gui::test]
     fn draft_editor_keeps_setup_status_above_it(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut view = Starting::new("New session".into(), Some("/work"), cx);
+            let mut view = Starting::new("New session".into(), Some("/work"), None, cx);
             view.set(State::Failed, "Setup failed", cx);
             view.path_open = true;
             view.edit_draft(cx);
@@ -1189,7 +1182,8 @@ mod tests {
 
     #[ev_gui::test]
     fn setup_status_and_composer_stay_centered(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, cx| Starting::new("New session".into(), None, cx));
+        let (_, cx) =
+            cx.add_window_view(|_, cx| Starting::new("New session".into(), None, None, cx));
         for width in [1800., 700.] {
             cx.simulate_resize(ev_gui::size(px(width), px(800.)));
             cx.run_until_parked();
@@ -1207,7 +1201,7 @@ mod tests {
     #[test]
     fn queue_keeps_one_message_and_the_next_draft() {
         let mut cx = TestAppContext::single();
-        let view = cx.new(|cx| Starting::new("New session".into(), None, cx));
+        let view = cx.new(|cx| Starting::new("New session".into(), None, None, cx));
         view.update(&mut cx, |view, cx| {
             view.editor
                 .update(cx, |e, cx| e.set_text("/plan first", cx));

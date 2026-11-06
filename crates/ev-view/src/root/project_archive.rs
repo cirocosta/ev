@@ -200,7 +200,7 @@ impl Root {
         };
         if let Some(tree) = batch.jobs.pop_front() {
             let owner = tree[0].0.clone();
-            self.begin_frozen_archive_review(&owner, tree, Some(&batch.clients), cx);
+            self.prepare_archive(&owner, tree, Some(&batch.clients), false, cx);
             self.project_archive = Some(batch);
             return;
         }

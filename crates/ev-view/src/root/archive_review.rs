@@ -116,12 +116,6 @@ fn archive_targets(
 }
 
 impl Root {
-    fn reconcile_archive_readback(&mut self, key: &Key, stored: ev_client::SessionInfo) {
-        if let Some(session) = self.listed_mut(key) {
-            *session = stored;
-        }
-    }
-
     pub(super) fn archive_review_visible(&self, cx: &ev_gui::App) -> bool {
         self.archive_review.as_ref().is_some_and(|view| {
             let view = view.read(cx);
@@ -168,20 +162,10 @@ impl Root {
 
     pub(super) fn begin_archive_review(&mut self, key: &Key, cx: &mut Context<Self>) {
         let tree = self.archive_tree(key);
-        self.begin_frozen_archive_review(key, tree, None, cx);
+        self.prepare_archive(key, tree, None, false, cx);
     }
 
-    pub(super) fn begin_frozen_archive_review(
-        &mut self,
-        key: &Key,
-        tree: Vec<(Key, ev_client::SessionInfo)>,
-        clients: Option<&std::collections::HashMap<String, Client>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.prepare_archive(key, tree, clients, false, cx);
-    }
-
-    fn prepare_archive(
+    pub(super) fn prepare_archive(
         &mut self,
         key: &Key,
         tree: Vec<(Key, ev_client::SessionInfo)>,
@@ -407,7 +391,9 @@ impl Root {
                     applied.owner_known = true;
                     applied.stored_review.clone_from(&stored.review);
                 }
-                self.reconcile_archive_readback(&key, stored);
+                if let Some(session) = self.listed_mut(&key) {
+                    *session = stored;
+                }
             }
             match result {
                 Ok(()) if cleanup_only => applied.completed.push(key),
@@ -1243,7 +1229,7 @@ pub(super) mod tests {
                 keep_workspace: false,
                 complete: false,
             });
-            root.reconcile_archive_readback(&key, stored.clone());
+            *root.listed_mut(&key).unwrap() = stored.clone();
             root.archive_review = None;
             root.begin_archive_review(&key, cx);
             let review = root.archive_review.as_ref().unwrap().read(cx);
