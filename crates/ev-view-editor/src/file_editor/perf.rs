@@ -124,8 +124,8 @@ fn editor_visual_block(cx: &mut App) -> Vec<Sample> {
         .map(|_| {
             let start = Timer::start();
             window
-                .update(cx, |editor, _, cx| {
-                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(22.))), cx);
+                .update(cx, |editor, window, cx| {
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(22.))), window, cx);
                 })
                 .unwrap();
             start.stop() + bench::draw(cx, window)
@@ -143,8 +143,8 @@ fn editor_scroll(cx: &mut App) -> Vec<Sample> {
             let dy = if i < FRAMES / 2 { -22. } else { 22. };
             let start = Timer::start();
             window
-                .update(cx, |editor, _, cx| {
-                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                .update(cx, |editor, window, cx| {
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), window, cx);
                 })
                 .unwrap();
             start.stop() + bench::draw(cx, window)
@@ -300,8 +300,8 @@ fn syntax_scroll(cx: &mut App, highlighted: bool) -> Vec<Sample> {
             let dy = if i < FRAMES / 2 { -22. } else { 22. };
             let start = Timer::start();
             window
-                .update(cx, |editor, _, cx| {
-                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), cx);
+                .update(cx, |editor, window, cx| {
+                    editor.scroll(ScrollDelta::Pixels(point(px(0.), px(dy))), window, cx);
                 })
                 .unwrap();
             syntax_ready(cx, window, highlighted);
@@ -380,7 +380,7 @@ fn syntax_frame_change(cx: &mut App, window: WindowHandle<FileEditor>, scrolling
                 // 100 steps of 16 rows stay near line 10,000 in the 1 MiB fixture.
                 let step = editor.line_height * 16.;
                 let dy = if i < FRAMES / 2 { -step } else { step };
-                editor.scroll(ScrollDelta::Pixels(point(px(0.), dy)), cx);
+                editor.scroll(ScrollDelta::Pixels(point(px(0.), dy)), window, cx);
             } else {
                 let key = if i % 40 == 39 { "\n" } else { "x" };
                 editor.replace_text_in_range(None, key, window, cx);

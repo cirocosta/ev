@@ -69,14 +69,16 @@ fn compact_type_keeps_scrolled_unicode_hit_testing_aligned(cx: &mut TestAppConte
         editor.move_to(81, cx);
     });
     cx.run_until_parked();
-    editor.update(cx, |editor, cx| {
-        editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-25.))), cx);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.scroll(ScrollDelta::Pixels(point(px(0.), px(-25.))), window, cx);
+        });
     });
     cx.run_until_parked();
-    let target = row.len() * 2 + 81;
+    let target = row.len() + 81;
     let at = editor.read_with(cx, |editor, _| {
-        assert!(editor.horizontal > 0);
-        assert_eq!(editor.offset, px(5.));
+        assert_eq!(editor.first_line, 0);
+        assert_eq!(editor.offset, px(25.));
         let shaped = editor.shaped.as_ref().unwrap();
         let at = shaped.bounds.origin + shaped.position(target) + point(px(0.), px(10.));
         assert!(shaped.bounds.contains(&at));

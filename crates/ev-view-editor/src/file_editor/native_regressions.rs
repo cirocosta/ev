@@ -208,6 +208,7 @@ fn unchanged_viewport_height_preserves_intentional_scroll(cx: &mut ev_gui::TestA
             e.viewport_height = window.line_height() * 3.;
             e.line_height = window.line_height();
             e.first_line = 10;
+            e.reveal_pending = false;
         });
         let mut element = FileEditorElement {
             editor: editor.clone(),
@@ -249,7 +250,11 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
         editor.update(cx, |editor, cx| {
             editor.first_line = 10;
             editor.offset = px(0.);
-            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-3.), px(-7.))), cx);
+            editor.scroll(
+                ev_gui::ScrollDelta::Pixels(point(px(-3.), px(-7.))),
+                window,
+                cx,
+            );
             let at = editor.buffer.row_start(13);
             editor.move_to(at, cx);
             assert_eq!(
@@ -277,27 +282,18 @@ fn reveal_uses_pixel_height_without_discarding_partial_rows_or_wheel_offsets(
         editor.update(cx, |editor, cx| {
             editor.scroll(
                 ev_gui::ScrollDelta::Pixels(point(px(-3.), -height * 10. - px(7.))),
+                window,
                 cx,
             );
         });
         let scrolled = {
             let editor = editor.read(cx);
-            (
-                editor.first_line,
-                editor.offset,
-                editor.horizontal,
-                editor.horizontal_rest,
-            )
+            (editor.first_line, editor.offset)
         };
         paint(height * 4. - px(10.), window, cx);
         let editor = editor.read(cx);
         assert_eq!(
-            (
-                editor.first_line,
-                editor.offset,
-                editor.horizontal,
-                editor.horizontal_rest
-            ),
+            (editor.first_line, editor.offset,),
             scrolled,
             "ordinary prepaint must not undo intentional wheel scrolling"
         );
@@ -425,57 +421,25 @@ fn empty_delete_motion_preserves_native_clipboard(cx: &mut ev_gui::TestAppContex
 }
 
 #[ev_gui::test]
-fn horizontal_wheel_stays_within_visible_text(cx: &mut ev_gui::TestAppContext) {
-    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("short\n".repeat(100), 1, cx));
+fn horizontal_wheel_does_not_move_wrapped_text(cx: &mut ev_gui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("wide ".repeat(300), 1, cx));
     cx.simulate_resize(size(px(400.), px(300.)));
     cx.run_until_parked();
-    editor.update(cx, |editor, cx| {
-        editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-1000.), px(-20.))), cx);
-        assert_eq!(editor.horizontal, 0);
-        assert_eq!(editor.horizontal_rest, px(0.));
-        assert!(editor.first_line > 0);
-    });
-    editor.update(cx, |editor, cx| editor.replace("wide ".repeat(30), 1, cx));
-    cx.run_until_parked();
-    editor.update(cx, |editor, cx| {
-        editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-1000.), px(0.))), cx);
-        assert!(editor.horizontal > 0);
-    });
-    cx.simulate_resize(size(px(2000.), px(300.)));
-    cx.run_until_parked();
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.horizontal, 0);
-        assert_eq!(editor.horizontal_rest, px(0.));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let before = (editor.first_line, editor.offset);
+            editor.scroll(
+                ev_gui::ScrollDelta::Pixels(point(px(-1000.), px(0.))),
+                window,
+                cx,
+            );
+            assert_eq!((editor.first_line, editor.offset), before);
+        });
     });
 }
 
 #[ev_gui::test]
-fn horizontal_overflow_handles_tabs_unicode_and_truncated_lines(cx: &mut ev_gui::TestAppContext) {
-    for (text, overflow) in [
-        (String::new(), false),
-        ("a\t😀e\u{301}z".into(), false),
-        ("a\t😀e\u{301}z".repeat(40), true),
-        ("x".repeat(1000), true),
-    ] {
-        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 1, cx));
-        cx.simulate_resize(size(px(400.), px(300.)));
-        cx.run_until_parked();
-        editor.update(cx, |editor, cx| {
-            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-40.), px(0.))), cx);
-            assert_eq!(editor.horizontal > 0, overflow);
-        });
-        editor.update(cx, |editor, cx| editor.replace("short".into(), 1, cx));
-        cx.run_until_parked();
-        editor.update(cx, |editor, cx| {
-            editor.scroll(ev_gui::ScrollDelta::Pixels(point(px(-100.), px(0.))), cx);
-            assert_eq!(editor.horizontal, 0);
-            assert_eq!(editor.horizontal_rest, px(0.));
-        });
-    }
-}
-
-#[ev_gui::test]
-fn horizontal_clamp_keeps_the_end_of_line_insert_caret_visible(cx: &mut ev_gui::TestAppContext) {
+fn wrapping_keeps_the_end_of_line_insert_caret_visible(cx: &mut ev_gui::TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("x".repeat(80), 1, cx));
     cx.run_until_parked();
     let width = editor.read_with(cx, |editor, _| {

@@ -169,8 +169,6 @@ fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContex
     editor.update(cx, |e, cx| {
         e.first_line = 50;
         e.offset = px(7.);
-        e.horizontal = 3;
-        e.horizontal_rest = px(2.);
         e.reveal_pending = false;
         e.set_find_state(
             crate::find::State {
@@ -183,10 +181,7 @@ fn passive_find_transfer_keeps_source_cursor_and_viewport(cx: &mut TestAppContex
     settle(&editor, cx);
     editor.read_with(cx, |e, _| {
         assert_eq!(e.cursor(), 0);
-        assert_eq!(
-            (e.first_line, e.offset, e.horizontal, e.horizontal_rest),
-            (50, px(7.), 3, px(2.))
-        );
+        assert_eq!((e.first_line, e.offset), (50, px(7.)));
         assert_eq!(e.search.ranges.len(), 2);
     });
 }
@@ -287,8 +282,6 @@ fn native_search_cancel_restores_exact_offscreen_view_and_query(cx: &mut TestApp
         e.selected = 0..0;
         e.first_line = 50;
         e.offset = px(7.);
-        e.horizontal = 3;
-        e.horizontal_rest = px(2.);
         e.reveal_pending = false;
     });
     cx.simulate_input("/line");
@@ -299,8 +292,6 @@ fn native_search_cancel_restores_exact_offscreen_view_and_query(cx: &mut TestApp
         assert_eq!(e.cursor(), 0);
         assert_eq!(e.first_line, 50);
         assert_eq!(e.offset, px(7.));
-        assert_eq!(e.horizontal, 3);
-        assert_eq!(e.horizontal_rest, px(2.));
         assert_eq!(e.search.status(), "/hit  1/2");
         assert!(!e.dirty());
     });

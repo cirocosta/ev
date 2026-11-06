@@ -16,8 +16,6 @@ struct Origin {
     cursor: usize,
     first_line: usize,
     offset: ev_gui::Pixels,
-    horizontal: usize,
-    horizontal_rest: ev_gui::Pixels,
 }
 
 struct Request {
@@ -321,8 +319,6 @@ impl FileEditor {
             cursor: self.cursor(),
             first_line: self.first_line,
             offset: self.offset,
-            horizontal: self.horizontal,
-            horizontal_rest: self.horizontal_rest,
         });
         let input = cx.new(|cx| Editor::new("Search", cx).single_line().find_input());
         self.search.subscriptions = vec![
@@ -417,8 +413,6 @@ impl FileEditor {
         self.selected = origin.cursor..origin.cursor;
         self.first_line = origin.first_line;
         self.offset = origin.offset;
-        self.horizontal = origin.horizontal;
-        self.horizontal_rest = origin.horizontal_rest;
         self.reveal_pending = false;
     }
 
