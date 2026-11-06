@@ -312,6 +312,13 @@ mod tests {
                 matches!(body(&call, None), Body::Command { command: original, .. } if original == command)
             );
         }
+        // an experiment's row shows its command, not the hypothesis `hint` returns.
+        let experiment = ToolCall {
+            name: "experiment".into(),
+            arguments: json!({"command": "printf exact", "hypothesis": "all bytes remain"}),
+            ..shell("")
+        };
+        assert_eq!(shell_hint(&experiment), "printf exact");
     }
 
     #[test]
@@ -409,12 +416,12 @@ mod tests {
     }
 
     #[test]
-    fn machine_output_falls_back_as_a_whole() {
+    fn machine_rows_read_the_whole_output_or_fall_back() {
         let call = ToolCall {
             name: "machines".into(),
             ..shell("")
         };
-        let result = ToolResult {
+        let mut result = ToolResult {
             seq: 0,
             time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
             text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
@@ -429,20 +436,6 @@ mod tests {
         assert_eq!(body(&call, Some(&result)), Body::Text(result.text.clone()));
         assert!(!rows[0].summary.contains("load"));
         assert!(!rows[0].summary.contains("/work"));
-    }
-
-    #[test]
-    fn malformed_machine_output_falls_back_as_a_whole() {
-        let call = ToolCall {
-            name: "machines".into(),
-            ..shell("")
-        };
-        let mut result = ToolResult {
-            seq: 0,
-            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
-            text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
-            failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
-        };
         for text in [
             "",
             "xps\n",
@@ -457,20 +450,6 @@ mod tests {
             result.text = text.into();
             assert!(machines(&call, Some(&result)).is_none(), "{text:?}");
         }
-    }
-
-    #[test]
-    fn failed_or_non_machine_output_falls_back_as_a_whole() {
-        let call = ToolCall {
-            name: "machines".into(),
-            ..shell("")
-        };
-        let mut result = ToolResult {
-            seq: 0,
-            time: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").unwrap(),
-            text: "xps (this machine)\n  linux/amd64, 16 CPUs, load 0.0, 3.0 GiB free, 0 running sessions, dir /work\ntokyo\n  offline\n".into(),
-            failed: false, interrupted: false, skipped: false, facts: None, run: None, attachments: None,
-        };
         result.text = "xps\n  offline\n".into();
         result.failed = true;
         assert!(machines(&call, Some(&result)).is_none());

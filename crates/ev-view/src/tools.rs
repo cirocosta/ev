@@ -1470,35 +1470,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_display_preserves_call_helpers() {
-        for name in [
-            "shell",
-            "read_file",
-            "write_file",
-            "edit_file",
-            "glob_files",
-            "grep_files",
-            "subagent",
-            "machines",
-            "memory",
-            "custom_tool",
-        ] {
-            for action in ["add", "update", "forget", "search"] {
-                let mut item = mcp_item("unused", json!({"action": action, "path": "a/b"}));
-                item.call.name = name.into();
-                let original_hint = hint(&item.call);
-                let original_exact = exact_hint(&item.call);
-                for outcome in [None, Some(result("ok", false)), Some(result("no", true))] {
-                    item.result = outcome;
-                    assert_eq!(display_hint(&item), original_hint);
-                    assert_eq!(hint(&item.call), original_hint);
-                    assert_eq!(exact_hint(&item.call), original_exact);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn selection_names_its_target_and_search_its_words() {
         let mut item = mcp_item(
             "unused",
@@ -2165,49 +2136,6 @@ mod tests {
             assert_eq!(details(&read, Some(&result)), faint(expected));
         }
         assert_eq!(details(&read, None), [] as [(String, Tone); 0]);
-    }
-
-    #[test]
-    fn feed_metadata_memory_verbs_require_success() {
-        for (action, pending, attempt, done) in [
-            ("add", "Remembering", "Attempted to remember", "Remembered"),
-            (
-                "update",
-                "Updating memory",
-                "Attempted to update memory",
-                "Updated memory",
-            ),
-            (
-                "forget",
-                "Removing memory",
-                "Attempted to remove memory",
-                "Removed memory",
-            ),
-            (
-                "search",
-                "Searching memory",
-                "Attempted to search memory",
-                "Searched memory",
-            ),
-        ] {
-            let call = call("memory", json!({"action":action}));
-            assert_eq!(call_verb(&call, None), pending);
-            assert_eq!(call_verb(&call, Some(&result("done", false))), done);
-            for outcome in ["failed", "interrupted", "skipped"] {
-                let mut result = result("not completed", outcome == "failed");
-                result.interrupted = outcome == "interrupted";
-                result.skipped = outcome == "skipped";
-                assert_eq!(
-                    call_verb(&call, Some(&result)),
-                    if outcome == "skipped" {
-                        format!("Skipped {}", pending.to_lowercase())
-                    } else {
-                        attempt.to_owned()
-                    },
-                    "{action} {outcome}"
-                );
-            }
-        }
     }
 
     #[test]

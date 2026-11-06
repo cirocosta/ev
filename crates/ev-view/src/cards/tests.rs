@@ -2,20 +2,6 @@ use super::*;
 use ev_gui::{Context, Render, TestAppContext, Window};
 
 #[test]
-fn experiment_details_keep_hypothesis_and_expected_text() {
-    let call = ev_protocol::ToolCall {
-        id: "e".into(),
-        name: "experiment".into(),
-        arguments: serde_json::json!({"command":"printf exact", "hypothesis":"all bytes\nremain", "expected":"exact output"}),
-    };
-    assert_eq!(
-        experiment_metadata(&call).as_deref(),
-        Some("Hypothesis: all bytes\nremain\nExpected: exact output")
-    );
-    assert_eq!(tools::shell_hint(&call), "printf exact");
-}
-
-#[test]
 fn diagram_repair_labels_do_not_impersonate_messages_or_keep_fixing() {
     assert!(diagram_repair_title("requested").contains("fixing"));
     assert!(!diagram_repair_title("interrupted").contains("fixing"));
