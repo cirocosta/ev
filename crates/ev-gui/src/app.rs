@@ -1200,6 +1200,17 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// Ends the active drag, if any. A frame drawn during it holds no cursor
+    /// requests or hover styles but shows drag-over styles, and any window
+    /// can have drawn one, so every window paints anew.
+    pub(crate) fn end_drag(&mut self) -> Option<AnyDrag> {
+        let drag = self.active_drag.take();
+        if drag.is_some() {
+            self.refresh_windows();
+        }
+        drag
+    }
+
     /// Obtain a new [`FocusHandle`], which allows you to track and manipulate the keyboard focus
     /// for elements rendered within this window.
     #[track_caller]

@@ -408,3 +408,110 @@ fn activation_redraws_only_its_readers(cx: &mut TestAppContext) {
         assert_eq!(after[2], before[2], "an unrelated view is reused");
     }
 }
+
+fn drag_files_in_and_out(cx: &mut VisualTestContext) {
+    cx.simulate_event(FileDropEvent::Entered {
+        position: point(px(50.), px(25.)),
+        paths: ExternalPaths::default(),
+    });
+    cx.simulate_event(FileDropEvent::Exited);
+}
+
+/// What a drag paints holds no cursor requests, and crossing an element
+/// draws nothing: the frames must not outlive the drag.
+#[ev_gui::test]
+fn a_file_drag_leaving_restores_cursors_on_hover(cx: &mut TestAppContext) {
+    let (_, cx) =
+        cx.add_window_view(|_, cx| Root(vec![body(|_| div().size_full().cursor_pointer(), cx)]));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    drag_files_in_and_out(cx);
+    cx.simulate_mouse_move(point(px(300.), px(25.)), None, Default::default());
+    cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
+    assert_eq!(
+        *cx.test_platform.active_cursor.lock(),
+        CursorStyle::PointingHand
+    );
+}
+
+/// Activation draws only its readers, so it repairs nothing either: as when
+/// a drag goes back out to the Finder and a click returns to the window.
+#[ev_gui::test]
+fn a_file_drag_leaving_restores_cursors_on_activation(cx: &mut TestAppContext) {
+    let (_, cx) =
+        cx.add_window_view(|_, cx| Root(vec![body(|_| div().size_full().cursor_pointer(), cx)]));
+    drag_files_in_and_out(cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(
+        *cx.test_platform.active_cursor.lock(),
+        CursorStyle::PointingHand
+    );
+}
+
+/// A drag is the app's, so a window it never touched can draw during it: a
+/// source's cursor then covers that window until the view draws again.
+#[ev_gui::test]
+fn a_drag_ending_restores_cursors_in_every_window(cx: &mut TestAppContext) {
+    let other = cx.add_window(|_, cx| Root(vec![body(|_| div().size_full().cursor_pointer(), cx)]));
+    let mut other_cx = VisualTestContext::from_window(*other, cx);
+    let view = other
+        .update(&mut other_cx, |root, _, _| root.0[0].entity_id())
+        .unwrap();
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let source = body(
+            |_| {
+                div().size_full().child(
+                    div()
+                        .id("source")
+                        .size_full()
+                        .cursor_col_resize()
+                        .on_drag(Dragged, |drag, _, _, cx| cx.new(|_| drag.clone())),
+                )
+            },
+            cx,
+        );
+        let target = body(
+            |_| {
+                div()
+                    .size_full()
+                    .cursor_pointer()
+                    .on_drop(|_: &Dragged, _, _| {})
+            },
+            cx,
+        );
+        Root(vec![source, target])
+    });
+    // released over the source the drag just ends, over the target it drops.
+    for release in [point(px(50.), px(25.)), point(px(150.), px(25.))] {
+        let left = Some(MouseButton::Left);
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
+        cx.simulate_mouse_down(
+            point(px(50.), px(25.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        cx.simulate_mouse_move(point(px(60.), px(25.)), left, Default::default());
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+        cx.update(|_, cx| cx.notify(view));
+        cx.simulate_mouse_up(release, MouseButton::Left, Default::default());
+        assert!(!cx.update(|_, cx| cx.has_active_drag()));
+
+        cx.simulate_mouse_move(point(px(150.), px(25.)), None, Default::default());
+        assert_eq!(
+            *cx.test_platform.active_cursor.lock(),
+            CursorStyle::PointingHand,
+            "the window with the drag"
+        );
+        other_cx.update(|window, _| window.activate_window());
+        other_cx.run_until_parked();
+        other_cx.simulate_mouse_move(point(px(300.), px(25.)), None, Default::default());
+        other_cx.simulate_mouse_move(point(px(50.), px(25.)), None, Default::default());
+        assert_eq!(
+            *other_cx.test_platform.active_cursor.lock(),
+            CursorStyle::PointingHand,
+            "the window that drew during it"
+        );
+    }
+}

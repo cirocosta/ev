@@ -1898,12 +1898,10 @@ impl Interactivity {
                         for (drop_state_type, listener) in &drop_listeners {
                             if *drop_state_type == drag_state_type {
                                 let drag = cx
-                                    .active_drag
-                                    .take()
+                                    .end_drag()
                                     .expect("checked for type drag state type above");
 
                                 listener(drag.value.as_ref(), window, cx);
-                                window.refresh();
                                 cx.stop_propagation();
                             }
                         }

@@ -3331,7 +3331,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Exited => {
-                    cx.active_drag.take();
+                    cx.end_drag();
                     PlatformInput::FileDrop(FileDropEvent::Exited)
                 }
             },
@@ -3377,10 +3377,7 @@ impl Window {
                 // the drag's start repainted every view with its listeners.
                 self.invalidator.set_dirty(true);
             } else if event.is::<MouseUpEvent>() {
-                // If this was a mouse up event, cancel the active drag and redraw
-                // the window.
-                cx.active_drag = None;
-                self.refresh();
+                cx.end_drag();
             }
         }
     }

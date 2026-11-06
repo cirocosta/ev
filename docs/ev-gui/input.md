@@ -224,6 +224,7 @@ mouse up over the target when the dragged value is a `T`. Mouse up clears the dr
 anywhere, for resize handles. Files dragged in from Finder arrive as
 `FileDropEvent`s, which `dispatch_event` turns into an `ExternalPaths`
 drag, moves and a mouse up, so `on_drop::<ExternalPaths>` receives them.
+Files that leave the window end the drag without a drop.
 
 ## Example: ev-view's draft editor
 
