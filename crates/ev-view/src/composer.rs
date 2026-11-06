@@ -1013,23 +1013,6 @@ fn metadata(
         .child(actions.flex_none().ml_auto())
 }
 
-#[cfg(test)]
-fn footer(
-    control: &Control,
-    send_disabled: bool,
-    send: OnClick,
-    pickers: ev_gui::Div,
-    hint: Hint,
-) -> ev_gui::Div {
-    metadata(
-        control,
-        pickers,
-        hint,
-        action_row(None, submit_button(control, send_disabled, send, None)),
-        None,
-    )
-}
-
 /// `top` above `below`, a line apart; either may be empty.
 pub fn stack(top: &str, below: &str) -> String {
     match (top.trim_end(), below.trim()) {
@@ -1086,6 +1069,22 @@ pub fn center(column: ev_gui::Div) -> AnyElement {
 mod tests {
     use super::*;
     use ev_gui::{Context, IntoElement, Render, TestAppContext, Window};
+
+    fn footer(
+        control: &Control,
+        send_disabled: bool,
+        send: OnClick,
+        pickers: ev_gui::Div,
+        hint: Hint,
+    ) -> ev_gui::Div {
+        metadata(
+            control,
+            pickers,
+            hint,
+            action_row(None, submit_button(control, send_disabled, send, None)),
+            None,
+        )
+    }
 
     #[test]
     fn modes_follow_exact_commands_then_active_session_state() {

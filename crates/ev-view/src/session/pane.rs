@@ -979,7 +979,7 @@ mod tests {
         let drawn = renders(&view, cx);
         cx.simulate_mouse_move(bounds.center(), None, ev_gui::Modifiers::default());
         cx.run_until_parked();
-        view.read_with(cx, |view, _| assert_eq!(view.forking_row(), Some(row)));
+        view.read_with(cx, |view, _| assert_eq!(view.forking.row, Some(row)));
         let [bar, transcript, inspector] = renders(&view, cx);
         assert_eq!([bar, inspector], [drawn[0], drawn[2]]);
         assert!(transcript > drawn[1]);
@@ -998,7 +998,7 @@ mod tests {
             ev_gui::Modifiers::default(),
         );
         cx.run_until_parked();
-        view.read_with(cx, |view, _| assert_eq!(view.forking_row(), None));
+        view.read_with(cx, |view, _| assert_eq!(view.forking.row, None));
     }
 
     /// Text frames of a streaming answer draw the transcript again, and

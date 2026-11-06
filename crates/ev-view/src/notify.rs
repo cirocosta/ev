@@ -139,11 +139,6 @@ impl Items {
         self.list
             .sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     }
-
-    #[cfg(test)]
-    pub fn list(&self) -> &[Notification] {
-        &self.list
-    }
 }
 
 impl Inbox {
@@ -935,9 +930,9 @@ pub(crate) mod tests {
             items.apply(NotifySignal::Upsert(Box::new(quiet))),
             Vec::<String>::new()
         );
-        assert_eq!(items.list()[0].id, "subagents/a", "newest first");
+        assert_eq!(items.list[0].id, "subagents/a", "newest first");
         items.apply(NotifySignal::Remove("session/a".into()));
-        assert_eq!(items.list().len(), 2);
+        assert_eq!(items.list.len(), 2);
         // after a reconnect, what changed while away raises.
         let again = items.apply(NotifySignal::Snapshot(vec![note("session/c", "w", 6)]));
         assert_eq!(again, ["session/c"]);

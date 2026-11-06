@@ -763,7 +763,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         let before = rows(root);
         change(root);
         let kept = rows(root);
-        root.forests.clear();
+        root.forests.0.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
     };
@@ -784,7 +784,7 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         let fork = root.listed(&("mac".into(), "fork".into())).unwrap().clone();
         root.seen.mark("mac", &fork);
         let kept = rows(root);
-        root.forests.clear();
+        root.forests.0.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
         let relist = |root: &mut Root, change: &dyn Fn(&mut [SessionInfo])| {
@@ -801,13 +801,13 @@ fn kept_forests_follow_every_input(cx: &mut TestAppContext) {
         }
         assert_eq!(before, rows(root));
         assert!(Rc::ptr_eq(&trees, &shape(root)), "the trees stand");
-        root.forests.clear();
+        root.forests.0.clear();
         assert_eq!(before, rows(root));
         // a listing that keeps every origin keeps the trees.
         let before = rows(root);
         relist(root, &|sessions| sessions[2].status = "approval".into());
         let kept = rows(root);
-        root.forests.clear();
+        root.forests.0.clear();
         assert_eq!(kept, rows(root));
         assert_ne!(kept, before);
         changes(root, &|root| {

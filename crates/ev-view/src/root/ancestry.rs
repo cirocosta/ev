@@ -44,12 +44,6 @@ struct Kept {
 }
 
 impl Cache {
-    /// Forgets every forest.
-    #[cfg(test)]
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
-    }
-
     /// The forest of `entries`, the scope named `scope` at change
     /// `listing` of the listing: the one kept when it still applies, or
     /// else a new one, kept.

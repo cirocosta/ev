@@ -178,7 +178,7 @@ fn project_choices_and_search_keep_their_catalog_precedence(cx: &mut TestAppCont
         machines.push(remote);
         root.replace_listing(Ok(machines.clone()));
         root.sync_session_filters(cx);
-        let choices = root.session_filters.read(cx).project_choices();
+        let choices = &root.session_filters.read(cx).projects;
         assert!(choices.contains(&("\0project:shared".into(), "Active last".into())));
         root.session_filter_event(&Event::Query("archived first".into()), cx);
         assert_eq!(ids(root).len(), 2);
@@ -215,7 +215,7 @@ fn project_choices_deduplicate_ids_not_names_and_normalize_empty_associations(
             })
             .into());
         root.sync_session_filters(cx);
-        let choices = root.session_filters.read(cx).project_choices();
+        let choices = &root.session_filters.read(cx).projects;
         assert_eq!(
             choices
                 .iter()

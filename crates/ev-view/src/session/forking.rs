@@ -20,7 +20,7 @@ pub(super) struct Forking {
     pub(super) reveal: Option<u64>,
     /// The transcript row under the pointer: only its message builds a
     /// fork control, so other rows pay nothing for it.
-    row: Option<usize>,
+    pub(super) row: Option<usize>,
 }
 
 impl Default for Forking {
@@ -174,11 +174,6 @@ impl SessionView {
                 ))
                 .into_any_element(),
         )
-    }
-
-    #[cfg(test)]
-    pub(super) fn forking_row(&self) -> Option<usize> {
-        self.forking.row
     }
 
     /// Notes the row under the pointer at `y`, keeping the hovered row
