@@ -33,6 +33,9 @@ pub struct Transcript {
     /// The subagent calls: the server delegates only those, so only
     /// they show delegations.
     spawns: Vec<Spawn>,
+    /// The call of each delegation in the state, which every tool result
+    /// looks up.
+    delegation_calls: rustc_hash::FxHashSet<String>,
     /// Evidence navigation indexes, derived alongside visible message items.
     sources: Vec<Option<(usize, usize)>>,
     /// Locations of incoming notes, retained so delivery updates the receipt.
@@ -549,7 +552,7 @@ impl Transcript {
                     self.met(MemoryUse::new(&v.fact));
                 }
             }
-            crate::TYPE_DELEGATION => self.overlay_delegations(e.time),
+            crate::TYPE_DELEGATION => self.delegation(e),
             crate::TYPE_CODEMODE_CALL => {
                 if let Some(c) = &e.codemode_call {
                     self.nested_call(e.seq, e.time, c);
@@ -986,12 +989,7 @@ impl Transcript {
         let remembers = m.memory.is_some() || m.facts.as_ref().is_some_and(|f| f.memory.is_some());
         let memory = remembers.then(|| m.clone());
         // a spawn's result shows its delegation's latest state.
-        let spawn = m.role == ROLE_TOOL
-            && self
-                .state
-                .delegations
-                .iter()
-                .any(|d| d.call == m.tool_call_id);
+        let spawn = m.role == ROLE_TOOL && self.delegation_calls.contains(&m.tool_call_id);
         self.add_message(seq, time, m);
         if let Some(m) = memory {
             self.index_memory(&m);
@@ -1262,6 +1260,14 @@ impl Transcript {
                 self.sources[input_seq] = Some((entry, item));
             }
         }
+    }
+
+    fn delegation(&mut self, e: &Event) {
+        // only a start adds a delegation.
+        if let Some(d) = e.delegation.as_ref().filter(|d| d.action == "start") {
+            self.delegation_calls.insert(d.call.clone());
+        }
+        self.overlay_delegations(e.time);
     }
 
     fn overlay_delegations(&mut self, time: Time) {

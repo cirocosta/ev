@@ -650,10 +650,12 @@ impl State {
         {
             self.plan = Some(plan.clone());
         }
-        if let Some(child) = self
-            .delegations
-            .iter_mut()
-            .find(|d| d.child == message.delegation)
+        // a folded delegation always names its child, so most messages skip this.
+        if !message.delegation.is_empty()
+            && let Some(child) = self
+                .delegations
+                .iter_mut()
+                .find(|d| d.child == message.delegation)
         {
             child.delivered = true;
         }
