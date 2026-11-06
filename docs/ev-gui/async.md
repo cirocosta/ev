@@ -253,12 +253,10 @@ See [testing.md](testing.md) for the test contexts themselves.
 
 ## Blocking
 
-`BackgroundExecutor::block(fut)` polls a future on the current thread,
-parking between wakeups; `block_with_timeout(d, fut)` gives up after
-`d` and returns the unfinished future as `Err`. `App::shutdown` uses
-it to give `on_app_quit` futures `SHUTDOWN_TIMEOUT` (100 ms).
-`scoped(|scope| ..)` is an `async fn`: it spawns borrowing futures and
-returns a future that completes once all of them finish.
+`BackgroundExecutor::block_with_timeout(d, fut)` polls a future on the
+current thread, parking between wakeups, gives up after `d` and returns
+the unfinished future as `Err`. `App::shutdown` uses it to give
+`on_app_quit` futures `SHUTDOWN_TIMEOUT` (100 ms).
 
 ## Pitfalls
 
@@ -275,5 +273,4 @@ returns a future that completes once all of them finish.
   finish: the queue only drains when the main thread returns to the
   run loop.
 - In tests, a future waiting on something outside the dispatcher (a
-  real thread, a socket) makes `block` panic with "parked with nothing
-  left to run" unless the test calls `allow_parking()`.
+  real thread, a socket) panics with "parked with nothing left to run".

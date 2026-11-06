@@ -1,7 +1,6 @@
 use crate::PlatformDispatcher;
 use crate::util::post_inc;
 use async_task::Runnable;
-use parking::Unparker;
 use parking_lot::Mutex;
 use rand::prelude::*;
 use rustc_hash::FxHashMap as HashMap;
@@ -30,10 +29,8 @@ struct TestDispatcherState {
     time: Duration,
     is_main_thread: bool,
     next_id: TestDispatcherId,
-    allow_parking: bool,
     waiting_hint: Option<String>,
     block_on_ticks: RangeInclusive<usize>,
-    last_parked: Option<Unparker>,
 }
 
 impl TestDispatcher {
@@ -47,10 +44,8 @@ impl TestDispatcher {
             start_time: Instant::now(),
             is_main_thread: true,
             next_id: TestDispatcherId(1),
-            allow_parking: false,
             waiting_hint: None,
             block_on_ticks: 0..=1000,
-            last_parked: None,
         };
 
         TestDispatcher {
@@ -143,18 +138,6 @@ impl TestDispatcher {
         while self.tick(false) {}
     }
 
-    pub fn parking_allowed(&self) -> bool {
-        self.state.lock().allow_parking
-    }
-
-    pub fn allow_parking(&self) {
-        self.state.lock().allow_parking = true
-    }
-
-    pub fn forbid_parking(&self) {
-        self.state.lock().allow_parking = false
-    }
-
     pub fn set_waiting_hint(&self, msg: Option<String>) {
         self.state.lock().waiting_hint = msg
     }
@@ -163,29 +146,10 @@ impl TestDispatcher {
         self.state.lock().waiting_hint.clone()
     }
 
-    pub fn rng(&self) -> StdRng {
-        self.state.lock().random.clone()
-    }
-
     pub fn gen_block_on_ticks(&self) -> usize {
         let mut lock = self.state.lock();
         let block_on_ticks = lock.block_on_ticks.clone();
         lock.random.random_range(block_on_ticks)
-    }
-    pub fn unpark_last(&self) {
-        self.state
-            .lock()
-            .last_parked
-            .take()
-            .as_ref()
-            .map(Unparker::unpark);
-    }
-
-    pub fn set_unparker(&self, unparker: Unparker) {
-        let last = { self.state.lock().last_parked.replace(unparker) };
-        if let Some(last) = last {
-            last.unpark();
-        }
     }
 }
 
@@ -211,7 +175,6 @@ impl PlatformDispatcher for TestDispatcher {
 
     fn dispatch(&self, runnable: Runnable) {
         self.state.lock().background.push(runnable);
-        self.unpark_last();
     }
 
     fn dispatch_on_main_thread(&self, runnable: Runnable) {
@@ -221,7 +184,6 @@ impl PlatformDispatcher for TestDispatcher {
             .entry(self.id)
             .or_default()
             .push_back(runnable);
-        self.unpark_last();
     }
 
     fn dispatch_after(&self, duration: std::time::Duration, runnable: Runnable) {

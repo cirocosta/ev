@@ -53,7 +53,6 @@ fn generate_test_function(
                         ));
                         cx_teardowns.extend(quote!(
                             dispatcher.run_until_parked();
-                            #cx_varname.executor().forbid_parking();
                             #cx_varname.quit();
                             dispatcher.run_until_parked();
                         ));
@@ -101,11 +100,11 @@ fn generate_test_function(
                             ));
                             inner_fn_args.extend(quote!(&mut #cx_varname_lock,));
                             cx_teardowns.extend(quote!(
-                                    drop(#cx_varname_lock);
-                                    dispatcher.run_until_parked();
-                                    #cx_varname.update(|cx| { cx.background_executor().forbid_parking(); cx.quit(); });
-                                    dispatcher.run_until_parked();
-                                ));
+                                drop(#cx_varname_lock);
+                                dispatcher.run_until_parked();
+                                #cx_varname.update(|cx| cx.quit());
+                                dispatcher.run_until_parked();
+                            ));
                             continue;
                         }
                         Some("TestAppContext") => {
@@ -115,7 +114,6 @@ fn generate_test_function(
                             ));
                             cx_teardowns.extend(quote!(
                                 dispatcher.run_until_parked();
-                                #cx_varname.executor().forbid_parking();
                                 #cx_varname.quit();
                                 dispatcher.run_until_parked();
                             ));

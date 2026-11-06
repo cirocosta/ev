@@ -81,13 +81,10 @@ The controls you use, on `cx.executor()` or the contexts:
 - `advance_clock(duration)` runs until parked, fires every timer due within
   `duration` in order (running until parked after each), and leaves the
   clock at the target time.
-- `tick()` runs one task; `rng()` returns the seeded RNG.
-- While an async test or `block` waits on a future and nothing can run,
-  the executor jumps the clock to the next timer, but only while parking is
-  forbidden (the default). With no timer left it panics with "parked with
-  nothing left to run", plus the `set_waiting_hint` text. `allow_parking()`
-  makes it park the thread instead, so a test can wait for work outside
-  ev-gui, such as real disk I/O; ev-view never needs it.
+- `tick()` runs one task.
+- While an async test waits on a future and nothing can run, the executor
+  jumps the clock to the next timer. With no timer left it panics with
+  "parked with nothing left to run", plus the `set_waiting_hint` text.
 
 Because one RNG orders every task, an interleaving bug that a seed exposes
 recurs on every run of that seed.

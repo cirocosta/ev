@@ -1,6 +1,5 @@
 use crate::PlatformDispatcher;
 use async_task::Runnable;
-use futures::channel::mpsc;
 use smol::prelude::*;
 use std::mem::ManuallyDrop;
 use std::panic::Location;
@@ -8,7 +7,6 @@ use std::thread::{self, ThreadId};
 use std::{
     fmt::Debug,
     marker::PhantomData,
-    mem,
     pin::Pin,
     rc::Rc,
     sync::Arc,
@@ -19,9 +17,6 @@ use waker_fn::waker_fn;
 
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering::SeqCst;
-
-#[cfg(any(test, feature = "test-support"))]
-use rand::rngs::StdRng;
 
 /// A pointer to the executor that is currently running,
 /// for spawning background tasks.
@@ -128,16 +123,6 @@ impl BackgroundExecutor {
         }
     }
 
-    /// Block the current thread until the given future resolves.
-    /// Consider using `block_with_timeout` instead.
-    pub fn block<R>(&self, future: impl Future<Output = R>) -> R {
-        if let Ok(value) = self.block_internal(true, future, None) {
-            value
-        } else {
-            unreachable!()
-        }
-    }
-
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) fn block_internal<Fut: Future>(
         &self,
@@ -190,8 +175,6 @@ impl BackgroundExecutor {
     ) -> Result<Fut::Output, impl Future<Output = Fut::Output> + use<Fut>> {
         use std::sync::atomic::AtomicBool;
 
-        use parking::Parker;
-
         let mut future = Box::pin(future);
         if timeout == Some(Duration::ZERO) {
             return Err(future);
@@ -206,17 +189,10 @@ impl BackgroundExecutor {
             usize::MAX
         };
 
-        let parker = Parker::new();
-        let unparker = parker.unparker();
-
         let awoken = Arc::new(AtomicBool::new(false));
         let waker = waker_fn({
             let awoken = awoken.clone();
-            let unparker = unparker.clone();
-            move || {
-                awoken.store(true, SeqCst);
-                unparker.unpark();
-            }
+            move || awoken.store(true, SeqCst)
         });
         let mut cx = std::task::Context::from_waker(&waker);
 
@@ -234,18 +210,14 @@ impl BackgroundExecutor {
                             continue;
                         }
 
-                        if !dispatcher.parking_allowed() {
-                            if dispatcher.advance_clock_to_next_delayed() {
-                                continue;
-                            }
-                            let mut waiting_message = String::new();
-                            if let Some(waiting_hint) = dispatcher.waiting_hint() {
-                                waiting_message = format!("\n  waiting on: {}\n", waiting_hint);
-                            }
-                            panic!("parked with nothing left to run{waiting_message}",)
+                        if dispatcher.advance_clock_to_next_delayed() {
+                            continue;
                         }
-                        dispatcher.set_unparker(unparker.clone());
-                        parker.park();
+                        let mut waiting_message = String::new();
+                        if let Some(waiting_hint) = dispatcher.waiting_hint() {
+                            waiting_message = format!("\n  waiting on: {}\n", waiting_hint);
+                        }
+                        panic!("parked with nothing left to run{waiting_message}",)
                     }
                 }
             }
@@ -260,23 +232,6 @@ impl BackgroundExecutor {
         future: Fut,
     ) -> Result<Fut::Output, impl Future<Output = Fut::Output> + use<Fut>> {
         self.block_internal(true, future, Some(duration))
-    }
-
-    /// Scoped lets you start a number of tasks and waits
-    /// for all of them to complete before returning.
-    pub async fn scoped<'scope, F>(&self, scheduler: F)
-    where
-        F: FnOnce(&mut Scope<'scope>),
-    {
-        let mut scope = Scope::new(self.clone());
-        (scheduler)(&mut scope);
-        let spawned = mem::take(&mut scope.futures)
-            .into_iter()
-            .map(|f| self.spawn(f))
-            .collect::<Vec<_>>();
-        for task in spawned {
-            task.await;
-        }
     }
 
     /// Get the current time.
@@ -315,36 +270,16 @@ impl BackgroundExecutor {
     }
 
     /// in tests, run all tasks that are ready to run. If after doing so
-    /// the test still has outstanding tasks, this will panic. (See also [`Self::allow_parking`])
+    /// the test still has outstanding tasks, this will panic.
     #[cfg(any(test, feature = "test-support"))]
     pub fn run_until_parked(&self) {
         self.dispatcher.as_test().unwrap().run_until_parked()
-    }
-
-    /// in tests, prevents `run_until_parked` from panicking if there are outstanding tasks.
-    /// This is useful when you are integrating other (non-ev-gui) futures, like disk access, that
-    /// do take real async time to run.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn allow_parking(&self) {
-        self.dispatcher.as_test().unwrap().allow_parking();
-    }
-
-    /// undoes the effect of [`Self::allow_parking`].
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn forbid_parking(&self) {
-        self.dispatcher.as_test().unwrap().forbid_parking();
     }
 
     /// adds detail to the "parked with nothing let to run" message.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_waiting_hint(&self, msg: Option<String>) {
         self.dispatcher.as_test().unwrap().set_waiting_hint(msg);
-    }
-
-    /// in tests, returns the rng used by the dispatcher and seeded by the `SEED` environment variable
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn rng(&self) -> StdRng {
-        self.dispatcher.as_test().unwrap().rng()
     }
 
     /// Whether we're on the main thread.
@@ -447,57 +382,4 @@ where
     };
 
     unsafe { async_task::spawn_unchecked(future, schedule) }
-}
-
-/// Scope manages a set of tasks that are enqueued and waited on together. See [`BackgroundExecutor::scoped`].
-pub struct Scope<'a> {
-    executor: BackgroundExecutor,
-    futures: Vec<Pin<Box<dyn Future<Output = ()> + Send + 'static>>>,
-    tx: Option<mpsc::Sender<()>>,
-    rx: mpsc::Receiver<()>,
-    lifetime: PhantomData<&'a ()>,
-}
-
-impl<'a> Scope<'a> {
-    fn new(executor: BackgroundExecutor) -> Self {
-        let (tx, rx) = mpsc::channel(1);
-        Self {
-            executor,
-            tx: Some(tx),
-            rx,
-            futures: Default::default(),
-            lifetime: PhantomData,
-        }
-    }
-
-    /// Spawn a future into this scope.
-    pub fn spawn<F>(&mut self, f: F)
-    where
-        F: Future<Output = ()> + Send + 'a,
-    {
-        let tx = self.tx.clone().unwrap();
-
-        // SAFETY: The 'a lifetime is guaranteed to outlive any of these futures because
-        // dropping this `Scope` blocks until all of the futures have resolved.
-        let f = unsafe {
-            mem::transmute::<
-                Pin<Box<dyn Future<Output = ()> + Send + 'a>>,
-                Pin<Box<dyn Future<Output = ()> + Send + 'static>>,
-            >(Box::pin(async move {
-                f.await;
-                drop(tx);
-            }))
-        };
-        self.futures.push(f);
-    }
-}
-
-impl Drop for Scope<'_> {
-    fn drop(&mut self) {
-        self.tx.take().unwrap();
-
-        // Wait until the channel is closed, which means that all of the spawned
-        // futures have resolved.
-        self.executor.block(self.rx.next());
-    }
 }
