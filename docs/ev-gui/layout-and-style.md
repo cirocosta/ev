@@ -79,8 +79,8 @@ and `.w(..)` can set the width without touching the height. `Point`, `Size`,
 
 Refinements exist because one element has several style layers. `Interactivity`
 in [div.rs](../../crates/ev-gui/src/elements/div.rs) holds `base_style` plus
-optional `focus_style`, `hover_style`, `group_hover_style`,
-`active_style` and `group_active_style`; drag-over styles live in its
+optional `focus_style`, `hover_style`, `group_hover_style` and
+`active_style`; drag-over styles live in its
 optional `handlers`.
 `compute_style_internal` starts from `Style::default()` and applies them in
 order, later layers winning:
@@ -90,7 +90,7 @@ order, later layers winning:
 3. `group_hover_style` if its group is hovered, then `hover_style` if this
    element is hovered, both only while no drag is active.
 4. Drag-over styles for the dragged value's type, if the drop is allowed.
-5. `group_active_style`, then `active_style`, while pressed.
+5. `active_style`, while pressed.
 
 A hover override is therefore a small diff, not a full copy:
 `.hover(|s| s.bg(color))` passes a fresh `StyleRefinement` to your

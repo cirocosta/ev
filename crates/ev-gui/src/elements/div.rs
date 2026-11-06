@@ -19,8 +19,7 @@ use crate::Refineable;
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, FocusHandle, Global, GlobalElementId, Hitbox,
-    HitboxBehavior, HitboxId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, LayoutId,
-    ModifiersChangedEvent, MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent,
+    HitboxBehavior, HitboxId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, LayoutId, MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Overflow, ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString,
     Size, Style, StyleRefinement, Styled, Task, TooltipId, Visibility, Window, point, px, size,
 };
@@ -370,21 +369,6 @@ impl Interactivity {
             }));
     }
 
-    /// Bind the given callback to modifiers changing events.
-    /// The imperative API equivalent to [`InteractiveElement::on_modifiers_changed`]
-    ///
-    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    pub fn on_modifiers_changed(
-        &mut self,
-        listener: impl Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static,
-    ) {
-        self.handlers()
-            .modifiers_changed_listeners
-            .push(Box::new(move |event, window, cx| {
-                listener(event, window, cx)
-            }));
-    }
-
     /// Bind the given callback to drop events of the given type, whether or not the drag started on this element
     /// The imperative API equivalent to [`InteractiveElement::on_drop`]
     ///
@@ -514,19 +498,8 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Set whether this element is a tab stop.
-    ///
-    /// When false, the element remains in tab-index order but cannot be reached via keyboard navigation.
-    /// Useful for container elements: focus the container, then call `window.focus_next()` to focus
-    /// the first tab stop inside it while having the container element itself be unreachable via the keyboard.
-    /// Should only be used with `tab_index`.
-    fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.interactivity().tab_stop = tab_stop;
-        self
-    }
-
     /// Set index of the tab stop order, and set this node as a tab stop.
-    /// This will default the element to being a tab stop. See [`Self::tab_stop`] for more information.
+    /// This will default the element to being a tab stop.
     /// This should only be used in conjunction with `tab_group`
     /// in order to not interfere with the tab index of other elements.
     fn tab_index(mut self, index: isize) -> Self {
@@ -781,18 +754,6 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// Bind the given callback to modifiers changing events.
-    /// The fluent API equivalent to [`Interactivity::on_modifiers_changed`]
-    ///
-    /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
-    fn on_modifiers_changed(
-        mut self,
-        listener: impl Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.interactivity().on_modifiers_changed(listener);
-        self
-    }
-
     /// Apply the given style when the given data type is dragged over this element
     fn drag_over<S: 'static>(
         mut self,
@@ -894,22 +855,6 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
-    /// Set the given styles to be applied when this element's group is active.
-    fn group_active(
-        mut self,
-        group_name: impl Into<SharedString>,
-        f: impl FnOnce(StyleRefinement) -> StyleRefinement,
-    ) -> Self
-    where
-        Self: Sized,
-    {
-        self.interactivity().group_active_style = Some(GroupStyle {
-            group: group_name.into(),
-            style: Box::new(f(StyleRefinement::default())),
-        });
-        self
-    }
-
     /// Bind the given callback to click events of this element
     /// The fluent API equivalent to [`Interactivity::on_click`]
     ///
@@ -992,9 +937,6 @@ pub(crate) type KeyDownListener =
 
 pub(crate) type KeyUpListener =
     Box<dyn Fn(&KeyUpEvent, DispatchPhase, &mut Window, &mut App) + 'static>;
-
-pub(crate) type ModifiersChangedListener =
-    Box<dyn Fn(&ModifiersChangedEvent, &mut Window, &mut App) + 'static>;
 
 pub(crate) type ActionListener =
     Box<dyn Fn(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
@@ -1235,7 +1177,6 @@ pub struct Interactivity {
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
-    pub(crate) group_active_style: Option<GroupStyle>,
     /// Listeners and drag state, made when the first is registered: most
     /// elements register none, and the element moves by value.
     pub(crate) handlers: Option<Box<Handlers>>,
@@ -1266,7 +1207,6 @@ pub(crate) struct Handlers {
     pub(crate) scroll_wheel_listeners: Vec<ScrollWheelListener>,
     pub(crate) key_down_listeners: Vec<KeyDownListener>,
     pub(crate) key_up_listeners: Vec<KeyUpListener>,
-    pub(crate) modifiers_changed_listeners: Vec<ModifiersChangedListener>,
     pub(crate) action_listeners: Vec<(TypeId, ActionListener)>,
     pub(crate) drop_listeners: Vec<(TypeId, DropListener)>,
     pub(crate) click_listeners: Vec<ClickListener>,
@@ -1306,7 +1246,6 @@ impl Interactivity {
             || self.handlers.as_ref().is_some_and(|handlers| {
                 !handlers.key_down_listeners.is_empty()
                     || !handlers.key_up_listeners.is_empty()
-                    || !handlers.modifiers_changed_listeners.is_empty()
                     || !handlers.action_listeners.is_empty()
             })
     }
@@ -2103,21 +2042,11 @@ impl Interactivity {
                     }
                 });
             } else {
-                let active_group_hitbox = self
-                    .group_active_style
-                    .as_ref()
-                    .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
-                        let group_hovered = active_group_hitbox
-                            .is_some_and(|group_hitbox_id| group_hitbox_id.is_hovered(window));
-                        let element_hovered = hitbox.is_hovered(window);
-                        if group_hovered || element_hovered {
-                            *active_state.borrow_mut() = ElementClickedState {
-                                group: group_hovered,
-                                element: element_hovered,
-                            };
+                        if hitbox.is_hovered(window) {
+                            *active_state.borrow_mut() = ElementClickedState { element: true };
                             cx.notify(current_view);
                         }
                     }
@@ -2127,12 +2056,11 @@ impl Interactivity {
     }
 
     fn paint_keyboard_listeners(&mut self, window: &mut Window, _cx: &mut App) {
-        let (key_down_listeners, key_up_listeners, modifiers_changed_listeners, action_listeners) =
+        let (key_down_listeners, key_up_listeners, action_listeners) =
             match self.handlers.as_deref_mut() {
                 Some(h) => (
                     mem::take(&mut h.key_down_listeners),
                     mem::take(&mut h.key_up_listeners),
-                    mem::take(&mut h.modifiers_changed_listeners),
                     mem::take(&mut h.action_listeners),
                 ),
                 None => Default::default(),
@@ -2150,12 +2078,6 @@ impl Interactivity {
         for listener in key_up_listeners {
             window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
                 listener(event, phase, window, cx);
-            })
-        }
-
-        for listener in modifiers_changed_listeners {
-            window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
-                listener(event, window, cx);
             })
         }
 
@@ -2305,12 +2227,6 @@ impl Interactivity {
                 .clicked_state
                 .get_or_insert_with(Default::default)
                 .borrow();
-            if clicked_state.group
-                && let Some(group) = self.group_active_style.as_ref()
-            {
-                style.refine(&group.style)
-            }
-
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
             {
@@ -2369,16 +2285,13 @@ impl TooltipOwnerState {
 /// Whether or not the element or a group that contains it is clicked by the mouse.
 #[derive(Copy, Clone, Default, Eq, PartialEq)]
 pub struct ElementClickedState {
-    /// True if this element's group has been clicked, false otherwise
-    pub group: bool,
-
     /// True if this element has been clicked, false otherwise
     pub element: bool,
 }
 
 impl ElementClickedState {
     fn is_clicked(&self) -> bool {
-        self.group || self.element
+        self.element
     }
 }
 

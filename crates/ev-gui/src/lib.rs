@@ -150,20 +150,12 @@ pub trait AppContext {
 /// This trait is used for the different visual contexts in ev-gui that
 /// require a window to be present.
 pub trait VisualContext: AppContext {
-    /// Returns the handle of the window associated with this context.
-    fn window_handle(&self) -> AnyWindowHandle;
-
     /// Update a view with the given callback
     fn update_window_entity<T: 'static, R>(
         &mut self,
         entity: &Entity<T>,
         update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
     ) -> Self::Result<R>;
-
-    /// Focus a entity in the window, if it implements the [`Focusable`] trait.
-    fn focus<V>(&mut self, entity: &Entity<V>) -> Self::Result<()>
-    where
-        V: Focusable;
 }
 
 /// A trait for tying together the types of an ev-gui entity and the events it can

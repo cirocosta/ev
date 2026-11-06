@@ -186,26 +186,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
         quote! {}
     };
 
-    let refinement_is_empty_conditions: Vec<TokenStream2> = fields
-        .iter()
-        .enumerate()
-        .map(|(i, field)| {
-            let name = &field.ident;
-
-            let condition = if is_refineable_field(field) {
-                quote! { self.#name.is_empty() }
-            } else {
-                quote! { self.#name.is_none() }
-            };
-
-            if i < fields.len() - 1 {
-                quote! { #condition && }
-            } else {
-                condition
-            }
-        })
-        .collect();
-
     let mut derive_stream = quote! {};
     for trait_to_derive in refinement_traits_to_derive {
         derive_stream.extend(quote! { #[derive(#trait_to_derive)] })
@@ -239,14 +219,6 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
 
             fn refine(&mut self, refinement: &Self::Refinement) {
                 #( #refinement_refine_assignments )*
-            }
-        }
-
-        impl #impl_generics ::ev_gui::IsEmpty for #refinement_ident #ty_generics
-            #where_clause
-        {
-            fn is_empty(&self) -> bool {
-                #( #refinement_is_empty_conditions )*
             }
         }
 

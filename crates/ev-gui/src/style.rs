@@ -12,7 +12,7 @@ use ev_gui_macros::Refineable;
 /// A type that can be selectively overridden by a partial update, its refinement.
 pub trait Refineable: Clone {
     /// The partial form of this type.
-    type Refinement: Refineable<Refinement = Self::Refinement> + IsEmpty + Default;
+    type Refinement: Refineable<Refinement = Self::Refinement> + Default;
 
     /// Applies the given refinement to this instance, modifying it in place.
     ///
@@ -21,12 +21,6 @@ pub trait Refineable: Clone {
     /// * For refineable fields, this recursively calls `refine`.
     /// * For other fields, the value is replaced if present in the refinement.
     fn refine(&mut self, refinement: &Self::Refinement);
-}
-
-/// Whether a refinement changes anything.
-pub trait IsEmpty {
-    /// Returns `true` if applying this refinement would have no effect.
-    fn is_empty(&self) -> bool;
 }
 
 /// Use this struct for interfacing with the 'debug_below' styling from your own elements.

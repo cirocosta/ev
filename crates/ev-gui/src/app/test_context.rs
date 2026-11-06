@@ -633,11 +633,6 @@ impl AppContext for VisualTestContext {
 }
 
 impl VisualContext for VisualTestContext {
-    /// Get the underlying window handle underlying this context.
-    fn window_handle(&self) -> AnyWindowHandle {
-        self.window
-    }
-
     fn update_window_entity<V: 'static, R>(
         &mut self,
         view: &Entity<V>,
@@ -646,14 +641,6 @@ impl VisualContext for VisualTestContext {
         self.window
             .update(&mut self.cx, |_, window, cx| {
                 view.update(cx, |v, cx| update(v, window, cx))
-            })
-            .unwrap()
-    }
-
-    fn focus<V: crate::Focusable>(&mut self, view: &Entity<V>) -> Self::Result<()> {
-        self.window
-            .update(&mut self.cx, |_, window, cx| {
-                view.read(cx).focus_handle(cx).focus(window)
             })
             .unwrap()
     }

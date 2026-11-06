@@ -1,5 +1,5 @@
 use crate::{
-    AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, Entity, Focusable,
+    AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, Entity,
     Result, VisualContext, Window, WindowHandle,
 };
 use anyhow::{Context as _, anyhow};
@@ -179,10 +179,6 @@ impl AppContext for AsyncWindowContext {
 }
 
 impl VisualContext for AsyncWindowContext {
-    fn window_handle(&self) -> AnyWindowHandle {
-        self.window
-    }
-
     fn update_window_entity<T: 'static, R>(
         &mut self,
         view: &Entity<T>,
@@ -190,15 +186,6 @@ impl VisualContext for AsyncWindowContext {
     ) -> Self::Result<R> {
         self.window.update(self, |_, window, cx| {
             view.update(cx, |entity, cx| update(entity, window, cx))
-        })
-    }
-
-    fn focus<V>(&mut self, view: &Entity<V>) -> Self::Result<()>
-    where
-        V: Focusable,
-    {
-        self.window.update(self, |_, window, cx| {
-            view.read(cx).focus_handle(cx).focus(window);
         })
     }
 }

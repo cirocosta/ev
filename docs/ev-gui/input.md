@@ -105,11 +105,10 @@ path of tab indices: the enclosing `tab_group` indices plus its own. A
 `tab_stop` is true and wrap at the ends.
 
 - `FocusHandle` starts with `tab_index` 0 and `tab_stop` false. For a
-  `track_focus` element, set them on the handle; the element methods
-  `.tab_index` and `.tab_stop` do nothing there.
+  `track_focus` element, set them on the handle; the element method
+  `.tab_index` does nothing there.
 - `.tab_index(i)` on an element without `track_focus` gives it its own
-  handle, kept in element state (so it needs an `id`), as a tab stop;
-  `.tab_stop(false)` keeps it ordered but unreachable.
+  handle, kept in element state (so it needs an `id`), as a tab stop.
 - `.tab_group()` gives children their own index space.
 - An element with `Visibility::Hidden` is not a tab stop.
 
