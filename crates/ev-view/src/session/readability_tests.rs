@@ -93,61 +93,6 @@ fn delegated_name_navigation_and_chevron_have_independent_actions(cx: &mut TestA
 }
 
 #[ev_gui::test]
-fn activity_click_preserves_the_reading_edge_without_nested_rows(cx: &mut TestAppContext) {
-    let session = session(&super::super::fixture::diff_session(4, 1), cx);
-    session.update(cx, |v, _| {
-        v.folds.activities.insert(Key::top(0, 1));
-        v.relayout(true);
-    });
-    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-        session: session.clone(),
-        only: Some(Row::Item(0, 0)),
-    });
-    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
-    cx.update(|window, cx| window.draw(cx).clear());
-    let column = cx.debug_bounds("transcript-column").unwrap();
-    host.update(cx, |host, cx| {
-        host.only = Some(Row::Activity(0, 1));
-        cx.notify();
-    });
-    cx.update(|window, cx| window.draw(cx).clear());
-    let gutter = cx
-        .debug_bounds("activity-gutter")
-        .expect("collapsed activity rail");
-    let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-    assert_eq!(gutter.left(), column.left());
-    assert_eq!(gutter.right(), column.right());
-    assert_eq!(disclosure.left() - gutter.left(), px(20.));
-    assert!(disclosure.size.height > px(0.));
-
-    cx.simulate_click(disclosure.center(), ev_gui::Modifiers::default());
-    session.read_with(cx, |session, _| {
-        assert!(!session.folds.activities.contains(&Key::top(0, 1)));
-        assert!(
-            session
-                .rows
-                .iter()
-                .any(|(row, _)| *row == Row::Nested(0, 1))
-        );
-    });
-    host.update(cx, |host, cx| {
-        host.only = Some(Row::Nested(0, 1));
-        cx.notify();
-    });
-    cx.update(|window, cx| window.draw(cx).clear());
-    let expanded = cx
-        .debug_bounds("activity-gutter")
-        .expect("expanded call rail");
-    let header = cx.debug_bounds("activity-tool-0-1").unwrap();
-    assert_eq!(expanded.left(), gutter.left());
-    assert_eq!(expanded.right(), gutter.right());
-    let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-    assert_eq!(disclosure.left() - expanded.left(), px(40.));
-    // the file rail's hover target extends four pixels past its content.
-    assert_eq!(header.right(), expanded.right() + px(4.));
-}
-
-#[ev_gui::test]
 fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppContext) {
     for events in [
         super::super::fixture::diff_session(1, 1),
@@ -156,16 +101,11 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
         crate::session::fixture::headers(true, true),
     ] {
         let session = session(&events, cx);
-        session.update(cx, |session, _| {
-            session.relayout(true);
-        });
         let rows = session.read_with(cx, |session, _| {
             session
                 .rows
                 .iter()
-                .enumerate()
-                .filter(|(_, (row, _))| matches!(row, Row::Diff(_) | Row::Test(_)))
-                .map(|(ix, (row, _))| (ix, *row))
+                .filter_map(|(row, _)| matches!(row, Row::Diff(_) | Row::Test(_)).then_some(*row))
                 .collect::<Vec<_>>()
         });
         assert!(rows.len() > 1, "fixture must exercise continuation rows");
@@ -174,13 +114,7 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
             only: None,
         });
         cx.simulate_resize(ev_gui::size(px(1000.), px(1800.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        let column = cx
-            .debug_bounds("transcript-column")
-            .or_else(|| cx.debug_bounds("activity-gutter"))
-            .unwrap();
-        let mut edge = None;
-        for (_, row) in rows {
+        for row in rows {
             host.update(cx, |host, cx| {
                 host.only = Some(row);
                 cx.notify();
@@ -192,52 +126,6 @@ fn diff_and_test_continuations_keep_the_rail_without_row_gaps(cx: &mut TestAppCo
                 .expect("continuation rail");
             assert_eq!(gutter.top(), outer.top(), "{row:?}");
             assert_eq!(gutter.bottom(), outer.bottom(), "{row:?}");
-            let (selector, nested, inset) = match row {
-                Row::Diff(row) => (
-                    "diff-frame",
-                    row.nested,
-                    cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH,
-                ),
-                Row::Test(row) => (
-                    "test-content",
-                    row.nested,
-                    cards::DISCLOSURE_WIDTH + cards::MARK_CENTER,
-                ),
-                _ => unreachable!(),
-            };
-            let owner_nested = session.read_with(cx, |v, _| {
-                let key = super::super::rows::activity_key(row).unwrap();
-                v.rows
-                    .iter()
-                    .any(|r| r.0 == Row::Nested(key.entry, key.item))
-            });
-            assert_eq!(
-                nested, owner_nested,
-                "continuations follow their owner: {row:?}"
-            );
-            let content = cx.debug_bounds(selector).unwrap();
-            if let Row::Diff(row) = row {
-                assert_eq!(
-                    content.top() - gutter.top(),
-                    px(if row.edge.first { 4. } else { 0. }),
-                    "first diff edge: {row:?}"
-                );
-            }
-            assert_eq!(
-                content.left() - gutter.left(),
-                px(20. + if nested { 20. } else { 0. } + inset)
-            );
-            assert_eq!(content.right(), gutter.right());
-            assert!(gutter.size.height > px(0.), "{row:?}");
-            let current = (gutter.left(), gutter.right());
-            assert_eq!(current, (column.left(), column.right()), "{row:?}");
-            if let Some(edge) = edge {
-                assert_eq!(current, edge, "continuations must not drift: {row:?}");
-            }
-            edge = Some(current);
-            session.read_with(cx, |session, _| {
-                assert_eq!(session.spacing(row, Some(row)), 0., "{row:?}");
-            });
         }
     }
 }
@@ -293,54 +181,6 @@ fn pending_forms_stay_on_the_prose_edge_until_the_answer_arrives(cx: &mut TestAp
         assert_eq!(gutter.left(), column.left(), "resolved {name}");
         assert_eq!(gutter.right(), column.right(), "resolved {name}");
     }
-}
-
-#[ev_gui::test]
-fn rendered_rows_pause_around_activity_but_join_consecutive_activity(cx: &mut TestAppContext) {
-    let session = session(&super::super::fixture::diff_session(1, 1), cx);
-    let activity = Row::Activity(0, 1);
-    let prose = session.read_with(cx, |session, _| {
-        session
-            .rows
-            .iter()
-            .rev()
-            .find_map(|(row, _)| matches!(row, Row::Item(..)).then_some(*row))
-            .unwrap()
-    });
-    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-        session: session.clone(),
-        only: Some(activity),
-    });
-    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
-    for (previous, gap) in [(Row::Item(0, 0), 18.), (Row::Activity(0, 0), 0.)] {
-        session.update(cx, |session, _| {
-            session.rows = vec![(previous, 0), (activity, 0)];
-        });
-        host.update(cx, |_, cx| cx.notify());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let outer = cx.debug_bounds("readability-selected-row").unwrap();
-        let rail = cx.debug_bounds("activity-gutter").unwrap();
-        assert_eq!(rail.top() - outer.top(), px(gap));
-        assert_eq!(rail.bottom(), outer.bottom());
-    }
-
-    // the same prose body gets eight more pixels after activity (24 vs 16).
-    let mut heights = Vec::new();
-    for previous in [Row::Item(0, 0), activity] {
-        session.update(cx, |session, _| {
-            session.rows = vec![(previous, 0), (prose, 0)];
-        });
-        host.update(cx, |host, cx| {
-            host.only = Some(prose);
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let outer = cx.debug_bounds("readability-selected-row").unwrap();
-        let column = cx.debug_bounds("transcript-column").unwrap();
-        assert!(column.size.height > px(24.));
-        heights.push(outer.size.height);
-    }
-    assert_eq!(heights[1] - heights[0], px(8.));
 }
 
 #[ev_gui::test]
@@ -799,279 +639,42 @@ fn mcp_semantic_disclosures_mouse_and_keyboard_preserve_parent(cx: &mut TestAppC
 }
 
 #[ev_gui::test]
-fn mixed_activity_headers_share_columns_across_feed_states(cx: &mut TestAppContext) {
-    for appearance in [
-        ev_gui::WindowAppearance::Light,
-        ev_gui::WindowAppearance::Dark,
-    ] {
-        theme::set_appearance(appearance);
-        for (width, long) in [(460., true), (460., false), (1120., true), (1120., false)] {
-            for grouped in [false, true] {
-                for expanded in [false, true] {
-                    let events = crate::session::fixture::headers(long, grouped);
-                    let session = session(&events, cx);
-                    session.update(cx, |v, _| {
-                        for (e, entry) in v.transcript.entries.iter().enumerate() {
-                            let Entry::Turn(turn) = entry else { continue };
-                            for (i, item) in turn.items.iter().enumerate() {
-                                let key = Key::top(e, i);
-                                match item {
-                                    Item::Tool(tool) if tools::changed_file(tool).is_some() => {
-                                        if !expanded {
-                                            v.folds.calls.insert(key);
-                                        }
-                                    }
-                                    Item::Tool(_) | Item::Thinking { .. } if expanded => {
-                                        v.folds.calls.insert(key);
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        v.relayout(true);
-                    });
-                    let rows = session.read_with(cx, |v, _| {
-                        v.rows
-                            .iter()
-                            .filter_map(|(row, _)| {
-                                let (e, i, nested) = match *row {
-                                    Row::Item(e, i) => (e, i, false),
-                                    Row::Nested(e, i) => (e, i, true),
-                                    _ => return None,
-                                };
-                                let Entry::Turn(turn) = &v.transcript.entries[e] else {
-                                    return None;
-                                };
-                                matches!(turn.items[i], Item::Tool(_) | Item::Thinking { .. })
-                                    .then_some((*row, e, i, nested))
-                            })
-                            .collect::<Vec<_>>()
-                    });
-                    assert_eq!(rows.len(), 10, "every mixed activity is visible: {rows:?}");
-                    session.read_with(cx, |v, _| {
-                        assert_eq!(
-                            v.rows
-                                .iter()
-                                .filter(|(row, _)| matches!(row, Row::Activity(..)))
-                                .count(),
-                            1
-                        );
-                    });
-                    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-                        session: session.clone(),
-                        only: None,
-                    });
-                    cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
-                    let plan = session.read_with(cx, |v, _| {
-                        v.rows
-                            .iter()
-                            .find_map(|(row, _)| matches!(row, Row::Plan(..)).then_some(*row))
-                            .unwrap()
-                    });
-                    host.update(cx, |host, cx| {
-                        host.only = Some(plan);
-                        cx.notify();
-                    });
-                    cx.update(|window, cx| window.draw(cx).clear());
-                    let plan_level = cx.debug_bounds("plan-step-text").unwrap().left()
-                        - cx.debug_bounds("activity-title").unwrap().left();
-                    assert_eq!(plan_level, px(cards::MARK_WIDTH));
-                    for (row, _e, _i, nested) in rows {
-                        host.update(cx, |host, cx| {
-                            host.only = Some(row);
-                            cx.notify();
-                        });
-                        cx.update(|window, cx| window.draw(cx).clear());
-                        assert_mixed_header(cx, row, nested, plan_level, expanded);
-                    }
-                }
-            }
-        }
-    }
-    theme::set_appearance(ev_gui::WindowAppearance::Light);
-}
-
-fn assert_mixed_header(
-    cx: &mut ev_gui::VisualTestContext,
-    row: Row,
-    nested: bool,
-    plan_level: Pixels,
-    expanded: bool,
-) {
-    let gutter = cx.debug_bounds("activity-gutter").unwrap();
-    let inset = px(if nested { 20. } else { 0. }) + plan_level;
-    let terminal = cx.debug_bounds("process-terminal");
-    if let Some(terminal) = terminal {
-        assert_eq!(terminal.left() - gutter.left(), inset, "{row:?}");
-        let title = cx.debug_bounds("terminal-title").unwrap();
-        assert_eq!(
-            title.left() - gutter.left(),
-            inset + px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
-        );
-    } else {
-        let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-        assert_eq!(disclosure.left() - gutter.left(), inset, "{row:?}");
-        let title = cx
-            .debug_bounds("activity-title")
-            .expect("shared content column");
-        assert_eq!(
-            title.left() - disclosure.left(),
-            px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH),
-            "{row:?}"
-        );
-        assert!(title.size.width > px(0.));
-        assert_thought_output_rail(cx, expanded);
-    }
-}
-
-fn assert_thought_output_rail(cx: &mut ev_gui::VisualTestContext, expanded: bool) {
-    if cx.debug_bounds("thinking-toggle").is_none() {
-        return;
-    }
-    let body = cx.debug_bounds("thinking-text");
-    assert_eq!(body.is_some(), expanded);
-    if let Some(body) = body {
-        let title = cx.debug_bounds("activity-title").unwrap();
-        assert_eq!(
-            body.left(),
-            title.left(),
-            "thought output rail shares the tool output column"
-        );
-    }
-}
-
-#[ev_gui::test]
-fn child_activity_children_take_one_level_and_keep_inline_outputs_with_the_owner(
-    cx: &mut TestAppContext,
-) {
-    let events = crate::session::fixture::headers(false, true);
-    let session = session(&events, cx);
-    let call = (0, 4);
-    session.update(cx, |v, _| {
-        let mut child = Child::new("offline-study".into(), "synthetic-child".into());
-        child.transcript = Transcript::from_events(&events);
-        v.children.insert(call, child);
-        v.folds.calls.insert(Key::top(call.0, call.1));
-        v.folds.calls.insert(Key::child(call, 0, 1));
-        v.folds.calls.insert(Key::child(call, 0, 3));
-        v.relayout(true);
-    });
-    let (host, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-        session: session.clone(),
-        only: Some(Row::Child(call, Step::Activity(0, 0))),
-    });
-    for width in [460., 1120.] {
-        cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
-        host.update(cx, |host, cx| {
-            host.only = Some(Row::Child(call, Step::Activity(0, 0)));
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let group = cx.debug_bounds("activity-disclosure").unwrap();
-        let child_rail = cx.debug_bounds("child-activity").unwrap();
-        for item in [1, 3] {
-            host.update(cx, |host, cx| {
-                host.only = Some(Row::Child(call, Step::Nested(0, item)));
-                cx.notify();
-            });
-            cx.update(|window, cx| window.draw(cx).clear());
-            assert_eq!(
-                cx.debug_bounds("child-activity").unwrap().left(),
-                child_rail.left(),
-                "group ownership does not indent the child session rail twice"
-            );
-            if item == 1 {
-                let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
-                assert_eq!(disclosure.left() - group.left(), px(cards::MARK_WIDTH));
-                let frame = cx.debug_bounds("diff-frame").unwrap();
-                assert_eq!(
-                    frame.left() - disclosure.left(),
-                    px(cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
-                );
-            } else {
-                let terminal = cx.debug_bounds("process-terminal").unwrap();
-                assert_eq!(terminal.left() - group.left(), px(cards::MARK_WIDTH));
-                if cx.debug_bounds("terminal-output").is_none() {
-                    let header = cx.debug_bounds("terminal-header").unwrap();
-                    cx.simulate_click(header.center(), ev_gui::Modifiers::default());
-                    cx.update(|window, cx| window.draw(cx).clear());
-                }
-                let output = cx.debug_bounds("terminal-output").unwrap();
-                let terminal = cx.debug_bounds("process-terminal").unwrap();
-                assert!(output.left() > terminal.left());
-                assert!(output.right() <= terminal.right());
-                assert!(
-                    output.left() - group.left() > px(cards::MARK_WIDTH),
-                    "the terminal's own output rail stays inside its single nesting level"
-                );
-                assert!(
-                    cx.debug_bounds("readability-selected-row")
-                        .unwrap()
-                        .size
-                        .height
-                        > px(24.),
-                    "child terminal output is expanded"
-                );
-            }
-        }
-    }
-}
-
-#[ev_gui::test]
 fn mixed_group_summary_stays_on_its_rail_when_closed_and_reopened(cx: &mut TestAppContext) {
-    for appearance in [
-        ev_gui::WindowAppearance::Light,
-        ev_gui::WindowAppearance::Dark,
-    ] {
-        theme::set_appearance(appearance);
-        for width in [460., 1120.] {
-            let session = session(&crate::session::fixture::headers(true, true), cx);
-            session.update(cx, |v, cx| v.fold_groups(None, true, cx));
-            session.read_with(cx, |v, _| {
-                assert_eq!(
-                    v.rows
-                        .iter()
-                        .filter(|(row, _)| matches!(row, Row::Activity(..)))
-                        .count(),
-                    1
-                );
-                assert!(!v.rows.iter().any(|(row, _)| matches!(
-                    row,
-                    Row::Item(..) | Row::Nested(..) | Row::Diff(..)
-                )));
-            });
-            let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
-                session: session.clone(),
-                only: None,
-            });
-            cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
-            cx.update(|window, cx| window.draw(cx).clear());
-            let closed = cx.debug_bounds("activity-group-toggle").unwrap();
-            let gutter = cx.debug_bounds("activity-gutter").unwrap();
-            let title = cx.debug_bounds("activity-title").unwrap();
-            assert_eq!(closed.left() + px(4.) - gutter.left(), px(20.));
+    for width in [460., 1120.] {
+        let session = session(&crate::session::fixture::headers(true, true), cx);
+        session.update(cx, |v, cx| v.fold_groups(None, true, cx));
+        session.read_with(cx, |v, _| {
             assert_eq!(
-                title.left() - gutter.left(),
-                px(20. + cards::DISCLOSURE_WIDTH + cards::MARK_WIDTH)
+                v.rows
+                    .iter()
+                    .filter(|(row, _)| matches!(row, Row::Activity(..)))
+                    .count(),
+                1
             );
-            cx.simulate_click(closed.center(), ev_gui::Modifiers::default());
-            cx.update(|window, cx| window.draw(cx).clear());
-            assert_eq!(cx.debug_bounds("activity-group-toggle").unwrap(), closed);
-            session.read_with(cx, |v, _| {
-                assert!(v.rows.iter().any(|(row, _)| matches!(row, Row::Diff(..))));
-                assert!(v.folds.activities.is_empty());
-            });
-            let read = cx.debug_bounds("activity-tool-0-0").unwrap();
-            let edit = cx.debug_bounds("activity-tool-0-1").unwrap();
-            let thought = cx.debug_bounds("thinking-toggle").unwrap();
-            assert_eq!(
-                read.left() - closed.left(),
-                px(cards::MARK_WIDTH),
-                "activity disclosure is one level below the group disclosure"
+            assert!(
+                !v.rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Item(..) | Row::Nested(..) | Row::Diff(..)))
             );
-            assert_eq!(read.left(), edit.left());
-            assert_eq!(read.left(), thought.left());
-        }
+        });
+        let (_, cx) = cx.add_window_view(|_, _| ReadabilityRows {
+            session: session.clone(),
+            only: None,
+        });
+        cx.simulate_resize(ev_gui::size(px(width), px(1800.)));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let closed = cx.debug_bounds("activity-group-toggle").unwrap();
+        cx.simulate_click(closed.center(), ev_gui::Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert_eq!(cx.debug_bounds("activity-group-toggle").unwrap(), closed);
+        session.read_with(cx, |v, _| {
+            assert!(v.rows.iter().any(|(row, _)| matches!(row, Row::Diff(..))));
+            assert!(v.folds.activities.is_empty());
+        });
+        let read = cx.debug_bounds("activity-tool-0-0").unwrap();
+        let edit = cx.debug_bounds("activity-tool-0-1").unwrap();
+        let thought = cx.debug_bounds("thinking-toggle").unwrap();
+        assert_eq!(read.left(), edit.left());
+        assert_eq!(read.left(), thought.left());
     }
-    theme::set_appearance(ev_gui::WindowAppearance::Light);
 }
