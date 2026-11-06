@@ -32,6 +32,22 @@ struct World {
     release_unreachable: bool,
     release_fails: bool,
     release_posts: Vec<crate::Input>,
+    // backend read calls total; ref-wait tests count polls through them.
+    reads: usize,
+    // deterministic poll-boundary change: after `flip_after` reads of
+    // `flip_id`, the stored node changes value/state or vanishes. This stands
+    // in for the annex's ~120 ms mid-wait change at the 40 ms poll cadence,
+    // without real-clock scheduling in the assertion.
+    flip_id: String,
+    flip_after: usize,
+    flip_seen: usize,
+    flip_done: bool,
+    flip_value: Option<String>,
+    flip_state: Option<(&'static str, bool)>,
+    expire: bool,
+    // on the `cancel_reads`-th backend read, cancel through the context so the
+    // between-polls pause observes it before any further poll.
+    cancel_reads: usize,
 }
 enum CaptureStop {
     Cancel,
@@ -60,10 +76,34 @@ impl Backend for Fake {
         windows.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(windows)
     }
-    fn read(&mut self, node: &Node, _: &Node, _: &Context<'_>) -> Result<Node> {
-        self.0
-            .lock()
-            .unwrap()
+    fn read(&mut self, node: &Node, _: &Node, cx: &Context<'_>) -> Result<Node> {
+        let mut world = self.0.lock().unwrap();
+        world.reads += 1;
+        if world.cancel_reads > 0 && world.reads >= world.cancel_reads {
+            cx.cancelled.store(true, Ordering::Release);
+        }
+        if node.id == world.flip_id && !world.flip_done {
+            world.flip_seen += 1;
+            if world.flip_seen > world.flip_after {
+                world.flip_done = true;
+                if world.expire {
+                    let id = world.flip_id.clone();
+                    world.nodes.remove(&id);
+                } else {
+                    let id = world.flip_id.clone();
+                    let value = world.flip_value.clone();
+                    let state = world.flip_state;
+                    let target = world.nodes.get_mut(&id).unwrap();
+                    if let Some(value) = value {
+                        target.value = Some(value);
+                    }
+                    if let Some((name, wanted)) = state {
+                        target.states.insert(name.into(), wanted);
+                    }
+                }
+            }
+        }
+        world
             .nodes
             .get(&node.id)
             .cloned()
@@ -1205,6 +1245,220 @@ fn wait_timeout_retains_the_last_incomplete_poll_without_publishing_refs() {
     );
     assert!(result.get("data").is_none());
     assert!(computer.snapshots.is_empty());
+}
+
+#[test]
+fn wait_ref_returns_the_node_once_its_value_changes_mid_wait() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+        // three polls keep the old value: the deterministic stand-in for the
+        // annex's ~120 ms change at the 40 ms poll cadence.
+        world.flip_id = "box".into();
+        world.flip_after = 3;
+        world.flip_value = Some("ready".into());
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"ready","timeout_ms":2000}),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["value"], "ready");
+    assert_eq!(result["data"]["role"], "button");
+}
+
+#[test]
+fn wait_ref_surfaces_an_identity_change_immediately() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+        // the ref's native object disappears after the first poll: the wait
+        // must fail with STALE_REF, not re-match or restart the deadline.
+        world.flip_id = "box".into();
+        world.flip_after = 1;
+        world.expire = true;
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"ready","timeout_ms":5000}),
+    );
+    assert_eq!(result["error"]["code"], "STALE_REF");
+    assert!(result.get("data").is_none());
+    assert!(
+        began.elapsed() < Duration::from_millis(1000),
+        "wait dragged on"
+    );
+    // the failure is a stale ref, not a backend reset: the session survives.
+    assert!(computer.is_open());
+}
+
+#[test]
+fn wait_ref_deadline_spans_polls_and_describes_the_last_one() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"absent","timeout_ms":20}),
+    );
+    assert_eq!(result["error"]["code"], "TIMEOUT");
+    // the timeout reports the last poll's observation, not the interval and
+    // not permanent absence.
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("last poll"),
+        "{result}"
+    );
+    assert!(began.elapsed() < Duration::from_millis(300));
+    assert!(result.get("data").is_none());
+}
+
+#[test]
+fn wait_ref_cancellation_between_polls_stops_without_a_further_poll() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    // cancel during the first poll's node read, so the between-polls pause
+    // observes the cancellation before any further poll begins.
+    let before = world.lock().unwrap().reads;
+    world.lock().unwrap().cancel_reads = before + 2;
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"absent","timeout_ms":5000}),
+    );
+    assert_eq!(result["error"]["code"], "CANCELLED");
+    assert!(began.elapsed() < Duration::from_millis(300));
+}
+
+#[test]
+fn wait_ref_first_poll_satisfied_returns_without_further_polls() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+        world.nodes.get_mut("box").unwrap().value = Some("ready".into());
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let before = world.lock().unwrap().reads;
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"ready","timeout_ms":1000}),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["value"], "ready");
+    // exactly one poll: the window read plus the node read, with no pause.
+    assert_eq!(world.lock().unwrap().reads - before, 2);
+    assert!(began.elapsed() < Duration::from_millis(300));
+}
+
+#[test]
+fn wait_ref_value_predicate_never_matches_an_omitted_value() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box"); // the value stays omitted
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let began = Instant::now();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"value":"secret","timeout_ms":20}),
+    );
+    assert_eq!(result["error"]["code"], "TIMEOUT");
+    assert!(began.elapsed() < Duration::from_millis(300));
+    assert!(result.get("data").is_none());
+}
+
+#[test]
+fn wait_ref_state_predicate_applies_mid_wait() {
+    let (mut computer, world) = setup();
+    {
+        let mut world = world.lock().unwrap();
+        add(&mut world, "window", "box", "Box");
+        world.flip_id = "box".into();
+        world.flip_after = 1;
+        world.flip_state = Some(("focused", true));
+    }
+    let w = handle(&mut computer);
+    let snap = run(&mut computer, json!({"action":"snapshot","window":w}));
+    let reference = snap["data"]["nodes"][1]["ref"].clone();
+    let result = run(
+        &mut computer,
+        json!({"action":"wait","ref":reference,"state":"focused","timeout_ms":2000}),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["data"]["states"]["focused"], true);
+}
+
+#[test]
+fn wait_takes_a_ref_or_the_search_fields_not_both() {
+    let reference = "@0123456789abcdef0123456789abcdef:0";
+    assert!(
+        Request::parse(&json!({"action":"wait","ref":reference,"value":"ready","match":"contains","state":"focused","timeout_ms":100})).is_ok()
+    );
+    for (extra, value) in [
+        ("name", json!("Box")),
+        ("role", json!("button")),
+        ("window", json!("w1")),
+        ("root", json!("@aaaabbbb:0")),
+        ("depth", json!(4)),
+        ("max_nodes", json!(50)),
+        ("projection", json!("compact")),
+    ] {
+        let mut args = json!({"action":"wait","ref":reference});
+        args.as_object_mut().unwrap().insert(extra.into(), value);
+        let error = Request::parse(&args).unwrap_err();
+        assert_eq!(error.code, "INVALID_ARGS", "{extra}");
+    }
+    // the search form keeps its own requirements.
+    assert!(Request::parse(&json!({"action":"wait","window":"w1","name":"Box"})).is_ok());
+    assert!(
+        Request::parse(&json!({"action":"wait","window":"w1","role":"button","state":"enabled"}))
+            .is_ok()
+    );
+    // value and state are both optional on the ref form.
+    assert!(Request::parse(&json!({"action":"wait","ref":reference,"timeout_ms":100})).is_ok());
+}
+
+#[test]
+fn wait_value_takes_at_most_512_bytes_like_name() {
+    let reference = "@0123456789abcdef0123456789abcdef:0";
+    let long = "x".repeat(513);
+    let error = Request::parse(&json!({"action":"wait","ref":reference,"value":long})).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGS");
+    let fits = "x".repeat(512);
+    assert!(Request::parse(&json!({"action":"wait","ref":reference,"value":fits})).is_ok());
+    // an empty value is indistinguishable from an omitted predicate.
+    let error = Request::parse(&json!({"action":"wait","ref":reference,"value":""})).unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGS");
 }
 
 #[test]

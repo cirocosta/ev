@@ -63,9 +63,13 @@ impl Request {
                 "window",
                 "root mode depth child_offset max_nodes projection",
             ),
-            "find" | "wait" => (
+            "find" => (
                 "window",
                 "root role name match depth state max_nodes projection",
+            ),
+            "wait" => (
+                "",
+                "window ref value root role name match depth state max_nodes projection",
             ),
             "get" | "click" | "context_menu" | "toggle" | "check" | "uncheck" | "select"
             | "expand" | "collapse" | "focus_element" | "scroll_into_view" => ("ref", ""),
@@ -172,7 +176,7 @@ impl Request {
                     .ok_or_else(|| Failure::invalid(format!("{key} must be a string")))?;
                 let cap = match key.as_str() {
                     "text" => 4096,
-                    "name" | "app" | "title" => 512,
+                    "name" | "app" | "title" | "value" => 512,
                     _ => 128,
                 };
                 if text.len() > cap
@@ -226,10 +230,36 @@ impl Request {
             }
         }
         if matches!(action, "find" | "wait")
+            && !fields.contains_key("ref")
             && request.string("name").is_empty()
             && request.string("role").is_empty()
         {
             return Err(Failure::invalid("search requires role or name"));
+        }
+        // wait takes either the search form (window plus role/name) or the ref
+        // form; a ref wait polls one retained node, so the search fields would
+        // describe a different traversal and the two forms are exclusive.
+        if action == "wait" {
+            if !fields.contains_key("ref") && !fields.contains_key("window") {
+                return Err(Failure::invalid("wait requires window or ref"));
+            }
+            if fields.contains_key("ref") {
+                for key in [
+                    "window",
+                    "root",
+                    "role",
+                    "name",
+                    "depth",
+                    "max_nodes",
+                    "projection",
+                ] {
+                    if fields.contains_key(key) {
+                        return Err(Failure::invalid(format!(
+                            "wait with ref takes value, match, state, and timeout_ms; remove {key}"
+                        )));
+                    }
+                }
+            }
         }
         if action == "snapshot"
             && request.string("mode") == "subtree"
@@ -322,6 +352,6 @@ impl Request {
         .then(|| format!("computer {} on the shared desktop", self.action()))
     }
     pub fn schema() -> Value {
-        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":MIN_POINTS,"maxItems":MAX_POINTS,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: consent to drop without the same-window guard, for cross-window gestures; macOS only; Linux rejects it"}})
+        json!({"action":{"type":"string","enum":ACTIONS},"window":{"type":"string","description":"target window; on press and physical_type an optional guard: dispatch rejects with not_delivered when that window is not focused; retry only after re-verifying focus"},"ref":{"type":"string","description":"a retained @GENERATION:INDEX entry; on wait, ref polls this node each poll and excludes the search fields"},"root":{"type":"string"},"mode":{"type":"string","enum":["skeleton","subtree","interactive"]},"projection":{"type":"string","enum":["full","compact"],"description":"snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"},"depth":{"type":"integer","minimum":1,"maximum":50},"max_nodes":{"type":"integer","minimum":1,"maximum":500,"description":"snapshot/find/wait visit budget; default 500 per observation (per poll for wait); child_offset paging requires at least 2"},"child_offset":{"type":"integer","minimum":0,"maximum":2_147_483_647,"description":"flat subtree paging; requires root and mode:subtree; depth defaults to 1 and must be 1"},"name":{"type":"string"},"role":{"type":"string"},"app":{"type":"string"},"title":{"type":"string"},"match":{"type":"string","enum":["exact","contains"]},"state":{"type":"string"},"value":{"type":"string","description":"wait with ref only: expected node value compared per poll with match (exact = equality, contains = case-insensitive substring); at most 512 UTF-8 bytes; never matches an omitted value (protected or over 4096 bytes)"},"timeout_ms":{"type":"integer","minimum":1,"maximum":30000},"text":{"type":"string","description":"at most 4096 UTF-8 bytes; empty set_value clears"},"direction":{"type":"string","enum":["up","down","left","right"]},"steps":{"type":"integer","minimum":1,"maximum":10},"key":{"type":"string"},"space":{"type":"string","enum":["window","screen"]},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","minimum":1,"maximum":2},"points":{"type":"array","minItems":MIN_POINTS,"maxItems":MAX_POINTS,"items":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"],"additionalProperties":false},"description":"physical_drag only: window-space waypoints; the first entry is the down anchor and the last is the drop point; each coordinate finite within +/-100000"},"unverified_drop":{"type":"boolean","description":"physical_drag only: consent to drop without the same-window guard, for cross-window gestures; macOS only; Linux rejects it"}})
     }
 }
