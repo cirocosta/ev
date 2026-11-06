@@ -136,7 +136,7 @@ mod tests {
                             .collect();
                         let diagrams = Diagrams::new(std::rc::Rc::new(sources), None);
                         if let Some(texts) = &self.warm {
-                            selection.reserve_all(texts);
+                            selection.reserve_shared(texts.clone());
                             let count = selection.len();
                             selection.refill(0..count, || {
                                 markdown::render(

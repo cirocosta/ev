@@ -381,8 +381,7 @@ fn light(id: &ElementId) {
 
 thread_local! {
     /// The layout of every text reserved but not placed yet. No element
-    /// lays it out, so they can share one, and reserving the texts of
-    /// blocks left unbuilt allocates nothing per frame.
+    /// lays it out, so they can share one.
     static UNPLACED: TextLayout = TextLayout::default();
 }
 
@@ -482,18 +481,8 @@ impl Selection {
         frame.backing = Some(texts);
     }
 
-    /// Holds the places of `texts`, in reading order, for a block that
-    /// is built later, if at all.
-    pub fn reserve_all(&self, texts: &[(SharedString, Join)]) {
-        self.0.borrow_mut().texts.extend(
-            texts
-                .iter()
-                .map(|(text, join)| LeafLayout::reserved(text.clone(), *join)),
-        );
-    }
-
     /// The texts at `range` and how each joins the copy: what building a
-    /// block reserved, for `reserve_all` to hold again.
+    /// block reserved, for `reserve_shared` to hold again.
     pub fn texts(&self, range: Range<usize>) -> Texts {
         let frame = self.0.borrow();
         if let Some(backing) = &frame.backing {
@@ -1618,7 +1607,7 @@ mod tests {
                 let from = selection.len();
                 drop(selection.text(StyledText::new("built"), "built", Join::BLOCK));
                 selection.unplace(from..selection.len());
-                selection.reserve_all(&[("reserved".into(), Join::BLOCK)]);
+                selection.reserve("reserved".into(), Join::BLOCK);
                 div().w(px(160.)).child(shown).into_any_element()
             })
             .clip_height(self.folded.then(|| px(240.)))

@@ -201,10 +201,12 @@ Behavior worth knowing:
   becomes active.
 - Escape clears the selection; `cmd-c` or `ctrl-c` copies when the scope
   has focus.
-- `reserve` and `reserve_all` hold a place for texts whose elements are not
-  built yet, so a virtualized column (see [documents](documents.md)) still
-  copies in order. Under a fold, a copy keeps only text laid out in the
-  last frame: the fold cannot place the rest.
+- `reserve` holds a place for a text whose element is not built yet, and
+  `reserve_shared` for all of a scope's texts, so a virtualized column (see
+  [documents](documents.md)) still copies in order. A block built later must
+  reserve exactly the texts held for it: one more panics in `place`. Under a
+  fold, a copy keeps only text laid out in the last frame: the fold cannot
+  place the rest.
 - `scope_as_search` adds document-local search highlights (`Search`);
   `Selection::dragged` lets link handlers ignore the click that ends a drag.
 
