@@ -389,10 +389,7 @@ impl Transcript {
 
     /// The item at `item` of the turn at `entry`.
     pub fn item(&self, entry: usize, item: usize) -> Option<&Item> {
-        match self.entries.get(entry)? {
-            Entry::Turn(turn) => turn.items.get(item),
-            Entry::Note(_) | Entry::Setup(_) => None,
-        }
+        turn_of(self.entries.get(entry)?)?.items.get(item)
     }
 
     /// The call at `item` of the turn at `entry`, if a call is there.
@@ -811,9 +808,7 @@ impl Transcript {
     /// The subagent calls in log order: their entry, item, turn, and call.
     pub fn spawned(&self) -> impl Iterator<Item = (usize, usize, &Turn, &ToolCallItem)> {
         self.spawns.iter().filter_map(|spawn| {
-            let Entry::Turn(turn) = self.entries.get(spawn.entry)? else {
-                return None;
-            };
+            let turn = turn_of(self.entries.get(spawn.entry)?)?;
             let Item::Tool(tool) = turn.items.get(spawn.item)? else {
                 return None;
             };
