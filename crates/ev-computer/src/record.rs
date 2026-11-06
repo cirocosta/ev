@@ -262,10 +262,400 @@ impl Drop for Recorder {
     }
 }
 
+/// Container metadata for a finalized recording. Every field is `None` when
+/// the box is absent, truncated, or untrustworthy — the envelope reports
+/// "metadata unparsed" rather than guessing. tkhd is deliberately ignored:
+/// the policy fork measured it reporting width 0.0/height 0.25 while the
+/// ffprobe truth was 640x400, so dimensions come from stsd.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mp4Metadata {
+    /// movie duration from mvhd: the observed mvhd and mdhd differ by
+    /// 0.05 s; the fork pins `duration_s` to the movie duration.
+    pub duration_s: Option<f64>,
+    /// encoded frame count from stts sample counts.
+    pub encoded_frames: Option<u64>,
+    /// the container cadence as a reduced (numerator, denominator) ratio,
+    /// from the track timescale and a uniform stts delta; a track whose
+    /// deltas differ has no single nominal cadence, so it is `None`.
+    pub nominal_fps: Option<(u32, u32)>,
+    pub codec: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    bytes
+        .get(at..at + 4)
+        .map(|b| u32::from_be_bytes(b.try_into().unwrap_or([0; 4])))
+}
+
+fn read_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    bytes
+        .get(at..at + 8)
+        .map(|b| u64::from_be_bytes(b.try_into().unwrap_or([0; 8])))
+}
+
+fn read_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    bytes
+        .get(at..at + 2)
+        .map(|b| u16::from_be_bytes(b.try_into().unwrap_or([0; 2])))
+}
+
+/// mvhd and mdhd share their header layout: version/flags, creation and
+/// modification times, then timescale and duration. Version 1 widens both
+/// times from 4 to 8 bytes.
+fn read_timescale_duration(bytes: &[u8], body: usize) -> Option<(u64, u64)> {
+    let version = *bytes.get(body)?;
+    Some(match version {
+        1 => (
+            read_u32(bytes, body + 20)?.into(),
+            read_u64(bytes, body + 24)?,
+        ),
+        _ => (
+            read_u32(bytes, body + 12)?.into(),
+            read_u32(bytes, body + 16)?.into(),
+        ),
+    })
+}
+
+#[derive(Default)]
+struct Walker {
+    movie: Option<(u64, u64)>,
+    track: Option<(u64, u64)>,
+    stsd: Option<(String, Option<(u32, u32)>)>,
+    stts: Option<Vec<(u32, u32)>>,
+}
+
+impl Walker {
+    fn visit(&mut self, typ: [u8; 4], body: usize, bytes: &[u8]) -> Option<()> {
+        match &typ {
+            b"mvhd" => self.movie = read_timescale_duration(bytes, body),
+            b"mdhd" => self.track = read_timescale_duration(bytes, body),
+            b"stsd" => {
+                let entry_count = read_u32(bytes, body + 4)?;
+                let entry = body + 8;
+                let codec = bytes.get(entry + 4..entry + 8)?.to_vec();
+                let codec = String::from_utf8(codec)
+                    .ok()
+                    .filter(|codec| codec.is_ascii())?;
+                // avc1 sample entries carry the pixel dimensions in the
+                // VisualSampleEntry fields (width at +32 after the three
+                // 32-bit pre_defined fields the spec appends).
+                let dimensions = if codec == "avc1" && entry_count >= 1 {
+                    read_u16(bytes, entry + 32)
+                        .zip(read_u16(bytes, entry + 34))
+                        .map(|(width, height)| (u32::from(width), u32::from(height)))
+                } else {
+                    None
+                };
+                self.stsd = Some((codec, dimensions));
+            }
+            b"stts" => {
+                let entry_count = read_u32(bytes, body + 4)?;
+                let entries: Vec<(u32, u32)> = (0..u64::from(entry_count))
+                    .map(|entry| {
+                        let at = body + 8 + usize::try_from(entry).ok()? * 8;
+                        Some((read_u32(bytes, at)?, read_u32(bytes, at + 4)?))
+                    })
+                    .collect::<Option<_>>()?;
+                self.stts = Some(entries);
+            }
+            _ => {}
+        }
+        Some(())
+    }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Parses the metadata a finalized recording reports, walking the boxes
+/// the policy fork's prototype matched against ffprobe: duration from
+/// mvhd, frames and cadence from stts plus the track timescale, codec and
+/// dimensions from stsd. No dependencies, no tkhd.
+pub fn parse_metadata(bytes: &[u8]) -> Mp4Metadata {
+    let mut walker = Walker::default();
+    walk_boxes(bytes, 0, bytes.len(), &mut |typ, body, _end| {
+        let _ = walker.visit(typ, body, bytes);
+    });
+    let frames = walker.stts.as_ref().map(|entries| {
+        entries
+            .iter()
+            .map(|(count, _)| u64::from(*count))
+            .sum::<u64>()
+    });
+    let nominal_fps =
+        walker
+            .track
+            .as_ref()
+            .zip(walker.stts.as_ref())
+            .and_then(|((timescale, _), entries)| {
+                let first = entries.first()?.1;
+                let uniform = entries.iter().all(|(_, delta)| *delta == first);
+                (uniform && first > 0).then(|| {
+                    let divisor = gcd(u32::try_from(*timescale).unwrap_or(0), first);
+                    (
+                        u32::try_from(timescale / u64::from(divisor)).unwrap_or(0),
+                        first / divisor,
+                    )
+                })
+            });
+    let (codec, dimensions) = walker.stsd.map_or((None, None), |(codec, dimensions)| {
+        (Some(codec), dimensions)
+    });
+    let (width, height) = dimensions.unwrap_or((0, 0));
+    Mp4Metadata {
+        // movie timescales and durations are small integers; the division
+        // keeps f64 exact for any box the walker reads.
+        #[allow(clippy::cast_precision_loss)]
+        duration_s: walker.movie.and_then(|(timescale, duration)| {
+            (timescale > 0).then(|| duration as f64 / timescale as f64)
+        }),
+        encoded_frames: frames,
+        nominal_fps,
+        codec,
+        width: (width > 0).then_some(width),
+        height: (height > 0).then_some(height),
+    }
+}
+
+fn walk_boxes(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    visit: &mut dyn FnMut([u8; 4], usize, usize),
+) {
+    let mut offset = start;
+    while offset + 8 <= end {
+        let Some(typ) = bytes.get(offset + 4..offset + 8) else {
+            break;
+        };
+        let mut kind = [0u8; 4];
+        kind.copy_from_slice(typ);
+        let mut size = u64::from(read_u32(bytes, offset).unwrap_or(0));
+        if size == 1 {
+            size = read_u64(bytes, offset + 8).unwrap_or(0);
+            if size < 16 {
+                break;
+            }
+        } else if size == 0 {
+            size = u64::try_from(end - offset).unwrap_or(0);
+        }
+        if size < 8 {
+            break;
+        }
+        let body = offset + 8;
+        let box_end = offset.saturating_add(usize::try_from(size).unwrap_or(usize::MAX));
+        if box_end > end {
+            break;
+        }
+        if matches!(&kind, b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl") {
+            walk_boxes(bytes, body, box_end, visit);
+        }
+        visit(kind, body, box_end);
+        offset = box_end;
+    }
+}
+
+/// In-test box writer for the fixture recordings, shared with the
+/// ev-tools extension tests through the test-support feature: no
+/// checked-in binary, and the layout matches the policy fork's probe of a
+/// real screencapture .mov (item 2's evidence prototype).
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
+    fn boxed(typ: &str, payload: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(payload.len() + 8)
+            .unwrap_or(0)
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(typ.as_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+    fn u32b(value: u32) -> Vec<u8> {
+        value.to_be_bytes().to_vec()
+    }
+    fn u16b(value: u16) -> Vec<u8> {
+        value.to_be_bytes().to_vec()
+    }
+    fn full_box(typ: &str, version: u8, payload: &[u8]) -> Vec<u8> {
+        let mut body = vec![version, 0, 0, 0];
+        body.extend_from_slice(payload);
+        boxed(typ, &body)
+    }
+    /// version 0 or 1 media/movie header; both share the layout the
+    /// walker reads (v1 widens the two times to 8 bytes).
+    fn time_header(typ: &str, timescale: u32, duration: u32, version: u8) -> Vec<u8> {
+        if version == 1 {
+            let mut payload = vec![0u8; 16];
+            payload.extend(u32b(timescale));
+            payload.extend(u64::from(duration).to_be_bytes());
+            full_box(typ, 1, &payload)
+        } else {
+            let mut payload = vec![0u8; 8];
+            payload.extend(u32b(timescale));
+            payload.extend(u32b(duration));
+            full_box(typ, 0, &payload)
+        }
+    }
+    /// tkhd with the unreliable dimensions the probe observed: a real
+    /// screencapture file reported width 0.0 and height 0.25 while
+    /// ffprobe said 640x400. The walker must not read them.
+    fn tkhd_with_bogus_dims() -> Vec<u8> {
+        let mut payload = vec![0u8; 12]; // version/flags, creation, modification
+        payload.extend(u32b(1)); // track id
+        payload.extend(vec![0u8; 4 + 4]); // reserved, duration
+        payload.extend(vec![0u8; 8]); // reserved
+        payload.extend(u16b(0)); // layer
+        payload.extend(u16b(0)); // alternate group
+        payload.extend(u16b(0)); // volume
+        payload.extend(u16b(0)); // reserved
+        payload.extend(vec![0u8; 36]); // matrix
+        payload.extend(u32b(0)); // width 0.0, the probe's bogus value
+        payload.extend(u32b(0x4000)); // height 0.25 in 16.16 fixed point
+        full_box("tkhd", 0, &payload)
+    }
+    fn stsd_entry(fourcc: &str, width: u16, height: u16) -> Vec<u8> {
+        let mut payload = vec![0u8; 6]; // reserved
+        payload.extend(u16b(1)); // data reference index
+        payload.extend(u16b(0)); // pre_defined
+        payload.extend(u16b(0)); // reserved
+        payload.extend(vec![0u8; 12]); // three pre_defined u32 fields
+        payload.extend(u16b(width));
+        payload.extend(u16b(height));
+        payload.extend(vec![0u8; 48]); // rest of the visual sample entry
+        boxed(fourcc, &payload)
+    }
+    pub fn observed_mov() -> Vec<u8> {
+        build_mov(0, 0, &[(473, 100)], "avc1", 640, 400)
+    }
+    pub fn version_one_headers_mov() -> Vec<u8> {
+        build_mov(1, 1, &[(473, 100)], "avc1", 640, 400)
+    }
+    pub fn multi_entry_uniform_mov() -> Vec<u8> {
+        build_mov(0, 0, &[(236, 100), (237, 100)], "avc1", 640, 400)
+    }
+    pub fn variable_cadence_mov() -> Vec<u8> {
+        build_mov(0, 0, &[(300, 100), (173, 50)], "avc1", 640, 400)
+    }
+    pub fn non_avc1_mov() -> Vec<u8> {
+        build_mov(0, 0, &[(473, 100)], "hvc1", 640, 400)
+    }
+    fn build_mov(
+        movie_version: u8,
+        track_version: u8,
+        stts_entries: &[(u32, u32)],
+        codec: &str,
+        width: u16,
+        height: u16,
+    ) -> Vec<u8> {
+        let mut stts_payload = vec![0u8; 4];
+        stts_payload.extend(u32::try_from(stts_entries.len()).unwrap_or(0).to_be_bytes());
+        for (count, delta) in stts_entries {
+            stts_payload.extend(u32b(*count));
+            stts_payload.extend(u32b(*delta));
+        }
+        let stbl = boxed(
+            "stbl",
+            &[
+                boxed(
+                    "stsd",
+                    &[u32b(0), u32b(1), stsd_entry(codec, width, height)].concat(),
+                ),
+                boxed("stts", &stts_payload),
+            ]
+            .concat(),
+        );
+        let mdia = boxed(
+            "mdia",
+            &[
+                time_header("mdhd", 6000, 47300, track_version),
+                boxed("minf", &stbl),
+            ]
+            .concat(),
+        );
+        let trak = boxed("trak", &[tkhd_with_bogus_dims(), mdia].concat());
+        let moov = boxed(
+            "moov",
+            &[time_header("mvhd", 6000, 47000, movie_version), trak].concat(),
+        );
+        let ftyp = boxed("ftyp", b"isom\0\0\x02\0isomiso2avc1mp41");
+        [ftyp, moov].concat()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// The probe's ffprobe numbers, pinned as constants (fork item 2):
+    /// duration 7.833333 s, 473 encoded frames, nominal cadence 60/1,
+    /// codec avc1, 640x400 pixels.
+    const PROBE_DURATION_S: f64 = 7.833_333;
+    const PROBE_FRAMES: u64 = 473;
+    const PROBE_FPS: (u32, u32) = (60, 1);
+    const PROBE_DIMS: (u32, u32) = (640, 400);
+
+    fn assert_probe_fields(metadata: &Mp4Metadata) {
+        assert!(
+            (metadata.duration_s.unwrap_or(0.0) - PROBE_DURATION_S).abs() < 0.0001,
+            "{metadata:?}"
+        );
+        assert_eq!(metadata.encoded_frames, Some(PROBE_FRAMES), "{metadata:?}");
+        assert_eq!(metadata.nominal_fps, Some(PROBE_FPS), "{metadata:?}");
+        assert_eq!(metadata.codec.as_deref(), Some("avc1"), "{metadata:?}");
+        assert_eq!(metadata.width, Some(PROBE_DIMS.0), "{metadata:?}");
+        assert_eq!(metadata.height, Some(PROBE_DIMS.1), "{metadata:?}");
+    }
+
+    #[test]
+    fn parser_matches_the_probe_observed_layout() {
+        assert_probe_fields(&parse_metadata(&fixture::observed_mov()));
+    }
+
+    #[test]
+    fn parser_reads_version_one_media_headers() {
+        // fork residual R4: adversarial version-1 mvhd/mdhd variants.
+        assert_probe_fields(&parse_metadata(&fixture::version_one_headers_mov()));
+    }
+
+    #[test]
+    fn parser_sums_multiple_stts_entries() {
+        let metadata = parse_metadata(&fixture::multi_entry_uniform_mov());
+        assert_eq!(metadata.encoded_frames, Some(PROBE_FRAMES), "{metadata:?}");
+        assert_eq!(metadata.nominal_fps, Some(PROBE_FPS), "{metadata:?}");
+    }
+
+    #[test]
+    fn parser_reports_no_nominal_fps_without_a_uniform_delta() {
+        // fork residual R5: multi-entry handling must not invent one cadence.
+        let metadata = parse_metadata(&fixture::variable_cadence_mov());
+        assert_eq!(metadata.encoded_frames, Some(473), "{metadata:?}");
+        assert_eq!(metadata.nominal_fps, None, "{metadata:?}");
+    }
+
+    #[test]
+    fn parser_leaves_dimensions_unparsed_for_other_codecs() {
+        let metadata = parse_metadata(&fixture::non_avc1_mov());
+        assert_eq!(metadata.codec.as_deref(), Some("hvc1"), "{metadata:?}");
+        assert_eq!(metadata.width, None, "{metadata:?}");
+        assert_eq!(metadata.height, None, "{metadata:?}");
+    }
+
+    #[test]
+    fn parser_reports_unparsed_fields_for_a_truncated_file() {
+        let truncated = fixture::observed_mov()[..20].to_vec();
+        assert_eq!(parse_metadata(&truncated), Mp4Metadata::default());
+    }
+
+    #[test]
+    fn parser_ignores_tkhd_dimensions() {
+        // the fixture's tkhd reports the probe's bogus 0.0/0.25 pair; the
+        // stsd values must win.
+        assert_probe_fields(&parse_metadata(&fixture::observed_mov()));
+    }
 
     fn marker_command(marker: &PathBuf, delay: &str) -> Command {
         let mut command = Command::new("/bin/sh");
