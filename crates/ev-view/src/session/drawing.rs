@@ -886,6 +886,11 @@ impl SessionView {
         }
     }
 
+    /// What the inspector's lists read as they prepaint.
+    pub(crate) fn inspected_transcript(&self) -> &ev_protocol::Transcript {
+        &self.transcript
+    }
+
     pub(super) fn tool_view(&self, key: Key, tool: &ev_protocol::ToolCallItem) -> Rc<ToolView> {
         tool_view(&self.tool_views, key, tool, self.folds.calls.contains(&key))
     }
@@ -2077,5 +2082,81 @@ mod tail_reveal_tests {
         assert_eq!(reveal.0, vec![(0, 2000)]);
         // once every part has faded, nothing is passed on.
         assert_eq!(tail.update((0, 1), 5, 2000 + ev_gui::FADE_MS), None);
+    }
+}
+
+#[cfg(test)]
+mod inspector_call_tests {
+    use ev_gui::{Modifiers, TestAppContext, point, px};
+    use serde_json::json;
+
+    use super::*;
+
+    #[ev_gui::test]
+    fn a_tools_calls_build_in_view_keep_their_places_and_jump(cx: &mut TestAppContext) {
+        const CALLS: usize = 300;
+        let mut events = vec![
+            json!({"type": "session", "session": {"id": "1", "cwd": "/w",
+                "settings": {"model": "m", "permissions": "full-access"}}}),
+            json!({"type": "turn.start", "turn_start": {"id": "t"}}),
+        ];
+        for call in 0..CALLS {
+            events.push(json!({"type": "message", "message": {"role": "assistant",
+                "tool_calls": [{"id": format!("c{call}"), "name": "shell",
+                    "arguments": {"command": format!("echo {call}")}}]}}));
+            events.push(json!({"type": "message", "message": {"role": "tool",
+                "text": "ok", "tool_call_id": format!("c{call}")}}));
+        }
+        let batch = events
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut event)| {
+                event["seq"] = (index as u64 + 1).into();
+                event["time"] = "2026-10-19T00:00:00Z".into();
+                crate::feed::Followed::Signal(ev_client::Signal::Event(Box::new(
+                    serde_json::from_value(event).unwrap(),
+                )))
+            })
+            .collect();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            let mut view = crate::session::test_view("test", "test", cx);
+            view.apply(batch, cx);
+            view.toggle_section("Tools", cx);
+            view.toggle_tool("shell".into(), cx);
+            view
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        let items = view.read_with(cx, |view, _| match &view.transcript.entries[0] {
+            Entry::Turn(turn) => (turn.items.iter().enumerate())
+                .filter_map(|(item, it)| matches!(it, Item::Tool(_)).then_some(item))
+                .collect::<Vec<_>>(),
+            _ => panic!("a turn"),
+        });
+        assert_eq!(items.len(), CALLS);
+        let row = |at: usize| format!("call-0-{}", items[at]).leak() as &'static str;
+        let first = cx.debug_bounds(row(0)).expect("the first call");
+        let second = cx.debug_bounds(row(1)).expect("the second call");
+        assert_eq!(second.top() - first.top(), px(22.));
+        assert!(cx.debug_bounds(row(CALLS - 1)).is_none(), "out of view");
+
+        let details = cx.debug_bounds("inspector-details").unwrap();
+        cx.simulate_mouse_move(details.center(), None, Modifiers::default());
+        cx.simulate_event(ev_gui::ScrollWheelEvent {
+            position: details.center(),
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(-1_000_000.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(cx.debug_bounds(row(0)).is_none(), "out of view");
+        let last = cx.debug_bounds(row(CALLS - 1)).expect("the last call");
+        let before = cx.debug_bounds(row(CALLS - 2)).expect("the one before");
+        assert_eq!(last.top() - before.top(), px(22.));
+        assert_eq!(last.size, first.size);
+        cx.simulate_click(last.center(), Modifiers::default());
+        view.read_with(cx, |view, _| {
+            assert!(view.folds.calls.contains(&Key::top(0, items[CALLS - 1])));
+        });
     }
 }

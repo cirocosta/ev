@@ -5,8 +5,9 @@ pub(crate) mod milestones;
 use std::collections::{HashMap, HashSet};
 
 use ev_gui::{
-    AnyElement, Div, ElementId, Entity, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, div, prelude::*, px, relative,
+    AnyElement, App, AvailableSpace, Bounds, Div, ElementId, Entity, FontWeight, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, Window, div, point, prelude::*, px, relative,
+    size,
 };
 use ev_protocol::Transcript;
 
@@ -25,6 +26,9 @@ pub const FOLDED: [&str; 4] = ["Linked sessions", "Tools", "Files", "Skills"];
 /// The skills one group lists before it counts the rest, so a huge
 /// catalog stays a short panel.
 const SKILLS_SHOWN: usize = 50;
+
+/// How high a tool's call is in its list.
+const CALL_ROW: f32 = 22.;
 
 /// A section the reader can fold: a small header with its count and a
 /// disclosure at the right, then its rows.
@@ -826,17 +830,76 @@ fn tools(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
     rows
 }
 
-/// The calls of one tool, in order, each a jump into the transcript.
+/// The calls of one tool, in order, each a jump into the transcript. A
+/// long session has thousands and a wheel event renders the inspector, so
+/// the list takes its full height and builds only the rows in view.
 fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
-    let mut list = div()
+    let count = d
+        .transcript
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            ev_protocol::Entry::Turn(turn) => Some(&turn.items),
+            _ => None,
+        })
+        .flatten()
+        .filter(|item| matches!(item, ev_protocol::Item::Tool(tool) if tool.call.name == name))
+        .count();
+    let (view, name) = (view.clone(), name.to_owned());
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // whole rows
+    #[allow(clippy::cast_sign_loss)] // clamped at zero
+    let prepaint = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let mask = window.content_mask().bounds;
+        let first = (((mask.top() - bounds.top()) / px(CALL_ROW)).floor().max(0.)) as usize;
+        let end = (((mask.bottom() - bounds.top()) / px(CALL_ROW))
+            .ceil()
+            .max(0.)) as usize;
+        let transcript = view.read(cx).inspected_transcript();
+        let rows = call_rows(transcript, &view, &name, first..end);
+        let mut rows = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .children(rows)
+            .into_any_element();
+        rows.layout_as_root(
+            size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::MinContent,
+            ),
+            window,
+            cx,
+        );
+        let top = bounds.top() + px(CALL_ROW * first as f32);
+        rows.prepaint_at(point(bounds.left(), top), window, cx);
+        rows
+    };
+    #[allow(clippy::cast_precision_loss)] // whole rows
+    let height = px(CALL_ROW * count as f32);
+    div()
         .ml(px(2.))
         .pl(px(10.))
         .border_l_1()
         .border_color(theme::border())
-        .flex()
-        .flex_col();
-    let mut scope = d.transcript.state.session.cwd.as_str();
-    for (entry, e) in d.transcript.entries.iter().enumerate() {
+        .child(
+            ev_gui::canvas(prepaint, |_, mut rows, window, cx| rows.paint(window, cx))
+                .w_full()
+                .h(height),
+        )
+        .into_any_element()
+}
+
+/// The rows of the `shown` calls of tool `name`.
+fn call_rows(
+    transcript: &Transcript,
+    view: &Entity<SessionView>,
+    name: &str,
+    shown: std::ops::Range<usize>,
+) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    let mut at = 0;
+    let mut scope = transcript.state.session.cwd.as_str();
+    for (entry, e) in transcript.entries.iter().enumerate() {
         let ev_protocol::Entry::Turn(turn) = e else {
             continue;
         };
@@ -865,41 +928,53 @@ fn calls(d: &Details, view: &Entity<SessionView>, name: &str) -> AnyElement {
             if tool.call.name != name {
                 continue;
             }
+            at += 1;
+            if at > shown.end {
+                return rows;
+            }
+            if at <= shown.start {
+                continue;
+            }
             let failed = tool.result.as_ref().is_some_and(|r| r.failed);
-            let hint = scoped_call_hint(tool, &d.transcript.state.session.cwd, scope);
+            let hint = scoped_call_hint(tool, &transcript.state.session.cwd, scope);
             let original = crate::tools::exact_hint(&tool.call);
             let view = view.clone();
-            list = list.child(
-                row_button(ElementId::Name(format!("call-{entry}-{item}").into()), 22.)
-                    .text_xs()
-                    .tooltip(move |_, cx| cx.new(|_| CallTip(original.clone())).into())
-                    .on_click(move |_, _, cx| {
-                        view.update(cx, |v, cx| v.jump((entry, item), cx));
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(name == "shell", |t| t.font_family(theme::MONO))
-                            .text_color(if failed {
-                                theme::danger()
-                            } else {
-                                theme::muted()
-                            })
-                            .child(hint),
-                    )
-                    .child(
-                        div()
-                            .ml_2()
-                            .flex_none()
-                            .text_color(theme::faint())
-                            .child(theme::local(tool.time, "%H:%M")),
-                    ),
+            rows.push(
+                row_button(
+                    ElementId::Name(format!("call-{entry}-{item}").into()),
+                    CALL_ROW,
+                )
+                .debug_selector(move || format!("call-{entry}-{item}"))
+                .text_xs()
+                .tooltip(move |_, cx| cx.new(|_| CallTip(original.clone())).into())
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |v, cx| v.jump((entry, item), cx));
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(name == "shell", |t| t.font_family(theme::MONO))
+                        .text_color(if failed {
+                            theme::danger()
+                        } else {
+                            theme::muted()
+                        })
+                        .child(hint),
+                )
+                .child(
+                    div()
+                        .ml_2()
+                        .flex_none()
+                        .text_color(theme::faint())
+                        .child(theme::local(tool.time, "%H:%M")),
+                )
+                .into_any_element(),
             );
         }
     }
-    list.into_any_element()
+    rows
 }
 
 struct CallTip(String);
