@@ -6,6 +6,7 @@ use ev_client::{SessionShells, Shell};
 use ev_gui::{Context, Div, IntoElement, ParentElement, Styled, div, prelude::*, px};
 
 use crate::cards::{chevron, link_button, row_button};
+use crate::collections::flip;
 use crate::machine::MachineView;
 use crate::projects::{heading, note};
 use crate::session::{OpenSession, short};
@@ -16,14 +17,11 @@ use crate::theme;
 pub struct Expanded(HashSet<(String, String)>);
 
 impl Expanded {
-    pub fn toggle(&mut self, session: String, shell: String) {
-        let key = (session, shell);
-        if !self.0.remove(&key) {
-            self.0.insert(key);
-        }
+    fn toggle(&mut self, session: String, shell: String) {
+        flip(&mut self.0, (session, shell));
     }
 
-    pub fn contains(&self, session: &str, shell: &str) -> bool {
+    fn contains(&self, session: &str, shell: &str) -> bool {
         self.0.iter().any(|(s, c)| s == session && c == shell)
     }
 

@@ -47,7 +47,7 @@ pub fn note(text: impl Into<ev_gui::SharedString>) -> Div {
         .child(text.into())
 }
 
-pub fn header_row() -> Div {
+fn header_row() -> Div {
     div()
         .flex()
         .items_center()
@@ -57,15 +57,15 @@ pub fn header_row() -> Div {
         .text_color(theme::faint())
 }
 
-pub fn table_row() -> Div {
+fn table_row() -> Div {
     div().flex().items_center().h(px(28.)).gap_4().text_sm()
 }
 
-pub fn cell(width: f32, text: impl Into<ev_gui::SharedString>) -> Div {
+fn cell(width: f32, text: impl Into<ev_gui::SharedString>) -> Div {
     div().w(px(width)).flex_none().truncate().child(text.into())
 }
 
-pub fn cell_flex(text: impl Into<ev_gui::SharedString>) -> Div {
+fn cell_flex(text: impl Into<ev_gui::SharedString>) -> Div {
     div().flex_1().min_w_0().truncate().child(text.into())
 }
 

@@ -12,6 +12,7 @@ use ev_protocol::Time;
 
 use crate::cards::clickable;
 use crate::machine::MachineView;
+use crate::projects::heading;
 use crate::session::{OpenSession, short};
 use crate::theme;
 
@@ -19,8 +20,8 @@ const LABELS: f32 = 200.;
 
 /// A session's lane: subagents follow their parent, one level in.
 struct Lane<'a> {
-    pub session: &'a SessionActivity,
-    pub nested: bool,
+    session: &'a SessionActivity,
+    nested: bool,
 }
 
 /// The lanes of a report: sessions in the server's order (most recently
@@ -157,18 +158,7 @@ pub fn section(machine: &str, a: &Activity, cx: &mut Context<MachineView>) -> Di
     let shares = busy(a, 60);
     #[allow(clippy::cast_precision_loss)] // a share needs no precision
     let share = shares.iter().sum::<f32>() / shares.len().max(1) as f32;
-    let heading = div()
-        .flex()
-        .items_center()
-        .text_sm()
-        .text_color(theme::faint())
-        .child("Activity")
-        .child(
-            div()
-                .ml_auto()
-                .text_xs()
-                .child(format!("Last hour · busy {:.0}%", share * 100.)),
-        );
+    let heading = heading("Activity", format!("Last hour · busy {:.0}%", share * 100.));
     let body = if a.sessions.is_empty() {
         div()
             .text_sm()
