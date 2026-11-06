@@ -1073,7 +1073,7 @@ fn button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ev_gui::Focusable as _;
+    use ev_gui::{EntityInputHandler as _, Focusable as _};
     #[test]
     fn directory_intent_preserves_paths_and_rejects_copied_inputs() {
         for path in ["/remote/Case/雪 work", "~", "~/Work"] {
@@ -1108,7 +1108,7 @@ mod tests {
     fn directory_mentions_use_live_identity_and_pin_the_selected_client(
         cx: &mut ev_gui::TestAppContext,
     ) {
-        let draft = cx.new(|cx| NewSession::new(Vec::new(), cx));
+        let (draft, cx) = cx.add_window_view(|_, cx| NewSession::new(Vec::new(), cx));
         let submitted = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let captured = submitted.clone();
         let _subscription = draft.update(cx, |_, cx| {
@@ -1117,7 +1117,7 @@ mod tests {
             })
         });
         for local in [true, false] {
-            draft.update(cx, |draft, cx| {
+            draft.update_in(cx, |draft, window, cx| {
                 draft.places = ["chosen", "other"]
                     .into_iter()
                     .map(|machine| Place {
@@ -1146,7 +1146,7 @@ mod tests {
                 });
                 assert!(draft.insert(Reference::Directory("~/Replacement work".into()), cx));
                 draft.editor.update(cx, |e, cx| {
-                    e.open_mentions(cx);
+                    e.replace_text_in_range(None, " @", window, cx);
                 });
                 assert!(!draft.insert(Reference::Directory("/second".into()), cx));
                 assert!(!draft.insert(Reference::Folder("/copy".into()), cx));
@@ -1244,9 +1244,8 @@ mod tests {
                 .references
                 .insert("conflict".into(), Reference::Folder("/copy".into()));
             draft.editor.update(cx, |e, cx| {
-                e.open_mentions(cx);
-                let (range, _) = e.mention_query().unwrap();
-                e.insert_mention(range, "folder:copy", "conflict".into(), cx);
+                let end = e.text().len();
+                e.insert_mention(end..end, "folder:copy", "conflict".into(), cx);
             });
             draft.submit(cx);
             assert!(!draft.pending);
@@ -1691,7 +1690,6 @@ mod tests {
         draft.update(cx, |draft, cx| {
             assert_eq!(draft.editor.read(cx).mentions().len(), 1);
             assert!(draft.editor.read(cx).text().contains("@project:Research"));
-            draft.editor.update(cx, Editor::open_mentions);
             draft.insert(project("Other"), cx);
             assert_eq!(draft.editor.read(cx).mentions().len(), 1);
             assert!(draft.error.as_ref().unwrap().contains("Only one project"));

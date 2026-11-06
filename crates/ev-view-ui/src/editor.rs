@@ -156,7 +156,6 @@ enum Mode {
     Find,
     /// Holds the handle its capped scroll parent tracks to reveal the caret.
     Composer(ev_gui::ScrollHandle),
-    NewSession,
 }
 
 impl Mode {
@@ -165,7 +164,6 @@ impl Mode {
             Mode::Plain => CONTEXT,
             Mode::Find => "Editor Find",
             Mode::Composer(_) => "Editor Composer",
-            Mode::NewSession => "Editor NewSessionDraft",
         }
     }
 
@@ -389,20 +387,6 @@ impl Editor {
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
-    }
-
-    /// Draft-only key context; normal composer shortcuts remain unchanged.
-    pub fn new_session(mut self) -> Self {
-        self.mode = Mode::NewSession;
-        self
-    }
-
-    pub fn open_mentions(&mut self, cx: &mut Context<Self>) {
-        if self.provisional_range().is_some() {
-            return;
-        }
-        self.splice(&self.selected.clone(), " @");
-        cx.notify();
     }
 
     /// Replaces `range` with `text`, moves mentions past it, and leaves the
@@ -1388,15 +1372,7 @@ impl Element for EditorElement {
             (None, rects)
         };
         let reveal = (editor.revision, editor.cursor());
-        if matches!(editor.mode, Mode::NewSession)
-            && editor.focus.is_focused(window)
-            && editor.revealed != Some(reveal)
-        {
-            let at = shaped.position(editor.cursor());
-            window.request_autoscroll(Bounds::new(bounds.origin + at, size(px(2.), line_height)));
-            self.editor
-                .update(cx, |editor, _| editor.revealed = Some(reveal));
-        } else if editor.focus.is_focused(window)
+        if editor.focus.is_focused(window)
             && editor.revealed != Some(reveal)
             && let Some(scroll) = editor.composer_scroll_handle()
         {

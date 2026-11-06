@@ -360,19 +360,13 @@ fn mention_spans_shift_and_overlaps_drop_identity() {
 fn typed_mentions_are_not_reconstructed_from_pasted_text(cx: &mut ev_gui::TestAppContext) {
     use ev_gui::AppContext as _;
     cx.new(|cx| {
-        let mut editor = Editor::new("", cx).new_session();
+        let mut editor = Editor::new("", cx);
         editor.set_text("日本 @rep", cx);
         let (range, query) = editor.mention_query().unwrap();
         assert_eq!(query, "rep");
         editor.insert_mention(range, "répo", "opaque-id".into(), cx);
         assert_eq!(editor.text(), "日本 @répo ");
         assert_eq!(editor.mentions()[0].range, 7..13);
-        editor.open_mentions(cx);
-        assert_eq!(
-            editor.mentions().len(),
-            1,
-            "plus fallback preserves existing marks"
-        );
         let text = editor.text().to_owned();
         editor.set_text(&text, cx);
         assert!(
@@ -388,7 +382,7 @@ fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
     cx: &mut ev_gui::TestAppContext,
 ) {
     let (editor, cx) = cx.add_window_view(|_, cx| {
-        let mut editor = Editor::new("", cx).new_session();
+        let mut editor = Editor::new("", cx);
         editor.set_text("@r", cx);
         editor.insert_mention(0..2, "repo", "repo".into(), cx);
         editor
@@ -407,13 +401,12 @@ fn ime_overlap_invalidates_mention_and_preserves_provisional_range(
 /// revision would draw stale text.
 #[ev_gui::test]
 fn every_edit_reaches_the_next_frame(cx: &mut ev_gui::TestAppContext) {
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).new_session());
-    let edits: [fn(&mut Editor, &mut Window, &mut Context<Editor>); 8] = [
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
+    let edits: [fn(&mut Editor, &mut Window, &mut Context<Editor>); 7] = [
         |e, _, cx| e.set_text("one @r", cx),
         |e, w, cx| e.replace_text_in_range(None, "two", w, cx),
         |e, w, cx| e.replace_and_mark_text_in_range(None, "語", None, w, cx),
         |e, w, cx| e.replace_text_in_range(None, "three", w, cx),
-        |e, _, cx| e.open_mentions(cx),
         |e, _, cx| {
             let end = e.text.len();
             e.insert_mention(end - 1..end, "repo", "id".into(), cx);
