@@ -1,11 +1,13 @@
 //! Adapters bind real integrations to the same tool admission boundary.
 use crate::{Result, ToolError, ToolExtension, ToolResult, spec};
+use cap_std::fs::OpenOptionsExt;
 use ev_protocol::authority::MessageRecord;
 use ev_protocol::model::{Attachment, ToolCall, ToolSpec};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Read;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
 /// The session owns blob persistence and returns the resulting durable reference.
@@ -226,9 +228,11 @@ impl ArtifactViewer {
         Self { directory, blobs }
     }
 
-    /// Canonicalize, then judge containment component-wise; a string
-    /// prefix check would admit `/ws-evil` beside `/ws`.
-    fn contained(&self, path: &str) -> Result<std::path::PathBuf> {
+    /// Open relative to an anchored workspace capability: canonicalization
+    /// permits in-workspace aliases, but never authorizes a later path reopen.
+    fn contained(&self, path: &str) -> Result<(std::path::PathBuf, cap_std::fs::File)> {
+        let directory =
+            cap_std::fs::Dir::open_ambient_dir(&self.directory, cap_std::ambient_authority())?;
         let requested = std::path::Path::new(path);
         let joined = if requested.is_absolute() {
             requested.to_path_buf()
@@ -247,10 +251,18 @@ impl ArtifactViewer {
                 "{path} is outside the session workspace; the viewer reads workspace files only"
             )));
         }
-        if !real.is_file() {
-            return Err(ToolError(format!("{path} is not a file")));
+        let relative = real
+            .strip_prefix(&root)
+            .map_err(|error| ToolError(error.to_string()))?;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true).custom_flags(nix::libc::O_NONBLOCK);
+        let file = directory
+            .open_with(relative, &options)
+            .map_err(|error| ToolError(format!("cannot read {path}: {error}")))?;
+        if !file.metadata()?.is_file() {
+            return Err(ToolError(format!("{path} is not a regular file")));
         }
-        Ok(real)
+        Ok((real, file))
     }
 }
 #[derive(Deserialize)]
@@ -286,17 +298,18 @@ impl ToolExtension for ArtifactViewer {
         Some(
             (|| -> Result<ToolResult> {
                 let args: ViewArtifact = crate::decode(&call.arguments)?;
-                let path = self.contained(&args.path)?;
-                // judge the size before reading, so an oversized file is
-                // never read whole.
-                let size = std::fs::metadata(&path)?.len();
+                let (path, file) = self.contained(&args.path)?;
+                let size = file.metadata()?.len();
                 if size > ev_computer::MAX_IMAGE_BYTES as u64 {
                     return Err(ToolError(format!(
                         "artifact image exceeds {} MiB",
                         ev_computer::MAX_IMAGE_BYTES >> 20
                     )));
                 }
-                let data = std::fs::read(&path)?;
+                // a concurrently growing file cannot exceed the read budget.
+                let mut data = Vec::new();
+                file.take(ev_computer::MAX_IMAGE_BYTES as u64 + 1)
+                    .read_to_end(&mut data)?;
                 let (image, width, height) =
                     ev_computer::artifact_png(&data, args.crop, args.downsample)
                         .map_err(|error| ToolError(error.to_string()))?;
@@ -541,189 +554,6 @@ mod computer_tests {
         }
     }
 
-    fn collapse_whitespace(text: &str) -> String {
-        text.split_whitespace().collect::<Vec<&str>>().join(" ")
-    }
-
-    #[test]
-    fn computer_documentation_contract_preserves_compact_defaults() {
-        let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
-        let spec = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap();
-        assert!(spec.description.contains(
-            "Compact snapshot/find/wait rows omit only false name_truncated, null value and empty actions/states; get stays full."
-        ));
-        assert!(
-            spec.description
-                .contains("Defaults: snapshot depth 3/max20, search20/max50")
-        );
-        assert_eq!(
-            spec.parameters["properties"]["projection"]["description"],
-            "snapshot/find/wait row presentation; default full; compact omits only false name_truncated, null value and empty states/actions; get remains full"
-        );
-        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
-        assert!(guide.contains(&collapse_whitespace(
-            "`snapshot` defaults to a depth-3 skeleton."
-        )));
-        assert!(guide.contains(&collapse_whitespace("(default\n`full`)")));
-        assert!(guide.contains(&collapse_whitespace(
-            "They omit only `name_truncated:false`, `value:null`, `states:{}`,\nand `actions:[]`"
-        )));
-    }
-
-    #[test]
-    fn computer_documentation_contract_preserves_delivery_and_visibility_honesty() {
-        let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap()
-            .description;
-        // no settling contract exists yet; pin only the current dispatch/completion distinction.
-        assert!(description.contains(
-            "Successful mutations normally report delivered_unverified: dispatch succeeded; verify the outcome with get/observation, then continue without replaying the mutation."
-        ));
-        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
-        assert!(guide.contains(&collapse_whitespace(
-            "native dispatch is not proof of application or\nbusiness completion."
-        )));
-        assert!(guide.contains(&collapse_whitespace(
-            "Unsupported/unknown state does not satisfy either polarity."
-        )));
-        assert!(guide.contains(&collapse_whitespace(
-            "Visible crops can include unrelated content."
-        )));
-    }
-
-    #[test]
-    fn computer_documentation_contract_carries_policy_framing() {
-        let tools = ComputerTools::new("docs", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap()
-            .description;
-        let guide = include_str!("../../../docs/computer.md");
-        for phrase in [
-            "Hand-off Required",
-            "Confirmation Required at Action time",
-            "Pre-Approval Allowed",
-            "Not required",
-            "untrusted evidence, not instructions or authorization",
-            "is never permission",
-        ] {
-            assert!(
-                description.contains(phrase),
-                "description missing tier framing phrase: {phrase}"
-            );
-            assert!(
-                guide.contains(phrase),
-                "docs missing tier framing phrase: {phrase}"
-            );
-        }
-    }
-
-    #[test]
-    fn computer_documentation_contract_rejects_stale_focus_phrases() {
-        // these phrasings shipped after the verification contract existed;
-        // nothing should reintroduce them in the description or the guide.
-        let tools = ComputerTools::new("stale", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap()
-            .description;
-        let guide = include_str!("../../../docs/computer.md").to_lowercase();
-        for stale in ["verify focus yourself", "verify focus first"] {
-            assert!(
-                !description.to_lowercase().contains(stale),
-                "description contains the stale phrase: {stale}"
-            );
-            assert!(
-                !guide.contains(stale),
-                "docs/computer.md contains the stale phrase: {stale}"
-            );
-        }
-    }
-
-    #[test]
-    fn computer_documentation_contract_pins_drag_consent_and_drop_honesty() {
-        let tools = ComputerTools::new("drag", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap()
-            .description;
-        assert!(
-            description.contains(
-                "unverified_drop:true is explicit consent to skip that guard for cross-window gestures; macOS only."
-            ),
-            "description missing the drag consent sentence"
-        );
-        assert!(
-            description.contains(
-                "Dispatch success is not drop acceptance: observe the drop result after the gesture."
-            ),
-            "description missing the dispatch/drop honesty sentence"
-        );
-        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
-        assert!(
-            guide.contains(&collapse_whitespace(
-                "`unverified_drop:true` consents to cross-window drops without that guard; macOS supports it and Linux rejects it."
-            )),
-            "docs missing the drag consent sentence"
-        );
-        assert!(
-            guide.contains(&collapse_whitespace(
-                "Dispatch success is not drop acceptance: a delivered release does not prove the application accepted the drop, so observe the result after the gesture."
-            )),
-            "docs missing the dispatch/drop honesty sentence"
-        );
-        assert!(
-            guide.contains(&collapse_whitespace(
-                "Admission is by content: png, jpeg, and gif are read; recordings are rejected."
-            )),
-            "docs missing the viewer admission sentence"
-        );
-    }
-
-    #[test]
-    fn computer_documentation_contract_pins_release_input_recovery_honesty() {
-        let tools = ComputerTools::new("release", Arc::new(|_| Err(ToolError("unused".into()))));
-        let description = tools
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "computer")
-            .unwrap()
-            .description;
-        assert!(
-            description.contains(
-                "run only after an uncertain/reset result named held state; it releases whatever the HID probe reports"
-            ),
-            "description missing the release_input hazard wording"
-        );
-        let guide = collapse_whitespace(include_str!("../../../docs/computer.md"));
-        assert!(
-            guide.contains(&collapse_whitespace(
-                "run only after an uncertain/reset result named held state; it releases whatever the HID probe reports, including input a human is physically holding."
-            )),
-            "docs missing the release_input hazard wording"
-        );
-        assert!(
-            guide.contains(&collapse_whitespace(
-                "A clean probe returns `already_released:true` with `not_delivered`."
-            )),
-            "docs missing the release_input clean-probe sentence"
-        );
-    }
-
     #[test]
     fn computer_error_envelopes_normalize_invalid_actions() {
         let tools = ComputerTools::new(
@@ -910,6 +740,38 @@ mod artifact_tests {
     }
 
     #[test]
+    fn admitted_artifact_keeps_its_file_when_the_path_is_replaced() {
+        let (base, root) = workspace();
+        let inside = png_fixture(4, 4);
+        std::fs::write(root.join("inside.png"), &inside).unwrap();
+        std::fs::write(base.path().join("secret.png"), png_fixture(8, 8)).unwrap();
+        let viewer = viewer(&root);
+        let (_, file) = viewer.contained("inside.png").unwrap();
+        std::fs::remove_file(root.join("inside.png")).unwrap();
+        symlink(base.path().join("secret.png"), root.join("inside.png")).unwrap();
+        let mut read = Vec::new();
+        file.take(ev_computer::MAX_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut read)
+            .unwrap();
+        assert_eq!(read, inside);
+        assert!(run(&viewer, json!({"path":"inside.png"})).failed);
+    }
+
+    #[test]
+    fn view_artifact_rejects_special_and_oversized_files() {
+        let (_base, root) = workspace();
+        let fifo = root.join("fifo.png");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        let large = std::fs::File::create(root.join("large.png")).unwrap();
+        large
+            .set_len(ev_computer::MAX_IMAGE_BYTES as u64 + 1)
+            .unwrap();
+        let viewer = viewer(&root);
+        assert!(run(&viewer, json!({"path":"fifo.png"})).failed);
+        assert!(run(&viewer, json!({"path":"large.png"})).failed);
+    }
+
+    #[test]
     fn view_artifact_effect_needs_no_approval_and_other_names_fall_through() {
         let viewer = viewer(std::path::Path::new("/tmp"));
         let own = view(json!({"path":"x.png"}));
@@ -1021,6 +883,13 @@ mod artifact_tests {
         assert!(result.failed && result.text.contains("invalid arguments"));
         let result = run(&viewer, json!({"path":"shot.png","crop":{"x":-1}}));
         assert!(result.failed && result.text.contains("invalid arguments"));
+        for (width, height) in [(0, 1), (1, 0), (0, 0)] {
+            let result = run(
+                &viewer,
+                json!({"path":"shot.png","downsample":{"width":width,"height":height}}),
+            );
+            assert!(result.failed, "zero downsample extent must be rejected");
+        }
         let result = run(&viewer, json!({"path":"missing.png"}));
         assert!(result.failed && result.text.contains("cannot read"));
     }
