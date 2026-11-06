@@ -42,7 +42,7 @@ impl SessionView {
                 if v.refresh_hover != next || v.replacing_title != armed {
                     v.refresh_hover = next;
                     v.replacing_title = armed;
-                    cx.notify();
+                    v.panes.redraw_chrome(cx);
                 }
             });
         }

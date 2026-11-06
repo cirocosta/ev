@@ -472,7 +472,7 @@ fn anchor_at(
 }
 
 /// Keeps `hovered` on `spot` while the pointer is over its anchor, and
-/// draws again when it changes.
+/// draws the transcript again when it changes: only its rows read it.
 fn hover_handler(
     view: &Entity<SessionView>,
     hovered: &Rc<Cell<Option<Spot>>>,
@@ -488,7 +488,7 @@ fn hover_handler(
                 hovered.set(None);
             }
             if hovered.get() != was {
-                view.update(cx, |_, cx| cx.notify());
+                view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
             }
         },
     )
@@ -667,6 +667,26 @@ mod tests {
             .iter()
             .map(|(text, join)| (text.to_string(), *join))
             .collect()
+    }
+
+    /// Crossing an anchor draws the transcript again, and neither the bar
+    /// nor the inspector, which do not show the comment button.
+    #[ev_gui::test]
+    fn hovering_an_anchor_leaves_the_chrome_as_drawn(cx: &mut TestAppContext) {
+        let (view, cx) = session(cx, &answer(1));
+        cx.run_until_parked();
+        let (chrome, bounds) = view.read_with(cx, |view, cx| {
+            let answer = super::super::rows::Row::Item(0, 1);
+            let row = view.rows.iter().position(|row| row.0 == answer).unwrap();
+            let bounds = view.list.bounds_for_item(row).unwrap();
+            (view.panes.chrome_renders(cx), bounds)
+        });
+        cx.simulate_mouse_move(bounds.center(), None, ev_gui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(view.reviewing.hovered.get().is_some());
+            assert_eq!(view.panes.chrome_renders(cx), chrome);
+        });
     }
 
     /// Blocks that a frame does not lay out are not built, yet the
