@@ -219,8 +219,9 @@ impl Root {
             self.report("failed", "Fork machine unavailable", "Reconnect this machine before resuming the fork. Its saved prompt and retry identity remain available.", cx);
             return;
         };
-        self.select(intent.machine.clone(), intent.source.clone(), &client, cx);
-        if self.selected.as_ref() != Some(&(intent.machine.clone(), intent.source.clone())) {
+        let source = (intent.machine.clone(), intent.source.clone());
+        self.select(&source, &client, cx);
+        if self.selected.as_ref() != Some(&source) {
             self.report("failed", "Could not select fork source", "Finish the current archive review before resuming this fork. Its saved request is unchanged.", cx);
             return;
         }

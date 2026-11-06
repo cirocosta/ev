@@ -123,14 +123,13 @@ impl Root {
                     }
                 })?;
                 Some((
-                    m.server.machine.clone(),
-                    s.id.clone(),
+                    (m.server.machine.clone(), s.id.clone()),
                     m.server.client.clone(),
                 ))
             });
-        if let Some((machine, id, client)) = found {
+        if let Some((key, client)) = found {
             let seq = wanted.seq;
-            self.navigate_session(machine, id, &client, cx);
+            self.navigate_session(&key, &client, cx);
             if let Some(seq) = seq
                 && let Some(session) = &self.session
             {
@@ -173,8 +172,7 @@ impl Root {
         match client {
             Some(client) => {
                 self.navigate_session(
-                    request.machine.clone(),
-                    request.session.clone(),
+                    &(request.machine.clone(), request.session.clone()),
                     &client,
                     cx,
                 );
@@ -184,46 +182,25 @@ impl Root {
     }
 
     /// User navigation leaves settings; a setup completing in the background does not.
-    pub(super) fn navigate_session(
-        &mut self,
-        machine: String,
-        id: String,
-        client: &Client,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn navigate_session(&mut self, key: &Key, client: &Client, cx: &mut Context<Self>) {
         if !self.leave_archive_review(cx) {
             return;
         }
-        if self.page.is_some()
-            || self.settings.visible
-            || self.selected.as_ref() != Some(&(machine.clone(), id.clone()))
-        {
+        if self.page.is_some() || self.settings.visible || self.selected.as_ref() != Some(key) {
             self.remember_navigation(cx);
         }
         self.hide_settings(cx);
-        self.select(machine, id, client, cx);
+        self.select(key, client, cx);
         self.sync_focus(cx);
         self.mark_shown(cx);
     }
 
-    pub(super) fn select(
-        &mut self,
-        machine: String,
-        id: String,
-        client: &Client,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn select(&mut self, key: &Key, client: &Client, cx: &mut Context<Self>) {
         if !self.leave_archive_review(cx) {
             return;
         }
-        if self.selected.as_ref() == Some(&(machine.clone(), id.clone()))
-            && self.workbench.focused.as_ref()
-                == Some(&super::workbench::Surface::Session((
-                    machine.clone(),
-                    id.clone(),
-                )))
-        {
-            self.show_tab(&(machine, id));
+        if self.selected.as_ref() == Some(key) && self.workbench.focused_session() == Some(key) {
+            self.show_tab(key);
             self.reveal_focused_column();
             cx.notify();
             if let Some(session) = &self.session {
@@ -239,15 +216,14 @@ impl Root {
         }
         self.page = None;
         self.page_events = Rc::default();
-        self.selected = Some((machine.clone(), id.clone()));
-        self.reveal(&machine, &id);
+        self.selected = Some(key.clone());
+        self.reveal(&key.0, &key.1);
         // a newer choice replaces a request still waiting for its session.
         self.open = None;
-        let key = (machine, id);
         let session = self.ensure_tab(key.clone(), client, cx);
-        self.workbench.focus(&key);
+        self.workbench.focus(key);
         self.reveal_focused_column();
-        self.show_tab(&key);
+        self.show_tab(key);
         self.session = Some(session);
         self.sync_surface_focus(cx);
         self.mark_shown(cx);
@@ -287,11 +263,7 @@ impl Root {
             })
             .clone();
         session.update(cx, |view, cx| {
-            view.workbench_mode(
-                self.workbench.focused.as_ref()
-                    == Some(&super::workbench::Surface::Session(key.clone())),
-                cx,
-            );
+            view.workbench_mode(self.workbench.focused_session() == Some(&key), cx);
         });
         self.restore_surface(&key, &session, cx);
         if self.session_events.contains_key(&key) {
@@ -303,8 +275,7 @@ impl Root {
         events.push(cx.subscribe(
             &session,
             |root, view, _: &crate::session::RequestArchive, cx| {
-                let view = view.read(cx);
-                let key = (view.machine.clone(), view.id.clone());
+                let key = view.read(cx).key();
                 root.begin_archive(&key, cx);
             },
         ));
@@ -314,8 +285,7 @@ impl Root {
         events.push(cx.subscribe(
             &session,
             |root, view, _: &crate::session::PresentFile, cx| {
-                let view = view.read(cx);
-                let owner = (view.machine.clone(), view.id.clone());
+                let owner = view.read(cx).key();
                 root.workbench.open_file(&owner);
                 root.activate_surface(&super::workbench::Surface::File { owner }, cx);
                 root.focus_composer(cx);
@@ -351,8 +321,7 @@ impl Root {
             cx.subscribe(
                 session,
                 |root, source, created: &crate::session::CompanionCreated, cx| {
-                    let source = source.read(cx);
-                    let owner = (source.machine.clone(), source.id.clone());
+                    let owner = source.read(cx).key();
                     let target = (
                         created.session.machine.clone(),
                         created.session.session.clone(),
@@ -380,8 +349,7 @@ impl Root {
             cx.subscribe(
                 session,
                 |root, source, _: &crate::session::OpenContextDock, cx| {
-                    let source = source.read(cx);
-                    let owner = (source.machine.clone(), source.id.clone());
+                    let owner = source.read(cx).key();
                     let target = root
                         .workbench
                         .groups
@@ -402,8 +370,7 @@ impl Root {
             cx.subscribe(
                 session,
                 |root, source, _: &crate::session::HideContextDock, cx| {
-                    let source = source.read(cx);
-                    let owner = (source.machine.clone(), source.id.clone());
+                    let owner = source.read(cx).key();
                     root.workbench.group(&owner).dock = None;
                     root.bind_context_docks(cx);
                 },
@@ -411,10 +378,7 @@ impl Root {
             cx.subscribe(
                 session,
                 |root, view, settled: &crate::session::ForkSettled, cx| {
-                    let key = {
-                        let view = view.read(cx);
-                        (view.machine.clone(), view.id.clone())
-                    };
+                    let key = view.read(cx).key();
                     if !root.tabs.contains(&key)
                         && let Some(error) = &settled.0
                     {
@@ -477,10 +441,7 @@ impl Root {
                 }
             }),
             cx.subscribe(session, |root, view, Named(meta), cx| {
-                let key = {
-                    let view = view.read(cx);
-                    (view.machine.clone(), view.id.clone())
-                };
+                let key = view.read(cx).key();
                 root.named(&key, meta, cx);
             }),
             cx.subscribe(session, |root, _, request: &JevContinue, cx| {
@@ -538,10 +499,10 @@ impl Root {
             cx.notify();
             return;
         };
-        let (machine, id) = (machine.to_string(), s.id.clone());
-        if let Some(client) = self.client(&machine) {
+        let key = (machine.to_string(), s.id.clone());
+        if let Some(client) = self.client(&key.0) {
             self.hide_card(cx);
-            self.navigate_session(machine, id, &client, cx);
+            self.navigate_session(&key, &client, cx);
         }
     }
 

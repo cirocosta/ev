@@ -226,12 +226,12 @@ impl Root {
             Act::Open => {
                 self.menu = None;
                 self.hide_card(cx);
-                self.navigate_session(key.0, key.1, &client, cx);
+                self.navigate_session(&key, &client, cx);
             }
             Act::Rename => {
                 self.menu = None;
                 self.hide_card(cx);
-                self.navigate_session(key.0, key.1, &client, cx);
+                self.navigate_session(&key, &client, cx);
                 if let Some(view) = &self.session {
                     view.update(cx, |view, cx| {
                         view.start_naming(Field::Title, Surface::Bar, cx);

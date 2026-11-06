@@ -291,6 +291,11 @@ impl Workbench {
         }
     }
 
+    /// the conversation in focus; a focused file names none.
+    pub fn focused_session(&self) -> Option<&Key> {
+        self.focused.as_ref().and_then(Surface::session)
+    }
+
     pub fn local_tabs(&self) -> &[Surface] {
         self.focused
             .as_ref()

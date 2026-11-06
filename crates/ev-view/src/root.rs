@@ -721,9 +721,7 @@ impl Root {
         // a file uses its owner's services without showing that conversation.
         let conversation = self
             .workbench
-            .focused
-            .as_ref()
-            .and_then(workbench::Surface::session)
+            .focused_session()
             .filter(|_| !self.settings.visible && self.page.is_none())
             .cloned();
         self.inbox.update(cx, |inbox, cx| {
@@ -1126,29 +1124,14 @@ mod file_retention_tests {
         root.update(&mut cx, |root, cx| {
             let first = (String::from("mac"), format!("{:032x}", 5));
             let second = (String::from("mac"), format!("{:032x}", 6));
-            root.select(
-                first.0.clone(),
-                first.1.clone(),
-                &root.client(&first.0).unwrap(),
-                cx,
-            );
+            root.select(&first, &root.client(&first.0).unwrap(), cx);
             let original = root.session.clone().unwrap();
-            root.select(
-                second.0.clone(),
-                second.1.clone(),
-                &root.client(&second.0).unwrap(),
-                cx,
-            );
+            root.select(&second, &root.client(&second.0).unwrap(), cx);
             assert_ne!(
                 root.session.as_ref().unwrap().entity_id(),
                 original.entity_id()
             );
-            root.select(
-                first.0.clone(),
-                first.1.clone(),
-                &root.client(&first.0).unwrap(),
-                cx,
-            );
+            root.select(&first, &root.client(&first.0).unwrap(), cx);
             // open tabs retain the same view even without local work.
             assert_eq!(
                 root.session.as_ref().unwrap().entity_id(),

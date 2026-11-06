@@ -373,7 +373,7 @@ impl Root {
 
     pub(super) fn select_tab(&mut self, key: &Key, cx: &mut Context<Self>) {
         if let Some(client) = self.client_for(&key.0) {
-            self.navigate_session(key.0.clone(), key.1.clone(), &client, cx);
+            self.navigate_session(key, &client, cx);
         }
     }
 
@@ -406,9 +406,9 @@ impl Root {
 
     pub(super) fn sync_surface_focus(&self, cx: &mut Context<Self>) {
         for (key, view) in &self.retained {
-            let file =
-                self.workbench.focused.as_ref() == Some(&Surface::File { owner: key.clone() });
-            let session = self.workbench.focused.as_ref() == Some(&Surface::Session(key.clone()));
+            let session = self.workbench.focused_session() == Some(key);
+            let focused = self.workbench.focused.as_ref();
+            let file = !session && focused.is_some_and(|surface| surface.owner() == key);
             view.update(cx, |view, cx| {
                 view.workbench_mode(session, cx);
                 view.set_file_focused(file, cx);
@@ -597,24 +597,16 @@ impl Root {
         let Some(index) = self.tabs.iter().position(|tab| tab == key) else {
             return;
         };
-        let neighbour = self
-            .workbench
-            .columns
-            .iter()
-            .find(|column| column.tabs.contains(&Surface::Session(key.clone())))
-            .and_then(|column| {
-                let position = column
-                    .tabs
-                    .iter()
-                    .position(|tab| tab == &Surface::Session(key.clone()))?;
-                column
-                    .tabs
-                    .get(position + 1)
-                    .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
-                    .cloned()
-            });
-        let closes_selection =
-            self.workbench.focused.as_ref() == Some(&Surface::Session(key.clone()));
+        let surface = Surface::from(key);
+        let neighbour = self.workbench.columns.iter().find_map(|column| {
+            let position = column.tabs.iter().position(|tab| *tab == surface)?;
+            column
+                .tabs
+                .get(position + 1)
+                .or_else(|| position.checked_sub(1).and_then(|i| column.tabs.get(i)))
+                .cloned()
+        });
+        let closes_selection = self.workbench.focused_session() == Some(key);
         self.tabs.remove(index);
         self.workbench.remove(key);
         self.tab_used.retain(|used| used != key);

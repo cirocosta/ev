@@ -158,15 +158,10 @@ impl Root {
         self.workbench = state.workbench;
         self.tabs = self.workbench.references();
         self.rebind_workbench(cx);
-        if let Some(key) = self
-            .workbench
-            .focused
-            .as_ref()
-            .and_then(|s| s.session())
-            .cloned()
+        if let Some(key) = self.workbench.focused_session().cloned()
             && let Some(client) = self.client_for(&key.0)
         {
-            self.select(key.0, key.1, &client, cx);
+            self.select(&key, &client, cx);
         }
     }
 
@@ -224,15 +219,10 @@ impl Root {
         self.bind_context_docks(cx);
         if self.selected.is_none()
             && self.page.is_none()
-            && let Some(key) = self
-                .workbench
-                .focused
-                .as_ref()
-                .and_then(|s| s.session())
-                .cloned()
+            && let Some(key) = self.workbench.focused_session().cloned()
             && let Some(client) = self.client_for(&key.0)
         {
-            self.select(key.0, key.1, &client, cx);
+            self.select(&key, &client, cx);
         }
     }
 

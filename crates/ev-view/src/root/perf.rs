@@ -338,7 +338,7 @@ fn tabs(cx: &mut App) -> Vec<Sample> {
         let view = crate::session::perf::replayed_view(cx, &events);
         root.update(cx, |root, cx| {
             root.retained.insert((machine.clone(), id.clone()), view);
-            root.select(machine, id, &client, cx);
+            root.select(&(machine, id), &client, cx);
         });
         bench::draw(cx, window);
     }
@@ -773,7 +773,7 @@ fn switch_in(cx: &mut App, root: &ev_gui::Entity<Root>) -> Vec<Sample> {
                 root.retained.insert((machine.clone(), id.clone()), view);
             });
             let start = Timer::start();
-            root.update(cx, |root, cx| root.select(machine, id, &client, cx));
+            root.update(cx, |root, cx| root.select(&(machine, id), &client, cx));
             bench::draw(cx, window);
             start.stop()
         })
@@ -1230,7 +1230,7 @@ fn sessions_stream(cx: &mut App) -> Vec<Sample> {
             root.retained
                 .insert((name.clone(), id.clone()), view.clone());
             if first {
-                root.select(name, id, &client, cx);
+                root.select(&(name, id), &client, cx);
             }
         });
         views.push(view);
@@ -1284,7 +1284,7 @@ fn listing_tick(cx: &mut App) -> Vec<Sample> {
     root.update(cx, |root, cx| {
         root.retained
             .insert((name.clone(), id.clone()), view.clone());
-        root.select(name, id, &client, cx);
+        root.select(&(name, id), &client, cx);
     });
     let window = bench::window(cx, |_, _| root.clone());
     bench::draw(cx, window);
@@ -1407,7 +1407,7 @@ fn scale_tabs(cx: &mut App) -> Vec<Sample> {
         let view = crate::session::perf::replayed_view(cx, &events);
         root.update(cx, |root, cx| {
             root.retained.insert((machine.clone(), id.clone()), view);
-            root.select(machine, id, &client, cx);
+            root.select(&(machine, id), &client, cx);
         });
         bench::draw(cx, window);
     }

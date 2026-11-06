@@ -26,7 +26,7 @@ impl Root {
         if record {
             self.show_archive(Some(key), cx);
         } else if let Some(client) = self.client(&key.0) {
-            self.navigate_session(key.0, key.1, &client, cx);
+            self.navigate_session(&key, &client, cx);
             self.focus_composer(cx);
         }
     }

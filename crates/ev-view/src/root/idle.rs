@@ -1504,7 +1504,7 @@ fn open_conversation(root: &mut Root, id: usize, cx: &mut Context<Root>) {
         )
     });
     root.retained.insert(key.clone(), view);
-    root.select(key.0, key.1, &crate::bench_client(), cx);
+    root.select(&key, &crate::bench_client(), cx);
 }
 
 #[ev_gui::test]

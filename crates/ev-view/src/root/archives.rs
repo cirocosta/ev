@@ -99,7 +99,7 @@ impl Root {
         let Some(client) = self.client(machine) else {
             return;
         };
-        self.navigate_session(machine.into(), id.into(), &client, cx);
+        self.navigate_session(&(machine.into(), id.into()), &client, cx);
         if let Some(session) = &self.session {
             session.update(
                 cx,

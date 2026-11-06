@@ -443,7 +443,7 @@ impl Root {
             // background completion must not dismiss the page or settings above the tabs.
             let page = self.page.take();
             let events = std::mem::take(&mut self.page_events);
-            self.select(next.0, next.1, &client, cx);
+            self.select(&next, &client, cx);
             self.page = page;
             self.page_events = events;
         }

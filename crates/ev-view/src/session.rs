@@ -414,6 +414,11 @@ impl SessionView {
         }
     }
 
+    /// The session this view shows.
+    pub fn key(&self) -> crate::SessionKey {
+        (self.machine.clone(), self.id.clone())
+    }
+
     pub fn new(
         machine: String,
         id: String,

@@ -573,7 +573,7 @@ mod tests {
     fn settings_to_another_session_does_not_read_hidden_session(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {
-            root.navigate_session("mac".into(), "new".into(), &client, cx);
+            root.navigate_session(&("mac".into(), "new".into()), &client, cx);
         });
         cx.run_until_parked();
         assert_hidden_session_unread(&root, cx);
@@ -599,7 +599,7 @@ mod tests {
     fn settings_to_same_session_publishes_focus(cx: &mut TestAppContext) {
         let (root, cx, client) = hidden_session(cx);
         root.update(cx, |root, cx| {
-            root.navigate_session("mac".into(), "old".into(), &client, cx);
+            root.navigate_session(&("mac".into(), "old".into()), &client, cx);
         });
         cx.run_until_parked();
         root.read_with(cx, |root, cx| {
