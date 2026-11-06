@@ -832,6 +832,7 @@ where
 /// One model call: when it started, how long it took, and its tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 pub struct ModelCall {
+    #[serde(deserialize_with = "server_time")]
     pub start: Time,
     #[serde(default)]
     pub duration_ms: i64,
@@ -855,6 +856,7 @@ impl ModelCall {
 /// When a tool ran: after its approval and after the calls before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Run {
+    #[serde(deserialize_with = "server_time")]
     pub start: Time,
     #[serde(default)]
     pub duration_ms: i64,

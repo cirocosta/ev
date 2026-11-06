@@ -7,6 +7,7 @@ pub const TYPE_SHELL_LIFECYCLE: &str = "shell.lifecycle";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellLifecycle {
     pub id: String,
+    #[serde(deserialize_with = "crate::event::server_time")]
     pub time: Time,
     #[serde(flatten)]
     pub phase: ShellPhase,
