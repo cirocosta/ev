@@ -15,12 +15,25 @@ struct World {
     capture: Option<(Value, Vec<u8>)>,
     capture_stop: Option<CaptureStop>,
     capture_calls: usize,
+    // chord knobs: when chord_block is on, a press runs the real ledger and
+    // its second post blocks until the outer turn is cancelled, so an
+    // in-flight execute can be observed while another thread holds close().
+    chord_block: bool,
+    posts: usize,
+    blocked: bool,
+    released: Vec<u16>,
+    dropped: usize,
 }
 enum CaptureStop {
     Cancel,
     Expire,
 }
 struct Fake(Arc<Mutex<World>>);
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().dropped += 1;
+    }
+}
 impl Backend for Fake {
     fn diagnostics(&mut self, _: &Context<'_>) -> Result<Value> {
         Ok(json!({"fake":true}))
@@ -82,6 +95,32 @@ impl Backend for Fake {
                 } else {
                     Ok(())
                 }
+            });
+        }
+        if self.0.lock().unwrap().chord_block && request.action() == "press" {
+            // the second chord post blocks until the outer turn is cancelled:
+            // an in-flight execute that close() must wait for.
+            let world = self.0.clone();
+            let events = crate::input::key_inputs(&request.chord()).unwrap();
+            return super::sequence::deliver(events, cx, move |input, cleanup, post_cx| {
+                let mut world = world.lock().unwrap();
+                if cleanup {
+                    world.released.push(input.key);
+                    return Ok(());
+                }
+                world.posts += 1;
+                let first = world.posts == 1;
+                if !first {
+                    world.blocked = true;
+                }
+                drop(world);
+                if first {
+                    return Ok(());
+                }
+                while !post_cx.cancelled.load(Ordering::Acquire) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(Failure::new("CANCELLED", "interrupted mid-chord"))
             });
         }
         let mut world = self.0.lock().unwrap();
@@ -1407,6 +1446,81 @@ fn cancelled_drag_releases_the_held_button_at_the_anchor() {
     assert_eq!(error.posts, Some(2));
     assert!(!error.reset);
     assert!(!error.message.contains("guarded drop rejected"), "{error}");
+}
+
+#[test]
+fn close_waits_for_the_in_flight_chord_and_drops_the_backend() {
+    // ComputerTools wraps the computer in a mutex: an in-flight chord keeps
+    // close() waiting until the execute returns, and only then drops the
+    // backend. a refactor that dropped the backend mid-delivery, or skipped
+    // the ledger cleanup because the outer context was cancelled, regresses
+    // here: the held cmd key must be released before close() acquires the
+    // mutex, and the backend must still be open after the chord returns.
+    let (computer, world) = setup();
+    world.lock().unwrap().chord_block = true;
+    let computer = Arc::new(Mutex::new(computer));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let returned = Arc::new(Mutex::new(None::<Instant>));
+    let worker = {
+        let computer = Arc::clone(&computer);
+        let cancelled = Arc::clone(&cancelled);
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            let request = Request::parse(&json!({"action":"press","key":"Cmd+Shift+A"})).unwrap();
+            let cx = Context {
+                cancelled: &cancelled,
+                deadline: request.deadline(),
+            };
+            let observation = computer.lock().unwrap().execute(&request, &cx);
+            *returned.lock().unwrap() = Some(Instant::now());
+            observation
+        })
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = world.lock().unwrap();
+        if state.blocked && state.posts == 2 {
+            break;
+        }
+        drop(state);
+        assert!(
+            Instant::now() < until,
+            "the chord's second post never blocked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // the in-flight chord holds the tool mutex: close() must wait for it.
+    assert!(matches!(
+        computer.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    ));
+    cancelled.store(true, Ordering::Release);
+    let began = Instant::now();
+    computer.lock().unwrap().close();
+    let acquired = Instant::now();
+    let observation = worker.join().unwrap();
+    let returned_at = returned.lock().unwrap().expect("the chord returned");
+    assert!(
+        began < returned_at,
+        "close() started while the chord was in flight"
+    );
+    assert!(
+        acquired >= returned_at,
+        "close() acquired the mutex before the chord returned"
+    );
+    let envelope: Value = serde_json::from_str(&observation.text).unwrap();
+    assert_eq!(envelope["error"]["code"], "CANCELLED");
+    assert_eq!(envelope["error"]["delivery"], "uncertain");
+    assert_eq!(envelope["error"]["posts_delivered"], 1);
+    let world = world.lock().unwrap();
+    assert_eq!(world.posts, 2, "one post landed, one was interrupted");
+    assert_eq!(
+        world.released,
+        vec![55],
+        "the held cmd key-up release ran before close returned"
+    );
+    assert_eq!(world.dropped, 1, "close() dropped the backend exactly once");
+    assert!(!computer.lock().unwrap().is_open());
 }
 
 fn pointer_input(kind: &str, x: f64, y: f64) -> crate::Input {
