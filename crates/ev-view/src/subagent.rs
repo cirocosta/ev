@@ -153,8 +153,7 @@ impl Child {
         self.retry_at = None;
         self.follow = Some(cx.spawn(async move |this, cx| {
             while let Some(batch) = feed::next_batch(&rx).await {
-                let Ok(taken) =
-                    this.update(cx, |view, _| view.take_child_replay(call, batch.len()))
+                let Ok(taken) = this.update(cx, |view, _| view.take_child_replay(call, &batch))
                 else {
                     return;
                 };
@@ -191,8 +190,16 @@ impl Child {
 
     /// What applying a batch writes, for a long first replay to fold away
     /// from the drawing thread; `None` once anything reached the transcript.
-    pub fn take_replay(&mut self, messages: usize) -> Option<Fold> {
+    pub fn take_replay(&mut self, batch: &[Followed]) -> Option<Fold> {
         let unfolded = self.transcript.state.last_seq == 0 && self.transcript.entries.is_empty();
+        // the follow hands a first replay over whole, as one message.
+        let messages: usize = batch
+            .iter()
+            .map(|message| match message {
+                Followed::Replay(replay) => replay.len(),
+                _ => 1,
+            })
+            .sum();
         (unfolded && messages >= PREFOLD_FROM).then(|| self.take_fold())
     }
 
@@ -282,9 +289,14 @@ mod tests {
     #[test]
     fn only_a_long_first_replay_folds_away() {
         let mut child = Child::new("xps".into(), "abc".into());
-        assert!(child.take_replay(PREFOLD_FROM - 1).is_none());
+        let copies = PREFOLD_FROM / 10 + 1;
+        let long = replay(copies);
+        assert!(child.take_replay(&long[..PREFOLD_FROM - 1]).is_none());
+        let whole = vec![Followed::Replay(replay(copies))];
+        let fold = child.take_replay(&whole).expect("long enough to fold away");
+        child.put_fold(fold);
         child.apply(replay(1));
-        assert!(child.take_replay(PREFOLD_FROM).is_none(), "folded already");
+        assert!(child.take_replay(&long).is_none(), "folded already");
     }
 
     #[test]
@@ -294,9 +306,7 @@ mod tests {
         let here_reset = here.apply(replay(copies));
         let mut away = Child::new("xps".into(), "abc".into());
         let batch = replay(copies);
-        let mut fold = away
-            .take_replay(batch.len())
-            .expect("long enough to fold away");
+        let mut fold = away.take_replay(&batch).expect("long enough to fold away");
         assert_eq!(away.transcript.entries.len(), 0);
         let away_reset = fold.apply(batch);
         away.put_fold(fold);

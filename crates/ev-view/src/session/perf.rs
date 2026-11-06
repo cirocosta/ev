@@ -383,7 +383,7 @@ fn subagent_fold(_: &mut App) -> Vec<Sample> {
         .map(|_| {
             let mut child = crate::subagent::Child::new("perf".into(), "child".into());
             let batch = replay(&events);
-            let mut fold = child.take_replay(batch.len()).unwrap();
+            let mut fold = child.take_replay(&batch).unwrap();
             let start = Timer::start();
             black_box(fold.apply(batch));
             let took = start.stop();

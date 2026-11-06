@@ -778,9 +778,9 @@ impl SessionView {
     pub fn take_child_replay(
         &mut self,
         call: (usize, usize),
-        messages: usize,
+        batch: &[Followed],
     ) -> Option<crate::subagent::Fold> {
-        self.children.get_mut(&call)?.take_replay(messages)
+        self.children.get_mut(&call)?.take_replay(batch)
     }
 
     /// Hands a child back what its replay folded into away from the
