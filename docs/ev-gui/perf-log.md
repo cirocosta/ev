@@ -143,6 +143,53 @@ The stream cases had the same flaw: their views never saw `live`, so
 the streamed answer stayed a preview below the window and no frame
 showed it grow. They now replay `live` and watch from the end.
 
+## 12. Where a scroll frame goes, and keeping rows between frames
+
+Measured at f2205a56, headless on an i9-9900K, in `cargo test --release`
+with the test platform: every allocation's stack, phase timers and a
+1 kHz sampling profiler over the `transcript`, `markdown` and `inspector`
+scroll cases. There is no shaping, renderer or vsync here, so trust shares
+and A/B deltas, not microseconds. Mac numbers are the baseline's, recorded
+at f7cf4e59.
+
+A `transcript.scroll` frame is p50 509 us, 82% of it in rows, and flat:
+layout is 28% of samples and nothing else stands out. Allocations are not
+the lever. Moving 273 a frame into the arena (style boxes, hover styles,
+handlers, measure closures) cut malloc from 254 KB to 115 KB and left p50
+at 517 to 523 us. Zero overdraw on the transcript was worse: 23% more
+allocations, p50 +7.6%. Sharing dispatch nodes did pay: nodes per frame
+fell from 449 to 142 (2556 to 142 in the inspector case), and
+`inspector.scroll` p50 went from 574 to 530 us, as replaying a cached pane
+moves fewer nodes; `transcript.scroll` moved -0.6%.
+
+Keeping unchanged rows between frames: not built, not worth it now. At 90
+px a frame 79% of rendered rows were rendered the frame before, and a frame
+replaying every pane costs 39 us against 509 us, which puts row reuse at
+an estimated 60-70% off draw. By ratio that takes the Mac's
+`transcript.scroll` from 329 to about 125 us and `render.scroll` from 1101
+to about 890 us: 2.5% of a 120 Hz frame. It needs a content key per row,
+since rows all read one `SessionView` and redraw for hover under a still
+pointer; translation for primitives, hitboxes and listeners, which are in
+absolute coordinates; and a way past `AnyViewState`, which keys on absolute
+bounds and misses for every view nested in a pane that missed.
+
+Scrolling as a scene property below the view tree, as Servo does: no. Mac
+draw is p50 329 us and p95 511 us, 4-6% of the 8333 us budget, and even
+`workbench.three_peers` is p95 758 us. It leaves about 770 us of upload and
+encoding in `render.scroll`; rows entering the view must still be built;
+and it adds a second owner of the offset beside `List`'s anchors. After row
+reuse it would save about 94 us here. Its real gain, scrolling while the
+main thread is blocked, needs an off-thread compositor.
+
+What would change this: a macOS `EV_VIEW_TRACE=chrome:PATH` trace of real
+wheel input on real sessions, with frames missing cadence and draw at
+several ms. First-pass scrolling with CoreText misses and peers with
+several streaming sessions are the places to look, as headless shaping
+costs nothing. Then build row reuse in `List` before anything in the
+scene. A higher display target or a viewport with many more rows would too:
+cost is about 23 us per row. For the arena moves, an instruction count from
+`make view-perf` on macOS would settle what Linux could not.
+
 ## Tried and dropped
 
 - A stable counting sort for scene primitives, applied in place by
