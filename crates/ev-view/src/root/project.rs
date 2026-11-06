@@ -605,7 +605,6 @@ mod tests {
                     root.request_new(
                         crate::session::RequestNew {
                             machine: "mac".into(),
-                            repository: (mode != 0).then(|| "host/repo".into()),
                             request: ev_client::Create {
                                 general: false,
                                 id: format!("same-{mode}"),

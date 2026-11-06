@@ -427,14 +427,7 @@ impl Root {
                     if root.settings.visible {
                         return;
                     }
-                    root.request_new(
-                        crate::session::RequestNew {
-                            repository: request.repository.clone(),
-                            machine: request.machine.clone(),
-                            request: request.request.clone(),
-                        },
-                        cx,
-                    );
+                    root.request_new(request.clone(), cx);
                 },
             ),
             cx.subscribe(session, |root, view, NewSession(request), cx| {

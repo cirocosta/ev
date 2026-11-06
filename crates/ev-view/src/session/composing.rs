@@ -725,12 +725,6 @@ impl SessionView {
             ..ev_client::Create::default()
         };
         cx.emit(super::RequestNew {
-            repository: session
-                .workspace
-                .as_ref()
-                .filter(|_| !session.general)
-                .map(|w| w.repository.as_str())
-                .map(str::to_string),
             machine: self.machine.clone(),
             request,
         });

@@ -70,8 +70,8 @@ pub struct RequestArchive;
 /// Reports a settled fork, including failures from a hidden source.
 pub(crate) struct ForkSettled(pub Option<String>);
 
+#[derive(Clone)]
 pub struct RequestNew {
-    pub repository: Option<String>,
     pub machine: String,
     pub request: ev_client::Create,
 }
