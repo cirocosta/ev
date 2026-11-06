@@ -182,6 +182,7 @@ fn launch(root: &Path, kind: &str, temporary: tempfile::TempDir) -> Fixture {
 
 #[test]
 #[ignore = "launches an owned GUI fixture and proves cleanup during assertion unwind"]
+#[allow(clippy::too_many_lines)] // the recorder close probe extends the unwind scenario in place.
 fn relaunched_fixture_cleanup_survives_unwind() {
     let temporary = temporary_fixture();
     let root = temporary.path().to_path_buf();
@@ -247,6 +248,60 @@ fn relaunched_fixture_cleanup_survives_unwind() {
         !root.exists(),
         "successful cleanup should release temporary scratch"
     );
+    // fork fact: close() with an in-flight recorder must report it and
+    // never stop it; the fake recording runs to its natural cap.
+    #[cfg(target_os = "macos")]
+    {
+        use ev_tools::{ToolExtension, recording::RecordingTools};
+        let recorder = Arc::new(RecordingTools::for_tests(
+            "cleanup-probe",
+            root.clone(),
+            Arc::new(|path, cap| {
+                let mut command = std::process::Command::new("/bin/sh");
+                command.args(["-c", "sleep 1; touch \"$0\""]).arg(path);
+                let _ = cap;
+                command
+            }),
+            Some(Ok(ev_computer::record::Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: 1710.0,
+                height: 1112.0,
+            })),
+        ));
+        let call = ToolCall {
+            id: "record-probe".into(),
+            name: "record".into(),
+            arguments: json!({"region":{"x":0,"y":0,"width":1,"height":1},"duration":1}),
+        };
+        let worker = {
+            let recorder = Arc::clone(&recorder);
+            std::thread::spawn(move || recorder.execute(&call, &AtomicBool::new(false)).unwrap())
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while !recorder.in_use() {
+            assert!(Instant::now() < until, "the probe recording never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        recorder.close();
+        assert!(
+            recorder.in_use(),
+            "close must not claim the recording ended"
+        );
+        assert!(
+            recorder
+                .in_flight_report()
+                .unwrap_or_default()
+                .contains("still in flight"),
+            "close must report the recording still in flight"
+        );
+        worker.join().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while recorder.in_use() {
+            assert!(Instant::now() < until, "in_use never cleared");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     driver.tools.close();
 }
 struct Driver {
@@ -1134,4 +1189,111 @@ fn wait_removed(path: &Path) {
         assert!(Instant::now() < end, "fixture command not consumed");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "records the owned fixture's region with the real screencapture; needs Screen Recording, a quiet desktop, and a deliberate run"]
+fn fixture_click_recording_reports_container_metadata() {
+    // planned-live: the fixture's click counter is the independent readback of
+    // the recorded event content — the recording must cover the same click the
+    // fixture counts, and the envelope must describe the container it saved.
+    let temporary = temporary_fixture();
+    let root = temporary.path().to_path_buf();
+    let _fixture = launch(&root, "macos", temporary);
+    let blobs: ev_tools::integrations::BlobStore =
+        Arc::new(|_| panic!("no capture blobs in the record probe"));
+    let tools = Arc::new(
+        ToolSet::new(root.clone(), BTreeMap::new())
+            .with_extension(Arc::new(ComputerTools::new("record-live", blobs)))
+            .with_extension(Arc::new(ev_tools::recording::RecordingTools::new(
+                "record-live",
+                root.clone(),
+            ))),
+    );
+    let call = |name: &str, arguments: Value| ToolCall {
+        id: "record-live".into(),
+        name: name.into(),
+        arguments,
+    };
+    let computer = {
+        let tools = Arc::clone(&tools);
+        move |arguments: Value| {
+            let result = tools.execute(&call("computer", arguments), &AtomicBool::new(false));
+            let value: Value = serde_json::from_str(&result.text).unwrap();
+            assert_eq!(value["ok"], true, "{value}");
+            value["data"].clone()
+        }
+    };
+    let windows = computer(
+        json!({"action":"wait_window","title":"ev accessible macOS fixture","timeout_ms":30000}),
+    );
+    let window = &windows["windows"][0];
+    let bounds = &window["bounds"];
+    let region = {
+        // the fixture window's bounds are fractional screen points; the
+        // recorder takes integers, and validation re-checks on-screen.
+        #[allow(clippy::cast_possible_truncation)]
+        let point = (
+            bounds["x"].as_f64().unwrap().max(0.0) as i64,
+            bounds["y"].as_f64().unwrap().max(0.0) as i64,
+        );
+        #[allow(clippy::cast_possible_truncation)]
+        let size = (
+            bounds["width"].as_f64().unwrap() as i64,
+            bounds["height"].as_f64().unwrap() as i64,
+        );
+        json!({"x":point.0,"y":point.1,"width":size.0,"height":size.1})
+    };
+    let button = computer(json!({"action":"find","window":window["window"],"name":"Activate","role":"button","projection":"compact"}))["nodes"][0]["ref"]
+        .clone();
+    // the record call blocks for the whole cap; click inside the window.
+    let recorder = Arc::clone(&tools);
+    let record_call = call("record", json!({"region":region,"duration":3}));
+    let worker =
+        std::thread::spawn(move || recorder.execute(&record_call, &AtomicBool::new(false)));
+    std::thread::sleep(Duration::from_millis(700));
+    computer(json!({"action":"click","ref":button}));
+    let clicked = state(&root, |v| v["clicks"].as_i64().unwrap_or(0) >= 1);
+    let clicks = clicked["clicks"].as_i64().unwrap();
+    let result = worker.join().unwrap();
+    assert!(
+        result.attachments.is_empty(),
+        "the recording is never an attachment"
+    );
+    let envelope: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    let data = &envelope["data"];
+    assert_eq!(data["codec"], "avc1", "{envelope}");
+    assert_eq!(data["nominal_fps"], "60/1", "{envelope}");
+    assert_eq!(data["requested_cap_s"], 3, "{envelope}");
+    assert!(
+        (data["duration_s"].as_f64().unwrap() - 3.0).abs() < 0.5,
+        "the container duration must match the cap: {envelope}"
+    );
+    assert!(
+        data["encoded_frames"].as_u64().unwrap_or(0) > 0,
+        "{envelope}"
+    );
+    assert!(data["size_bytes"].as_u64().unwrap_or(0) > 0, "{envelope}");
+    assert!(
+        data["path"]
+            .as_str()
+            .unwrap()
+            .contains("/.agi.local/computer-recordings/record-live-"),
+        "{envelope}"
+    );
+    // the fixture counter is the independent readback: the click landed
+    // while the recording covered the fixture window.
+    assert!(clicks >= 1, "the fixture counted no click: {clicked}");
+    assert!(
+        Path::new(data["path"].as_str().unwrap()).exists(),
+        "the finalized recording is missing: {envelope}"
+    );
+    fs::write(
+        root.join("record-readback.json"),
+        json!({"envelope":envelope,"fixture_clicks":clicks}).to_string(),
+    )
+    .unwrap();
+    tools.close();
 }
