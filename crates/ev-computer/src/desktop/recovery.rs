@@ -18,16 +18,23 @@ pub(super) struct HeldControl {
 }
 
 /// the probe's report: controls this call releases, plus held input it
-/// deliberately does not release and reports to the caller instead.
+/// deliberately does not release and reports to the caller instead, and
+/// stranded state no release can clear.
 pub(super) struct HeldProbe {
     pub controls: Vec<HeldControl>,
     pub reported: Vec<String>,
+    /// unmatched held state (Linux pointer-mask bits with no known control):
+    /// never releasable, so its presence must read as still-held, never as a
+    /// clean desktop.
+    pub stranded: Vec<String>,
 }
 
 /// strand recovery: probe, release at most [`MAX_RELEASES`] controls in one
 /// pass, then re-probe exactly once. A clean entry probe is a verified no-op;
 /// input still held after the pass fails the call with `uncertain` and
-/// `reset`, because the desktop is not back to a known state.
+/// `reset`, because the desktop is not back to a known state. Held state no
+/// release can clear (unmatched probe bits) fails the same way, entry probe
+/// or re-probe.
 pub(super) fn recover(
     cx: &Context<'_>,
     mut call: impl FnMut(&str, Value, bool) -> Result<Value>,
@@ -35,6 +42,19 @@ pub(super) fn recover(
 ) -> Result<Value> {
     let held = probe(&mut call, &parse)?;
     if held.controls.is_empty() {
+        if !held.stranded.is_empty() {
+            // unmatched state no release can clear: still-held semantics even
+            // though this call posted nothing and no re-probe can change the
+            // answer.
+            return Err(Failure {
+                code: "ACTION_FAILED",
+                message: format!("input still held: {}", held.stranded.join(", ")),
+                delivery: "uncertain",
+                reset: true,
+                details: None,
+                posts: None,
+            });
+        }
         if held.reported.is_empty() {
             // mirror of check/uncheck's already_satisfied: a clean probe is a
             // verified no-op, not a dispatch to retry.
@@ -78,12 +98,13 @@ pub(super) fn recover(
             return Err(error);
         }
     };
-    if !remaining.controls.is_empty() {
+    if !remaining.controls.is_empty() || !remaining.stranded.is_empty() {
         let names = remaining
             .controls
             .iter()
             .map(|control| control.name.clone())
             .chain(remaining.reported.iter().cloned())
+            .chain(remaining.stranded.iter().cloned())
             .collect::<Vec<_>>()
             .join(", ");
         return Err(Failure {
@@ -180,14 +201,20 @@ pub(super) fn macos_probe(reply: &Value) -> Result<HeldProbe> {
             },
         });
     }
-    Ok(HeldProbe { controls, reported })
+    Ok(HeldProbe {
+        controls,
+        reported,
+        stranded: Vec::new(),
+    })
 }
 
 /// parses the Linux worker's `held` reply: `{modifiers:[names],
 /// modifier_keys:[keycodes in the same order], buttons:[X button indices],
-/// keys:[pressed non-modifier keycodes], pointer:{x,y}}`. Buttons and
-/// modifiers are released; other held keys are conservative v1: reported
-/// only, never released.
+/// keys:[pressed non-modifier keycodes], unmatched_bits:[pointer-mask bits
+/// no control accounts for], pointer:{x,y}}`. Buttons and modifiers are
+/// released; other held keys are conservative v1: reported only, never
+/// released. Unmatched bits cannot be released at all, so they strand: they
+/// fail with the still-held semantics instead of a clean desktop.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the linux backend's parse
 pub(super) fn linux_probe(reply: &Value) -> Result<HeldProbe> {
     let pointer = probe_point(reply)?;
@@ -229,7 +256,15 @@ pub(super) fn linux_probe(reply: &Value) -> Result<HeldProbe> {
         .into_iter()
         .map(|code| format!("key {code}"))
         .collect();
-    Ok(HeldProbe { controls, reported })
+    let stranded = number_list(&reply["unmatched_bits"], "unmatched_bits")?
+        .into_iter()
+        .map(|bit| format!("mask bit {bit}"))
+        .collect();
+    Ok(HeldProbe {
+        controls,
+        reported,
+        stranded,
+    })
 }
 
 fn probe_point(reply: &Value) -> Result<crate::Point> {

@@ -168,15 +168,15 @@ and newline. Both routes leave the clipboard alone and accept an optional `windo
 dispatch rejects with `not_delivered` when that window is not focused; retry only after re-
 verifying focus. Without the window they go to current focus.
 
-`physical_drag` presses at `points[0]`, moves through the remaining window-space waypoints, and
-releases at the last one; `points` takes 2..=16 `{x,y}` entries within +/-100000. Only the down
-and the final up are guarded, so mid-gesture receiver or geometry changes stay invisible until
-the drop. The guarded drop is rejected when the release no longer belongs to the verified
-window: the gesture cancels, the button releases at the down anchor, and the envelope is
-`uncertain` naming the rejected drop. `unverified_drop:true` consents to cross-window drops
-without that guard; macOS supports it and Linux rejects it. Dispatch success is not drop
-acceptance: a delivered release does not prove the application accepted the drop, so observe
-the result after the gesture.
+`physical_drag` presses at `points[0]`, moves through the remaining window-space waypoints and releases at
+the last one; `points` takes 2..=16 `{x,y}` entries within +/-100000. Only the down and final up are guarded:
+mid-gesture receiver or geometry changes stay invisible until the drop. A `not_delivered` waypoint is
+skipped and the release lands at the last confirmed position; the success envelope reports `skipped_waypoints` when
+above zero; failure envelopes omit it. The guarded drop is rejected when the release no longer belongs to the
+verified window: the gesture cancels with the button released at the down anchor and an `uncertain` envelope
+naming the rejected drop. `unverified_drop:true` consents to cross-window drops without that guard; macOS
+supports it and Linux rejects it. Dispatch success is not drop acceptance: a delivered release does not prove
+the application accepted the drop, so observe the result after the gesture.
 
 Screenshot responses contain one PNG attachment after blob storage succeeds. macOS window
 captures report `scope:"isolated_window"`; unwindowed capture reports `scope:"display"` for the
@@ -220,12 +220,12 @@ Infrastructure rejection before tool execution remains infrastructure-owned.
 Turn-end cleanup runs in-process before the tool result returns: held input is released inside
 the executing request, and no turn-end hook surface is added. Only whole-process death leaves
 held input stuck; `reset` and `held-state-uncertain` documentation is the boundary.
-`release_input` is the manual counterpart: run only after an uncertain/reset result named held
-state; it releases whatever the HID probe reports, including input a human is physically holding.
-It probes global held input, releases buttons, modifiers and reported keys on macOS (Linux:
-buttons and modifiers only, other keys reported as `unreleased`), re-probes once and reports
-`released` with `posts_delivered`. A clean probe returns `already_released:true` with
-`not_delivered`. Input still held after the pass is `uncertain` with `reset:true`.
+`release_input` is the manual counterpart: run only after an uncertain/reset result named held state; it
+releases whatever the HID probe reports, including input a human is physically holding. It probes global
+held input, releases left/right buttons, modifiers and reported keys on macOS (Linux: buttons and
+modifiers only, other keys reported as `unreleased`), re-probes once and reports `released` with
+`posts_delivered`. A clean probe returns `already_released:true` with `not_delivered`. Input still held
+after the pass, or that no release can clear, is `uncertain` with `reset:true`.
 
 Refs are session-local and transient. Up to eight snapshot generations and 4000 entries are
 retained, oldest first. New observations report evictions; `get`, actions and window discovery
