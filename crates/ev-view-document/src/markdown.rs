@@ -272,12 +272,6 @@ pub fn render_text_selected(inline: &Inline, selection: Selection) -> AnyElement
     render_inline(inline, &Diagrams::default().selectable(selection))
 }
 
-/// Whether a fenced code block's source, from its opening fence, ends in
-/// a closing fence.
-fn fence_closed(block: &str) -> bool {
-    ev_validate::fence_closed(block)
-}
-
 /// Markdown that grows at its end, as a model streams it. Top-level
 /// blocks before the last two are final: text appended later does not
 /// change them, except a link reference defined after its use, which
@@ -466,7 +460,7 @@ impl Builder {
     fn feed(&mut self, event: Event<'_>, at: usize, source: &str) {
         self.at = at;
         if let Event::End(TagEnd::CodeBlock) = event {
-            self.fence_closed = fence_closed(source);
+            self.fence_closed = ev_validate::fence_closed(source);
         }
         self.event(event);
     }
@@ -1437,24 +1431,20 @@ pub fn render_item(
     item: &[Block],
     diagrams: &Diagrams,
 ) -> ev_gui::Div {
-    let diagrams = &diagrams.inset(22.);
-    let Some(selection) = &diagrams.selection else {
-        return list_item(start, index, render(item, diagrams));
-    };
-    let number = start.map(|first| first + index as u64);
-    selection.join_next(Join::item(number, index == 0, diagrams.depth));
-    let nested = Diagrams {
-        depth: diagrams.depth + 1,
-        ..diagrams.clone()
-    };
-    list_item(start, index, render(item, &nested))
+    let mut diagrams = diagrams.inset(22.);
+    if let Some(selection) = &diagrams.selection {
+        let number = start.map(|first| first + index as u64);
+        selection.join_next(Join::item(number, index == 0, diagrams.depth));
+        diagrams.depth += 1;
+    }
+    list_item(start, index, render(item, &diagrams))
 }
 
 /// Item `index` of a list that starts at `start`, with its marker.
 fn list_item(start: Option<u64>, index: usize, body: AnyElement) -> ev_gui::Div {
-    let marker = match start {
-        Some(first) => format!("{}.", first + index as u64),
-        None => "•".to_string(),
+    let marker: SharedString = match start {
+        Some(first) => format!("{}.", first + index as u64).into(),
+        None => "•".into(),
     };
     div()
         .flex()
@@ -1536,6 +1526,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         .clone()
         .map(|selection| (selection.join(), selection));
     let reveal = diagrams.reveal.clone();
+    let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
     if code.is_empty() {
         let text = StyledText::new(shared.clone()).with_highlights(highlights);
         let text = match reveal {
@@ -1543,7 +1534,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
             None => text,
         };
         let layout = text.layout().clone();
-        let element = match clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref()) {
+        let element = match clicks {
             Some(clicks) => {
                 let child = clicks.attach(text);
                 match &selection {
@@ -1558,14 +1549,12 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
         };
         return element;
     }
-    let clicks = clicks(inline, diagrams.refs.as_ref(), diagrams.selection.as_ref());
-    let source = inline.text.clone();
     let fills = code.clone();
     // hold the text's place in reading order: its element is built at layout.
     let selection =
         selection.map(|(join, selection)| (selection.reserve(shared.clone(), join), selection));
     let text = code_text::CodeText::new(fills, shared.clone(), move |style| {
-        let runs = code_runs(&source, style, &highlights, &code);
+        let runs = code_runs(&shared, style, &highlights, &code);
         let text = StyledText::new(shared).with_runs(runs);
         let text = match &reveal {
             Some(reveal) => text.reveal(reveal.clone()),
