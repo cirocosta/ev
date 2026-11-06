@@ -195,24 +195,9 @@ impl Render for NoteNavigation {
         let mut note = call("session_send", "");
         note.call.arguments = self.arguments.clone();
         note.result.as_mut().unwrap().text = r#"{"receipts":[{"status":"accepted"}]}"#.into();
-        div().w(px(600.)).child(super::tool(
-            0,
-            key(0),
-            &note,
-            (
-                &Status::Done,
-                &Body::Text("accepted".into()),
-                None,
-                Shown {
-                    expanded: false,
-                    full: false,
-                    inline: false,
-                    live: None,
-                },
-            ),
-            (&self.machine, "/work"),
-            &self.view,
-        ))
+        div()
+            .w(px(600.))
+            .child(peer_sent(key(0), &note, &self.machine, false, &self.view))
     }
 }
 
@@ -225,7 +210,7 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
         if let Some(machine) = recipient_machine {
             recipient["machine"] = json!(machine);
         }
-        let (navigation, cx) = cx.add_window_view(|_, _| NoteNavigation {
+        let (_, cx) = cx.add_window_view(|_, _| NoteNavigation {
             view: view.clone(),
             arguments: json!({"recipients":[recipient],"text":"a note"}),
             machine: "owning-machine".into(),
@@ -254,7 +239,7 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
                 id.clone()
             )]
         );
-        let row = cx.debug_bounds("activity-tool-0-0").unwrap();
+        let row = cx.debug_bounds("peer-sent-row").unwrap();
         cx.simulate_click(
             ev_gui::point(row.left() + px(6.), row.center().y),
             ev_gui::Modifiers::default(),
@@ -263,8 +248,8 @@ fn session_note_recipient_navigates_without_consuming_disclosure(cx: &mut TestAp
         cx.update(|window, _| {
             window.blur();
             window.focus_next();
+            window.focus_next();
         });
-        navigation.update(cx, |_, cx| cx.notify());
         draw(cx);
         crate::cards::press(cx, "enter");
         crate::cards::press(cx, "space");

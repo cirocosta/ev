@@ -666,56 +666,6 @@ fn activity_text(tool: &ToolCallItem, cwd: &str, color: ev_gui::Rgba) -> Div {
     )
 }
 
-fn note_label(
-    key: Key,
-    tool: &ToolCallItem,
-    color: ev_gui::Rgba,
-    machine: &str,
-    view: &Entity<SessionView>,
-) -> Option<AnyElement> {
-    if tool.call.name != "session_send" {
-        return None;
-    }
-    let [recipient] = tool
-        .call
-        .arguments
-        .get("recipients")?
-        .as_array()?
-        .as_slice()
-    else {
-        return None;
-    };
-    let session = recipient
-        .get("session")?
-        .as_str()
-        .filter(|id| !id.is_empty())?;
-    let machine = recipient
-        .get("machine")
-        .and_then(serde_json::Value::as_str)
-        .filter(|machine| !machine.is_empty())
-        .unwrap_or(machine);
-    Some(
-        div()
-            .flex()
-            .items_center()
-            .flex_1()
-            .min_w_0()
-            .debug_selector(|| "activity-title".into())
-            .child(div().flex_none().text_color(color).child(format!(
-                "{} session",
-                tools::call_verb(&tool.call, tool.result.as_ref())
-            )))
-            .child(session_link(
-                key,
-                view,
-                machine.to_string(),
-                session.to_string(),
-                String::new(),
-            ))
-            .into_any_element(),
-    )
-}
-
 fn activity_label(
     key: Key,
     tool: &ToolCallItem,
@@ -771,9 +721,6 @@ fn activity_label(
                 )
             })
             .into_any_element();
-    }
-    if let Some(label) = note_label(key, tool, color, machine, view) {
-        return label;
     }
     let text = if expanded && memory_detail::forgotten_text(tool).is_some() {
         call_text("memory", "Removed memory", String::new(), color)
