@@ -77,37 +77,43 @@ impl Attaching {
         (ready, interrupted)
     }
 
+    /// Adds a chip above the box and returns its key.
+    fn add(
+        &mut self,
+        name: String,
+        size: u64,
+        icon: Option<Arc<RenderImage>>,
+        state: Upload,
+        source: Option<Source>,
+    ) -> u64 {
+        let key = self.next_key;
+        self.next_key += 1;
+        self.pending.push(Pending {
+            key,
+            name,
+            size,
+            icon,
+            state,
+            source,
+            prepared: None,
+        });
+        key
+    }
+
     pub(super) fn restore(&mut self, attachments: &[Attachment]) {
-        for attachment in attachments {
-            let key = self.next_key;
-            self.next_key += 1;
-            self.pending.push(Pending {
-                key,
-                name: attachment.name.clone(),
-                size: attachment.size,
-                icon: None,
-                state: Upload::Ready(attachment.clone()),
-                source: Source::Bytes(Arc::new(Vec::new())),
-                prepared: None,
-            });
+        for a in attachments {
+            let source = Source::Bytes(Arc::default());
+            let state = Upload::Ready(a.clone());
+            self.add(a.name.clone(), a.size, None, state, Some(source));
         }
     }
 
     pub(super) fn restore_interrupted(&mut self, names: &[String]) {
         for name in names {
-            let key = self.next_key;
-            self.next_key += 1;
-            self.pending.push(Pending {
-                key,
-                name: name.clone(),
-                size: 0,
-                icon: None,
-                state: Upload::Failed(
-                    "Upload interrupted. Remove this selection and select the file again.".into(),
-                ),
-                source: Source::Interrupted,
-                prepared: None,
-            });
+            let state = Upload::Failed(
+                "Upload interrupted. Remove this selection and select the file again.".into(),
+            );
+            self.add(name.clone(), 0, None, state, None);
         }
     }
 
@@ -205,7 +211,8 @@ pub struct Pending {
     pub size: u64,
     pub icon: Option<Arc<RenderImage>>,
     pub state: Upload,
-    source: Source,
+    /// Empty when an interrupted upload left nothing to retry from.
+    source: Option<Source>,
     prepared: Option<Arc<Prepared>>,
 }
 
@@ -223,7 +230,6 @@ pub enum Upload {
 /// Where an image comes from, kept for a retry.
 #[derive(Clone)]
 enum Source {
-    Interrupted,
     Bytes(Arc<Vec<u8>>),
     Path(PathBuf),
 }
@@ -286,28 +292,23 @@ impl SessionView {
                 cx.drop_image(icon);
             }
             pending.size = prepared.bytes.len() as u64;
-            pending.source = Source::Bytes(bytes);
+            pending.source = Some(Source::Bytes(bytes));
             return true;
         }
         let attachment = attachment.unwrap();
         let key = target.unwrap_or_else(|| {
-            let key = self.attaching.next_key;
-            self.attaching.next_key += 1;
-            self.attaching.pending.push(Pending {
-                key,
-                name: attachment.name.clone(),
-                size: attachment.size,
-                icon: None,
-                state: Upload::Ready(attachment.clone()),
-                source: Source::Bytes(bytes.clone()),
-                prepared: None,
-            });
-            key
+            self.attaching.add(
+                attachment.name.clone(),
+                attachment.size,
+                None,
+                Upload::Ready(attachment.clone()),
+                Some(Source::Bytes(bytes.clone())),
+            )
         });
         let pending = self.pending_mut(key).unwrap();
         pending.size = prepared.bytes.len() as u64;
         pending.icon = Some(prepared.thumb.icon.clone());
-        pending.source = Source::Bytes(bytes);
+        pending.source = Some(Source::Bytes(bytes));
         pending.prepared = Some(prepared.clone());
         pending.state = Upload::Ready(attachment.clone());
         self.attaching
@@ -421,22 +422,13 @@ impl SessionView {
     }
 
     fn attach(&mut self, name: String, source: Source, cx: &mut Context<Self>) {
-        let key = self.attaching.next_key;
-        self.attaching.next_key += 1;
         let size = match &source {
-            Source::Interrupted => 0,
             Source::Bytes(bytes) => bytes.len() as u64,
             Source::Path(path) => std::fs::metadata(path).map_or(0, |m| m.len()),
         };
-        self.attaching.pending.push(Pending {
-            key,
-            name,
-            size,
-            icon: None,
-            state: Upload::Preparing,
-            source: source.clone(),
-            prepared: None,
-        });
+        let key = self
+            .attaching
+            .add(name, size, None, Upload::Preparing, Some(source.clone()));
         self.notice = None;
         Self::prepare(key, source, cx);
         cx.notify();
@@ -449,9 +441,6 @@ impl SessionView {
                 .background_executor()
                 .spawn(async move {
                     let raw = match source {
-                        Source::Interrupted => {
-                            return Err("Upload interrupted. Select the file again.".into());
-                        }
                         Source::Bytes(bytes) => bytes,
                         Source::Path(path) => Arc::new(
                             std::fs::read(&path)
@@ -585,16 +574,15 @@ impl SessionView {
         let Some(p) = self.pending_mut(key) else {
             return;
         };
-        if matches!(p.source, Source::Interrupted) {
+        let Some(source) = p.source.clone() else {
             self.notice = Some("This upload was interrupted. Remove the selection and select the original file again.".into());
             cx.notify();
             return;
-        }
+        };
         if let Some(prepared) = p.prepared.clone() {
             self.upload(key, prepared, cx);
         } else {
             p.state = Upload::Preparing;
-            let source = p.source.clone();
             Self::prepare(key, source, cx);
         }
         self.notice = None;
@@ -630,18 +618,11 @@ impl SessionView {
     /// the box.
     pub(super) fn restore_attachments(&mut self, attachments: &[Attachment]) {
         for a in attachments {
-            let key = self.attaching.next_key;
-            self.attaching.next_key += 1;
             let icon = self.attaching.thumb(&a.reference).map(|t| t.icon.clone());
-            self.attaching.pending.push(Pending {
-                key,
-                name: a.name.clone(),
-                size: a.size,
-                icon,
-                state: Upload::Ready(a.clone()),
-                source: Source::Bytes(Arc::default()),
-                prepared: None,
-            });
+            let source = Source::Bytes(Arc::default());
+            let state = Upload::Ready(a.clone());
+            self.attaching
+                .add(a.name.clone(), a.size, icon, state, Some(source));
         }
     }
 
