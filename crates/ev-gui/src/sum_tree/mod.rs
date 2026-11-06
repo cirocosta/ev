@@ -1,7 +1,7 @@
 mod cursor;
 
 use arrayvec::ArrayVec;
-pub use cursor::{Cursor, FilterCursor, Iter};
+pub use cursor::{Cursor, Iter};
 use std::marker::PhantomData;
 use std::mem;
 use std::{cmp::Ordering, fmt, sync::Arc};
@@ -351,20 +351,6 @@ impl<T: Item> SumTree<T> {
         D: Dimension<'a, T::Summary>,
     {
         Cursor::new(self, cx)
-    }
-
-    /// Note: If the summary type requires a non `()` context, then the filter cursor
-    /// that is returned cannot be used with Rust's iterators.
-    pub fn filter<'a, 'b, F, U>(
-        &'a self,
-        cx: <T::Summary as Summary>::Context<'b>,
-        filter_node: F,
-    ) -> FilterCursor<'a, 'b, F, T, U>
-    where
-        F: FnMut(&T::Summary) -> bool,
-        U: Dimension<'a, T::Summary>,
-    {
-        FilterCursor::new(self, cx, filter_node)
     }
 
     pub fn summary(&self) -> &T::Summary {
@@ -741,23 +727,6 @@ mod tests {
 
                 log::info!("tree items: {:?}", tree.items(()));
 
-                let mut filter_cursor =
-                    tree.filter::<_, Count>((), |summary| summary.contains_even);
-                let expected_filtered_items = tree
-                    .items(())
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, item)| (item & 1) == 0)
-                    .collect::<Vec<_>>();
-
-                filter_cursor.next();
-                for (reference_index, reference_item) in expected_filtered_items {
-                    assert_eq!(filter_cursor.item(), Some(&reference_item));
-                    assert_eq!(filter_cursor.start().0, reference_index);
-                    filter_cursor.next();
-                }
-                assert_eq!(filter_cursor.item(), None);
-
                 let mut before_start = false;
                 let mut cursor = tree.cursor::<Count>(());
                 let start_pos = rng.random_range(0..=reference_items.len());
@@ -980,7 +949,6 @@ mod tests {
     pub struct IntegersSummary {
         count: usize,
         sum: usize,
-        contains_even: bool,
         max: u8,
     }
 
@@ -997,7 +965,6 @@ mod tests {
             IntegersSummary {
                 count: 1,
                 sum: *self as usize,
-                contains_even: (*self & 1) == 0,
                 max: *self,
             }
         }
@@ -1011,7 +978,6 @@ mod tests {
         fn add_summary(&mut self, other: &Self) {
             self.count += other.count;
             self.sum += other.sum;
-            self.contains_even |= other.contains_even;
             self.max = cmp::max(self.max, other.max);
         }
     }

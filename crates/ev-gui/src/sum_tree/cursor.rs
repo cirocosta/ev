@@ -125,14 +125,6 @@ where
 
     #[track_caller]
     pub fn prev(&mut self) {
-        self.search_backward(|_| true)
-    }
-
-    #[track_caller]
-    pub fn search_backward<F>(&mut self, mut filter_node: F)
-    where
-        F: FnMut(&T::Summary) -> bool,
-    {
         if !self.did_seek {
             self.did_seek = true;
             self.at_end = true;
@@ -173,37 +165,23 @@ where
             }
             entry.position = self.position.clone();
 
-            descending = filter_node(&entry.tree.0.child_summaries()[entry.index()]);
+            descending = true;
             match entry.tree.0.as_ref() {
                 Node::Internal { child_trees, .. } => {
-                    if descending {
-                        let tree = &child_trees[entry.index()];
-                        self.stack.push(StackEntry {
-                            position: D::zero(self.cx),
-                            tree,
-                            index: tree.0.child_summaries().len() as u32 - 1,
-                        })
-                    }
+                    let tree = &child_trees[entry.index()];
+                    self.stack.push(StackEntry {
+                        position: D::zero(self.cx),
+                        tree,
+                        index: tree.0.child_summaries().len() as u32 - 1,
+                    })
                 }
-                Node::Leaf { .. } => {
-                    if descending {
-                        break;
-                    }
-                }
+                Node::Leaf { .. } => break,
             }
         }
     }
 
     #[track_caller]
     pub fn next(&mut self) {
-        self.search_forward(|_| true)
-    }
-
-    #[track_caller]
-    pub fn search_forward<F>(&mut self, mut filter_node: F)
-    where
-        F: FnMut(&T::Summary) -> bool,
-    {
         let mut descend = false;
 
         if self.stack.is_empty() {
@@ -222,25 +200,10 @@ where
             let new_subtree = {
                 let entry = self.stack.last_mut().unwrap();
                 match entry.tree.0.as_ref() {
-                    Node::Internal {
-                        child_trees,
-                        child_summaries,
-                        ..
-                    } => {
+                    Node::Internal { child_trees, .. } => {
                         if !descend {
                             entry.index += 1;
                             entry.position = self.position.clone();
-                        }
-
-                        while entry.index() < child_summaries.len() {
-                            let next_summary = &child_summaries[entry.index()];
-                            if filter_node(next_summary) {
-                                break;
-                            } else {
-                                entry.index += 1;
-                                entry.position.add_summary(next_summary, self.cx);
-                                self.position.add_summary(next_summary, self.cx);
-                            }
                         }
 
                         child_trees.get(entry.index())
@@ -253,19 +216,10 @@ where
                             self.position.add_summary(item_summary, self.cx);
                         }
 
-                        loop {
-                            if let Some(next_item_summary) = item_summaries.get(entry.index()) {
-                                if filter_node(next_item_summary) {
-                                    return;
-                                } else {
-                                    entry.index += 1;
-                                    entry.position.add_summary(next_item_summary, self.cx);
-                                    self.position.add_summary(next_item_summary, self.cx);
-                                }
-                            } else {
-                                break None;
-                            }
+                        if entry.index() < item_summaries.len() {
+                            return;
                         }
+                        None
                     }
                 }
             };
@@ -540,63 +494,6 @@ where
 
         if let Some(item) = self.item() {
             self.next();
-            Some(item)
-        } else {
-            None
-        }
-    }
-}
-
-pub struct FilterCursor<'a, 'b, F, T: Item, D> {
-    cursor: Cursor<'a, 'b, T, D>,
-    filter_node: F,
-}
-
-impl<'a, 'b, F, T: Item, D> FilterCursor<'a, 'b, F, T, D>
-where
-    F: FnMut(&T::Summary) -> bool,
-    T: Item,
-    D: Dimension<'a, T::Summary>,
-{
-    pub fn new(
-        tree: &'a SumTree<T>,
-        cx: <T::Summary as Summary>::Context<'b>,
-        filter_node: F,
-    ) -> Self {
-        let cursor = tree.cursor::<D>(cx);
-        Self {
-            cursor,
-            filter_node,
-        }
-    }
-
-    pub fn start(&self) -> &D {
-        self.cursor.start()
-    }
-
-    pub fn item(&self) -> Option<&'a T> {
-        self.cursor.item()
-    }
-
-    pub fn next(&mut self) {
-        self.cursor.search_forward(&mut self.filter_node);
-    }
-}
-
-impl<'a, 'b, F, T: Item, U> Iterator for FilterCursor<'a, 'b, F, T, U>
-where
-    F: FnMut(&T::Summary) -> bool,
-    U: Dimension<'a, T::Summary>,
-{
-    type Item = &'a T;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if !self.cursor.did_seek {
-            self.next();
-        }
-
-        if let Some(item) = self.item() {
-            self.cursor.search_forward(&mut self.filter_node);
             Some(item)
         } else {
             None

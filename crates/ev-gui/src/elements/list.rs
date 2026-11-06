@@ -11,7 +11,7 @@ use crate::Refineable as _;
 use crate::sum_tree::{Bias, Dimensions, SumTree};
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Edges, Element, EntityId,
-    FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, IntoElement, Overflow, Pixels, Point,
+    GlobalElementId, Hitbox, HitboxBehavior, IntoElement, Overflow, Pixels, Point,
     ScrollWheelEvent, Size, Style, StyleRefinement, Styled, Window, point, px, size,
 };
 use std::collections::VecDeque;
@@ -68,8 +68,6 @@ struct StateInner {
     alignment: ListAlignment,
     overdraw: Pixels,
     reset: bool,
-    #[allow(clippy::type_complexity)]
-    scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,18 +85,6 @@ pub enum ListAlignment {
     Top,
     /// The list is scrolling from bottom to top, like a chat log.
     Bottom,
-}
-
-/// A scroll event that has been converted to be in terms of the list's items.
-pub struct ListScrollEvent {
-    /// The range of items currently visible in the list, after applying the scroll event.
-    pub visible_range: Range<usize>,
-
-    /// The number of items that are currently visible in the list, after applying the scroll event.
-    pub count: usize,
-
-    /// Whether the list has been scrolled.
-    pub is_scrolled: bool,
 }
 
 /// The sizing behavior to apply during layout.
@@ -131,49 +117,23 @@ pub struct ListPrepaintState {
 
 #[derive(Clone)]
 enum ListItem {
-    Unmeasured {
-        estimated_height: Pixels,
-        focus_handle: Option<FocusHandle>,
-    },
-    Measured {
-        size: Size<Pixels>,
-        focus_handle: Option<FocusHandle>,
-    },
+    Unmeasured(Pixels),
+    Measured(Size<Pixels>),
 }
 
 impl ListItem {
     fn height(&self) -> Pixels {
         match self {
-            Self::Unmeasured {
-                estimated_height, ..
-            } => *estimated_height,
-            Self::Measured { size, .. } => size.height,
+            Self::Unmeasured(height) => *height,
+            Self::Measured(size) => size.height,
         }
     }
 
     fn size(&self) -> Option<Size<Pixels>> {
-        if let ListItem::Measured { size, .. } = self {
+        if let ListItem::Measured(size) = self {
             Some(*size)
         } else {
             None
-        }
-    }
-
-    fn focus_handle(&self) -> Option<FocusHandle> {
-        match self {
-            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
-                focus_handle.clone()
-            }
-        }
-    }
-
-    fn contains_focused(&self, window: &Window, cx: &App) -> bool {
-        match self {
-            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
-                focus_handle
-                    .as_ref()
-                    .is_some_and(|handle| handle.contains_focused(window, cx))
-            }
         }
     }
 }
@@ -182,7 +142,6 @@ impl ListItem {
 struct ListItemSummary {
     count: usize,
     height: Pixels,
-    has_focus_handles: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -208,7 +167,6 @@ impl ListState {
             item_anchor: None,
             alignment,
             overdraw,
-            scroll_handler: None,
             reset: false,
         })));
         this.splice(0..0, item_count);
@@ -238,21 +196,7 @@ impl ListState {
     /// Inform the list state that the items in `old_range` have been replaced
     /// by `count` new items that must be recalculated.
     pub fn splice(&self, old_range: Range<usize>, count: usize) {
-        self.splice_focusable(old_range, (0..count).map(|_| None))
-    }
-
-    /// Register with the list state that the items in `old_range` have been replaced
-    /// by new items. As opposed to [`Self::splice`], this method allows an iterator of optional focus handles
-    /// to be supplied to properly integrate with items in the list that can be focused. If a focused item
-    /// is scrolled out of view, the list will continue to render it to allow keyboard interaction.
-    pub fn splice_focusable(
-        &self,
-        old_range: Range<usize>,
-        focus_handles: impl IntoIterator<Item = Option<FocusHandle>>,
-    ) {
         let state = &mut *self.0.borrow_mut();
-        let focus_handles: Vec<_> = focus_handles.into_iter().collect();
-        let count = focus_handles.len();
         let fallback = state.estimated_item_height();
 
         if state
@@ -273,17 +217,14 @@ impl ListState {
         let mut previous = replaced.iter();
 
         new_items.extend(
-            focus_handles.into_iter().map(|focus_handle| {
+            (0..count).map(|_| {
                 // invalidation forgets exact sizes, not the geometry used by pending input.
                 let height = if old_range.len() == count {
                     previous.next().map_or(estimate, ListItem::height)
                 } else {
                     estimate
                 };
-                ListItem::Unmeasured {
-                    estimated_height: if height > px(0.) { height } else { fallback },
-                    focus_handle,
-                }
+                ListItem::Unmeasured(if height > px(0.) { height } else { fallback })
             }),
             (),
         );
@@ -461,7 +402,7 @@ impl ListState {
         let scroll_top = cursor.start().1.0 + scroll_top.offset_in_item;
 
         cursor.seek_forward(&Count(ix), Bias::Right);
-        if let Some(&ListItem::Measured { size, .. }) = cursor.item() {
+        if let Some(&ListItem::Measured(size)) = cursor.item() {
             let &Dimensions(Count(count), Height(top), _) = cursor.start();
             if count == ix {
                 let top = bounds.top() + top - scroll_top;
@@ -504,21 +445,12 @@ impl StateInner {
         }
     }
 
-    fn visible_range(&self, height: Pixels, scroll_top: &ListOffset) -> Range<usize> {
-        let mut cursor = self.items.cursor::<ListItemSummary>(());
-        cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
-        let start_y = cursor.start().height + scroll_top.offset_in_item;
-        cursor.seek_forward(&Height(start_y + height), Bias::Left);
-        scroll_top.item_ix..cursor.start().count + 1
-    }
-
     fn scroll(
         &mut self,
         scroll_top: &ListOffset,
         height: Pixels,
         delta: Point<Pixels>,
         current_view: EntityId,
-        window: &mut Window,
         cx: &mut App,
     ) {
         // Drop scroll events after a reset, since we can't calculate
@@ -556,19 +488,6 @@ impl StateInner {
                 && anchor.item_ix - top.item_ix <= anchor.max_rows)
                 .then_some(anchor)
         });
-
-        if self.scroll_handler.is_some() {
-            let visible_range = self.visible_range(height, scroll_top);
-            self.scroll_handler.as_mut().unwrap()(
-                &ListScrollEvent {
-                    visible_range,
-                    count: self.items.summary().count,
-                    is_scrolled: self.logical_scroll_top.is_some(),
-                },
-                window,
-                cx,
-            );
-        }
 
         cx.notify(current_view);
     }
@@ -613,7 +532,6 @@ impl StateInner {
         let mut max_item_width = px(0.);
         let mut scroll_top = self.logical_scroll_top();
         let reading_anchor = self.item_anchor.take();
-        let mut rendered_focused_item = false;
 
         let available_item_space = size(
             available_width.map_or(AvailableSpace::MinContent, |width| {
@@ -634,7 +552,7 @@ impl StateInner {
                 break;
             }
 
-            // Use the previously cached height and focus handle if available
+            // Use the previously cached height if available
             let mut size = item.size();
 
             // If we're within the visible area or the height wasn't cached, render and measure the item's element
@@ -649,9 +567,6 @@ impl StateInner {
                         element,
                         size: element_size,
                     });
-                    if item.contains_focused(window, cx) {
-                        rendered_focused_item = true;
-                    }
                 }
             }
 
@@ -666,10 +581,7 @@ impl StateInner {
             rendered_height += size.height;
             max_item_width = max_item_width.max(size.width);
             measurements_changed |= item.size() != Some(size);
-            measured_items.push_back(ListItem::Measured {
-                size,
-                focus_handle: item.focus_handle(),
-            });
+            measured_items.push_back(ListItem::Measured(size));
         }
         rendered_height += padding.bottom;
 
@@ -685,21 +597,14 @@ impl StateInner {
                     let item_index = cursor.start().0;
                     let mut element = render_item(item_index, window, cx);
                     let element_size = element.layout_as_root(available_item_space, window, cx);
-                    let focus_handle = item.focus_handle();
                     rendered_height += element_size.height;
                     measurements_changed |= item.size() != Some(element_size);
-                    measured_items.push_front(ListItem::Measured {
-                        size: element_size,
-                        focus_handle,
-                    });
+                    measured_items.push_front(ListItem::Measured(element_size));
                     item_layouts.push_front(ItemLayout {
                         index: item_index,
                         element,
                         size: element_size,
                     });
-                    if item.contains_focused(window, cx) {
-                        rendered_focused_item = true;
-                    }
                 } else {
                     break;
                 }
@@ -730,7 +635,7 @@ impl StateInner {
         while leading_overdraw < self.overdraw {
             cursor.prev();
             if let Some(item) = cursor.item() {
-                let size = if let ListItem::Measured { size, .. } = item {
+                let size = if let ListItem::Measured(size) = item {
                     *size
                 } else {
                     let mut element = render_item(cursor.start().0, window, cx);
@@ -739,16 +644,12 @@ impl StateInner {
 
                 leading_overdraw += size.height;
                 measurements_changed |= item.size() != Some(size);
-                measured_items.push_front(ListItem::Measured {
-                    size,
-                    focus_handle: item.focus_handle(),
-                });
+                measured_items.push_front(ListItem::Measured(size));
             } else {
                 break;
             }
         }
 
-        // each replacement keeps its original focus handle; only size can change.
         if measurements_changed {
             let measured_range = cursor.start().0..(cursor.start().0 + measured_items.len());
             let mut cursor = old_items.cursor::<Count>(());
@@ -767,30 +668,6 @@ impl StateInner {
                 item_ix: start.count,
                 offset_in_item: offset - start.height,
             });
-        }
-
-        // If none of the visible items are focused, check if an off-screen item is focused
-        // and include it to be rendered after the visible items so keyboard interaction continues
-        // to work for it.
-        if !rendered_focused_item {
-            let mut cursor = self
-                .items
-                .filter::<_, Count>((), |summary| summary.has_focus_handles);
-            cursor.next();
-            while let Some(item) = cursor.item() {
-                if item.contains_focused(window, cx) {
-                    let item_index = cursor.start().0;
-                    let mut element = render_item(cursor.start().0, window, cx);
-                    let size = element.layout_as_root(available_item_space, window, cx);
-                    item_layouts.push_back(ItemLayout {
-                        index: item_index,
-                        element,
-                        size,
-                    });
-                    break;
-                }
-                cursor.next();
-            }
         }
 
         LayoutItemsResponse {
@@ -890,8 +767,8 @@ impl StateInner {
 impl std::fmt::Debug for ListItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unmeasured { .. } => write!(f, "Unrendered"),
-            Self::Measured { size, .. } => f.debug_struct("Rendered").field("size", size).finish(),
+            Self::Unmeasured(_) => write!(f, "Unrendered"),
+            Self::Measured(size) => f.debug_struct("Rendered").field("size", size).finish(),
         }
     }
 }
@@ -1016,13 +893,12 @@ impl Element for List {
         {
             let fallback = state.estimated_item_height();
             let new_items = SumTree::from_iter(
-                state.items.iter().map(|item| ListItem::Unmeasured {
-                    estimated_height: if item.height() > px(0.) {
+                state.items.iter().map(|item| {
+                    ListItem::Unmeasured(if item.height() > px(0.) {
                         item.height()
                     } else {
                         fallback
-                    },
-                    focus_handle: item.focus_handle(),
+                    })
                 }),
                 (),
             );
@@ -1082,7 +958,6 @@ impl Element for List {
                     height,
                     event.delta.pixel_delta(px(20.)),
                     current_view,
-                    window,
                     cx,
                 )
             }
@@ -1108,22 +983,9 @@ impl crate::sum_tree::Item for ListItem {
     type Summary = ListItemSummary;
 
     fn summary(&self, _: ()) -> Self::Summary {
-        match self {
-            ListItem::Unmeasured {
-                estimated_height,
-                focus_handle,
-            } => ListItemSummary {
-                count: 1,
-                height: *estimated_height,
-                has_focus_handles: focus_handle.is_some(),
-            },
-            ListItem::Measured {
-                size, focus_handle, ..
-            } => ListItemSummary {
-                count: 1,
-                height: size.height,
-                has_focus_handles: focus_handle.is_some(),
-            },
+        ListItemSummary {
+            count: 1,
+            height: self.height(),
         }
     }
 }
@@ -1136,7 +998,6 @@ impl crate::sum_tree::ContextLessSummary for ListItemSummary {
     fn add_summary(&mut self, summary: &Self) {
         self.count += summary.count;
         self.height += summary.height;
-        self.has_focus_handles |= summary.has_focus_handles;
     }
 }
 
@@ -1179,10 +1040,7 @@ mod test {
 
     use crate::TestAppContext;
 
-    use crate::{
-        Context, InteractiveElement, IntoElement, Render, Styled, Window, div, list, point, px,
-        size,
-    };
+    use crate::{Context, IntoElement, Render, Styled, Window, div, list, point, px, size};
     use std::{cell::Cell, rc::Rc};
 
     struct ResizingTop {
@@ -1257,7 +1115,6 @@ mod test {
         changed_item: usize,
         height: Rc<Cell<crate::Pixels>>,
         renders: Rc<Cell<usize>>,
-        focus: crate::FocusHandle,
         base_height: crate::Pixels,
         zero_every: Option<usize>,
     }
@@ -1267,12 +1124,11 @@ mod test {
             let changed_item = self.changed_item;
             let height = self.height.clone();
             let renders = self.renders.clone();
-            let focus = self.focus.clone();
             let base_height = self.base_height;
             let zero_every = self.zero_every;
             list(self.state.clone(), move |ix, _, _| {
                 renders.set(renders.get() + 1);
-                let row = div()
+                div()
                     .h(if ix == changed_item {
                         height.get()
                     } else if zero_every.is_some_and(|period| ix % period == 0) {
@@ -1280,12 +1136,8 @@ mod test {
                     } else {
                         base_height
                     })
-                    .w_full();
-                if ix == changed_item {
-                    row.track_focus(&focus).into_any_element()
-                } else {
-                    row.into_any_element()
-                }
+                    .w_full()
+                    .into_any_element()
             })
             .size_full()
         }
@@ -1299,10 +1151,7 @@ mod test {
             .items
             .iter()
             .enumerate()
-            .map(|(ix, item)| super::ListItem::Measured {
-                size: size(px(100.), height(ix)),
-                focus_handle: item.focus_handle(),
-            })
+            .map(|(ix, _)| super::ListItem::Measured(size(px(100.), height(ix))))
             .collect();
         inner.items = crate::sum_tree::SumTree::from_iter(rows, ());
     }
@@ -1313,22 +1162,13 @@ mod test {
         } else {
             19
         };
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let focus = cx.focus_handle();
-            let state = crate::ListState::new(20, alignment, px(40.));
-            state.splice_focusable(
-                0..20,
-                (0..20).map(|ix| (ix == changed_item).then(|| focus.clone())),
-            );
-            MeasurementList {
-                state,
-                changed_item,
-                height: Rc::new(Cell::new(px(20.))),
-                renders: Rc::new(Cell::new(0)),
-                focus,
-                base_height: px(20.),
-                zero_every: None,
-            }
+        let (view, cx) = cx.add_window_view(|_, _| MeasurementList {
+            state: crate::ListState::new(20, alignment, px(40.)),
+            changed_item,
+            height: Rc::new(Cell::new(px(20.))),
+            renders: Rc::new(Cell::new(0)),
+            base_height: px(20.),
+            zero_every: None,
         });
         cx.simulate_resize(size(px(100.), px(100.)));
         // the initial maximized-window draw can clamp the requested scroll top.
@@ -1341,7 +1181,6 @@ mod test {
             });
         }
         cx.update(|window, cx| {
-            view.read_with(cx, |v, _| v.focus.focus(window));
             window.refresh();
             window.draw(cx).clear();
 
@@ -1370,7 +1209,6 @@ mod test {
             let after = state.logical_scroll_top();
             assert_eq!(after.item_ix, scroll_top.item_ix);
             assert_eq!(after.offset_in_item, scroll_top.offset_in_item);
-            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
 
             view.update(cx, |v, cx| {
                 v.height.set(px(35.));
@@ -1390,11 +1228,6 @@ mod test {
                 renders.get(),
             );
             assert!(!std::ptr::eq(before.summary(), inner.items.summary()));
-            assert!(
-                cursor.item().unwrap().focus_handle()
-                    == view.read_with(cx, |v, _| Some(v.focus.clone()))
-            );
-            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
         });
     }
 
@@ -1408,22 +1241,13 @@ mod test {
     fn unchanged_fractional_and_zero_heights_keep_bounds_across_tree_nodes(
         cx: &mut TestAppContext,
     ) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let focus = cx.focus_handle();
-            let state = crate::ListState::new(1_000, crate::ListAlignment::Top, px(5.5));
-            state.splice_focusable(
-                0..1_000,
-                (0..1_000).map(|ix| (ix == 501).then(|| focus.clone())),
-            );
-            MeasurementList {
-                state,
-                changed_item: 501,
-                height: Rc::new(Cell::new(px(0.5))),
-                renders: Rc::new(Cell::new(0)),
-                focus,
-                base_height: px(0.5),
-                zero_every: Some(5),
-            }
+        let (view, cx) = cx.add_window_view(|_, _| MeasurementList {
+            state: crate::ListState::new(1_000, crate::ListAlignment::Top, px(5.5)),
+            changed_item: 501,
+            height: Rc::new(Cell::new(px(0.5))),
+            renders: Rc::new(Cell::new(0)),
+            base_height: px(0.5),
+            zero_every: Some(5),
         });
         cx.simulate_resize(size(px(100.), px(37.5)));
         cx.update(|window, cx| {
@@ -1438,7 +1262,6 @@ mod test {
             });
         });
         cx.update(|window, cx| {
-            view.read_with(cx, |v, _| v.focus.focus(window));
             window.refresh();
             window.draw(cx).clear();
             let (state, before, renders) = view.read_with(cx, |v, _| {
@@ -1491,7 +1314,6 @@ mod test {
                 assert_eq!(after.item_ix, scroll.item_ix);
                 assert_eq!(after.offset_in_item, scroll.offset_in_item);
                 assert_eq!(state.scroll_px_offset_for_scrollbar(), scrollbar);
-                view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
             }
 
             let next_top = state.bounds_for_item(502).unwrap().top();
@@ -1507,7 +1329,6 @@ mod test {
             ));
             assert_eq!(state.bounds_for_item(501).unwrap().size.height, px(1.5));
             assert_eq!(state.bounds_for_item(502).unwrap().top(), next_top + px(1.));
-            view.read_with(cx, |v, _| assert!(v.focus.is_focused(window)));
         });
     }
 

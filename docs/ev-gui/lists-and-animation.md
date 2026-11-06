@@ -79,8 +79,8 @@ Your view owns a `ListState` (an `Rc<RefCell<StateInner>>`) and passes a
 clone to `list(state, render_item)` each frame, so you can steer it between
 frames. It holds:
 
-- `items: SumTree<ListItem>`: one entry per row, `Unmeasured` or
-  `Measured { size }`, each with an optional `FocusHandle`.
+- `items: SumTree<ListItem>`: one entry per row, `Unmeasured` with an
+  estimated height or `Measured` with a size.
 - `logical_scroll_top: Option<ListOffset>`: a row index plus
   `offset_in_item`. `None` means the start for `ListAlignment::Top` and
   pinned to the end for `ListAlignment::Bottom`.
@@ -107,8 +107,7 @@ flowchart TD
 ```
 
 Visible rows always go through your closure and `layout_as_root`; overdraw
-rows reuse cached heights. An off-screen row that holds focus (added with
-`splice_focusable`) is rendered too, so keyboard input keeps working.
+rows reuse cached heights.
 Prepaint runs inside `window.transact`, which truncates the failed
 attempt's hitboxes, tooltips, deferred draws and dispatch nodes when a
 row's `window.request_autoscroll(bounds)` forces a retry.
@@ -124,7 +123,6 @@ viewport must not change height without `splice` or `reset`.
 - `splice(old_range, count)` replaces rows with `count` unmeasured ones. A
   scroll top inside `old_range` moves to its start; one after it shifts by
   the difference in row count (`count` minus the range's length).
-  `splice_focusable` also takes focus handles.
 - `reset(count)` forgets every height and the scroll position.
 
 `SessionView::splice` in
@@ -151,7 +149,7 @@ in its own tests). Nodes sit behind `Arc`, so cloning a tree is a
 reference count, and `slice`, `append` and `extend` share untouched
 subtrees.
 
-A list item's summary is `ListItemSummary { count, height, has_focus_handles }`.
+A list item's summary is `ListItemSummary { count, height }`.
 A `Dimension` is a quantity
 accumulated from summaries that a cursor can seek by: the list defines
 `Count` (rows) and `Height` (pixels), and `Dimensions<Count, Height>` tracks
@@ -181,8 +179,7 @@ and read `cursor.start().count` and `.height` back.
 
 `Bias::Right` attaches a position on a boundary to the item after it.
 Splicing is `slice` to the range start, `seek_forward` past its end,
-`extend`, then `append` the `suffix()`. Summaries also prune: the `filter`
-cursor skips subtrees whose `has_focus_handles` is false.
+`extend`, then `append` the `suffix()`.
 
 ## Overlays: deferred and anchored
 
