@@ -10,7 +10,7 @@ use ev_protocol::{
     TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
 };
 
-use super::rows::{Folds, wanted_children};
+use super::rows::{Folds, Row, wanted_children};
 use super::{Connection, Key, Named, OpenSession, SessionView};
 use crate::feed::Followed;
 use crate::markdown::Growing;
@@ -709,6 +709,14 @@ impl SessionView {
             self.retain_call_caches(|key| {
                 key.call.is_none_or(|c| wanted.iter().any(|(w, _)| *w == c))
             });
+            // whoever stopped following a child, its rows go with it.
+            let stale = self.rows.iter().find_map(|(row, _)| match row {
+                Row::Child(call, _) if !self.children.contains_key(call) => Some(call.0),
+                _ => None,
+            });
+            if let Some(entry) = stale {
+                self.relayout_after_events(false, entry);
+            }
         }
         for (call, link) in wanted {
             let machine = linked_machine(&link.machine, &self.machine).to_owned();
@@ -864,7 +872,6 @@ impl SessionView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::rows::Row;
     use ev_client::{Client, Endpoint};
     use serde_json::json;
 
@@ -929,6 +936,43 @@ mod tests {
             Endpoint::Socket("/restarted-daemon/s".into())
         );
         drop(view);
+    }
+
+    #[test]
+    fn a_child_no_longer_followed_leaves_no_rows() {
+        let mut cx = ev_gui::TestAppContext::single();
+        cx.new(|cx| {
+            let mut view = crate::session::closed_view("test", "test", cx);
+            let calls: Vec<_> = (0..5)
+                .map(|n| json!({"id": format!("c{n}"), "name": "subagent", "arguments": {"machine": "xps"}}))
+                .collect();
+            for event in [
+                json!({"type":"session","session":{"id":"s","cwd":"/tmp"}}),
+                json!({"type":"turn.start","turn_start":{"id":"t"}}),
+                json!({"type":"message","message":{"role":"assistant","tool_calls":calls}}),
+            ] {
+                apply(&mut view, cx, event);
+            }
+            view.folds.open.insert(0);
+            view.folds.calls.extend((0..5).map(|n| Key::top(0, n)));
+            // the timeline follows them all; inline cards follow four.
+            view.toggle_timeline(cx);
+            for child in view.children.values_mut() {
+                child.transcript =
+                    Transcript::from_events(&crate::session::fixture::diff_session(1, 1));
+            }
+            view.relayout(false);
+            let shows = |view: &SessionView| {
+                view.rows
+                    .iter()
+                    .any(|(row, _)| matches!(row, Row::Child((0, 4), _)))
+            };
+            assert!(shows(&view));
+            view.toggle_timeline(cx);
+            assert!(!view.children.contains_key(&(0, 4)));
+            assert!(!shows(&view), "{:?}", view.rows);
+            view
+        });
     }
 
     #[test]

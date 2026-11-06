@@ -174,6 +174,7 @@ impl SessionView {
             }
         }
         self.folds.full.insert(key);
+        self.sync_children(cx);
         self.relayout(false);
         let row = self.search_row(&hit);
         if let Some(row) = row {

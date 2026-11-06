@@ -731,6 +731,7 @@ impl SessionView {
     fn enter_file(&mut self, cx: &mut Context<Self>) {
         self.files.visible = true;
         self.changing.open = false;
+        self.sync_children(cx);
         cx.emit(super::PresentFile);
     }
 
@@ -940,6 +941,7 @@ impl SessionView {
                 Discard::Close => {
                     if self.files.visible && !self.presentation.managed {
                         self.changing.open = false;
+                        self.sync_children(cx);
                         self.refocus = super::naming::Refocus::Box;
                     }
                     self.files = Files {
@@ -2248,6 +2250,21 @@ mod tests {
             v.finish_file(Discard::Close, true, cx);
             assert!(!v.changing.open);
             assert_eq!(v.changing.selected, 3);
+        });
+    }
+
+    #[test]
+    fn leaving_changes_for_a_file_stops_following_what_only_it_wanted() {
+        let mut cx = ev_gui::TestAppContext::single();
+        let view = view(&mut cx);
+        view.update(&mut cx, |v, cx| {
+            v.files.visible = false;
+            let _hold = v.stage_inline_child(cx);
+            v.resume_file(cx);
+            assert!(v.children.is_empty());
+            let _hold = v.stage_inline_child(cx);
+            v.finish_file(Discard::Close, true, cx);
+            assert!(v.children.is_empty());
         });
     }
 

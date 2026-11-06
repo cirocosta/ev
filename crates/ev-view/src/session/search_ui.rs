@@ -74,6 +74,32 @@ impl State {
     }
 }
 
+/// The first entry whose tool rows take another shape from new results: a
+/// shape reads how many hits its document has and where the active hit is.
+/// Hits come in document order.
+fn changed_tool_rows(
+    old: &[search::Hit],
+    old_active: Option<&search::Hit>,
+    new: &[search::Hit],
+    new_active: Option<&search::Hit>,
+) -> Option<usize> {
+    let tool = |hit: &&search::Hit| hit.document.kind == search::Kind::Tool;
+    let first = |a: Option<&search::Hit>, b: Option<&search::Hit>| {
+        a.into_iter().chain(b).map(|hit| hit.document.entry).min()
+    };
+    let (mut was, mut is) = (old.iter().filter(tool), new.iter().filter(tool));
+    let listed = loop {
+        match (was.next(), is.next()) {
+            (None, None) => break None,
+            (a, b) if a.map(|hit| hit.document) == b.map(|hit| hit.document) => {}
+            (a, b) => break first(a, b),
+        }
+    };
+    let (a, b) = (old_active.filter(tool), new_active.filter(tool));
+    let active = if a == b { None } else { first(a, b) };
+    listed.into_iter().chain(active).min()
+}
+
 impl SessionView {
     fn search_reading(&self) -> Reading {
         let top = self.list.logical_scroll_top();
@@ -304,6 +330,12 @@ impl SessionView {
         } else {
             result.retain_active(old)
         };
+        let tool_rows = changed_tool_rows(
+            state.results.as_ref().map_or(&[], |old| &old.hits),
+            old,
+            &result.hits,
+            state.active.and_then(|at| result.hits.get(at)),
+        );
         state.results = Some(Rc::new(result));
         state.reveal = Rc::new(Cell::new(None));
         state.pending_reveal = reveal && state.active.is_some();
@@ -316,6 +348,8 @@ impl SessionView {
         state.intent = Intent::None;
         if reveal {
             self.search_reveal(cx);
+        } else if let Some(entry) = tool_rows {
+            self.relayout_from(false, entry);
         }
         self.panes.box_changed();
         cx.notify();
@@ -478,6 +512,7 @@ impl SessionView {
         }
         self.shift.borrow_mut().take();
         self.folds = reading.folds.clone();
+        self.sync_children(cx);
         self.relayout(false);
         let epoch = self.search_restore_epoch;
         let view = cx.weak_entity();

@@ -253,3 +253,50 @@ fn retained_search_does_not_take_focus_from_visible_changes(cx: &mut TestAppCont
         });
     });
 }
+
+fn tool_hit(entry: usize, kind: search::Kind, at: usize) -> search::Hit {
+    let document = search::DocumentId {
+        entry,
+        item: 0,
+        kind,
+    };
+    search::Hit {
+        document,
+        leaf: 0,
+        block: 0,
+        range: at..at + 1,
+    }
+}
+
+#[test]
+fn only_a_change_tool_rows_read_lays_out_and_from_its_entry() {
+    let was = [
+        tool_hit(1, search::Kind::Tool, 0),
+        tool_hit(4, search::Kind::Assistant, 0),
+        tool_hit(5, search::Kind::Tool, 0),
+    ];
+    // answers come and go and a tool hit moves within its output.
+    let same = [
+        tool_hit(1, search::Kind::Tool, 9),
+        tool_hit(5, search::Kind::Tool, 9),
+        tool_hit(6, search::Kind::Stream, 0),
+    ];
+    assert_eq!(changed_tool_rows(&was, None, &same, None), None);
+    let more = [
+        tool_hit(1, search::Kind::Tool, 0),
+        tool_hit(5, search::Kind::Tool, 0),
+        tool_hit(5, search::Kind::Tool, 9),
+    ];
+    assert_eq!(changed_tool_rows(&was, None, &more, None), Some(5));
+    let gone = [tool_hit(5, search::Kind::Tool, 0)];
+    assert_eq!(changed_tool_rows(&was, None, &gone, None), Some(1));
+    let active = tool_hit(1, search::Kind::Tool, 0);
+    assert_eq!(
+        changed_tool_rows(&was, Some(&active), &was, Some(&was[2])),
+        Some(1)
+    );
+    assert_eq!(
+        changed_tool_rows(&was, Some(&active), &was, Some(&active)),
+        None
+    );
+}
