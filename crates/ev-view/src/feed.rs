@@ -486,14 +486,25 @@ pub fn follow(client: Client, session: String) -> Receiver<Followed> {
 pub fn follow_folding(
     client: Client,
     session: String,
+    fold: impl ReplayFold,
+) -> Receiver<Followed> {
+    follow_waiting(client, session, fold, &NOT_FOUND_WAITS)
+}
+
+/// [`follow_folding`] with its waits as an argument, so that a test can
+/// see a follow give up without sitting through them.
+fn follow_waiting(
+    client: Client,
+    session: String,
     mut fold: impl ReplayFold,
+    not_found_waits: &'static [Duration],
 ) -> Receiver<Followed> {
     let (tx, rx) = async_channel::bounded(FOLLOW_QUEUE);
     thread::spawn(move || {
         // a subagent's call shows before its server creates the child
         // session, so a session not found yet is asked for again a few
         // times before the follow gives up.
-        let mut waits = NOT_FOUND_WAITS.iter();
+        let mut waits = not_found_waits.iter();
         // the first replay goes over whole, once it ends.
         let mut replay = Some(Vec::new());
         let result = loop {
@@ -1167,10 +1178,33 @@ mod replay_tests {
     /// A server that gives each connection in turn its body, then cuts it
     /// without ending the stream; its join gives the request lines.
     fn serve(bodies: Vec<String>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
+        answer(bodies.into_iter().map(|body| stream(&body)).collect())
+    }
+
+    /// A stream of `body` that does not end.
+    fn stream(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
+            body.len()
+        )
+    }
+
+    /// The refusal of a server that does not know the session.
+    fn not_found() -> String {
+        let body = r#"{"error":"no such session","code":"not_found"}"#;
+        format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A server that gives each connection in turn its response, then cuts
+    /// it; its join gives the request lines.
+    fn answer(responses: Vec<String>) -> (Client, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let server = std::thread::spawn(move || {
-            let answer = |body: String| {
+            let answer = |response: String| {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -1180,14 +1214,10 @@ mod replay_tests {
                     line.clear();
                 }
                 // a follow that stops reading closes this mid-write.
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n",
-                    body.len()
-                );
+                let _ = stream.write_all(response.as_bytes());
                 request
             };
-            bodies.into_iter().map(answer).collect()
+            responses.into_iter().map(answer).collect()
         });
         (Client::new(Endpoint::Tcp(address), "viewer"), server)
     }
@@ -1265,6 +1295,43 @@ mod replay_tests {
             requests[1].contains(&format!("after={cut} ")),
             "{requests:?}"
         );
+    }
+
+    /// A subagent's call shows before its server creates the child session.
+    #[test]
+    fn a_session_not_found_yet_is_asked_for_again() {
+        let close = line(r#"{"seq":3,"time":"TIME","type":"close","close":{}}"#);
+        let body = format!("{}\n{}\n{close}\n", session(), message());
+        let (client, server) = answer(vec![not_found(), stream(&body)]);
+
+        let rx = super::follow(client, "s".into());
+
+        let Followed::Replay(replay) = rx.recv_blocking().unwrap() else {
+            panic!("the follow did not ask again");
+        };
+        let events = |m: &Followed| matches!(m, Followed::Signal(Signal::Event(_)));
+        assert_eq!(replay.iter().filter(|m| events(m)).count(), 3);
+        assert!(matches!(rx.recv_blocking(), Ok(Followed::Ended(None))));
+        let requests = server.join().unwrap();
+        assert!(requests[1].contains("after=0 "), "{requests:?}");
+    }
+
+    /// A session that never appears ends the follow, as missing, once the
+    /// waits run out: one request before each wait and one after the last.
+    #[test]
+    fn a_session_never_found_is_given_up_on_after_the_waits() {
+        const WAITS: [Duration; 2] = [Duration::from_millis(1); 2];
+        let (client, server) = answer(vec![not_found(); WAITS.len() + 1]);
+
+        let rx = super::follow_waiting(client, "s".into(), (), &WAITS);
+
+        let Ok(Followed::Missing(why)) = rx.recv_blocking() else {
+            panic!("the follow did not end as missing");
+        };
+        assert_eq!(why, "no such session (404)");
+        assert!(rx.recv_blocking().is_err());
+        wait_until("asked after each wait", || server.is_finished());
+        assert_eq!(server.join().unwrap().len(), WAITS.len() + 1);
     }
 
     /// A follow blocked on a full queue ends with its view, which is what
