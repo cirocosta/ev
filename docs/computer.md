@@ -42,8 +42,9 @@ optionally prefixed with `!`. Unsupported/unknown state does not satisfy either 
 search, `wait` polls that node: every poll re-resolves the ref with normal identity validation, so an identity
 change fails with `STALE_REF` immediately rather than re-matching. It is an existence/readiness check that succeeds
 at the first poll where the ref resolves fresh. An optional `value` predicate uses the same `match` semantics as
-names and never matches an omitted value; the state vocabulary applies unchanged. One `timeout_ms` spans all polls;
-the timeout describes the last poll, not permanent absence, and success returns the last observed node data.
+names and never matches an omitted value; it requires `ref`, while `state` also applies to searches. One `timeout_ms` spans all polls;
+the timeout names the requested predicates and last observed value/states, not permanent absence.
+Success returns the last observed node data.
 
 Each observation reports visited/returned counts, `complete`, `truncated`, and a reason. `snapshot`, `find`,
 and `wait` accept `max_nodes:1..500` (default 500) to bound traversal visits, including the root and failed
@@ -225,7 +226,8 @@ request, and no turn-end hook surface is added. Only whole-process death leaves 
 `held-state-uncertain` documentation is the boundary. `release_input` is the manual counterpart: run only after
 an uncertain/reset result named held state; it releases whatever the HID probe reports, including input a human
 is physically holding. It probes global held input, releases left/right buttons, modifiers and reported keys on
-macOS (Linux: buttons and modifiers only, other keys reported as `unreleased`), re-probes once and reports
+macOS (Linux: core buttons 1..5 and modifiers only; other keys are `unreleased`, and buttons 6+
+cannot be probed), re-probes once and reports
 `released` with `posts_delivered`. A clean probe returns `already_released:true` with `not_delivered`. Input
 still held after the pass, or that no release can clear, is `uncertain` with `reset:true`.
 

@@ -243,6 +243,9 @@ impl Request {
             if !fields.contains_key("ref") && !fields.contains_key("window") {
                 return Err(Failure::invalid("wait requires window or ref"));
             }
+            if !fields.contains_key("ref") && fields.contains_key("value") {
+                return Err(Failure::invalid("wait with value requires ref"));
+            }
             if fields.contains_key("ref") {
                 for key in [
                     "window",

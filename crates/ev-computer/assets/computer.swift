@@ -192,14 +192,14 @@ func receiver(_ window: Window, _ point: Point) throws {
 }
 
 func held() -> Bool {
-    let flags = CGEventSource.flagsState(.hidSystemState)
+    let flags = CGEventSource.flagsState(.combinedSessionState)
     // Caps Lock is latched state, not a held modifier.
     let modifiers: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]
     if !flags.intersection(modifiers).isEmpty {
         return true
     }
     for button: UInt32 in 0 ..< 32 {
-        if let native = CGMouseButton(rawValue: button), CGEventSource.buttonState(.hidSystemState, button: native) {
+        if let native = CGMouseButton(rawValue: button), CGEventSource.buttonState(.combinedSessionState, button: native) {
             return true
         }
     }

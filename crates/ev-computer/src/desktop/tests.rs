@@ -1315,9 +1315,21 @@ fn wait_ref_deadline_spans_polls_and_describes_the_last_one() {
     let began = Instant::now();
     let result = run(
         &mut computer,
-        json!({"action":"wait","ref":reference,"value":"absent","timeout_ms":20}),
+        json!({"action":"wait","ref":reference,"value":"absent","state":"focused","timeout_ms":20}),
     );
     assert_eq!(result["error"]["code"], "TIMEOUT");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("absent")
+    );
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("focused")
+    );
     // the timeout reports the last poll's observation, not the interval and
     // not permanent absence.
     let message = result["error"]["message"].as_str().unwrap();
@@ -1441,6 +1453,10 @@ fn wait_takes_a_ref_or_the_search_fields_not_both() {
     }
     // the search form keeps its own requirements.
     assert!(Request::parse(&json!({"action":"wait","window":"w1","name":"Box"})).is_ok());
+    let error =
+        Request::parse(&json!({"action":"wait","window":"w1","name":"Box","value":"ready"}))
+            .unwrap_err();
+    assert_eq!(error.code, "INVALID_ARGS");
     assert!(
         Request::parse(&json!({"action":"wait","window":"w1","role":"button","state":"enabled"}))
             .is_ok()
