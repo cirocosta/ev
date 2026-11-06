@@ -1964,6 +1964,7 @@ dependencies = [
  "ev-mcp",
  "ev-protocol",
  "ignore",
+ "image",
  "memchr",
  "nix 0.31.3",
  "regex",

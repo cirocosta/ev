@@ -176,6 +176,37 @@ Claude history has a separate 8 MiB encoded budget. It prioritizes recent images
 that fit and substitutes explicit notes for omitted images; the originals remain
 in session storage. A stored screenshot is not proof that every provider sees it.
 
+## View artifacts
+
+`view_artifact` reads an image file from the session workspace and returns it
+as an attachment:
+
+```json
+{"path":"recordings/frame.png","crop":{"x":0,"y":0,"width":800,"height":600},
+ "downsample":{"width":1024,"height":768}}
+```
+
+Admission is by content: png, jpeg, and gif are read; an animated gif
+contributes its first frame. A recording (`.mov`) is rejected: recordings are
+not viewer input. The attachment is a normalized re-encode with metadata
+stripped, never the original bytes: the same discipline as screenshots.
+Reading needs no approval.
+
+`crop` is a source-pixel window applied before downsampling; a window that
+does not fit the source is rejected. `downsample` fits the image within the
+box, preserving aspect, and never enlarges; an image that already fits keeps
+its exact dimensions. The success envelope's `data` names the path that was
+read and the final `width`/`height`.
+
+The path must resolve inside the session workspace after following symlinks:
+`../` traversal and symlinked escapes are rejected, and a sibling directory
+such as `/ws-evil` does not pass a `/ws` containment check. This is
+deliberately stricter than the files tools, whose `resolve()` is permissive:
+viewer output becomes model-visible. The input is a path, not an attachment
+ref; viewing a stored attachment by ref is not supported. The capture image
+bounds apply: 16 MiB input, 8192 pixels per dimension, 16 megapixels, and a
+16 MiB re-encoded PNG. Image contents are untrusted data.
+
 ## Results, refs and bounds
 
 Executed requests return one JSON envelope. Success contains `data`; failure
