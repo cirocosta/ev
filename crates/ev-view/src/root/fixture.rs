@@ -34,7 +34,7 @@ pub fn work_projects() -> Vec<ev_client::WorkProject> {
 #[cfg(test)]
 pub fn root(seen: crate::attention::Seen, cx: &mut ev_gui::Context<super::Root>) -> super::Root {
     let (_, rx) = async_channel::bounded(1);
-    super::Root::with_feed(None, rx, seen, cx)
+    super::Root::with_feed(rx, seen, cx)
 }
 
 pub fn at(minutes_ago: i64) -> ev_protocol::Time {

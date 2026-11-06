@@ -525,7 +525,7 @@ mod tests {
         });
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = Root::with_feed(rx, Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root
@@ -889,7 +889,7 @@ mod tests {
     fn file_tab_menu_moves_the_clicked_file_beside(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            let mut root = Root::with_feed(None, rx, Seen::new(fixture::at(150)), cx);
+            let mut root = Root::with_feed(rx, Seen::new(fixture::at(150)), cx);
             root.machines = Ok(fixture::listing((5..7).map(fixture::session)));
             root.select_tab(&key(5), cx);
             root.retained[&key(5)].update(cx, |view, cx| {

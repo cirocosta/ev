@@ -287,7 +287,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let first = feed.updates.try_recv().ok();
-        let mut root = Self::with_feed(None, feed.updates, Seen::load(), cx);
+        let mut root = Self::with_feed(feed.updates, Seen::load(), cx);
         root.refresh = Some(feed.refresh);
         root.open = open.map(Wanted::from);
         root.prefs = Preferences::load();
@@ -425,7 +425,6 @@ impl Root {
     /// A window fed listings by `rx`, with `seen` as what it showed.
     #[allow(clippy::too_many_lines)] // one initializer per field of the root.
     fn with_feed(
-        open: Option<String>,
         rx: async_channel::Receiver<Result<Vec<MachineSessions>, String>>,
         seen: Seen,
         cx: &mut Context<Self>,
@@ -450,12 +449,7 @@ impl Root {
             session: None,
             retained: HashMap::new(),
             launches: Vec::new(),
-            open: open.map(|prefix| Wanted {
-                machine: None,
-                prefix,
-                local: false,
-                seq: None,
-            }),
+            open: None,
             setups: Vec::new(),
             composer_focus: None,
             directory_session: None,

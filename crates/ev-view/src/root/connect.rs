@@ -268,7 +268,6 @@ mod tests {
         let retained = refresh.clone();
         let root = cx.new(|cx| {
             let mut root = Root::with_feed(
-                None,
                 rx,
                 crate::attention::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,

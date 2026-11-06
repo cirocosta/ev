@@ -53,7 +53,7 @@ fn window(
     // half the finished turns ended before the record started.
     let seen = Seen::new(at(150));
     let (root, cx) = cx.add_window_view(move |_, cx| {
-        let mut root = Root::with_feed(None, rx, seen, cx);
+        let mut root = Root::with_feed(rx, seen, cx);
         root.machines = Ok(machines);
         root
     });

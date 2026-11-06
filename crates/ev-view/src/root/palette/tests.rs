@@ -73,7 +73,6 @@ fn palette_root(cx: &mut ev_gui::TestAppContext) -> (Entity<Root>, &mut ev_gui::
     let (_, rx) = async_channel::unbounded();
     cx.add_window_view(|_, cx| {
         Root::with_feed(
-            None,
             rx,
             crate::attention::Seen::new(super::super::fixture::at(150)),
             cx,
@@ -612,7 +611,6 @@ fn listing_candidates_use_navigation_recency_and_human_project_context(
     let root = cx.new(|cx| {
         let (_, rx) = async_channel::unbounded();
         Root::with_feed(
-            None,
             rx,
             crate::attention::Seen::new(super::super::fixture::at(150)),
             cx,

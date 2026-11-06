@@ -575,7 +575,6 @@ mod tests {
         drop(tx);
         let (root, cx) = cx.add_window_view(|_, cx| {
             let mut root = Root::with_feed(
-                None,
                 rx,
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,

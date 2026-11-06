@@ -469,8 +469,8 @@ impl Root {
         request: &OpenSession,
         cx: &mut Context<Self>,
     ) {
-        let active = self.shows_conversation()
-            && self.session.as_ref().is_some_and(|view| view == source);
+        let active =
+            self.shows_conversation() && self.session.as_ref().is_some_and(|view| view == source);
         if active {
             self.open_new(request, cx);
             self.focus_selected_composer();
@@ -961,12 +961,13 @@ mod tests {
     fn pending_launches_preserve_startup_and_each_other(cx: &mut TestAppContext) {
         let (_, rx) = async_channel::bounded(1);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root::with_feed(
-                Some(format!("{:032x}", 1)),
+            let mut root = Root::with_feed(
                 rx,
                 super::super::Seen::new(chrono::Utc::now().fixed_offset()),
                 cx,
-            )
+            );
+            root.open = Some(OpenTarget::Cluster(format!("{:032x}", 1)).into());
+            root
         });
         root.update(cx, |root, cx| {
             root.request_open(OpenTarget::Local(format!("{:032x}", 2)), cx);

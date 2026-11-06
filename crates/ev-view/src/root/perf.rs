@@ -179,7 +179,7 @@ fn root_with(cx: &mut App, machines: Vec<MachineSessions>, unfolded: bool) -> ev
     std::mem::forget(tx);
     cx.new(|cx| {
         // half the finished turns ended before the record started.
-        let mut root = Root::with_feed(None, rx, Seen::new(at(150)), cx);
+        let mut root = Root::with_feed(rx, Seen::new(at(150)), cx);
         root.machines = Ok(hosted(machines));
         root.place_projects();
         if unfolded {
