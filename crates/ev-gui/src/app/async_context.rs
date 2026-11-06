@@ -1,14 +1,12 @@
 use crate::{
-    AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, BorrowAppContext,
-    Entity, EventEmitter, Focusable, ForegroundExecutor, Global, PromptButton, PromptLevel, Render,
-    Result, Subscription, Task, VisualContext, Window, WindowHandle,
+    AnyView, AnyWindowHandle, App, AppCell, AppContext, BackgroundExecutor, Entity, Focusable,
+    Result, VisualContext, Window, WindowHandle,
 };
 use anyhow::{Context as _, anyhow};
 use derive_more::{Deref, DerefMut};
-use futures::channel::oneshot;
 use std::rc::Weak;
 
-use super::{Context, WeakEntity};
+use super::Context;
 
 /// An async-friendly version of [App] with a static lifetime so it can be held across `await` points in async code.
 /// You're provided with an instance when calling [App::spawn], and you can also create one with [App::to_async].
@@ -17,7 +15,6 @@ use super::{Context, WeakEntity};
 pub struct AsyncApp {
     pub(crate) app: Weak<AppCell>,
     pub(crate) background_executor: BackgroundExecutor,
-    pub(crate) foreground_executor: ForegroundExecutor,
 }
 
 impl AppContext for AsyncApp {
@@ -88,22 +85,9 @@ impl AppContext for AsyncApp {
 }
 
 impl AsyncApp {
-    /// Schedules all windows in the application to be redrawn.
-    pub fn refresh(&self) -> Result<()> {
-        let app = self.app.upgrade().context("app was released")?;
-        let mut lock = app.borrow_mut();
-        lock.refresh_windows();
-        Ok(())
-    }
-
     /// Get an executor which can be used to spawn futures in the background.
     pub fn background_executor(&self) -> &BackgroundExecutor {
         &self.background_executor
-    }
-
-    /// Get an executor which can be used to spawn futures in the foreground.
-    pub fn foreground_executor(&self) -> &ForegroundExecutor {
-        &self.foreground_executor
     }
 
     /// Invoke the given function in the context of the app, then flush any effects produced during its invocation.
@@ -111,81 +95,6 @@ impl AsyncApp {
         let app = self.app.upgrade().context("app was released")?;
         let mut lock = app.borrow_mut();
         Ok(lock.update(f))
-    }
-
-    /// Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
-    /// The callback is provided a handle to the emitting entity and a reference to the emitted event.
-    pub fn subscribe<T, Event>(
-        &mut self,
-        entity: &Entity<T>,
-        mut on_event: impl FnMut(Entity<T>, &Event, &mut App) + 'static,
-    ) -> Result<Subscription>
-    where
-        T: 'static + EventEmitter<Event>,
-        Event: 'static,
-    {
-        let app = self.app.upgrade().context("app was released")?;
-        let mut lock = app.borrow_mut();
-        let subscription = lock.subscribe(entity, on_event);
-        Ok(subscription)
-    }
-
-    /// Open a window with the given options based on the root view returned by the given function.
-    pub fn open_window<V>(
-        &self,
-        options: crate::WindowOptions,
-        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
-    ) -> Result<WindowHandle<V>>
-    where
-        V: 'static + Render,
-    {
-        let app = self.app.upgrade().context("app was released")?;
-        let mut lock = app.borrow_mut();
-        lock.open_window(options, build_root_view)
-    }
-
-    /// Schedule a future to be polled in the background.
-    #[track_caller]
-    pub fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>
-    where
-        AsyncFn: AsyncFnOnce(&mut AsyncApp) -> R + 'static,
-        R: 'static,
-    {
-        let mut cx = self.clone();
-        self.foreground_executor
-            .spawn(async move { f(&mut cx).await })
-    }
-
-    /// Determine whether global state of the specified type has been assigned.
-    /// Returns an error if the `App` has been dropped.
-    pub fn has_global<G: Global>(&self) -> Result<bool> {
-        let app = self.app.upgrade().context("app was released")?;
-        let app = app.borrow_mut();
-        Ok(app.has_global::<G>())
-    }
-
-    /// A convenience method for [`App::update_global`](BorrowAppContext::update_global)
-    /// for updating the global state of the specified type.
-    pub fn update_global<G: Global, R>(
-        &self,
-        update: impl FnOnce(&mut G, &mut App) -> R,
-    ) -> Result<R> {
-        let app = self.app.upgrade().context("app was released")?;
-        let mut app = app.borrow_mut();
-        Ok(app.update(|cx| cx.update_global(update)))
-    }
-
-    /// Run something using this entity and cx, when the returned struct is dropped
-    pub fn on_drop<T: 'static, Callback: FnOnce(&mut T, &mut Context<T>) + 'static>(
-        &self,
-        entity: &WeakEntity<T>,
-        f: Callback,
-    ) -> crate::util::Deferred<impl FnOnce() + use<T, Callback>> {
-        let entity = entity.clone();
-        let mut cx = self.clone();
-        crate::util::defer(move || {
-            entity.update(&mut cx, f).ok();
-        })
     }
 }
 
@@ -204,69 +113,10 @@ impl AsyncWindowContext {
         Self { app, window }
     }
 
-    /// Get the handle of the window this context is associated with.
-    pub fn window_handle(&self) -> AnyWindowHandle {
-        self.window
-    }
-
     /// A convenience method for [`App::update_window`].
     pub fn update<R>(&mut self, update: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R> {
         self.app
             .update_window(self.window, |_, window, cx| update(window, cx))
-    }
-
-    /// A convenience method for [`Window::on_next_frame`].
-    pub fn on_next_frame(&mut self, f: impl FnOnce(&mut Window, &mut App) + 'static) {
-        self.window
-            .update(self, |_, window, _| window.on_next_frame(f))
-            .ok();
-    }
-
-    /// A convenience method for [`App::update_global`](BorrowAppContext::update_global).
-    /// for updating the global state of the specified type.
-    pub fn update_global<G, R>(
-        &mut self,
-        update: impl FnOnce(&mut G, &mut Window, &mut App) -> R,
-    ) -> Result<R>
-    where
-        G: Global,
-    {
-        self.window.update(self, |_, window, cx| {
-            cx.update_global(|global, cx| update(global, window, cx))
-        })
-    }
-
-    /// Schedule a future to be executed on the main thread. This is used for collecting
-    /// the results of background tasks and updating the UI.
-    #[track_caller]
-    pub fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>
-    where
-        AsyncFn: AsyncFnOnce(&mut AsyncWindowContext) -> R + 'static,
-        R: 'static,
-    {
-        let mut cx = self.clone();
-        self.foreground_executor
-            .spawn(async move { f(&mut cx).await })
-    }
-
-    /// Present a platform dialog.
-    /// The provided message will be presented, along with buttons for each answer.
-    /// When a button is clicked, the returned Receiver will receive the index of the clicked button.
-    pub fn prompt<T>(
-        &mut self,
-        level: PromptLevel,
-        message: &str,
-        detail: Option<&str>,
-        answers: &[T],
-    ) -> oneshot::Receiver<usize>
-    where
-        T: Clone + Into<PromptButton>,
-    {
-        self.window
-            .update(self, |_, window, _| {
-                window.prompt(level, message, detail, answers)
-            })
-            .unwrap_or_else(|_| oneshot::channel().1)
     }
 }
 

@@ -8,7 +8,7 @@ use crate::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString,
     CursorStyle, ForegroundExecutor, Image, ImageFormat, KeyContext, Keymap, MacDispatcher,
     MacDisplay, MacWindow, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformTextSystem, PlatformWindow, Result, WindowAppearance, WindowParams, hash,
+    PlatformTextSystem, PlatformWindow, Result, WindowParams, hash,
 };
 use block::ConcreteBlock;
 use cocoa::{
@@ -24,7 +24,7 @@ use cocoa::{
         NSURL,
     },
 };
-use core_foundation::{runloop::CFRunLoopRun, string::CFStringRef};
+use core_foundation::string::CFStringRef;
 use ctor::ctor;
 use futures::channel::oneshot;
 use itertools::Itertools;
@@ -132,7 +132,6 @@ pub(crate) struct MacPlatformState {
     foreground_executor: ForegroundExecutor,
     text_system: Arc<dyn PlatformTextSystem>,
     renderer_context: renderer::Context,
-    headless: bool,
     pasteboard: id,
     reopen: Option<Box<dyn FnMut()>>,
     quit: Option<Box<dyn FnMut()>>,
@@ -145,18 +144,17 @@ pub(crate) struct MacPlatformState {
 
 impl Default for MacPlatform {
     fn default() -> Self {
-        Self::new(false)
+        Self::new()
     }
 }
 
 impl MacPlatform {
-    pub(crate) fn new(headless: bool) -> Self {
+    pub(crate) fn new() -> Self {
         let dispatcher = Arc::new(MacDispatcher);
 
         let text_system = Arc::new(crate::MacTextSystem::new());
 
         Self(Mutex::new(MacPlatformState {
-            headless,
             text_system,
             background_executor: BackgroundExecutor::new(dispatcher.clone()),
             foreground_executor: ForegroundExecutor::new(dispatcher),
@@ -310,14 +308,8 @@ impl Platform for MacPlatform {
         // compiled meanwhile, the shaders are ready for the first window.
         super::metal_renderer::prepare_shaders();
         let mut state = self.0.lock();
-        if state.headless {
-            drop(state);
-            on_finish_launching();
-            unsafe { CFRunLoopRun() };
-        } else {
-            state.finish_launching = Some(on_finish_launching);
-            drop(state);
-        }
+        state.finish_launching = Some(on_finish_launching);
+        drop(state);
 
         unsafe {
             let app: id = msg_send![APP_CLASS, sharedApplication];
@@ -366,13 +358,6 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn hide(&self) {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            let _: () = msg_send![app, hide: nil];
-        }
-    }
-
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         Some(Rc::new(MacDisplay::primary()))
     }
@@ -401,14 +386,6 @@ impl Platform for MacPlatform {
         )))
     }
 
-    fn window_appearance(&self) -> WindowAppearance {
-        unsafe {
-            let app = NSApplication::sharedApplication(nil);
-            let appearance: id = msg_send![app, effectiveAppearance];
-            WindowAppearance::from_native(appearance)
-        }
-    }
-
     fn open_url(&self, url: &str) {
         unsafe {
             let url = NSURL::alloc(nil)
@@ -417,10 +394,6 @@ impl Platform for MacPlatform {
             let workspace: id = msg_send![class!(NSWorkspace), sharedWorkspace];
             msg_send![workspace, openURL: url]
         }
-    }
-
-    fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
-        self.0.lock().open_urls = Some(callback);
     }
 
     fn prompt_for_paths(
@@ -992,7 +965,7 @@ mod tests {
     }
 
     fn build_platform() -> MacPlatform {
-        let platform = MacPlatform::new(false);
+        let platform = MacPlatform::new();
         platform.0.lock().pasteboard = unsafe { NSPasteboard::pasteboardWithUniqueName(nil) };
         platform
     }

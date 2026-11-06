@@ -1,7 +1,7 @@
 use crate::{
     AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor, Keymap,
     NoopTextSystem, Platform, PlatformDisplay, PlatformTextSystem, PromptButton, TestDisplay,
-    TestWindow, WindowAppearance, WindowParams,
+    TestWindow, WindowParams,
 };
 use anyhow::Result;
 use futures::channel::oneshot;
@@ -160,10 +160,6 @@ impl Platform for TestPlatform {
         //
     }
 
-    fn hide(&self) {
-        unimplemented!()
-    }
-
     fn displays(&self) -> Vec<std::rc::Rc<dyn crate::PlatformDisplay>> {
         vec![self.active_display.clone()]
     }
@@ -194,16 +190,8 @@ impl Platform for TestPlatform {
         Ok(Box::new(window))
     }
 
-    fn window_appearance(&self) -> WindowAppearance {
-        WindowAppearance::Light
-    }
-
     fn open_url(&self, url: &str) {
         *self.opened_url.borrow_mut() = Some(url.to_string())
-    }
-
-    fn on_open_urls(&self, _callback: Box<dyn FnMut(Vec<String>)>) {
-        unimplemented!()
     }
 
     fn prompt_for_paths(

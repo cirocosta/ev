@@ -26,7 +26,6 @@ wrapping a `RefCell<App>`. You configure it, then call `run`:
 | Call | Effect |
 | --- | --- |
 | `Application::new()` | builds the app with the macOS platform; asserts the main thread |
-| `Application::headless()` | the same, but `run` calls you at once and spins a bare run loop instead of `NSApplication`; windows are not blocked |
 | `.with_assets(source)` | sets the `AssetSource`, also used by the SVG renderer |
 | `.run(\|cx: &mut App\| ..)` | starts the platform loop; calls you once launched |
 
@@ -96,7 +95,7 @@ Inside `update` and `new` you get a `Context<'_, T>`: an `&mut App`
 plus the `WeakEntity<T>` it is for. It derefs to `App` and adds
 entity-scoped services ([context.rs](../../crates/ev-gui/src/app/context.rs)):
 `entity()`, `weak_entity()`, `notify()`, `emit()`, `spawn()`,
-`listener()`, `observe*`, `subscribe*`, `on_release`, `on_app_quit`.
+`listener()`, `observe*`, `subscribe*`, `on_release`.
 `subscribe_in` also hands the callback the `Window`.
 
 The `AppContext` trait in [lib.rs](../../crates/ev-gui/src/lib.rs)
@@ -211,8 +210,7 @@ listeners, calls its release listeners with `&mut T`, and then drops
 the value. Register a release listener with `cx.on_release` for the
 entity itself (as
 [session/attaching.rs](../../crates/ev-view/src/session/attaching.rs)
-does to free resources), `App::observe_release(&other, ..)` for another
-entity.
+does to free resources).
 
 ## How windows learn what to redraw
 
@@ -269,7 +267,7 @@ which is `#[must_use]`:
 - **`detach()` it** and the callback lives until it is removed: when
   the observed entity is released, or when the callback returns
   `false`. The `Context` variants return `false` once the observing
-  entity cannot be upgraded. `Subscription::join(a, b)` combines two.
+  entity cannot be upgraded.
 
 `SubscriberSet::insert` returns the subscription inert plus an
 activation closure. Entity observers, event subscribers and global

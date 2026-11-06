@@ -9,14 +9,11 @@
 //!
 //! To make it possible to test collaborative user interfaces you can ask for as many different contexts
 //! as you need.
-use crate::{Entity, Subscription, TestAppContext, TestDispatcher};
-use futures::StreamExt as _;
+use crate::TestDispatcher;
 use rand::prelude::*;
-use smol::channel;
 use std::{
     env,
     panic::{self, RefUnwindSafe},
-    pin::Pin,
 };
 
 /// Run the given test function once per seed: `ITERATIONS` of them, from `SEED`.
@@ -44,34 +41,4 @@ pub fn run_test(test_fn: &mut (dyn RefUnwindSafe + Fn(TestDispatcher))) {
             panic::resume_unwind(error);
         }
     }
-}
-
-/// A test struct for converting an observation callback into a stream.
-pub struct Observation<T> {
-    rx: Pin<Box<channel::Receiver<T>>>,
-    _subscription: Subscription,
-}
-
-impl<T: 'static> futures::Stream for Observation<T> {
-    type Item = T;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        self.rx.poll_next_unpin(cx)
-    }
-}
-
-/// observe returns a stream of the change events from the given `Entity`
-pub fn observe<T: 'static>(entity: &Entity<T>, cx: &mut TestAppContext) -> Observation<()> {
-    let (tx, rx) = smol::channel::unbounded();
-    let _subscription = cx.update(|cx| {
-        cx.observe(entity, move |_, _| {
-            let _ = smol::block_on(tx.send(()));
-        })
-    });
-    let rx = Box::pin(rx);
-
-    Observation { rx, _subscription }
 }

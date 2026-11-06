@@ -30,10 +30,7 @@ for compilation at run time instead of building a `.metallib`.
 
 On any other OS, `current_platform` in
 [platform.rs](../../crates/ev-gui/src/platform.rs) panics: only tests
-run there. `Application::headless()` still uses the macOS platform; its
-`run` calls your closure at once and then spins a bare `CFRunLoopRun`
-instead of starting `NSApplication`. Nothing else checks the flag, so
-it does not by itself stop `open_window`.
+run there.
 
 ### Helper crates
 

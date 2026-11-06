@@ -85,7 +85,6 @@ async closures (`AsyncFnOnce`).
 | `App::spawn(async move \|cx\| ..)` | foreground | `&mut AsyncApp` |
 | `Context::<T>::spawn(async move \|this, cx\| ..)` | foreground | `WeakEntity<T>`, `&mut AsyncApp` |
 | `Window::spawn(cx, async move \|cx\| ..)` | foreground | `&mut AsyncWindowContext` |
-| `AsyncApp::spawn`, `AsyncWindowContext::spawn` | foreground | a clone of the context |
 | `cx.background_executor().spawn(fut)` | background | nothing |
 
 `Context::spawn` passes a `WeakEntity`, not an `Entity`, on purpose:
@@ -270,8 +269,8 @@ returns a future that completes once all of them finish.
 - `ForegroundExecutor` is `!Send`, and its futures check at run time
   that they are polled and dropped on the thread that spawned them
   ("local task polled by a thread that didn't spawn it").
-- While the app shuts down, `App::foreground_executor()` panics, and
-  `App::spawn` panics in debug builds (it logs in release).
+- While the app shuts down, `App::spawn` panics in debug builds (it logs
+  in release).
 - Blocking the main thread on work that needs the main queue cannot
   finish: the queue only drains when the main thread returns to the
   run loop.

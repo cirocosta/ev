@@ -22,7 +22,6 @@ pub struct SvgRenderer {
 
 pub enum SvgSize {
     Size(Size<DevicePixels>),
-    ScaleFactor(f32),
 }
 
 impl SvgRenderer {
@@ -85,7 +84,6 @@ impl SvgRenderer {
         let svg_size = tree.size();
         let scale = match size {
             SvgSize::Size(size) => size.width.0 as f32 / svg_size.width(),
-            SvgSize::ScaleFactor(scale) => scale,
         };
 
         // Render the SVG to a pixmap with the specified width and height.

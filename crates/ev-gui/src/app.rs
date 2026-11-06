@@ -31,7 +31,7 @@ use crate::{
     ForegroundExecutor, Global, KeyBinding, Keymap, Keystroke, LayoutId, Menu, PathPromptOptions,
     Pixels, Platform, PlatformAtlas, PlatformDisplay, Point, Render, RenderImage,
     RenderImageParams, SubscriberSet, Subscription, SvgRenderer, Task, TextSystem, Window,
-    WindowAppearance, WindowHandle, WindowId, WindowInvalidator, current_platform, init_app_menus,
+    WindowHandle, WindowId, WindowInvalidator, current_platform, init_app_menus,
 };
 
 mod async_context;
@@ -122,14 +122,7 @@ impl Application {
         #[cfg(any(test, feature = "test-support"))]
         log::info!("ev-gui was compiled in test mode");
 
-        Self(App::new_app(current_platform(false), Arc::new(())))
-    }
-
-    /// Build an app in headless mode. This prevents opening windows,
-    /// but makes it possible to run an application in an context like
-    /// SSH, where GUI applications are not allowed.
-    pub fn headless() -> Self {
-        Self(App::new_app(current_platform(true), Arc::new(())))
+        Self(App::new_app(current_platform(), Arc::new(())))
     }
 
     /// Assign
@@ -156,16 +149,6 @@ impl Application {
         }));
     }
 
-    /// Register a handler to be invoked when the platform instructs the application
-    /// to open one or more URLs.
-    pub fn on_open_urls<F>(&self, mut callback: F) -> &Self
-    where
-        F: 'static + FnMut(Vec<String>),
-    {
-        self.0.borrow().platform.on_open_urls(Box::new(callback));
-        self
-    }
-
     /// Invokes a handler when an already-running application is launched.
     /// On macOS, this can occur when the application icon is double-clicked or the app is launched via the dock.
     pub fn on_reopen<F>(&self, mut callback: F) -> &Self
@@ -179,21 +162,6 @@ impl Application {
             }
         }));
         self
-    }
-
-    /// Returns a handle to the [`BackgroundExecutor`] associated with this app, which can be used to spawn futures in the background.
-    pub fn background_executor(&self) -> BackgroundExecutor {
-        self.0.borrow().background_executor.clone()
-    }
-
-    /// Returns a handle to the [`ForegroundExecutor`] associated with this app, which can be used to spawn futures in the foreground.
-    pub fn foreground_executor(&self) -> ForegroundExecutor {
-        self.0.borrow().foreground_executor.clone()
-    }
-
-    /// Returns a reference to the [`TextSystem`] associated with this app.
-    pub fn text_system(&self) -> Arc<TextSystem> {
-        self.0.borrow().text_system.clone()
     }
 }
 
@@ -611,11 +579,6 @@ impl App {
         self.platform.activate(ignoring_other_apps);
     }
 
-    /// Hide the application at the platform level.
-    pub fn hide(&self) {
-        self.platform.hide();
-    }
-
     /// Returns the list of currently active displays.
     pub fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         self.platform.displays()
@@ -632,11 +595,6 @@ impl App {
             .iter()
             .find(|display| display.id() == id)
             .cloned()
-    }
-
-    /// Returns the appearance of the application's windows.
-    pub fn window_appearance(&self) -> WindowAppearance {
-        self.platform.window_appearance()
     }
 
     /// Writes data to the platform clipboard.
@@ -663,11 +621,6 @@ impl App {
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         self.platform.prompt_for_paths(options)
-    }
-
-    /// Returns the SVG renderer used by the application.
-    pub fn svg_renderer(&self) -> SvgRenderer {
-        self.svg_renderer.clone()
     }
 
     pub(crate) fn push_effect(&mut self, effect: Effect) {
@@ -863,21 +816,12 @@ impl App {
         AsyncApp {
             app: self.this.clone(),
             background_executor: self.background_executor.clone(),
-            foreground_executor: self.foreground_executor.clone(),
         }
     }
 
     /// Obtains a reference to the executor, which can be used to spawn futures.
     pub fn background_executor(&self) -> &BackgroundExecutor {
         &self.background_executor
-    }
-
-    /// Obtains a reference to the executor, which can be used to spawn futures.
-    pub fn foreground_executor(&self) -> &ForegroundExecutor {
-        if self.quitting {
-            panic!("Can't spawn on main thread after on_app_quit")
-        };
-        &self.foreground_executor
     }
 
     /// Spawns the future returned by the given function on the main thread. The closure will be invoked
@@ -904,11 +848,6 @@ impl App {
         self.push_effect(Effect::Defer {
             callback: Box::new(f),
         });
-    }
-
-    /// Accessor for the application's asset source, which is provided when constructing the `App`.
-    pub fn asset_source(&self) -> &Arc<dyn AssetSource> {
-        &self.asset_source
     }
 
     /// Accessor for the text system.
@@ -969,22 +908,6 @@ impl App {
             .unwrap()
     }
 
-    /// Register a callback to be invoked when a global of the given type is updated.
-    pub fn observe_global<G: Global>(
-        &mut self,
-        mut f: impl FnMut(&mut Self) + 'static,
-    ) -> Subscription {
-        let (subscription, activate) = self.global_observers.insert(
-            TypeId::of::<G>(),
-            Box::new(move |cx| {
-                f(cx);
-                true
-            }),
-        );
-        self.defer(move |_| activate());
-        subscription
-    }
-
     /// Move the global of the given type to the stack.
     #[track_caller]
     pub(crate) fn lease_global<G: Global>(&mut self) -> GlobalLease<G> {
@@ -1002,27 +925,6 @@ impl App {
 
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         self.globals_by_type.insert(global_type, lease.global);
-    }
-
-    /// Observe the release of a entity. The callback is invoked after the entity
-    /// has no more strong references but before it has been dropped.
-    pub fn observe_release<T>(
-        &self,
-        handle: &Entity<T>,
-        on_release: impl FnOnce(&mut T, &mut App) + 'static,
-    ) -> Subscription
-    where
-        T: 'static,
-    {
-        let (subscription, activate) = self.release_listeners.insert(
-            handle.entity_id(),
-            Box::new(move |entity, cx| {
-                let entity = entity.downcast_mut().expect("invalid entity type");
-                on_release(entity, cx)
-            }),
-        );
-        activate();
-        subscription
     }
 
     /// Register a callback to be invoked when a keystroke is received by the application

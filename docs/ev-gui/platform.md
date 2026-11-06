@@ -39,13 +39,11 @@ The choice is made by `cfg` gates, then by which constructor runs:
 
 - `mod mac` compiles only with `#[cfg(target_os = "macos")]`;
   `mod test` only with `#[cfg(any(test, feature = "test-support"))]`.
-- `current_platform(headless)` returns `MacPlatform::new(headless)` on
+- `current_platform()` returns `MacPlatform::new()` on
   macOS. On any other OS it panics with "ev-gui runs only on macOS;
   use the test platform elsewhere".
-- `Application::new()` and `Application::headless()` in
-  [app.rs](../../crates/ev-gui/src/app.rs) call `current_platform`.
-  Headless mode still uses `MacPlatform`; its `run` calls the launch
-  callback at once and spins `CFRunLoopRun`.
+- `Application::new()` in
+  [app.rs](../../crates/ev-gui/src/app.rs) calls `current_platform`.
 - Tests never call `current_platform`. `TestAppContext::build` in
   [test_context.rs](../../crates/ev-gui/src/app/test_context.rs)
   constructs `TestPlatform::new(..)` directly, so `#[ev_gui::test]`
@@ -67,9 +65,9 @@ bindgen, `scene.h` with cbindgen, and the shaders (see
 | Area | Methods |
 | --- | --- |
 | Core services | `background_executor`, `foreground_executor`, `text_system` |
-| Lifecycle | `run`, `quit`, `activate`, `hide`, `on_quit`, `on_reopen` |
-| Windows and screens | `open_window`, `active_window`, `displays`, `primary_display`, `window_appearance` |
-| URLs and files | `open_url`, `on_open_urls`, `prompt_for_paths` |
+| Lifecycle | `run`, `quit`, `activate`, `on_quit`, `on_reopen` |
+| Windows and screens | `open_window`, `active_window`, `displays`, `primary_display` |
+| URLs and files | `open_url`, `prompt_for_paths` |
 | Menus | `set_menus`, `on_app_menu_action`, `on_validate_app_menu_command` |
 | System services | `set_cursor_style`, clipboard read/write |
 
@@ -243,7 +241,7 @@ through `TestAppContext` and `VisualTestContext`.
 - `TestPlatform` holds the executors, a `NoopTextSystem`, one
   `TestDisplay`, an in-memory clipboard and cursor, and queues of
   prompts that a test answers with `simulate_prompt_answer`. `open_url` records the URL.
-  Several methods (`run`, `hide`, `prompt_for_paths`, ...) are
+  Several methods (`run`, `prompt_for_paths`, ...) are
   `unimplemented!()` and panic if app code reaches them in a test.
 - `TestWindow` reports scale factor 2.0 and a light appearance, `draw`
   does nothing, and its atlas only hands out ids. Tests drive it with
@@ -266,8 +264,7 @@ and GNOME fonts in the fallback stack. In practice:
   `cargo test --workspace` (`make test`) runs their tests there on the
   test platform. `make test-short` excludes the viewer crates.
 - On Linux, anything that reaches `current_platform`, including
-  `Application::new()` and the free function `background_executor()`,
-  panics. Opening an `ev-view` window there fails the same way.
+  `Application::new()`, panics. Opening an `ev-view` window there fails the same way.
 - Text in tests is measured by `NoopTextSystem`, on every OS, so tests
   cannot catch font-specific layout. `TestWindow::draw` does nothing, so
   tests check the `Scene` but not the Metal renderer; `ev-view perf`

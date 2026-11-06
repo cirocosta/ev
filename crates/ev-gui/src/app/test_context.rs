@@ -1,15 +1,13 @@
 use crate::{
-    Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AsyncApp, AvailableSpace,
-    BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem, DrawPhase, Drawable,
-    Element, Empty, EventEmitter, ForegroundExecutor, Global, InputEvent, Keystroke, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Platform, Point, Render, Result, Size, Task, TestDispatcher, TestPlatform, TestWindow,
-    TextSystem, VisualContext, Window, WindowBounds, WindowHandle, WindowOptions,
+    Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AvailableSpace, BackgroundExecutor,
+    Bounds, Capslock, ClipboardItem, DrawPhase, Drawable, Element, Empty, ForegroundExecutor,
+    Global, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Platform, Point, Render, Result, Size, TestDispatcher,
+    TestPlatform, TestWindow, TextSystem, VisualContext, Window, WindowBounds, WindowHandle,
+    WindowOptions,
 };
-use anyhow::{anyhow, bail};
-use futures::{Stream, StreamExt};
 use rand::{SeedableRng, rngs::StdRng};
-use std::{cell::RefCell, future::Future, ops::Deref, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, ops::Deref, rc::Rc, sync::Arc};
 
 /// A TestAppContext is provided to tests created with `#[ev_gui::test]`, it provides
 /// an implementation of `Context` with additional methods that are useful in tests.
@@ -20,12 +18,9 @@ pub struct TestAppContext {
     #[doc(hidden)]
     pub background_executor: BackgroundExecutor,
     #[doc(hidden)]
-    pub foreground_executor: ForegroundExecutor,
-    #[doc(hidden)]
     pub dispatcher: TestDispatcher,
     pub(crate) test_platform: Rc<TestPlatform>,
     text_system: Arc<TextSystem>,
-    fn_name: Option<&'static str>,
     on_quit: Rc<RefCell<Vec<Box<dyn FnOnce() + 'static>>>>,
 }
 
@@ -91,7 +86,7 @@ impl AppContext for TestAppContext {
 
 impl TestAppContext {
     /// Creates a new `TestAppContext`. Usually you can rely on `#[ev_gui::test]` to do this for you.
-    pub fn build(dispatcher: TestDispatcher, fn_name: Option<&'static str>) -> Self {
+    pub fn build(dispatcher: TestDispatcher) -> Self {
         let arc_dispatcher = Arc::new(dispatcher.clone());
         let background_executor = BackgroundExecutor::new(arc_dispatcher.clone());
         let foreground_executor = ForegroundExecutor::new(arc_dispatcher);
@@ -102,11 +97,9 @@ impl TestAppContext {
         Self {
             app: App::new_app(platform.clone(), asset_source),
             background_executor,
-            foreground_executor,
             dispatcher,
             test_platform: platform,
             text_system,
-            fn_name,
             on_quit: Rc::new(RefCell::new(Vec::default())),
         }
     }
@@ -114,12 +107,7 @@ impl TestAppContext {
     /// Create a single TestAppContext, for non-multi-client tests
     pub fn single() -> Self {
         let dispatcher = TestDispatcher::new(StdRng::seed_from_u64(0));
-        Self::build(dispatcher, None)
-    }
-
-    /// returns a new `TestAppContext` re-using the same executors to interleave tasks.
-    pub fn new_app(&self) -> TestAppContext {
-        Self::build(self.dispatcher.clone(), self.fn_name)
+        Self::build(dispatcher)
     }
 
     /// Called by the test helper to end the test.
@@ -134,21 +122,9 @@ impl TestAppContext {
         self.on_quit.borrow_mut().push(Box::new(f));
     }
 
-    /// Schedules all windows to be redrawn on the next effect cycle.
-    pub fn refresh(&mut self) -> Result<()> {
-        let mut app = self.app.borrow_mut();
-        app.refresh_windows();
-        Ok(())
-    }
-
     /// Returns an executor (for running tasks in the background)
     pub fn executor(&self) -> BackgroundExecutor {
         self.background_executor.clone()
-    }
-
-    /// Returns an executor (for running tasks on the main thread)
-    pub fn foreground_executor(&self) -> &ForegroundExecutor {
-        &self.foreground_executor
     }
 
     #[expect(clippy::wrong_self_convention)]
@@ -282,49 +258,10 @@ impl TestAppContext {
         self.test_window(window_handle).simulate_resize(size);
     }
 
-    /// Causes the given sources to be returned if the application queries for screen
-    /// capture sources.
-    /// Returns all windows open in the test.
-    pub fn windows(&self) -> Vec<AnyWindowHandle> {
-        self.app.borrow().windows()
-    }
-
-    /// Run the given task on the main thread.
-    #[track_caller]
-    pub fn spawn<Fut, R>(&self, f: impl FnOnce(AsyncApp) -> Fut) -> Task<R>
-    where
-        Fut: Future<Output = R> + 'static,
-        R: 'static,
-    {
-        self.foreground_executor.spawn(f(self.to_async()))
-    }
-
-    /// true if the given global is defined
-    pub fn has_global<G: Global>(&self) -> bool {
-        let app = self.app.borrow();
-        app.has_global::<G>()
-    }
-
     /// sets the global in this context.
     pub fn set_global<G: Global>(&mut self, global: G) {
         let mut lock = self.app.borrow_mut();
         lock.update(|cx| cx.set_global(global))
-    }
-
-    /// updates the global in this context. (panics if `has_global` would return false)
-    pub fn update_global<G: Global, R>(&mut self, update: impl FnOnce(&mut G, &mut App) -> R) -> R {
-        let mut lock = self.app.borrow_mut();
-        lock.update(|cx| cx.update_global(update))
-    }
-
-    /// Returns an `AsyncApp` which can be used to run tasks that expect to be on a background
-    /// thread on the current thread in tests.
-    pub fn to_async(&self) -> AsyncApp {
-        AsyncApp {
-            app: Rc::downgrade(&self.app),
-            background_executor: self.background_executor.clone(),
-            foreground_executor: self.foreground_executor.clone(),
-        }
     }
 
     /// Wait until there are no more pending tasks.
@@ -395,74 +332,6 @@ impl TestAppContext {
             .as_test()
             .unwrap()
             .clone()
-    }
-
-    /// Returns a stream of notifications whenever the Entity is updated.
-    pub fn notifications<T: 'static>(
-        &mut self,
-        entity: &Entity<T>,
-    ) -> impl Stream<Item = ()> + use<T> {
-        let (tx, rx) = futures::channel::mpsc::unbounded();
-        self.update(|cx| {
-            cx.observe(entity, {
-                let tx = tx.clone();
-                move |_, _| {
-                    let _ = tx.unbounded_send(());
-                }
-            })
-            .detach();
-            cx.observe_release(entity, move |_, _| tx.close_channel())
-                .detach()
-        });
-        rx
-    }
-
-    /// Returns a stream of events emitted by the given Entity.
-    pub fn events<Evt, T: 'static + EventEmitter<Evt>>(
-        &mut self,
-        entity: &Entity<T>,
-    ) -> futures::channel::mpsc::UnboundedReceiver<Evt>
-    where
-        Evt: 'static + Clone,
-    {
-        let (tx, rx) = futures::channel::mpsc::unbounded();
-        entity
-            .update(self, |_, cx: &mut Context<T>| {
-                cx.subscribe(entity, move |_entity, _handle, event, _cx| {
-                    let _ = tx.unbounded_send(event.clone());
-                })
-            })
-            .detach();
-        rx
-    }
-
-    /// Runs until the given condition becomes true. (Prefer `run_until_parked` if you
-    /// don't need to jump in at a specific time).
-    pub async fn condition<T: 'static>(
-        &mut self,
-        entity: &Entity<T>,
-        mut predicate: impl FnMut(&mut T, &mut Context<T>) -> bool,
-    ) {
-        let timer = self.executor().timer(Duration::from_secs(3));
-        let mut notifications = self.notifications(entity);
-
-        use futures::FutureExt as _;
-        use smol::future::FutureExt as _;
-
-        async {
-            loop {
-                if entity.update(self, &mut predicate) {
-                    return Ok(());
-                }
-
-                if notifications.next().await.is_none() {
-                    bail!("entity dropped")
-                }
-            }
-        }
-        .race(timer.map(|_| Err(anyhow!("condition timed out"))))
-        .await
-        .unwrap();
     }
 }
 
@@ -786,18 +655,6 @@ impl VisualContext for VisualTestContext {
             .update(&mut self.cx, |_, window, cx| {
                 view.read(cx).focus_handle(cx).focus(window)
             })
-            .unwrap()
-    }
-}
-
-impl AnyWindowHandle {
-    /// Creates the given view in this window.
-    pub fn build_entity<V: Render + 'static>(
-        &self,
-        cx: &mut TestAppContext,
-        build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
-    ) -> Entity<V> {
-        self.update(cx, |_, window, cx| cx.new(|cx| build_view(window, cx)))
             .unwrap()
     }
 }

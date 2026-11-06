@@ -1,15 +1,15 @@
 use crate::Refineable;
 use crate::Window;
 use crate::{
-    AnyElement, AnyEntity, AnyWeakEntity, App, Bounds, ContentMask, Element, ElementId, Entity,
-    EntityId, GlobalElementId, IntoElement, LayoutId, PaintIndex, Pixels, PrepaintStateIndex,
-    Render, Style, StyleRefinement, TextStyle, WeakEntity,
+    AnyElement, AnyEntity, App, Bounds, ContentMask, Element, ElementId, Entity, EntityId,
+    GlobalElementId, IntoElement, LayoutId, PaintIndex, Pixels, PrepaintStateIndex, Render, Style,
+    StyleRefinement, TextStyle,
 };
 use anyhow::Result;
 use rustc_hash::FxHashSet;
 use std::mem;
+use std::ops::Range;
 use std::rc::Rc;
-use std::{fmt, ops::Range};
 
 /// The one way a view renders, so that tests can count it.
 fn render_view<V: Render>(view: &Entity<V>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -105,14 +105,6 @@ impl AnyView {
     pub fn cached(mut self, style: StyleRefinement) -> Self {
         self.cached_style = Some(style.into());
         self
-    }
-
-    /// Convert this to a weak handle.
-    pub fn downgrade(&self) -> AnyWeakView {
-        AnyWeakView {
-            entity: self.entity.downgrade(),
-            render: self.render,
-        }
     }
 
     /// Convert this to a [Entity] of a specific type.
@@ -291,47 +283,6 @@ impl IntoElement for AnyView {
 
     fn into_element(self) -> Self::Element {
         self
-    }
-}
-
-/// A weak, dynamically-typed view handle that does not prevent the view from being released.
-pub struct AnyWeakView {
-    entity: AnyWeakEntity,
-    render: fn(&AnyView, &mut Window, &mut App) -> AnyElement,
-}
-
-impl AnyWeakView {
-    /// Convert to a strongly-typed handle if the referenced view has not yet been released.
-    pub fn upgrade(&self) -> Option<AnyView> {
-        let entity = self.entity.upgrade()?;
-        Some(AnyView {
-            entity,
-            render: self.render,
-            cached_style: None,
-        })
-    }
-}
-
-impl<V: 'static + Render> From<WeakEntity<V>> for AnyWeakView {
-    fn from(view: WeakEntity<V>) -> Self {
-        AnyWeakView {
-            entity: view.into(),
-            render: any_view::render::<V>,
-        }
-    }
-}
-
-impl PartialEq for AnyWeakView {
-    fn eq(&self, other: &Self) -> bool {
-        self.entity == other.entity
-    }
-}
-
-impl std::fmt::Debug for AnyWeakView {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AnyWeakView")
-            .field("entity_id", &self.entity.entity_id)
-            .finish_non_exhaustive()
     }
 }
 

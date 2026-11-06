@@ -49,10 +49,7 @@ fn generate_test_function(
                     {
                         let cx_varname = format_ident!("cx_{}", ix);
                         cx_vars.extend(quote!(
-                            let mut #cx_varname = ev_gui::TestAppContext::build(
-                                dispatcher.clone(),
-                                Some(stringify!(#outer_fn_name)),
-                            );
+                            let mut #cx_varname = ev_gui::TestAppContext::build(dispatcher.clone());
                         ));
                         cx_teardowns.extend(quote!(
                             dispatcher.run_until_parked();
@@ -99,10 +96,7 @@ fn generate_test_function(
                             let cx_varname = format_ident!("cx_{}", ix);
                             let cx_varname_lock = format_ident!("cx_{}_lock", ix);
                             cx_vars.extend(quote!(
-                                let mut #cx_varname = ev_gui::TestAppContext::build(
-                                   dispatcher.clone(),
-                                   Some(stringify!(#outer_fn_name))
-                                );
+                                let mut #cx_varname = ev_gui::TestAppContext::build(dispatcher.clone());
                                 let mut #cx_varname_lock = #cx_varname.app.borrow_mut();
                             ));
                             inner_fn_args.extend(quote!(&mut #cx_varname_lock,));
@@ -117,10 +111,7 @@ fn generate_test_function(
                         Some("TestAppContext") => {
                             let cx_varname = format_ident!("cx_{}", ix);
                             cx_vars.extend(quote!(
-                                let mut #cx_varname = ev_gui::TestAppContext::build(
-                                    dispatcher.clone(),
-                                    Some(stringify!(#outer_fn_name))
-                                );
+                                let mut #cx_varname = ev_gui::TestAppContext::build(dispatcher.clone());
                             ));
                             cx_teardowns.extend(quote!(
                                 dispatcher.run_until_parked();

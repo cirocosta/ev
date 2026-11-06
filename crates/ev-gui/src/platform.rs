@@ -43,20 +43,15 @@ pub(crate) use test::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use test::TestDispatcher;
 
-/// Returns a background executor for the current platform.
-pub fn background_executor() -> BackgroundExecutor {
-    current_platform(true).background_executor()
-}
-
 #[cfg(target_os = "macos")]
-pub(crate) fn current_platform(headless: bool) -> Rc<dyn Platform> {
-    Rc::new(MacPlatform::new(headless))
+pub(crate) fn current_platform() -> Rc<dyn Platform> {
+    Rc::new(MacPlatform::new())
 }
 
 /// ev-gui has no windowing platform but macOS's; elsewhere it serves
 /// tests, which run on the test platform.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn current_platform(_headless: bool) -> Rc<dyn Platform> {
+pub(crate) fn current_platform() -> Rc<dyn Platform> {
     panic!("ev-gui runs only on macOS; use the test platform elsewhere")
 }
 
@@ -68,7 +63,6 @@ pub(crate) trait Platform: 'static {
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>);
     fn quit(&self);
     fn activate(&self, ignoring_other_apps: bool);
-    fn hide(&self);
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
@@ -80,11 +74,7 @@ pub(crate) trait Platform: 'static {
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>>;
 
-    /// Returns the appearance of the application's windows.
-    fn window_appearance(&self) -> WindowAppearance;
-
     fn open_url(&self, url: &str);
-    fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>);
 
     fn prompt_for_paths(
         &self,

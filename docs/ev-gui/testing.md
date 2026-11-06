@@ -94,23 +94,21 @@ recurs on every run of that seed.
 
 ## TestAppContext
 
-`TestAppContext::build(dispatcher, name)` wires a `TestPlatform` and a
+`TestAppContext::build(dispatcher)` wires a `TestPlatform` and a
 `TextSystem` over `NoopTextSystem`.
 You mostly get it from the macro. It implements `AppContext`, so
 `cx.new(...)`, `entity.update(cx, ...)` and `read_with` work as in app code.
 
 - `update(|cx: &mut App| ...)` and `read(...)` give the `App`; globals have
-  `set_global`, `update_global`, `has_global`.
+  `set_global`.
 - `add_window_view(|window, cx| view)` opens a window the size of the test
   display and returns `(Entity<V>, &mut VisualTestContext)`; shadow `cx`
   with the second value. `add_window` returns a `WindowHandle<V>`;
   `add_empty_window()` returns a context over an empty root.
-- `spawn`, `to_async()`, `run_until_parked()`, `executor()`.
+- `run_until_parked()`, `executor()`.
 - Platform fakes: `write_to_clipboard`, `read_from_clipboard`,
   `simulate_prompt_answer`, `has_pending_prompt`, `opened_url`,
   `simulate_window_resize`.
-- Observation helpers: `cx.notifications(&entity)` and
-  `cx.events(&entity)` return streams.
 
 ## VisualTestContext
 

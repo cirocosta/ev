@@ -1,17 +1,12 @@
-use crate::util::Deferred;
 use crate::{
-    AnyView, AnyWindowHandle, AppContext, AsyncApp, DispatchPhase, Effect, EntityId, EventEmitter,
-    FocusHandle, FocusOutEvent, Subscription, Task, WeakEntity, WeakFocusHandle, Window,
-    WindowHandle,
+    AnyView, AnyWindowHandle, AppContext, AsyncApp, Effect, EntityId, EventEmitter, FocusHandle,
+    Subscription, Task, WeakEntity, Window, WindowHandle,
 };
 use anyhow::Result;
-use futures::FutureExt;
 use std::{
-    any::{Any, TypeId},
+    any::TypeId,
     borrow::{Borrow, BorrowMut},
-    future::Future,
     ops,
-    sync::Arc,
 };
 
 use super::{App, Entity};
@@ -149,28 +144,6 @@ impl<'a, T: 'static> Context<'a, T> {
         subscription
     }
 
-    /// Arrange for the given function to be invoked whenever the application is quit.
-    /// The future returned from this callback will be polled for up to [crate::SHUTDOWN_TIMEOUT] until the app fully quits.
-    pub fn on_app_quit<Fut>(
-        &self,
-        mut on_quit: impl FnMut(&mut T, &mut Context<T>) -> Fut + 'static,
-    ) -> Subscription
-    where
-        Fut: 'static + Future<Output = ()>,
-        T: 'static,
-    {
-        let handle = self.weak_entity();
-        self.app.on_app_quit(move |cx| {
-            let future = handle.update(cx, |entity, cx| on_quit(entity, cx)).ok();
-            async move {
-                if let Some(future) = future {
-                    future.await;
-                }
-            }
-            .boxed_local()
-        })
-    }
-
     /// Tell ev-gui that this entity has changed and observers of it should be notified.
     pub fn notify(&mut self) {
         self.app.notify(self.entity_state.entity_id);
@@ -215,30 +188,6 @@ impl<'a, T: 'static> Context<'a, T> {
         move |e: E, window: &mut Window, cx: &mut App| {
             view.update(cx, |view, cx| f(view, e, window, cx))
         }
-    }
-
-    /// Run something using this entity and cx, when the returned struct is dropped
-    pub fn on_drop(
-        &self,
-        f: impl FnOnce(&mut T, &mut Context<T>) + 'static,
-    ) -> Deferred<impl FnOnce()> {
-        let this = self.weak_entity();
-        let mut cx = self.to_async();
-        crate::util::defer(move || {
-            this.update(&mut cx, f).ok();
-        })
-    }
-
-    /// Sets a given callback to be run on the next frame.
-    pub fn on_next_frame(
-        &self,
-        window: &mut Window,
-        f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static,
-    ) where
-        T: 'static,
-    {
-        let view = self.entity();
-        window.on_next_frame(move |window, cx| view.update(cx, |view, cx| f(view, window, cx)));
     }
 
     /// Subscribe to events emitted by another entity.
@@ -300,24 +249,6 @@ impl<'a, T: 'static> Context<'a, T> {
         subscription
     }
 
-    /// Registers a callback to be invoked when the window appearance changes.
-    pub fn observe_window_appearance(
-        &self,
-        window: &mut Window,
-        mut callback: impl FnMut(&mut T, &mut Window, &mut Context<T>) + 'static,
-    ) -> Subscription {
-        let view = self.weak_entity();
-        let (subscription, activate) = window.appearance_observers.insert(
-            (),
-            Box::new(move |window, cx| {
-                view.update(cx, |view, cx| callback(view, window, cx))
-                    .is_ok()
-            }),
-        );
-        activate();
-        subscription
-    }
-
     /// Register a listener to be called when the given focus handle loses focus.
     /// Returns a subscription and persists until the subscription is dropped.
     pub fn on_blur(
@@ -341,54 +272,6 @@ impl<'a, T: 'static> Context<'a, T> {
             }));
         self.defer(|_| activate());
         subscription
-    }
-
-    /// Register a listener to be called when the given focus handle or one of its descendants loses focus.
-    /// Returns a subscription and persists until the subscription is dropped.
-    pub fn on_focus_out(
-        &mut self,
-        handle: &FocusHandle,
-        window: &mut Window,
-        mut listener: impl FnMut(&mut T, FocusOutEvent, &mut Window, &mut Context<T>) + 'static,
-    ) -> Subscription {
-        let view = self.weak_entity();
-        let focus_id = handle.id;
-        let (subscription, activate) =
-            window.new_focus_listener(Box::new(move |event, window, cx| {
-                view.update(cx, |view, cx| {
-                    if let Some(blurred_id) = event.previous_focus_path.last().copied()
-                        && event.is_focus_out(focus_id)
-                    {
-                        let event = FocusOutEvent {
-                            blurred: WeakFocusHandle {
-                                id: blurred_id,
-                                handles: Arc::downgrade(&cx.focus_handles),
-                            },
-                        };
-                        listener(view, event, window, cx)
-                    }
-                })
-                .is_ok()
-            }));
-        self.defer(|_| activate());
-        subscription
-    }
-
-    /// Register a callback to be invoked when the given Action type is dispatched to the window.
-    pub fn on_action(
-        &mut self,
-        action_type: TypeId,
-        window: &mut Window,
-        listener: impl Fn(&mut T, &dyn Any, DispatchPhase, &mut Window, &mut Context<T>) + 'static,
-    ) {
-        let handle = self.weak_entity();
-        window.on_action(action_type, move |action, phase, window, cx| {
-            handle
-                .update(cx, |view, cx| {
-                    listener(view, action, phase, window, cx);
-                })
-                .ok();
-        });
     }
 }
 
