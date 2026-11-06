@@ -78,6 +78,38 @@ fn feed_wheel(cx: &mut VisualTestContext, delta: f32) {
     cx.redraw();
 }
 
+/// Moves the pointer over the feed; the caller delivers the wheel events, to
+/// interleave work between them.
+fn hover_wheels<const N: usize>(
+    cx: &mut VisualTestContext,
+    deltas: [f32; N],
+) -> [ev_gui::PlatformInput; N] {
+    let position = point(px(500.), px(250.));
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    deltas.map(|delta| {
+        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
+            position,
+            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        })
+    })
+}
+
+fn jump_to_tail(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+    view.read_with(cx, |view, _| view.jump_to_latest());
+    cx.redraw();
+    cx.redraw();
+}
+
+#[track_caller]
+fn assert_top(view: &SessionView, before: &ev_gui::ListOffset) {
+    let after = view.list.logical_scroll_top();
+    assert_eq!(
+        (after.item_ix, after.offset_in_item),
+        (before.item_ix, before.offset_in_item)
+    );
+}
+
 #[ev_gui::test]
 fn composer_caret_scroll_uses_its_parent_without_moving_the_conversation(cx: &mut TestAppContext) {
     cx.update(crate::shortcuts::tests::install_owner);
@@ -152,7 +184,13 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
     let toggle = cx.debug_bounds("thinking-toggle").unwrap();
     cx.simulate_click(toggle.center(), Modifiers::default());
     cx.redraw();
-    let height = cx.debug_bounds("thinking-text").unwrap().size.height;
+    let body = cx.debug_bounds("thinking-text").unwrap();
+    assert_eq!(
+        body.left(),
+        cx.debug_bounds("activity-title").unwrap().left(),
+        "thought output shares the tool output column"
+    );
+    let height = body.size.height;
     let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
     feed_event(
         &view,
@@ -163,11 +201,7 @@ fn thinking_disclosure_preserves_choice_growth_and_reading_position(cx: &mut Tes
     assert!(cx.debug_bounds("thinking-text").unwrap().size.height > height);
     view.read_with(cx, |view, _| {
         assert!(view.folds.calls.contains(&Key::top(1, 0)));
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (before.item_ix, before.offset_in_item),
-            (after.item_ix, after.offset_in_item)
-        );
+        assert_top(view, &before);
         assert!(!view.at_tail.get());
     });
     let toggle = cx.debug_bounds("thinking-toggle").unwrap().center();
@@ -378,11 +412,7 @@ fn stream_preserves_head_through_finalization(cx: &mut TestAppContext) {
         }
         view.read_with(cx, |view, _| {
             assert!(!view.at_tail.get());
-            let after = view.list.logical_scroll_top();
-            assert_eq!(
-                (after.item_ix, after.offset_in_item),
-                (before.item_ix, before.offset_in_item)
-            );
+            assert_top(view, &before);
         });
     };
     for _ in 0..5 {
@@ -544,21 +574,6 @@ fn answers_arriving_during_search_keep_their_reading_defaults(cx: &mut TestAppCo
     });
 }
 
-#[ev_gui::test]
-fn chat_mermaid_drawing_opens_window_preview(cx: &mut TestAppContext) {
-    let (_, cx) = session(cx, "```mermaid\nflowchart LR\nA --> B\n```");
-    let switch = cx.debug_bounds("mermaid-switch").unwrap();
-    cx.simulate_click(
-        point(px(400.), switch.bottom() + px(40.)),
-        Modifiers::default(),
-    );
-    cx.redraw();
-    assert!(
-        cx.debug_bounds("chat-diagram-preview").is_some(),
-        "clicking a chat diagram must expand it"
-    );
-}
-
 fn click_mermaid(cx: &mut VisualTestContext) {
     let switch = cx.debug_bounds("mermaid-switch").unwrap();
     cx.simulate_click(
@@ -598,11 +613,7 @@ fn chat_diagram_dismissal_preserves_draft_focus_and_reading_position(cx: &mut Te
         assert!(view.diagram_preview.is_none());
         assert!(view.editor.read(cx).focus_handle(cx).is_focused(window));
         assert_eq!(view.editor.read(cx).text(), "unsent draft");
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
+        assert_top(view, &before);
     });
     click_mermaid(cx);
     cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
@@ -685,16 +696,12 @@ fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut Test
         let source = format!("flowchart LR\nA{n} --> B{n}");
         crate::diagram::check(&source, crate::diagram::hash(&source)).unwrap();
     }
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"running"}}),
+    );
     view.update(cx, |view, cx| {
-        let mut event = json!({"type":"turn.start","turn_start":{"id":"running"}});
-        event["seq"] = (view.transcript.state.last_seq + 1).into();
-        event["time"] = "2026-10-24T12:01:00Z".into();
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(event).unwrap(),
-            )))],
-            cx,
-        );
         // a direct composer Escape must never interrupt through a modal.
         view.escape(cx);
         assert_eq!(view.transcript.state.turn.as_deref(), Some("running"));
@@ -726,36 +733,14 @@ fn chat_preview_owns_source_across_cache_eviction_and_live_updates(cx: &mut Test
 #[ev_gui::test]
 fn chat_streamed_nested_diagram_can_expand_before_message_arrives(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, "Earlier answer");
-    view.update(cx, |view, cx| {
-        let text = "> ```mermaid\n> flowchart LR\n> A --> B\n> ```\n\nContinuing explanation.";
-        let mut event = json!({"type":"turn.start","turn_start":{"id":"stream"}});
-        event["seq"] = (view.transcript.state.last_seq + 1).into();
-        event["time"] = "2026-10-24T12:01:00Z".into();
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(event).unwrap(),
-            )))],
-            cx,
-        );
-        let mut user =
-            json!({"type":"message","message":{"role":"user","text":"Explain this diagram"}});
-        user["seq"] = (view.transcript.state.last_seq + 1).into();
-        user["time"] = "2026-10-24T12:01:00Z".into();
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(user).unwrap(),
-            )))],
-            cx,
-        );
-        let mut frame = json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}});
-        frame["time"] = "2026-10-24T12:01:00Z".into();
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(frame).unwrap(),
-            )))],
-            cx,
-        );
-    });
+    let text = "> ```mermaid\n> flowchart LR\n> A --> B\n> ```\n\nContinuing explanation.";
+    for event in [
+        json!({"type":"turn.start","turn_start":{"id":"stream"}}),
+        json!({"type":"message","message":{"role":"user","text":"Explain this diagram"}}),
+        json!({"type":"text","text":{"turn":"stream","offset":0,"delta":text}}),
+    ] {
+        feed_event(&view, cx, event);
+    }
     draw_laid_out(cx);
     click_mermaid(cx);
     view.read_with(cx, |view, _| assert!(view.diagram_preview.is_some()));
@@ -786,19 +771,10 @@ fn failed_svg_and_svg_source_are_not_expansion_targets(cx: &mut TestAppContext) 
 #[ev_gui::test]
 fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
+    jump_to_tail(&view, cx);
+    let events = hover_wheels(cx, [-10000., 40.]);
     let before = view.read_with(cx, |view, _| view.list.scroll_px_offset_for_scrollbar().y);
-    cx.simulate_events([-10000., 40.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    }));
+    cx.simulate_events(events);
     view.read_with(cx, |view, _| {
         assert!(
             view.list.scroll_px_offset_for_scrollbar().y > before,
@@ -811,9 +787,7 @@ fn upward_scroll_after_bottom_overscroll_moves_before_repaint(cx: &mut TestAppCo
 #[ev_gui::test]
 fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
+    jump_to_tail(&view, cx);
     feed_wheel(cx, 0.25);
     view.read_with(cx, |view, _| {
         assert!(
@@ -822,29 +796,15 @@ fn even_a_fractional_upward_scroll_pauses_following(cx: &mut TestAppContext) {
         );
         let before = view.list.logical_scroll_top();
         view.mark_latest_unseen();
-        assert_eq!(view.list.logical_scroll_top().item_ix, before.item_ix);
-        assert_eq!(
-            view.list.logical_scroll_top().offset_in_item,
-            before.offset_in_item
-        );
+        assert_top(view, &before);
     });
 }
 
 #[ev_gui::test]
 fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let events = [0.25, -0.1, -10000., 0.25].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
+    jump_to_tail(&view, cx);
+    let events = hover_wheels(cx, [0.25, -0.1, -10000., 0.25]);
     cx.simulate_events_with(events, |index, _, cx| {
         let session = view.read(cx);
         assert!(
@@ -854,9 +814,7 @@ fn wheel_intent_invalidates_latest_hint_before_content_changes(cx: &mut TestAppC
         if index == 0 {
             let before = session.list.logical_scroll_top();
             session.mark_latest_unseen();
-            let after = session.list.logical_scroll_top();
-            assert_eq!(before.item_ix, after.item_ix);
-            assert_eq!(before.offset_in_item, after.offset_in_item);
+            assert_top(session, &before);
         }
     });
 }
@@ -882,15 +840,7 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
     });
     cx.redraw();
     cx.redraw();
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let events = [0., 0.25].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
+    let events = hover_wheels(cx, [0., 0.25]);
     cx.simulate_events_with(events, |index, _, cx| {
         if index == 0 {
             view.update(cx, |view, cx| {
@@ -908,22 +858,10 @@ fn opening_short_feed_does_not_override_intervening_upward_intent(cx: &mut TestA
 #[ev_gui::test]
 fn upward_intent_pauses_even_when_list_reset_drops_movement(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
+    jump_to_tail(&view, cx);
+    let events = hover_wheels(cx, [1.]);
     view.read_with(cx, |view, _| view.list.reset(view.rows.len()));
-    cx.simulate_events_with(
-        [ev_gui::PlatformInput::ScrollWheel(
-            ev_gui::ScrollWheelEvent {
-                position,
-                delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(1.))),
-                ..Default::default()
-            },
-        )],
-        |_, _, cx| assert!(!view.read(cx).at_tail.get()),
-    );
+    cx.simulate_events_with(events, |_, _, cx| assert!(!view.read(cx).at_tail.get()));
 }
 
 #[ev_gui::test]
@@ -941,24 +879,14 @@ fn delayed_local_restore_cannot_override_upward_intent(cx: &mut TestAppContext) 
         view.replayed = true;
         view.apply_restored_anchor(cx);
         assert!(!view.at_tail.get());
-        let after = view.list.logical_scroll_top();
-        assert_eq!(before.item_ix, after.item_ix);
-        assert_eq!(before.offset_in_item, after.offset_in_item);
+        assert_top(view, &before);
     });
 }
 
 #[ev_gui::test]
 fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let events = [0., 1.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
+    let events = hover_wheels(cx, [0., 1.]);
     cx.simulate_events_with(events, |index, window, cx| {
         if index == 0 {
             view.update(cx, |view, cx| {
@@ -978,15 +906,7 @@ fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
 #[ev_gui::test]
 fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let events = [0., 1.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
+    let events = hover_wheels(cx, [0., 1.]);
     cx.simulate_events_with(events, |index, window, cx| {
         if index == 0 {
             view.update(cx, |view, cx| {
@@ -1007,15 +927,7 @@ fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
 #[ev_gui::test]
 fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppContext) {
     let (view, cx) = session(cx, &"a long answer on its own line\n".repeat(200));
-    let position = point(px(500.), px(250.));
-    cx.simulate_mouse_move(position, None, Modifiers::default());
-    let events = [0., 1., 0.].map(|delta| {
-        ev_gui::PlatformInput::ScrollWheel(ev_gui::ScrollWheelEvent {
-            position,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        })
-    });
+    let events = hover_wheels(cx, [0., 1., 0.]);
     cx.simulate_events_with(events, |index, window, cx| {
         view.update(cx, |view, cx| match index {
             0 => view.find_feed(&super::FindFeed, window, cx),
@@ -1055,21 +967,8 @@ fn horizontal_scroll_does_not_resume_a_paused_short_feed(cx: &mut TestAppContext
 fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAppContext) {
     let text = "a long answer on its own line\n".repeat(200);
     let (view, cx) = session(cx, &text);
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
-    let wheel = |cx: &mut VisualTestContext, delta| {
-        let at = point(px(500.), px(250.));
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.simulate_event(ev_gui::ScrollWheelEvent {
-            position: at,
-            delta: ev_gui::ScrollDelta::Pixels(point(px(0.), px(delta))),
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        cx.redraw();
-    };
-    wheel(cx, 40.);
+    jump_to_tail(&view, cx);
+    feed_wheel(cx, 40.);
     view.read_with(cx, |view, _| {
         assert!(
             !view.at_tail.get(),
@@ -1077,18 +976,16 @@ fn feed_wheel_yields_within_last_row_and_never_resumes_following(cx: &mut TestAp
         );
         let before = view.list.logical_scroll_top();
         view.mark_latest_unseen();
-        let after = view.list.logical_scroll_top();
-        assert_eq!(before.item_ix, after.item_ix);
-        assert_eq!(before.offset_in_item, after.offset_in_item);
+        assert_top(view, &before);
     });
-    wheel(cx, -10.);
+    feed_wheel(cx, -10.);
     view.read_with(cx, |view, _| {
         assert!(
             !view.at_tail.get(),
             "a partial downward scroll must not resume following"
         );
     });
-    wheel(cx, -10000.);
+    feed_wheel(cx, -10000.);
     view.read_with(cx, |view, _| {
         assert!(
             !view.at_tail.get(),
@@ -1104,38 +1001,24 @@ fn reading_click_preserves_position_and_jump_reveals_latest(cx: &mut TestAppCont
     cx.redraw();
     view.read_with(cx, |view, _| assert!(!view.at_tail.get()));
     let before = view.read_with(cx, |view, _| view.list.logical_scroll_top());
-    view.update(cx, |view, cx| {
-        let event = json!({"seq":view.transcript.state.last_seq + 1,
-            "time":"2026-10-25T15:00:00Z", "type":"turn.start", "turn_start":{"id":"next"}});
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(event).unwrap(),
-            )))],
-            cx,
-        );
-    });
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"turn.start","turn_start":{"id":"next"}}),
+    );
     cx.redraw();
     view.read_with(cx, |view, _| {
-        let after = view.list.logical_scroll_top();
-        assert_eq!(before.item_ix, after.item_ix);
-        assert_eq!(before.offset_in_item, after.offset_in_item);
+        assert_top(view, &before);
     });
     let chunk = "new streamed answer\n".repeat(100);
-    view.update(cx, |view, cx| {
-        let event = json!({"time":"2026-10-25T15:00:00Z", "type":"text",
-            "text":{"turn":"next","offset":0,"delta":chunk}});
-        view.apply(
-            vec![Followed::Signal(ev_client::Signal::Event(Box::new(
-                serde_json::from_value(event).unwrap(),
-            )))],
-            cx,
-        );
-    });
+    feed_event(
+        &view,
+        cx,
+        json!({"type":"text","text":{"turn":"next","offset":0,"delta":chunk}}),
+    );
     cx.redraw();
     view.read_with(cx, |view, _| {
-        let after = view.list.logical_scroll_top();
-        assert_eq!(before.item_ix, after.item_ix);
-        assert_eq!(before.offset_in_item, after.offset_in_item);
+        assert_top(view, &before);
     });
     let jump = cx
         .debug_bounds("jump-to-latest")
@@ -1155,9 +1038,7 @@ fn wheel_paused_reader_stays_put_while_tool_calls_arrive(cx: &mut TestAppContext
         };
         turn.end = None;
     });
-    view.read_with(cx, |view, _| view.jump_to_latest());
-    cx.redraw();
-    cx.redraw();
+    jump_to_tail(&view, cx);
     feed_wheel(cx, 40.);
     let (before, painted_top) = view.read_with(cx, |view, _| {
         let top = view.list.logical_scroll_top();
@@ -1400,11 +1281,7 @@ fn running_thread_opens_once_at_latest_request_and_passive_updates_stay_put(
         cx.run_until_parked();
         cx.redraw();
         view.read_with(cx, |view, _| {
-            let after = view.list.logical_scroll_top();
-            assert_eq!(
-                (after.item_ix, after.offset_in_item),
-                (before.item_ix, before.offset_in_item)
-            );
+            assert_top(view, &before);
             let bounds = view.list.bounds_for_item(question).unwrap();
             assert!(bounds.top() >= view.list.viewport_bounds().top());
         });
@@ -1457,11 +1334,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
         );
         cx.redraw();
         view.read_with(cx, |view, _| {
-            let after = view.list.logical_scroll_top();
-            assert_eq!(
-                (after.item_ix, after.offset_in_item),
-                (before.item_ix, before.offset_in_item)
-            );
+            assert_top(view, &before);
         });
         assert!(cx.debug_bounds("jump-to-latest").is_some());
         feed_event(
@@ -1478,11 +1351,7 @@ fn explicit_latest_does_not_follow_new_content(cx: &mut TestAppContext) {
         );
         cx.redraw();
         view.read_with(cx, |view, _| {
-            let after = view.list.logical_scroll_top();
-            assert_eq!(
-                (after.item_ix, after.offset_in_item),
-                (before.item_ix, before.offset_in_item)
-            );
+            assert_top(view, &before);
         });
         feed_event(
             &view,
@@ -1517,11 +1386,7 @@ fn saved_legacy_tail_restores_actual_offset(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.redraw();
     view.read_with(cx, |view, _| {
-        let actual = view.list.logical_scroll_top();
-        assert_eq!(
-            (actual.item_ix, actual.offset_in_item),
-            (top.item_ix, top.offset_in_item)
-        );
+        assert_top(view, &top);
         assert!(!view.at_tail.get());
     });
     assert!(cx.debug_bounds("jump-to-latest").is_some());
@@ -1583,11 +1448,7 @@ fn assert_correction_stayed_cancelled(
         cx.redraw();
     }
     view.read_with(cx, |view, _| {
-        let after = view.list.logical_scroll_top();
-        assert_eq!(
-            (after.item_ix, after.offset_in_item),
-            (before.item_ix, before.offset_in_item)
-        );
+        assert_top(view, &before);
         assert!(view.latest_jump.get().is_none());
     });
 }
