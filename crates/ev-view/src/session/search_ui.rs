@@ -98,6 +98,14 @@ impl State {
         self.pending_reveal = pending;
     }
 
+    pub(super) fn move_stream(&mut self, from: super::Key, to: super::Key) {
+        self.original.folds.move_stream(from, to);
+        self.edit_origin.folds.move_stream(from, to);
+        if let Some(checkpoint) = &mut self.committed {
+            checkpoint.reading.folds.move_stream(from, to);
+        }
+    }
+
     pub(super) fn auto_expand_answer(&mut self, key: super::Key) {
         self.original.folds.latest = Some(key);
         self.original.folds.auto_full.insert(key);

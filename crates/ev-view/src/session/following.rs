@@ -1172,6 +1172,43 @@ mod live_tests {
         );
     }
 
+    /// Closing a search restores what it saved, and a save during it writes that.
+    #[ev_gui::test]
+    fn a_searchs_saved_folds_follow_the_stream(cx: &mut TestAppContext) {
+        let (view, cx) = live(cx);
+        start_turn(&view, cx);
+        let long = "A paragraph.\n\n".repeat(60);
+        let was = view.update(cx, |view, cx| {
+            view.apply(vec![text(0, &long)], cx);
+            let was = stream_key(&view.transcript).unwrap();
+            view.folds.sources.insert((was, 7));
+            was
+        });
+        view.update(cx, |view, cx| assert!(view.begin_feed_search(cx)));
+        cx.run_until_parked();
+        let now = view.update(cx, |view, cx| {
+            let mail = persisted(
+                view,
+                json!({"type":"mail","mail":{"id":"m","key":"k",
+                    "from":{"session":"peer"},"to":{"session":"test"},"text":"hi"}}),
+            );
+            view.apply(vec![mail], cx);
+            let now = stream_key(&view.transcript).unwrap();
+            assert_ne!(now, was);
+            now
+        });
+        view.read_with(cx, |view, cx| {
+            let saved = &view.feed_search.as_ref().unwrap().original.folds;
+            let local = view.capture_local(cx).0;
+            assert!(local.folds.sources.contains(&(now, 7)));
+            assert!(saved.sources.contains(&(now, 7)));
+            assert!(
+                !saved.auto_full.contains(&was),
+                "the landed item stays clean"
+            );
+        });
+    }
+
     /// An item landing in the running turn moves the key the streaming
     /// text will have; the answer keeps what it showed and lands with it.
     #[ev_gui::test]

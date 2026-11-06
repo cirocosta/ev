@@ -91,9 +91,12 @@ impl SessionView {
             return;
         }
         self.folds.move_stream(was, now);
-        // a search's saved folds follow too; latest already, this lays out nothing.
-        if self.folds.latest == Some(now) {
-            self.auto_expand_answer(now);
+        // a search's saved folds follow too.
+        if let Some(search) = &mut self.feed_search {
+            search.move_stream(was, now);
+        }
+        if let Some((reading, _)) = &mut self.search.restore {
+            reading.folds.move_stream(was, now);
         }
     }
 
