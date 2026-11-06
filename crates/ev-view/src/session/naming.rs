@@ -646,7 +646,7 @@ mod tests {
             ev_gui::point(bounds.left() + px(8.), bounds.bottom() - px(4.)),
             ev_gui::Modifiers::default(),
         );
-        assert_clipboard(cx, id);
+        assert_clipboard(cx, "unchanged");
     }
 
     #[test]

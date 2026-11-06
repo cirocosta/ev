@@ -249,7 +249,7 @@ pub fn render(mut d: Details, view: &Entity<SessionView>) -> AnyElement {
                 .text_size(px(13.))
                 .children(metadata(Field::Title, Some(&d.title), d.naming, view))
                 .children(session_primary(d, voice))
-                .children(session_details(d)),
+                .children(session_details(d, view)),
         )
         .child(section.make("Goal", None, || goal(d, view)))
         .children({
@@ -587,9 +587,12 @@ fn session_primary(d: &Details, voice: Option<AnyElement>) -> Vec<AnyElement> {
     rows
 }
 
-fn session_details(d: &Details) -> Vec<AnyElement> {
+fn session_details(d: &Details, view: &Entity<SessionView>) -> Vec<AnyElement> {
     let s = &d.transcript.state;
-    let mut rows = vec![session_identity(&s.session)];
+    let view = view.clone();
+    let mut rows = vec![session_identity(&s.session, move |cx| {
+        view.update(cx, |v, cx| v.open_session_journal(cx));
+    })];
     // usage stays secondary to the session's live context.
     let turns = d.transcript.turn_count();
     if turns > 0 {
@@ -608,8 +611,11 @@ fn session_details(d: &Details) -> Vec<AnyElement> {
 }
 
 /// when the session started, then its short id: one text whose id
-/// alone copies the full id.
-fn session_identity(session: &ev_protocol::Session) -> AnyElement {
+/// alone opens the backing journal in the regular file editor.
+fn session_identity(
+    session: &ev_protocol::Session,
+    open: impl Fn(&mut App) + 'static,
+) -> AnyElement {
     let short = short(&session.id);
     let line = match session.created {
         Some(created) => format!(
@@ -624,7 +630,6 @@ fn session_identity(session: &ev_protocol::Session) -> AnyElement {
         ..Default::default()
     };
     let text = ev_gui::StyledText::new(line).with_highlights([(ids.clone(), tint)]);
-    let id = session.id.clone();
     div()
         .debug_selector(|| "session-id".into())
         .text_xs()
@@ -632,7 +637,7 @@ fn session_identity(session: &ev_protocol::Session) -> AnyElement {
         .child(ev_gui::InteractiveText::new("session-id", text).on_click(
             vec![ids],
             move |_, _, cx| {
-                cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(id.clone()));
+                open(cx);
             },
         ))
         .into_any_element()
@@ -1215,7 +1220,7 @@ mod tests {
     }
     use ev_gui::{ClipboardItem, TestAppContext};
 
-    struct Identity(String);
+    struct Identity(String, std::rc::Rc<std::cell::Cell<bool>>);
 
     impl Render for Identity {
         fn render(
@@ -1224,19 +1229,24 @@ mod tests {
             _: &mut ev_gui::Context<Self>,
         ) -> impl IntoElement {
             // a row, so the line is as wide as its text.
-            div().flex().child(session_identity(&ev_protocol::Session {
-                id: self.0.clone(),
-                created: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").ok(),
-                ..Default::default()
-            }))
+            let opened = self.1.clone();
+            div().flex().child(session_identity(
+                &ev_protocol::Session {
+                    id: self.0.clone(),
+                    created: chrono::DateTime::parse_from_rfc3339("2026-10-18T10:00:00Z").ok(),
+                    ..Default::default()
+                },
+                move |_| opened.set(true),
+            ))
         }
     }
 
     #[ev_gui::test]
-    fn session_id_click_copies_full_id(cx: &mut TestAppContext) {
+    fn session_id_click_opens_journal(cx: &mut TestAppContext) {
         let id = "6299687de3c2110123456789abcdef0123";
         assert_ne!(short(id), id);
-        let (_, cx) = cx.add_window_view(|_, _| Identity(id.into()));
+        let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Identity(id.into(), opened.clone()));
         cx.update(|window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
             window.draw(cx).clear();
@@ -1251,12 +1261,14 @@ mod tests {
                 Some("unchanged".into())
             );
         });
+        assert!(!opened.get());
         let last = ev_gui::point(bounds.right() - px(2.), bounds.center().y);
         cx.simulate_click(last, ev_gui::Modifiers::default());
+        assert!(opened.get());
         cx.update(|_, cx| {
             assert_eq!(
                 cx.read_from_clipboard().and_then(|item| item.text()),
-                Some(id.into())
+                Some("unchanged".into())
             );
         });
     }

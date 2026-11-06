@@ -9,6 +9,9 @@ use crate::{Verdict, provider_settings};
 /// `GET /v1/info`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Info {
+    /// Absolute directory containing the server's session journals.
+    #[serde(default)]
+    pub sessions_directory: String,
     #[serde(default, deserialize_with = "present_owner_domain")]
     pub owner_domain: Option<ev_protocol::OwnerDomain>,
     #[serde(default)]
