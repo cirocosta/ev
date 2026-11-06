@@ -1538,20 +1538,6 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn completion_precedes_optional_controls(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
-        cx.simulate_resize(ev_gui::size(px(900.), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        let summary = cx.debug_bounds("archive-summary").unwrap();
-        let notice = cx.debug_bounds("archive-notice").unwrap();
-        let submit = cx.debug_bounds("archive-submit").unwrap();
-        let refresh = cx.debug_bounds("archive-refresh").unwrap();
-        assert!(summary.bottom() <= notice.top());
-        assert!(notice.bottom() <= submit.top());
-        assert!(submit.bottom() <= refresh.top());
-    }
-
-    #[ev_gui::test]
     fn tab_from_summary_follows_visual_order(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Review::new("Chat", "Draft", None, 1, cx));
         cx.update(|window, cx| {

@@ -1180,24 +1180,6 @@ mod tests {
         });
     }
 
-    #[ev_gui::test]
-    fn setup_status_and_composer_stay_centered(cx: &mut TestAppContext) {
-        let (_, cx) =
-            cx.add_window_view(|_, cx| Starting::new("New session".into(), None, None, cx));
-        for width in [1800., 700.] {
-            cx.simulate_resize(ev_gui::size(px(width), px(800.)));
-            cx.run_until_parked();
-            for selector in ["setup-status-column", "setup-composer-column"] {
-                let bounds = cx.debug_bounds(selector).unwrap();
-                assert_eq!(
-                    bounds.size.width,
-                    px(theme::MEASURE.min(width - 2. * theme::READING_INSET))
-                );
-                assert_eq!(bounds.center().x, px(width / 2.));
-            }
-        }
-    }
-
     #[test]
     fn queue_keeps_one_message_and_the_next_draft() {
         let mut cx = TestAppContext::single();

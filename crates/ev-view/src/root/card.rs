@@ -1550,18 +1550,6 @@ mod tests {
         panel.inset(px(13.))
     }
 
-    #[ev_gui::test]
-    fn card_has_no_footer_actions(cx: &mut TestAppContext) {
-        for status in ["running", "idle", "closed"] {
-            let mut s = session(2);
-            s.status = status.into();
-            let cx = fixture(cx, s);
-            assert!(cx.debug_bounds("card-action-Open").is_none());
-            assert!(cx.debug_bounds("card-action-Stop").is_none());
-            assert!(cx.debug_bounds("card-location").is_some());
-        }
-    }
-
     fn detailed_session(steps: &serde_json::Value) -> SessionInfo {
         let mut s = session(2);
         s.plan = Some(

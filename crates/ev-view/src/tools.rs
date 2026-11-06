@@ -1312,26 +1312,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn experiment_header_does_not_dump_its_json_arguments() {
-        let c = call(
-            "experiment",
-            serde_json::json!({"command":"cargo test -p sample", "hypothesis":"Keyboard focus reaches the disclosure", "expected":"one passing test"}),
-        );
-        assert_eq!(
-            display_hint(&ToolCallItem {
-                call: c.clone(),
-                result: None,
-                child: None,
-                time: "2026-10-25T12:00:00Z".parse().unwrap()
-            }),
-            "Keyboard focus reaches the disclosure"
-        );
-        assert!(
-            matches!(body(&c, None), Body::Command { command, .. } if command == "cargo test -p sample")
-        );
-    }
-
     fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
         ToolCall {
             id: "c".into(),

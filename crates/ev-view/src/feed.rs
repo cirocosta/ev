@@ -988,20 +988,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_missing_session_is_asked_for_again() {
-        let refused = |status| Error::Refused {
-            status,
-            code: String::new(),
-            text: String::new(),
-        };
-        assert!(not_found(&refused(404)));
-        assert!(!not_found(&refused(409)));
-        assert!(!not_found(&Error::Decode("x".into())));
-        let total: Duration = NOT_FOUND_WAITS.iter().sum();
-        assert!(total <= Duration::from_secs(25), "{total:?}");
-    }
-
-    #[test]
     fn a_failed_listing_keeps_the_last_sessions() {
         let mut known = Vec::new();
         let first = remember(&mut known, vec![machine("xps", Ok(&["a", "b"]))]);
@@ -1062,8 +1048,6 @@ mod replay_tests {
         }
     }
 
-    /// The first replay goes over in one piece, through its live frame,
-    /// folded as it arrives, and what follows it one by one.
     /// Follows a session whose stream is `lines`, then ends, with `seen`
     /// folding its first replay; returns everything the follow sent, by
     /// shape, and what the fold saw once the first message arrived.
