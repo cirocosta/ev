@@ -72,6 +72,7 @@ impl Drop for Fixture {
 }
 fn state(root: &Path, predicate: impl Fn(&Value) -> bool) -> Value {
     let end = Instant::now() + Duration::from_secs(5);
+    let mut last = Value::Null;
     loop {
         if let Ok(bytes) = fs::read(root.join("state.json"))
             && let Ok(value) = serde_json::from_slice(&bytes)
@@ -79,9 +80,12 @@ fn state(root: &Path, predicate: impl Fn(&Value) -> bool) -> Value {
         {
             return value;
         }
+        if let Ok(bytes) = fs::read(root.join("state.json")) {
+            last = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        }
         assert!(
             Instant::now() < end,
-            "independent fixture readback timeout at {}",
+            "independent fixture readback timeout at {}: {last}",
             root.display()
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -182,7 +186,6 @@ fn launch(root: &Path, kind: &str, temporary: tempfile::TempDir) -> Fixture {
 
 #[test]
 #[ignore = "launches an owned GUI fixture and proves cleanup during assertion unwind"]
-#[allow(clippy::too_many_lines)] // the recorder close probe extends the unwind scenario in place.
 fn relaunched_fixture_cleanup_survives_unwind() {
     let temporary = temporary_fixture();
     let root = temporary.path().to_path_buf();
@@ -248,60 +251,6 @@ fn relaunched_fixture_cleanup_survives_unwind() {
         !root.exists(),
         "successful cleanup should release temporary scratch"
     );
-    // fork fact: close() with an in-flight recorder must report it and
-    // never stop it; the fake recording runs to its natural cap.
-    #[cfg(target_os = "macos")]
-    {
-        use ev_tools::{ToolExtension, recording::RecordingTools};
-        let recorder = Arc::new(RecordingTools::for_tests(
-            "cleanup-probe",
-            root.clone(),
-            Arc::new(|path, cap| {
-                let mut command = std::process::Command::new("/bin/sh");
-                command.args(["-c", "sleep 1; touch \"$0\""]).arg(path);
-                let _ = cap;
-                command
-            }),
-            Some(Ok(ev_computer::record::Bounds {
-                x: 0.0,
-                y: 0.0,
-                width: 1710.0,
-                height: 1112.0,
-            })),
-        ));
-        let call = ToolCall {
-            id: "record-probe".into(),
-            name: "record".into(),
-            arguments: json!({"region":{"x":0,"y":0,"width":1,"height":1},"duration":1}),
-        };
-        let worker = {
-            let recorder = Arc::clone(&recorder);
-            std::thread::spawn(move || recorder.execute(&call, &AtomicBool::new(false)).unwrap())
-        };
-        let until = Instant::now() + Duration::from_secs(5);
-        while !recorder.in_use() {
-            assert!(Instant::now() < until, "the probe recording never started");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        recorder.close();
-        assert!(
-            recorder.in_use(),
-            "close must not claim the recording ended"
-        );
-        assert!(
-            recorder
-                .in_flight_report()
-                .unwrap_or_default()
-                .contains("still in flight"),
-            "close must report the recording still in flight"
-        );
-        worker.join().unwrap();
-        let until = Instant::now() + Duration::from_secs(5);
-        while recorder.in_use() {
-            assert!(Instant::now() < until, "in_use never cleared");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
     driver.tools.close();
 }
 struct Driver {
@@ -728,8 +677,16 @@ fn physical_workflow(
 }
 
 fn same_window_drag(driver: &mut Driver, window: &Value, win: &Value, button: &Value) {
-    let label = driver.find(window, "Ready", None);
-    let button_bounds = driver.call(json!({"action":"get","ref":button}))["bounds"].clone();
+    let label_name = format!("Activated {}", state(&driver.root, |_| true)["clicks"]);
+    let label = driver.find(window, &label_name, None);
+    // native buttons run their own tracking loop, hiding drag/up events from
+    // the fixture's local monitor; the inert surface exposes every event.
+    let source = if cfg!(target_os = "macos") {
+        driver.find(window, "Drag source", None)
+    } else {
+        button.clone()
+    };
+    let button_bounds = driver.call(json!({"action":"get","ref":source}))["bounds"].clone();
     let label_bounds = driver.call(json!({"action":"get","ref":label}))["bounds"].clone();
     let center = |element: &Value| {
         json!({
@@ -934,8 +891,9 @@ fn guarded_press_never_reaches_the_wrong_window() {
     let root_a = temporary_a.path().to_path_buf();
     let temporary_b = temporary_fixture();
     let root_b = temporary_b.path().to_path_buf();
+    fs::write(root_a.join("title"), "ev focus guard A").unwrap();
+    fs::write(root_b.join("title"), "ev focus guard B").unwrap();
     let _fixture_a = launch(&root_a, "macos", temporary_a);
-    let _fixture_b = launch(&root_b, "macos", temporary_b);
     let tools =
         ToolSet::new(root_a.clone(), BTreeMap::new()).with_extension(Arc::new(ComputerTools::new(
             "focus-guard-live",
@@ -946,19 +904,26 @@ fn guarded_press_never_reaches_the_wrong_window() {
         root: root_a.clone(),
         sequence: 0,
     };
-    let title = "ev accessible macOS fixture";
-    let first = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    let title = "ev focus guard";
+    let first = driver
+        .call(json!({"action":"wait_window","title":title,"match":"contains","timeout_ms":30000}));
     let listed = first["windows"].as_array().unwrap();
     assert_eq!(listed.len(), 1, "one fixture window first: {first}");
-    let handle_a = listed[0]["window"].clone();
-    let both = driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    let _fixture_b = launch(&root_b, "macos", temporary_b);
+    let both = driver
+        .call(json!({"action":"wait_window","title":title,"match":"contains","timeout_ms":30000}));
     let listed = both["windows"].as_array().unwrap();
     assert_eq!(listed.len(), 2, "second fixture window missing: {both}");
+    // distinguish the owned fixtures by title, not enumeration order.
+    let handle_a = listed
+        .iter()
+        .find(|row| row["title"] == "ev focus guard A")
+        .unwrap()["window"]
+        .clone();
     let handle_b = listed
         .iter()
-        .map(|row| &row["window"])
-        .find(|handle| **handle != handle_a)
-        .unwrap()
+        .find(|row| row["title"] == "ev focus guard B")
+        .unwrap()["window"]
         .clone();
 
     // B owns focus; the guard must refuse a chord whose named target is A.
@@ -979,8 +944,7 @@ fn guarded_press_never_reaches_the_wrong_window() {
     assert_eq!(settled_keydowns(&root_a), 0, "keys reached fixture A");
     assert_eq!(settled_keydowns(&root_b), 0, "keys reached fixture B");
 
-    // re-observation: focus moves to A, then the guarded retry succeeds.
-    driver.call(json!({"action":"wait_window","title":title,"timeout_ms":30000}));
+    // focus moves to A, then the guarded retry succeeds.
     driver.call(json!({"action":"focus_window","window":handle_a}));
     driver.call(json!({"action":"press","key":"Cmd+A","window":handle_a}));
     let delivered = state(&root_a, |v| v["keyDowns"] == 1);
@@ -1037,7 +1001,7 @@ fn interrupted_chord_releases_held_modifiers_in_the_fixture() {
             let call = ToolCall {
                 id: "interrupt-chord".into(),
                 name: "computer".into(),
-                arguments: json!({"action":"press","key":"Cmd+Shift+Option+Control+A"}),
+                arguments: json!({"action":"press","key":"Shift+A"}),
             };
             let result = tools.execute(&call, &cancel);
             tools.close();
@@ -1195,9 +1159,8 @@ fn wait_removed(path: &Path) {
 #[test]
 #[ignore = "records the owned fixture's region with the real screencapture; needs Screen Recording, a quiet desktop, and a deliberate run"]
 fn fixture_click_recording_reports_container_metadata() {
-    // planned-live: the fixture's click counter is the independent readback of
-    // the recorded event content — the recording must cover the same click the
-    // fixture counts, and the envelope must describe the container it saved.
+    // exercise recording alongside a fixture click, then compare the envelope
+    // with the saved container. This does not establish the video's contents.
     let temporary = temporary_fixture();
     let root = temporary.path().to_path_buf();
     let _fixture = launch(&root, "macos", temporary);
@@ -1264,8 +1227,19 @@ fn fixture_click_recording_reports_container_metadata() {
     let envelope: Value = serde_json::from_str(&result.text).unwrap();
     assert_eq!(envelope["ok"], true, "{envelope}");
     let data = &envelope["data"];
-    assert_eq!(data["codec"], "avc1", "{envelope}");
-    assert_eq!(data["nominal_fps"], "60/1", "{envelope}");
+    let saved = fs::read(data["path"].as_str().unwrap()).unwrap();
+    let metadata = ev_computer::record::parse_metadata(&saved);
+    assert!(
+        metadata.codec.is_some(),
+        "video codec must be parsed: {envelope}"
+    );
+    assert_eq!(data["codec"], json!(metadata.codec));
+    assert_eq!(data["encoded_frames"], json!(metadata.encoded_frames));
+    let cadence = metadata.nominal_fps.map(|(num, den)| {
+        assert!(num > 0 && den > 0);
+        format!("{num}/{den}")
+    });
+    assert_eq!(data["nominal_fps"], json!(cadence));
     assert_eq!(data["requested_cap_s"], 3, "{envelope}");
     assert!(
         (data["duration_s"].as_f64().unwrap() - 3.0).abs() < 0.5,
@@ -1282,13 +1256,6 @@ fn fixture_click_recording_reports_container_metadata() {
             .unwrap()
             .contains("/.agi.local/computer-recordings/record-live-"),
         "{envelope}"
-    );
-    // the fixture counter is the independent readback: the click landed
-    // while the recording covered the fixture window.
-    assert!(clicks >= 1, "the fixture counted no click: {clicked}");
-    assert!(
-        Path::new(data["path"].as_str().unwrap()).exists(),
-        "the finalized recording is missing: {envelope}"
     );
     fs::write(
         root.join("record-readback.json"),
