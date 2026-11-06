@@ -304,12 +304,10 @@ impl ConnectMachine {
         self.mode = EntryMode::Suggestions;
         self.scanning = true;
         let generation = self.generation;
-        let task = cx
-            .background_executor()
-            .spawn(async { local().ssh_aliases() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        crate::feed::off_main(
+            cx,
+            || local().ssh_aliases(),
+            move |this, result, cx| {
                 this.scanning = false;
                 if this.generation != generation {
                     cx.notify();
@@ -332,8 +330,8 @@ impl ConnectMachine {
                     }
                 }
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
     }
     fn connect(&mut self, cx: &mut Context<Self>) {

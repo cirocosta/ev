@@ -382,32 +382,30 @@ impl NewSession {
             session.retarget_empty(&place.machine, &place.client, cx);
         });
         self.loading = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let projects = place.client.work_projects().map_err(|e| e.to_string())?;
-                    let sessions = place.client.list().map_err(|e| e.to_string())?;
-                    let mut catalog: Vec<_> = projects
+        crate::feed::off_main(
+            cx,
+            move || {
+                let projects = place.client.work_projects().map_err(|e| e.to_string())?;
+                let sessions = place.client.list().map_err(|e| e.to_string())?;
+                let mut catalog: Vec<_> = projects
+                    .into_iter()
+                    .filter(|p| !p.archived)
+                    .map(Reference::Project)
+                    .collect();
+                catalog.extend(
+                    sessions
                         .into_iter()
-                        .filter(|p| !p.archived)
-                        .map(Reference::Project)
-                        .collect();
-                    catalog.extend(
-                        sessions
-                            .into_iter()
-                            .filter(|s| s.status == ev_client::SESSION_CLOSED)
-                            .filter_map(|s| {
-                                Some(Reference::Previous {
-                                    handle: s.volume?.handle,
-                                    name: if s.title.is_empty() { s.id } else { s.title },
-                                })
-                            }),
-                    );
-                    Ok::<_, String>(catalog)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
+                        .filter(|s| s.status == ev_client::SESSION_CLOSED)
+                        .filter_map(|s| {
+                            Some(Reference::Previous {
+                                handle: s.volume?.handle,
+                                name: if s.title.is_empty() { s.id } else { s.title },
+                            })
+                        }),
+                );
+                Ok::<_, String>(catalog)
+            },
+            move |this, result, cx| {
                 if generation != this.generation {
                     return;
                 }
@@ -420,8 +418,8 @@ impl NewSession {
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
     }
 

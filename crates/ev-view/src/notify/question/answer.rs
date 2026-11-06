@@ -140,17 +140,15 @@ impl Inbox {
         response.draft.sending = true;
         let key = key.clone();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let sent = cx
-                .background_executor()
-                .spawn(async move {
-                    if claim {
-                        client.claim(&session)?;
-                    }
-                    client.answer(&session, &answer)
-                })
-                .await;
-            let _ = this.update(cx, |inbox, cx| {
+        crate::feed::off_main(
+            cx,
+            move || {
+                if claim {
+                    client.claim(&session)?;
+                }
+                client.answer(&session, &answer)
+            },
+            move |inbox, sent, cx| {
                 let Some(response) = inbox
                     .answers
                     .get_mut(&key)
@@ -179,8 +177,8 @@ impl Inbox {
                         .unwrap_or_default(),
                 });
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
     }
 }

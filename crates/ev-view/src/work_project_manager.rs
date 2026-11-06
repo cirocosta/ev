@@ -51,12 +51,10 @@ impl Manager {
         self.generation += 1;
         let generation = self.generation;
         self.pending = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { place.client.work_projects().map_err(|e| e.to_string()) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
+        crate::feed::off_main(
+            cx,
+            move || place.client.work_projects().map_err(|e| e.to_string()),
+            move |this, result, cx| {
                 if generation != this.generation {
                     return;
                 }
@@ -69,8 +67,8 @@ impl Manager {
                     Err(error) => this.error = Some(error),
                 }
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
     }
     fn edit(&mut self, project: Option<WorkProject>, cx: &mut Context<Self>) {
@@ -111,29 +109,26 @@ impl Manager {
             archived: false,
             ..previous.clone()
         };
-        cx.spawn(async move |this, cx| {
-            let machine = place.machine;
-            let result = cx.background_executor().spawn(async move {
-                match place.client.put_work_project(&desired, Some(&previous)) {
-                    Ok(_) => {},
-                    Err(error) => {
-                        let records = place.client.work_projects().map_err(|e| e.to_string())?;
-                        if !records.iter().any(|p| p == &desired) { return Err(format!("{error}. Reload and confirm the changed record; no concurrent edit was overwritten.")); }
-                    }
+        let machine = place.machine;
+        crate::feed::off_main(cx, move || {
+            match place.client.put_work_project(&desired, Some(&previous)) {
+                Ok(_) => {},
+                Err(error) => {
+                    let records = place.client.work_projects().map_err(|e| e.to_string())?;
+                    if !records.iter().any(|p| p == &desired) { return Err(format!("{error}. Reload and confirm the changed record; no concurrent edit was overwritten.")); }
                 }
-                place.client.work_projects().map_err(|e| e.to_string())
-            }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.pending = false;
-                match result {
-                    Ok(projects) => {
-                        this.projects.clone_from(&projects); this.original = None; this.draft_id = None;
-                        cx.emit(Changed { machine, projects });
-                    }
-                    Err(error) => this.error = Some(error),
+            }
+            place.client.work_projects().map_err(|e| e.to_string())
+        }, move |this, result, cx| {
+            this.pending = false;
+            match result {
+                Ok(projects) => {
+                    this.projects.clone_from(&projects); this.original = None; this.draft_id = None;
+                    cx.emit(Changed { machine, projects });
                 }
-                cx.notify();
-            });
+                Err(error) => this.error = Some(error),
+            }
+            cx.notify();
         }).detach();
     }
 
@@ -166,24 +161,21 @@ impl Manager {
         self.name.update(cx, |e, cx| e.set_enabled(false, cx));
         self.description
             .update(cx, |e, cx| e.set_enabled(false, cx));
-        cx.spawn(async move |this, cx| {
-            let machine = place.machine;
-            let result = cx.background_executor().spawn(async move {
-                if remove { place.client.remove_work_project(original.as_ref().ok_or("No project selected")?).map_err(|e| e.to_string())?; }
-                else { place.client.put_work_project(&definition, original.as_ref()).map_err(|e| e.to_string())?; }
-                place.client.work_projects().map_err(|e| e.to_string())
-            }).await;
-            let _ = this.update(cx, |this, cx| {
-                if generation != this.generation { return; }
-                this.pending = false;
-                this.name.update(cx, |e, cx| e.set_enabled(true, cx));
-                this.description.update(cx, |e, cx| e.set_enabled(true, cx));
-                match result {
-                    Ok(projects) => { this.projects.clone_from(&projects); this.draft_id = None; this.original = None; this.removing = false; this.error = None; cx.emit(Changed { machine, projects }); }
-                    Err(error) => this.error = Some(format!("{error}. Your draft is retained. Cancel and reopen to review the current catalog before retrying.")),
-                }
-                cx.notify();
-            });
+        let machine = place.machine;
+        crate::feed::off_main(cx, move || {
+            if remove { place.client.remove_work_project(original.as_ref().ok_or("No project selected")?).map_err(|e| e.to_string())?; }
+            else { place.client.put_work_project(&definition, original.as_ref()).map_err(|e| e.to_string())?; }
+            place.client.work_projects().map_err(|e| e.to_string())
+        }, move |this, result, cx| {
+            if generation != this.generation { return; }
+            this.pending = false;
+            this.name.update(cx, |e, cx| e.set_enabled(true, cx));
+            this.description.update(cx, |e, cx| e.set_enabled(true, cx));
+            match result {
+                Ok(projects) => { this.projects.clone_from(&projects); this.draft_id = None; this.original = None; this.removing = false; this.error = None; cx.emit(Changed { machine, projects }); }
+                Err(error) => this.error = Some(format!("{error}. Your draft is retained. Cancel and reopen to review the current catalog before retrying.")),
+            }
+            cx.notify();
         }).detach();
         cx.notify();
     }

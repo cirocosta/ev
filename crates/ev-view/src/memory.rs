@@ -838,21 +838,15 @@ impl MemoryPanel {
         self.busy.insert(id.clone());
         let connection = self.connection;
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request() })
-                .await;
-            let _ = this.update(cx, |panel, cx| {
-                let result = result.map(|fact| {
-                    if panel.connection == connection
-                        && let Some(fact) = fact
-                    {
-                        panel.reveal_saved(&fact);
-                    }
-                });
-                panel.sent(connection, id, result, cx);
+        feed::off_main(cx, request, move |panel, result, cx| {
+            let result = result.map(|fact| {
+                if panel.connection == connection
+                    && let Some(fact) = fact
+                {
+                    panel.reveal_saved(&fact);
+                }
             });
+            panel.sent(connection, id, result, cx);
         })
         .detach();
     }

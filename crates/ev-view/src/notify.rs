@@ -476,12 +476,10 @@ impl Inbox {
         self.notice = None;
         let key = key.clone();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let sent = cx
-                .background_executor()
-                .spawn(async move { client.act(&act) })
-                .await;
-            let _ = this.update(cx, |inbox, cx| {
+        feed::off_main(
+            cx,
+            move || client.act(&act),
+            move |inbox, sent, cx| {
                 inbox.sending.remove(&name);
                 match sent {
                     Ok(()) => {}
@@ -498,8 +496,8 @@ impl Inbox {
                         .unwrap_or_default(),
                 });
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
     }
 

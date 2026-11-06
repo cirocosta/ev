@@ -695,6 +695,20 @@ pub fn deliver<V: 'static, T: 'static>(
     })
 }
 
+/// Runs `work` away from the main thread and hands its result to the
+/// view, unless the view is gone.
+pub fn off_main<V: 'static, T: Send + 'static>(
+    cx: &mut Context<V>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) -> Task<()> {
+    let work = cx.background_executor().spawn(async move { work() });
+    cx.spawn(async move |this, cx| {
+        let result = work.await;
+        let _ = this.update(cx, |view, cx| done(view, result, cx));
+    })
+}
+
 fn send<T>(tx: &Sender<T>, message: T) -> ControlFlow<()> {
     match tx.send_blocking(message) {
         Ok(()) => ControlFlow::Continue(()),

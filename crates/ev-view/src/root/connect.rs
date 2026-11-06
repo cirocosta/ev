@@ -133,14 +133,14 @@ impl Root {
             .connection
             .as_ref()
             .and_then(|surface| surface.directory);
-        let work = cx.background_executor().spawn(async move {
-            let worker = store::add_worker(worker)?;
-            let machine = crate::feed::wait_for_worker(&format!("ssh:{}", worker.name));
-            Ok::<_, String>((worker, machine))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = work.await;
-            let _ = this.update(cx, |root, cx| match result {
+        crate::feed::off_main(
+            cx,
+            move || {
+                let worker = store::add_worker(worker)?;
+                let machine = crate::feed::wait_for_worker(&format!("ssh:{}", worker.name));
+                Ok::<_, String>((worker, machine))
+            },
+            move |root, result, cx| match result {
                 Ok((worker, machine)) => {
                     root.connection_selection =
                         directory.map(|page| (page, format!("ssh:{}", worker.name)));
@@ -170,8 +170,8 @@ impl Root {
                     root.connection_selection = None;
                     view.update(cx, |view, cx| view.saved(Err(error), cx));
                 }
-            });
-        })
+            },
+        )
         .detach();
     }
 

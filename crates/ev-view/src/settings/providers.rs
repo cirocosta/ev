@@ -290,15 +290,11 @@ impl Providers {
         self.generation += 1;
         let generation = self.generation;
         self.set_busy(true, cx);
-        let task = cx
-            .background_executor()
-            .spawn(async move { server.client.provider_settings() });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.loaded(generation, result, cx);
-            });
-        })
+        crate::feed::off_main(
+            cx,
+            move || server.client.provider_settings(),
+            move |this, result, cx| this.loaded(generation, result, cx),
+        )
         .detach();
     }
     fn loaded(
@@ -349,17 +345,17 @@ impl Providers {
         let defaults = !self.manage();
         let generation = self.generation;
         self.set_busy(true, cx);
-        let task = cx.background_executor().spawn(async move {
-            if defaults {
-                client.put_provider_defaults(&revision, &config.defaults)
-            } else {
-                client.put_provider_settings(&revision, &config)
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.saved(generation, result, cx));
-        })
+        crate::feed::off_main(
+            cx,
+            move || {
+                if defaults {
+                    client.put_provider_defaults(&revision, &config.defaults)
+                } else {
+                    client.put_provider_settings(&revision, &config)
+                }
+            },
+            move |this, result, cx| this.saved(generation, result, cx),
+        )
         .detach();
     }
     fn saved(
@@ -414,13 +410,11 @@ impl Providers {
         let client = self.machines[self.selected].client.clone();
         let generation = self.generation;
         self.set_busy(true, cx);
-        let task = cx
-            .background_executor()
-            .spawn(async move { client.set_provider_auth(&revision, &id, source, &key) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.loaded(generation, result, cx));
-        })
+        crate::feed::off_main(
+            cx,
+            move || client.set_provider_auth(&revision, &id, source, &key),
+            move |this, result, cx| this.loaded(generation, result, cx),
+        )
         .detach();
     }
     fn button(

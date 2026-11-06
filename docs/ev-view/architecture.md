@@ -199,8 +199,8 @@ elsewhere and comes back through one of four patterns:
 
 | Pattern | Used by |
 | --- | --- |
-| A dedicated `std::thread` sends on an `async_channel`; a `cx.spawn` task awaits it and calls `this.update(...)`. `feed::deliver` packages this loop. | Listings, session follows, notifications, voice, memory, machine health |
-| `cx.background_executor().spawn(...)` inside `cx.spawn`, then `this.update(...)` with the result. | Steering jobs, session setup attempts, long replay folds, the workbench load |
+| A dedicated `std::thread` sends on an `async_channel`; a `cx.spawn` task awaits it and calls `this.update(...)`. `feed::deliver` packages this loop. | Listings, session follows, notifications, voice, memory, machine health, SSH connect progress |
+| `cx.background_executor().spawn(...)` awaited in `cx.spawn`, then `this.update(...)` with the result. `feed::off_main` packages one request of this. | Through `off_main`: settings, provider, and project requests, the SSH alias scan and machine save, the new-session catalog, notification actions and answers, memory edits. Spelled out, for work around the request: steering jobs, session setup attempts, long replay folds, the workbench load, the memory listing |
 | A long-lived worker thread that coalesces requests under a `Mutex` and `Condvar`. | [workbench_store.rs](../../crates/ev-view/src/workbench_store.rs) |
 | Moving a large value to another thread only to drop it. | `SessionView`'s `Drop` frees a long transcript off the main thread |
 

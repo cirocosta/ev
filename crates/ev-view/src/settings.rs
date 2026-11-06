@@ -116,12 +116,10 @@ impl Settings {
         local: impl FnOnce() -> ev_client::Client + Send + 'static,
     ) -> Self {
         let this = Self::build(false, window, cx);
-        let task = cx
-            .background_executor()
-            .spawn(async move { ev_client::discover(&local()) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        crate::feed::off_main(
+            cx,
+            move || ev_client::discover(&local()),
+            |this, result, cx| {
                 match result {
                     Ok(machines) => this.set_machines(machines, cx),
                     Err(error) => this.providers.update(cx, |p, cx| {
@@ -129,8 +127,8 @@ impl Settings {
                     }),
                 }
                 cx.notify();
-            });
-        })
+            },
+        )
         .detach();
         this
     }
@@ -313,13 +311,11 @@ impl Settings {
         }
         self.set_busy(true, cx);
         let path = self.snapshot.as_ref().map(|s| s.path.clone());
-        let task = cx
-            .background_executor()
-            .spawn(async move { path.map_or_else(store::path, Ok).and_then(store::load) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| this.finish(result, cx));
-        })
+        crate::feed::off_main(
+            cx,
+            move || path.map_or_else(store::path, Ok).and_then(store::load),
+            Self::finish,
+        )
         .detach();
     }
     fn finish(&mut self, result: Result<store::Snapshot, String>, cx: &mut Context<Self>) {
@@ -350,19 +346,17 @@ impl Settings {
         form.ssh_workers = self.worker_form(cx);
         form.ssh_invalid.clone_from(&self.ssh_invalid);
         self.set_busy(true, cx);
-        let task = cx
-            .background_executor()
-            .spawn(async move { store::save(&snapshot, &form) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+        crate::feed::off_main(
+            cx,
+            move || store::save(&snapshot, &form),
+            |this, result, cx| {
                 this.conflict = result
                     .as_ref()
                     .err()
                     .is_some_and(|e| e.contains("changed on disk"));
                 this.finish(result, cx);
-            });
-        })
+            },
+        )
         .detach();
     }
     fn activate(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
