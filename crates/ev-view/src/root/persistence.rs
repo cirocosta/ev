@@ -36,6 +36,8 @@ pub(super) struct Persistence {
     #[cfg(test)]
     waiters: usize,
     quit: QuitState,
+    /// Flushes this quit has waited on, which `QUIT_FLUSHES` bounds.
+    quit_flushes: u8,
     generation: u64,
     pub(super) window: Option<ev_gui::AnyWindowHandle>,
     recoveries: Vec<std::path::PathBuf>,
@@ -84,6 +86,9 @@ impl Persistence {
         matches!(self.status, Status::Loading)
     }
 }
+
+/// How many flushes a quit chases a changing workbench through before it asks.
+const QUIT_FLUSHES: u8 = 8;
 
 type LoadedWorkbench = (
     Arc<Store<Snapshot>>,
@@ -841,13 +846,24 @@ impl Root {
         if matches!(self.persistence.quit, QuitState::Pending) {
             return true;
         }
+        // an active stream can outrun every flush, and a slow disk gives it time.
+        if self.persistence.quit_flushes == QUIT_FLUSHES {
+            self.persistence.quit_flushes = 0;
+            self.confirm_exit(
+                close_window,
+                "The workbench kept changing while it saved",
+                cx,
+            );
+            return true;
+        }
+        self.persistence.quit_flushes += 1;
         self.persistence.quit = QuitState::Pending;
         let store = self.persistence.store.as_ref().unwrap().clone();
         let generation = self.persistence.generation;
         let window = self.persistence.window;
         let weak_root = cx.weak_entity();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let mut result = cx
                 .background_executor()
                 .spawn(async move { store.flush() })
                 .await;
@@ -858,7 +874,12 @@ impl Root {
                     QuitState::Idle
                 };
                 if !root.persistence.acknowledge_quit(generation, quit) {
-                    return;
+                    // a newer press owns the quit, or a tick saved past this
+                    // flush and nobody will press again: go round for it.
+                    if !matches!(root.persistence.quit, QuitState::Idle) {
+                        return;
+                    }
+                    result = Ok(());
                 }
                 match result {
                     Ok(()) => {
@@ -1364,6 +1385,68 @@ mod tests {
         root.read_with(cx, |root, _| {
             assert!(matches!(root.persistence.status, Status::Unavailable));
         });
+    }
+
+    #[ev_gui::test]
+    fn a_tick_during_a_quit_flush_does_not_drop_the_quit(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, _store, key, cx) = settled_window(directory.path(), cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.watch_window(window, cx)));
+        let view = root.read_with(cx, |root, _| root.retained[&key].clone());
+        // the tick is armed and due, and nothing has run.
+        root.update(cx, |_, _| ());
+        cx.run_until_parked();
+        cx.dispatcher.advance_clock_to_next_delayed();
+        root.update(cx, |root, cx| assert!(root.keep_window_open(false, cx)));
+        view.update(cx, |view, cx| view.recover_text("typed after", cx));
+        // the timer goes first, so the tick queues ahead of the flush's answer.
+        assert!(cx.dispatcher.tick(true));
+        cx.run_until_parked();
+        root.read_with(cx, |root, _| {
+            assert!(matches!(root.persistence.quit, QuitState::Ready));
+            assert!(root.exit_prompt.is_none());
+        });
+    }
+
+    #[ev_gui::test]
+    fn a_stream_that_outruns_every_quit_flush_ends_at_the_prompt(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, _store, _, cx) = settled_window(directory.path(), cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.watch_window(window, cx)));
+        let window = cx.update(|window, _| window.window_handle());
+        root.update(cx, |root, cx| assert!(root.keep_window_open(true, cx)));
+        // a change on every foreground turn, so before every flush's answer.
+        let stream = root.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                for n in 0..200 {
+                    let asked = stream.update(cx, |root, _| {
+                        let offline = ("gone".into(), format!("{:032x}", 6));
+                        let surface = (LocalState::default(), format!("{n}"));
+                        root.persistence.pending.insert(offline, surface);
+                        root.exit_prompt.is_some()
+                    });
+                    if asked.unwrap() {
+                        break;
+                    }
+                    let mut yielded = false;
+                    std::future::poll_fn(|cx| {
+                        if std::mem::replace(&mut yielded, true) {
+                            return std::task::Poll::Ready(());
+                        }
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    })
+                    .await;
+                }
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "the quit outlived the stream");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(window.update(cx, |_, _, _| ()).is_ok());
     }
 
     #[test]
