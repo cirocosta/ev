@@ -119,6 +119,19 @@ impl GitStatus {
 }
 
 impl Row {
+    /// A line of text in the tree that names no entry.
+    fn note(path: &str, name: impl Into<String>, depth: usize, directory: bool) -> Self {
+        Self {
+            path: path.into(),
+            name: name.into(),
+            depth,
+            directory,
+            open: false,
+            feedback: true,
+            git_status: None,
+        }
+    }
+
     fn selection(&self) -> String {
         if self.feedback {
             format!("{}/", self.path)
@@ -329,10 +342,10 @@ impl Explorer {
         let (Ok(mut status), Some(Ok(list))) = (result, self.cache.get_mut(path)) else {
             return;
         };
-        self.version += 1;
         for entry in &mut list.entries {
             entry.git_status = status.entries.remove(&entry.name).unwrap_or_default();
         }
+        self.changed();
     }
 
     // keeps the old rows on screen until each folder's reload lands, so a
@@ -352,15 +365,8 @@ impl Explorer {
         self.append("", 0, &mut rows);
         if rows.len() > ROW_LIMIT {
             rows.truncate(ROW_LIMIT);
-            rows.push(Row {
-                path: String::new(),
-                name: "Explorer row limit (16384). Collapse folders to see more.".into(),
-                depth: 0,
-                directory: false,
-                open: false,
-                feedback: true,
-                git_status: None,
-            });
+            let limit = "Explorer row limit (16384). Collapse folders to see more.";
+            rows.push(Row::note("", limit, 0, false));
         }
         rows
     }
@@ -383,15 +389,7 @@ impl Explorer {
 
     fn append(&self, path: &str, depth: usize, rows: &mut Vec<Row>) {
         if let Some(name) = self.feedback(path) {
-            rows.push(Row {
-                path: path.into(),
-                name,
-                depth,
-                directory: true,
-                open: false,
-                feedback: true,
-                git_status: None,
-            });
+            rows.push(Row::note(path, name, depth, true));
             return;
         }
         let Some(Ok(list)) = self.cache.get(path) else {
@@ -421,15 +419,8 @@ impl Explorer {
             }
         }
         if list.truncated && rows.len() <= ROW_LIMIT {
-            rows.push(Row {
-                path: path.into(),
-                name: "Listing incomplete (server limit). Refresh to rescan.".into(),
-                depth,
-                directory: true,
-                open: false,
-                feedback: true,
-                git_status: None,
-            });
+            let incomplete = "Listing incomplete (server limit). Refresh to rescan.";
+            rows.push(Row::note(path, incomplete, depth, true));
         }
     }
 }
@@ -725,13 +716,18 @@ impl SessionView {
         if !crate::layout::Panes::of(cx).inspector_open {
             crate::layout::Panes::toggle(cx);
         }
-        let scoped = self.exploring.origin.is_some();
         self.exploring.files = true;
-        self.set_explorer_origin(None, cx);
-        if !scoped {
+        self.show_workspace_tree(cx);
+        cx.notify();
+    }
+
+    /// Leaves a scoped tree for the workspace's, or reloads the workspace's.
+    fn show_workspace_tree(&mut self, cx: &mut Context<Self>) {
+        if self.exploring.origin.is_some() {
+            self.set_explorer_origin(None, cx);
+        } else {
             self.refresh_explorer(cx);
         }
-        cx.notify();
     }
 
     pub(super) fn inspector_shell(
@@ -761,12 +757,8 @@ impl SessionView {
                         view.update(cx, |v, cx| {
                             v.exploring.files = files;
                             if files {
-                                let scoped = v.exploring.origin.is_some();
-                                v.set_explorer_origin(None, cx);
+                                v.show_workspace_tree(cx);
                                 v.exploring.focus.focus(window);
-                                if !scoped {
-                                    v.refresh_explorer(cx);
-                                }
                             }
                             cx.notify();
                         });
@@ -917,10 +909,9 @@ impl SessionView {
                 .map(|index| {
                     let row = rows[index].clone();
                     let read = session.explorer_read(&row);
-                    let open = row.open;
                     let selected = row.is_selected(selected.as_deref());
                     let keyboard = row.is_selected(keyboard.as_deref());
-                    explorer_row(row, index, open, selected, keyboard, read, &list_view)
+                    explorer_row(row, index, selected, keyboard, read, &list_view)
                 })
                 .collect::<Vec<_>>()
         })
@@ -959,7 +950,6 @@ fn filename_color(status: Option<GitStatus>, read: Option<ReadActivity>) -> ev_g
 fn explorer_row(
     row: Row,
     index: usize,
-    open: bool,
     selected: bool,
     keyboard: bool,
     read: Option<ReadActivity>,
@@ -1027,7 +1017,7 @@ fn explorer_row(
         // a folder's chevron, or the room it takes, in a 14 px column.
         .children(
             (row.directory && !row.feedback)
-                .then(|| icons::icon(Icon::chevron(open), 11., theme::faint()).mr(px(3.))),
+                .then(|| icons::icon(Icon::chevron(row.open), 11., theme::faint()).mr(px(3.))),
         )
         .child(
             icons::icon(
