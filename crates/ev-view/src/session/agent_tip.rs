@@ -1,6 +1,6 @@
 //! Agent-link details are snapshots of existing feeds, never another follow.
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use ev_client::SessionInfo;
 use ev_gui::{
@@ -20,7 +20,10 @@ pub(crate) struct Listing {
     stale: bool,
 }
 
-pub(crate) fn listings(machines: &[MachineSessions]) -> Rc<[Listing]> {
+// all retained views share the current generation, not historical full listings.
+pub(crate) type Listings = Rc<RefCell<Vec<Listing>>>;
+
+pub(crate) fn listings(machines: &[MachineSessions]) -> Vec<Listing> {
     machines
         .iter()
         .filter_map(|machine| {
@@ -47,7 +50,7 @@ pub(crate) struct AgentTip {
 }
 
 impl SessionView {
-    pub(crate) fn set_agent_listings(&mut self, listings: Rc<[Listing]>) {
+    pub(crate) fn set_agent_listings(&mut self, listings: Listings) {
         self.agent_listings = listings;
     }
 
@@ -56,7 +59,8 @@ impl SessionView {
         let owner_machine = self.machine_for(key);
         let delegations = &self.shown_transcript(key).state.delegations;
         let machine = linked_machine(machine, owner_machine);
-        let listing = self.agent_listings.iter().find(|m| m.machine == machine);
+        let listings = self.agent_listings.borrow();
+        let listing = listings.iter().find(|m| m.machine == machine);
         let listed = listing.filter(|_| !session.is_empty()).and_then(|m| {
             m.sessions.iter().find(|s| s.id == session).or_else(|| {
                 let mut matches = m.sessions.iter().filter(|s| s.id.starts_with(session));
@@ -111,11 +115,10 @@ impl SessionView {
                 tip.created = state.session.created.or(tip.created);
                 tip.model.clone_from(&state.session.settings.model);
                 // an omitted provider selects the codex connection.
-                tip.provider = if state.session.settings.provider.is_empty() {
-                    "codex".into()
-                } else {
-                    state.session.settings.provider.clone()
-                };
+                tip.provider.clone_from(&state.session.settings.provider);
+                if tip.provider.is_empty() {
+                    tip.provider.push_str("codex");
+                }
                 tip.effort.clone_from(&state.session.settings.effort);
                 let ended = child.transcript.entries.iter().rev().find_map(|e| match e {
                     Entry::Turn(turn) => turn

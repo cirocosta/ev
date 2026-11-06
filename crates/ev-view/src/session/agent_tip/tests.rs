@@ -27,13 +27,10 @@ fn listing(machine: &str, sessions: Vec<SessionInfo>, stale: bool) -> Listing {
 fn completed_agent_uses_machine_qualified_listing_without_following(cx: &mut TestAppContext) {
     let view = view(cx);
     view.update(cx, |view, _| {
-        view.set_agent_listings(
-            vec![
-                listing("remote", vec![listed("child", "remote-provider")], false),
-                listing("local", vec![listed("child", "local-provider")], false),
-            ]
-            .into(),
-        );
+        view.set_agent_listings(Rc::new(RefCell::new(vec![
+            listing("remote", vec![listed("child", "remote-provider")], false),
+            listing("local", vec![listed("child", "local-provider")], false),
+        ])));
         let tip = view.agent_tip(
             super::super::Key::top(0, 0),
             "",
@@ -52,12 +49,39 @@ fn completed_agent_uses_machine_qualified_listing_without_following(cx: &mut Tes
 }
 
 #[ev_gui::test]
+fn agent_tips_read_the_shared_current_listing_without_retaining_it(cx: &mut TestAppContext) {
+    let view = view(cx);
+    let first = listing("local", vec![listed("child", "old")], false);
+    let old = Arc::downgrade(&first.sessions);
+    let current = Rc::new(RefCell::new(vec![first]));
+    view.update(cx, |view, _| view.set_agent_listings(current.clone()));
+    let before = view.read_with(cx, |view, _| {
+        view.agent_tip(super::super::Key::top(0, 0), "local", "child", "")
+    });
+    *current.borrow_mut() = vec![listing("local", vec![listed("child", "new")], false)];
+    let after = view.read_with(cx, |view, _| {
+        view.agent_tip(super::super::Key::top(0, 0), "local", "child", "")
+    });
+    assert_eq!(
+        before.provider, "old",
+        "an open tip owns only its selected values"
+    );
+    assert_eq!(
+        after.provider, "new",
+        "a hidden view reads the current generation"
+    );
+    assert!(old.upgrade().is_none(), "tips must not own full listings");
+}
+
+#[ev_gui::test]
 fn agent_prefix_requires_a_unique_listing_match(cx: &mut TestAppContext) {
     let view = view(cx);
     view.update(cx, |view, _| {
-        view.set_agent_listings(
-            vec![listing("local", vec![listed("child-one", "p")], false)].into(),
-        );
+        view.set_agent_listings(Rc::new(RefCell::new(vec![listing(
+            "local",
+            vec![listed("child-one", "p")],
+            false,
+        )])));
         assert_eq!(
             view.agent_tip(super::super::Key::top(0, 0), "local", "child", "")
                 .session,
@@ -68,14 +92,11 @@ fn agent_prefix_requires_a_unique_listing_match(cx: &mut TestAppContext) {
                 .status,
             "Unavailable"
         );
-        view.set_agent_listings(
-            vec![listing(
-                "local",
-                vec![listed("child-one", "p"), listed("child-two", "q")],
-                false,
-            )]
-            .into(),
-        );
+        view.set_agent_listings(Rc::new(RefCell::new(vec![listing(
+            "local",
+            vec![listed("child-one", "p"), listed("child-two", "q")],
+            false,
+        )])));
         let ambiguous = view.agent_tip(super::super::Key::top(0, 0), "local", "child", "");
         assert_eq!(ambiguous.provider, "");
         assert_eq!(ambiguous.status, "Unavailable");
@@ -95,7 +116,11 @@ fn agent_tip_marks_stale_and_missing_fields_without_inventing_defaults(cx: &mut 
             "id":"child", "cwd":"/work", "status":"idle", "updated":"2026-10-18T12:01:00Z"
         }))
         .unwrap();
-        view.set_agent_listings(vec![listing("local", vec![older], true)].into());
+        view.set_agent_listings(Rc::new(RefCell::new(vec![listing(
+            "local",
+            vec![older],
+            true,
+        )])));
         let tip = view.agent_tip(super::super::Key::top(0, 0), "local", "child", "");
         assert!(tip.stale);
         assert_eq!(tip.status, "Idle");
@@ -113,7 +138,7 @@ fn agent_tip_marks_stale_and_missing_fields_without_inventing_defaults(cx: &mut 
 fn followed_agent_overrides_listing_and_reports_lost_connection(cx: &mut TestAppContext) {
     let view = view(cx);
     view.update(cx, |view, _| {
-        view.set_agent_listings(vec![listing("local", vec![listed("child", "old")], true)].into());
+        view.set_agent_listings(Rc::new(RefCell::new(vec![listing("local", vec![listed("child", "old")], true)])));
         let mut child = crate::subagent::Child::new("local".into(), "child".into());
         child.transcript.state.session = serde_json::from_value(json!({
             "id":"child", "cwd":"/work", "settings":{"provider":"new", "model":"current", "effort":"low"}

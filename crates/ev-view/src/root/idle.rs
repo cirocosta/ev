@@ -1319,6 +1319,50 @@ fn listings_leave_a_bound_conversation_alone(cx: &mut TestAppContext) {
     assert_eq!(notified.get(), 0, "listings redrew the open conversation");
 }
 
+#[ev_gui::test]
+fn hidden_tabs_do_not_retain_obsolete_agent_listings(cx: &mut TestAppContext) {
+    let (root, cx) = window(cx, listing((5..8).map(session)), false);
+    root.update(cx, |root, cx| {
+        open_conversation(root, 5, cx);
+        open_conversation(root, 6, cx);
+        // establish clients before observing steady-state listing updates.
+        root.take_listing(Ok(listing((5..8).map(session))), cx);
+    });
+    cx.run_until_parked();
+    let hidden = root.read_with(cx, |root, _| {
+        let key = ("mac".into(), format!("{:032x}", 5));
+        assert!(!root.workbench.visible(&key));
+        root.retained[&key].clone()
+    });
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _watch = cx.update(|_, cx| {
+        let notified = notified.clone();
+        cx.observe(&hidden, move |_, _| notified.set(notified.get() + 1))
+    });
+    // cover both changed listings and equal data arriving in another allocation.
+    for changed in [true, false, true] {
+        let old = root.update(cx, |root, cx| {
+            let mut next = root.machines.as_ref().unwrap().clone();
+            let sessions = next[0].sessions.as_mut().unwrap();
+            let old = std::sync::Arc::downgrade(sessions);
+            *sessions = std::sync::Arc::new(sessions.as_ref().clone());
+            if changed {
+                std::sync::Arc::get_mut(sessions).unwrap()[2]
+                    .title
+                    .push_str(" updated");
+            }
+            root.take_listing(Ok(next), cx);
+            old
+        });
+        cx.run_until_parked();
+        assert!(
+            old.upgrade().is_none(),
+            "a hidden tab retained an old listing"
+        );
+    }
+    assert_eq!(notified.get(), 0, "listing disposal redrew a hidden tab");
+}
+
 fn open_conversation(root: &mut Root, id: usize, cx: &mut Context<Root>) {
     let key: super::Key = ("mac".into(), format!("{id:032x}"));
     let (_, rx) = async_channel::unbounded();

@@ -195,7 +195,7 @@ pub struct SessionView {
     clients: Clients,
     /// The children of subagent calls the transcript follows, by call.
     children: HashMap<(usize, usize), Child>,
-    agent_listings: Rc<[agent_tip::Listing]>,
+    agent_listings: agent_tip::Listings,
     full_surfaces: Rc<HashSet<crate::SessionKey>>,
     editor: Entity<Editor>,
     initial: Option<initial::State>,

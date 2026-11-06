@@ -121,6 +121,7 @@ actions!(
 pub struct Root {
     pub focus: FocusHandle,
     machines: Result<Vec<MachineSessions>, String>,
+    agent_listings: crate::session::agent_tip::Listings,
     /// The client of every machine the last listing named, shared with
     /// the session view for the children of its subagents.
     clients: Clients,
@@ -319,6 +320,7 @@ impl Root {
                 // so the next unchanged answer settles by its address.
                 m.sessions.clone_from(&u.sessions);
             }
+            self.refresh_agent_listings(cx);
             self.refresh_machine_page(cx);
             if self.card.is_some() {
                 cx.notify();
@@ -445,6 +447,7 @@ impl Root {
         Self {
             focus: cx.focus_handle(),
             machines: Ok(Vec::new()),
+            agent_listings: Rc::default(),
             clients: Clients::default(),
             selected: None,
             session: None,
@@ -856,9 +859,20 @@ impl Root {
         }
     }
 
+    fn refresh_agent_listings(&self, cx: &Context<Self>) {
+        let listings =
+            crate::session::agent_tip::listings(self.machines.as_deref().unwrap_or_default());
+        let old = std::mem::replace(&mut *self.agent_listings.borrow_mut(), listings);
+        // hidden views share this holder, so no old session vector dies on their next use.
+        cx.background_executor()
+            .spawn(async move { drop(old) })
+            .detach();
+    }
+
     /// Gives the open session the label its server last listed, and
     /// where it sits among the sessions of every machine.
     fn sync_label(&mut self, cx: &mut Context<Self>) {
+        self.refresh_agent_listings(cx);
         let Ok(machines) = &self.machines else {
             return;
         };
@@ -871,7 +885,7 @@ impl Root {
                 Rc::new(titles.collect())
             })
             .clone();
-        let agent_listings = crate::session::agent_tip::listings(machines);
+        let agent_listings = self.agent_listings.clone();
         let all: Vec<Entry> = listing::all(machines).collect();
         let local = machines
             .iter()
