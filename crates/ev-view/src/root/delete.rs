@@ -3,6 +3,7 @@
 use super::{Key, Root, archived};
 use crate::cards::clickable;
 use crate::theme;
+use crate::tools::plural;
 use ev_client::{Client, SessionInfo};
 use ev_gui::{AnyElement, Context, FontWeight, ParentElement, Styled, div, prelude::*, px};
 use std::collections::{HashMap, HashSet};
@@ -35,14 +36,6 @@ struct Outcome {
 
 struct Failure {
     reason: String,
-}
-
-fn count(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
 }
 
 /// The listed sessions, indexed once so a tree walk looks each up
@@ -524,15 +517,15 @@ impl Root {
 
 fn deletion_notice(plan: &Confirmation, removed: &[Key], failures: &[Failure]) -> String {
     let kept = plan.targets.len() - removed.len();
-    let mut notice = format!("Deleted {}", count(removed.len(), "session", "sessions"));
+    let mut notice = format!("Deleted {}", plural(removed.len(), "session", "sessions"));
     if kept > 0 {
-        let _ = write!(notice, "; kept {}", count(kept, "session", "sessions"));
+        let _ = write!(notice, "; kept {}", plural(kept, "session", "sessions"));
     }
     if !plan.skipped.is_empty() {
         let _ = write!(
             notice,
             "; skipped {}.\n{}",
-            count(
+            plural(
                 plan.skipped.len(),
                 "selected session tree",
                 "selected session trees"
@@ -563,7 +556,7 @@ fn describe(plan: &Confirmation) -> String {
         let _ = write!(
             about,
             " Includes {}.",
-            count(children, "subagent", "subagents")
+            plural(children, "subagent", "subagents")
         );
     }
     about.push_str(" Workspace files are not removed.");
@@ -571,7 +564,7 @@ fn describe(plan: &Confirmation) -> String {
         let _ = write!(
             about,
             " Skipping {} that cannot be safely deleted. {}",
-            count(
+            plural(
                 plan.skipped.len(),
                 "selected session tree",
                 "selected session trees"

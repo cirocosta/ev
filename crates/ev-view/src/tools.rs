@@ -1010,7 +1010,7 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
                 } else {
                     0
                 };
-                lines(count)
+                plural(count, "line", "lines")
             })
             .map(|text| vec![(text, Tone::Faint)])
             .unwrap_or_default(),
@@ -1028,10 +1028,6 @@ pub fn details(call: &ToolCall, result: Option<&ToolResult>) -> Vec<(String, Ton
             .unwrap_or_default(),
         _ => Vec::new(),
     }
-}
-
-fn lines(n: u64) -> String {
-    plural(n, "line", "lines")
 }
 
 /// `n` and its noun, singular for one: `1 file`, `3 files`.
