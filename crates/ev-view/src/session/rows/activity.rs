@@ -48,12 +48,13 @@ fn activity_eligible(turn: &Turn, item: &Item) -> bool {
 }
 
 fn activity_end(turn: &Turn, start: usize) -> usize {
-    let plan = first_plan(turn).filter(|_| turn.plan().is_some());
+    // finding the plan scans the turn: only a plan item needs it.
+    let at_plan = |n| first_plan(turn) == Some(n) && turn.plan().is_some();
     turn.items[start..]
         .iter()
         .enumerate()
         .position(|(n, item)| {
-            !activity_eligible(turn, item) && (!is_plan(item) || Some(start + n) == plan)
+            !activity_eligible(turn, item) && (!is_plan(item) || at_plan(start + n))
         })
         .map_or(turn.items.len(), |n| start + n)
 }
