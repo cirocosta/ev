@@ -269,8 +269,8 @@ pub struct SessionView {
     replayed: bool,
     plan_draft: planning::Draft,
     /// While a first replay folds away from the drawing thread, the
-    /// batches that arrived after it, in order.
-    prefolding: Option<Vec<Vec<crate::feed::Followed>>>,
+    /// batches that arrived after it, in order, and the fold.
+    prefolding: Option<(Vec<Vec<crate::feed::Followed>>, Task<()>)>,
     /// The facts the session met and its own, shown in the inspector,
     /// with the subscriptions to its requests.
     memory: Option<(Entity<memory::MemoryPanel>, [Subscription; 2])>,

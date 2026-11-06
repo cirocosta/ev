@@ -262,6 +262,79 @@ fn a_replay_with_no_live_frame_lays_out_as_folding_here_does() {
     }
 }
 
+/// A moved endpoint's follow replays the whole log, whatever the view
+/// held or was folding away when the follow changed.
+#[test]
+fn a_new_follow_keeps_the_text_of_its_replay() {
+    let mut cx = ev_gui::TestAppContext::single();
+    let recorded = fixture("multiturn.jsonl");
+    let mut events = Vec::new();
+    while events.len() < 2 * following::PREFOLD_FROM {
+        for e in &recorded {
+            let mut copy = e.clone();
+            copy.seq = events.len() as u64 + 1;
+            events.push(copy);
+        }
+    }
+    let answers = |view: &SessionView| -> Vec<String> {
+        (view.transcript.entries.iter())
+            .filter_map(|entry| match entry {
+                ev_protocol::Entry::Turn(turn) => Some(&turn.items),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| match item {
+                ev_protocol::Item::Assistant { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let here = cx.new(|cx| {
+        let mut view = view(cx);
+        view.apply_with(vec![Followed::Signal(Signal::Reset)], Fold::Here, cx);
+        view.apply_with(replay(&events), Fold::Here, cx);
+        view
+    });
+    let (here_transcript, here_answers, here) = here.read_with(&cx, |view, _| {
+        (view.transcript.clone(), answers(view), state(view))
+    });
+    assert!(here_answers.iter().any(|text| !text.is_empty()));
+    for folding_away in [true, false] {
+        let view = cx.new(|cx| {
+            let mut view = view(cx);
+            if folding_away {
+                view.apply(replay(&events), cx);
+                assert!(view.prefolding.is_some());
+            } else {
+                view.apply_with(replay(&events), Fold::Here, cx);
+                assert!(view.replayed);
+            }
+            let moved = ev_client::Endpoint::Socket("/moved/s".into());
+            view.refresh_client(&ev_client::Client::new(moved, "test"), cx);
+            // the test hands over what the new follow would.
+            view.follow_task = Task::ready(());
+            let mut folder = Prefolder::default();
+            let rest = replay(&events)
+                .into_iter()
+                .map(|message| folder.push_owned(message))
+                .collect();
+            view.apply_replay(vec![Followed::Replay(rest)], folder.finish(), cx);
+            view
+        });
+        cx.run_until_parked();
+        let (transcript, away_answers, away) = view.read_with(&cx, |view, _| {
+            assert!(view.prefolding.is_none());
+            (view.transcript.clone(), answers(view), state(view))
+        });
+        assert_eq!(here_answers, away_answers, "folding away: {folding_away}");
+        assert!(
+            here_transcript == transcript,
+            "folding away: {folding_away}"
+        );
+        assert_same(&here, &away, "new follow");
+    }
+}
+
 /// Fails at the first difference, with a little of each side around it.
 fn assert_same(here: &str, away: &str, name: &str) {
     if let Some(at) = here.bytes().zip(away.bytes()).position(|(a, b)| a != b) {

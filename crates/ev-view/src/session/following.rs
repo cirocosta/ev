@@ -83,6 +83,9 @@ impl SessionView {
         if let Some((panel, _)) = &self.memory {
             panel.update(cx, |panel, cx| panel.refresh_client(&self.client, cx));
         }
+        // the new follow replays the whole log; a fold under way and what
+        // waits for it belong to the old follow.
+        self.prefolding = None;
         self.apply(vec![Followed::Signal(Signal::Reset)], cx);
         self.refresh_services(cx);
         self.connection = Connection::Connecting;
@@ -154,20 +157,15 @@ impl SessionView {
     }
 
     /// Applies a batch that starts with a first replay folded already
-    /// as `prefolded`, or as [`SessionView::apply`] would once anything
-    /// reached the transcript.
+    /// as `prefolded`. A follow starts on a new or reset view, so its
+    /// first replay has the view to itself.
     pub(super) fn apply_replay(
         &mut self,
         batch: Vec<Followed>,
         mut prefolded: Prefolded,
         cx: &mut Context<Self>,
     ) {
-        let batch = Followed::flatten(batch);
-        if self.prefolding.is_some() || !self.pristine() {
-            self.apply(batch, cx);
-            return;
-        }
-        let (replay, rest) = replay_prefix(batch);
+        let (replay, rest) = replay_prefix(Followed::flatten(batch));
         prefolded.batch = replay;
         self.apply_prefolded(prefolded, cx);
         if !rest.is_empty() {
@@ -179,7 +177,7 @@ impl SessionView {
     /// the drawing thread; batches that arrive meanwhile wait their turn.
     pub(super) fn apply(&mut self, batch: Vec<Followed>, cx: &mut Context<Self>) {
         let batch = Followed::flatten(batch);
-        if let Some(waiting) = &mut self.prefolding {
+        if let Some((waiting, _)) = &mut self.prefolding {
             waiting.push(batch);
             return;
         }
@@ -194,19 +192,19 @@ impl SessionView {
             self.apply_with(batch, Fold::Here, cx);
             return;
         }
-        self.prefolding = Some(if rest.is_empty() {
+        let waiting = if rest.is_empty() {
             Vec::new()
         } else {
             vec![rest]
-        });
+        };
         let folding = cx
             .background_executor()
             .spawn(async move { prefold(replay) });
-        cx.spawn(async move |this, cx| {
+        let finish = cx.spawn(async move |this, cx| {
             let prefolded = folding.await;
             let _ = this.update(cx, |view, cx| view.finish_prefold(prefolded, cx));
-        })
-        .detach();
+        });
+        self.prefolding = Some((waiting, finish));
     }
 
     /// Applies a batch as [`SessionView::apply`] does, but folds a long
@@ -231,7 +229,13 @@ impl SessionView {
     }
 
     fn finish_prefold(&mut self, prefolded: Prefolded, cx: &mut Context<Self>) {
-        let waiting = self.prefolding.take().unwrap_or_default();
+        // this runs inside the task it held: let it finish rather than drop it.
+        let waiting = (self.prefolding.take())
+            .map(|(waiting, finish)| {
+                finish.detach();
+                waiting
+            })
+            .unwrap_or_default();
         self.apply_prefolded(prefolded, cx);
         for batch in waiting {
             self.apply(batch, cx);
@@ -247,8 +251,9 @@ impl SessionView {
             folded,
             summary_memo,
         } = prefolded;
-        // everything else waits for a fold under way.
-        debug_assert!(self.pristine());
+        // a fold under way holds back everything else, and a new follow
+        // drops one.
+        debug_assert!(self.prefolding.is_none() && self.pristine());
         self.transcript = transcript;
         self.summary_memo = summary_memo;
         self.apply_with(batch, Fold::Done(folded.into_iter()), cx);
