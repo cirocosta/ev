@@ -60,6 +60,13 @@ impl Backend for Linux {
         let mut data = Value::Object(request.fields.clone());
         data["id"] = target.map_or(Value::Null, |n| n.id.clone().into());
         if request.action() == "press" || request.action().starts_with("physical_") {
+            // request validation is platform-blind; cross-window drops are macOS-only.
+            if request.action() == "physical_drag" && request.fields.contains_key("unverified_drop")
+            {
+                return Err(Failure::invalid(
+                    "unverified_drop is macOS-only; Linux guarded drag rejects cross-window drops",
+                ));
+            }
             let planned = self.call("prepare_input", data, cx, false)?;
             let events: Vec<(u8, u8, i16, i16)> = serde_json::from_value(planned)
                 .map_err(|_| Failure::new("INTERNAL", "invalid XTEST event plan"))?;
@@ -83,23 +90,34 @@ impl Backend for Linux {
                     ..Default::default()
                 })
                 .collect();
+            let mut button_down = false;
             let mut result = super::sequence::deliver(events, cx, |input, cleanup, cx| {
+                // mid-gesture waypoints stay id-less so only the guarded down and the
+                // final up pay for the AT-SPI correlation and containment checks.
+                let waypoint = button_down && matches!(input.kind.as_str(), "move" | "drag");
                 self.call(
                     if cleanup {
                         "release_event"
                     } else {
                         "input_event"
                     },
-                    json!({"input":input,"id":if cleanup {None}else{target.map(|n|&n.id)},"bounds":target.map(|n|n.bounds)}),
+                    json!({"input":input,"id":if cleanup || waypoint {None}else{target.map(|n|&n.id)},"bounds":target.map(|n|n.bounds)}),
                     cx,
                     true,
                 )?;
+                match input.kind.as_str() {
+                    "down" => button_down = true,
+                    "up" => button_down = false,
+                    _ => {}
+                }
                 Ok(())
             })?;
             result["mechanism"] = "X11 XTEST".into();
-            result["pointer_moved"] = (request.action() == "physical_click"
-                || request.action() == "physical_scroll")
-                .into();
+            result["pointer_moved"] = matches!(
+                request.action(),
+                "physical_click" | "physical_scroll" | "physical_drag"
+            )
+            .into();
             return Ok(result);
         }
         self.call("act", data, cx, true)

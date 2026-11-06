@@ -419,6 +419,38 @@ pub(super) fn prepare(request: &Request, target: Option<(&Node, u32)>) -> Result
                 events.push((3, code, 0, 0));
             }
         }
+    } else if action == "physical_drag" {
+        // a drag plans the whole gesture before any event: the anchor is verified
+        // like a click point and every waypoint is checked against the screen,
+        // because a silently misplanned move would drag the wrong surface.
+        let (node, pid) =
+            target.ok_or_else(|| Failure::invalid("window-local drag requires window"))?;
+        let points = request.points()?;
+        let (mut px, mut py) = (points[0].x, points[0].y);
+        if px < 0.0 || py < 0.0 || px >= node.bounds.width || py >= node.bounds.height {
+            return Err(Failure::invalid("drag anchor outside target window"));
+        }
+        let window = x.correlate(node, pid)?;
+        x.visible(window, node.bounds)?;
+        px += node.bounds.x;
+        py += node.bounds.y;
+        if px < 0.0 || py < 0.0 || px >= f64::from(x.width) || py >= f64::from(x.height) {
+            return Err(Failure::invalid("drag anchor outside X11 screen"));
+        }
+        let screen = |point: crate::Point| (point.x + node.bounds.x, point.y + node.bounds.y);
+        #[allow(clippy::cast_possible_truncation)]
+        let truncate = |x: f64| x as i16;
+        events.push((6, 0, truncate(px), truncate(py)));
+        events.push((4, 1, truncate(px), truncate(py)));
+        for point in &points[1..] {
+            let (sx, sy) = screen(*point);
+            if sx < 0.0 || sy < 0.0 || sx >= f64::from(x.width) || sy >= f64::from(x.height) {
+                return Err(Failure::invalid("drag waypoint outside X11 screen"));
+            }
+            events.push((6, 0, truncate(sx), truncate(sy)));
+        }
+        let (sx, sy) = screen(points[points.len() - 1]);
+        events.push((5, 1, truncate(sx), truncate(sy)));
     } else {
         let mut px = request.fields["x"].as_f64().unwrap_or(0.0);
         let mut py = request.fields["y"].as_f64().unwrap_or(0.0);
