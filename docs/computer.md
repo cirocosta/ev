@@ -187,8 +187,8 @@ as an attachment:
 ```
 
 Admission is by content: png, jpeg, and gif are read; an animated gif
-contributes its first frame. A recording (`.mov`) is rejected: recordings are
-not viewer input. The attachment is a normalized re-encode with metadata
+contributes its first frame. A QuickTime/MP4 file is rejected by content:
+recordings are not viewer input. The attachment is a normalized re-encode with metadata
 stripped, never the original bytes: the same discipline as screenshots.
 Reading needs no approval.
 
