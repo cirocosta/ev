@@ -42,7 +42,6 @@ pub enum Act {
     /// Stop the turn of this id.
     Stop(String),
     Archive,
-    DiscardWorkspace,
     /// Open the session with its title being edited.
     Rename,
     Read,
@@ -60,7 +59,6 @@ impl Act {
             Act::Answer(_, i) => format!("answer-{i}"),
             Act::Stop(_) => "stop".into(),
             Act::Archive => "archive".into(),
-            Act::DiscardWorkspace => "discard-workspace".into(),
             Act::Rename => "rename".into(),
             Act::Read => "read".into(),
             Act::Unread => "unread".into(),
@@ -182,14 +180,9 @@ impl Root {
 
     /// Opens the context menu of a row where the pointer is.
     pub(super) fn open_menu(&mut self, key: Key, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.card = None;
-        self.card_hovered = false;
-        self.card_context = None;
-        self.card_context_subscription = None;
-        self.armed = None;
         self.menu_mode = MenuMode::Session;
         self.menu = Some((key, at));
-        cx.notify();
+        self.hide_card(cx);
     }
 
     /// Runs `act` on session `key`. An action that takes control from
@@ -198,9 +191,7 @@ impl Root {
         if act == Act::CopyId {
             cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(key.1));
             self.menu = None;
-            self.armed = None;
             self.hide_card(cx);
-            cx.notify();
             return;
         }
         if act == Act::Archive {
@@ -211,14 +202,7 @@ impl Root {
             return;
         };
         let claim = act.needs_control() && takes(&s, &client).is_some();
-        // archiving stops what runs in the session and its subagents, so
-        // it asks first, as taking control does.
-        let stops = act == Act::Archive
-            && self.archive_tree(&key).iter().any(|(k, s)| {
-                s.status == SESSION_RUNNING
-                    || self.client(&k.0).is_some_and(|c| takes(s, &c).is_some())
-            });
-        if (claim || stops || act == Act::DiscardWorkspace) && !self.is_armed(&key, &act) {
+        if claim && !self.is_armed(&key, &act) {
             self.armed = Some((key, act));
             cx.notify();
             return;
@@ -252,16 +236,6 @@ impl Root {
                 self.seen.forget(&key.0, &s);
                 self.save_seen(cx);
                 cx.notify();
-            }
-            Act::Archive => {
-                // the subagents go with their parent.
-                for (k, s) in self.archive_tree(&key) {
-                    let Some(client) = self.client(&k.0) else {
-                        continue;
-                    };
-                    let claim = takes(&s, &client).is_some();
-                    self.send(k, Act::Archive, claim, client, cx);
-                }
             }
             act => self.send(key, act, claim, client, cx),
         }
@@ -319,21 +293,12 @@ impl Root {
                 root.sending.remove(&pending);
                 match result {
                     Ok(()) => root.applied(&key, &act, cx),
-                    Err(err) => {
-                        if act == Act::Archive && err.code() == Some("workspace_dirty") {
-                            root.applied(&key, &Act::Archive, cx);
-                        }
-                        root.report(
-                            "failed",
-                            "Session action failed",
-                            if err.code() == Some("workspace_dirty") {
-                                format!("History archived; workspace kept: {err}. In the session menu choose Retry archive cleanup to review the remaining changes. Discard permanently removes uncommitted files and unpushed commits.")
-                            } else if act == Act::Archive {
-                                format!("Could not archive the session: {err}. Wait for subagents to finish archiving, resolve any remaining refusal, then choose Retry archive cleanup in the session menu.")
-                            } else { format!("Could not {}: {err}", verb(&act)) },
-                            cx,
-                        );
-                    }
+                    Err(err) => root.report(
+                        "failed",
+                        "Session action failed",
+                        format!("Could not {}: {err}", verb(&act)),
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
@@ -364,7 +329,7 @@ impl Root {
             return;
         };
         match act {
-            Act::Archive | Act::DiscardWorkspace => s.status = "closed".into(),
+            Act::Archive => s.status = "closed".into(),
             Act::Approve(_) | Act::Deny(_) => {
                 s.approval = None;
                 s.status = "running".into();
@@ -1034,11 +999,7 @@ impl Root {
         let id = format!("menu/{}/{}/{}", key.0, key.1, act.name());
         let key = key.clone();
         let label = if armed {
-            if act == Act::DiscardWorkspace {
-                "Discard files and unpushed commits? Click again".into()
-            } else {
-                format!("{label}: click again to take control")
-            }
+            format!("{label}: click again to take control")
         } else {
             label
         };
@@ -1379,9 +1340,7 @@ fn verb(act: &Act) -> &'static str {
         Act::Deny(_) => "deny",
         Act::Answer(..) => "answer the question",
         Act::Stop(_) => "stop the turn",
-        Act::Archive => "archive the session",
-        Act::DiscardWorkspace => "discard the workspace",
-        Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread => "do that",
+        Act::Open | Act::CopyId | Act::Archive | Act::Rename | Act::Read | Act::Unread => "do that",
     }
 }
 
@@ -1407,15 +1366,8 @@ fn request_to(client: &Client, session: &str, act: &Act) -> Result<(), ev_client
             },
         ),
         Act::Stop(turn) => client.interrupt(session, turn),
-        Act::Archive => client.close(session, &ev_client::Close::default()),
-        Act::DiscardWorkspace => client.close(
-            session,
-            &ev_client::Close {
-                force: true,
-                ..ev_client::Close::default()
-            },
-        ),
-        Act::Open | Act::CopyId | Act::Rename | Act::Read | Act::Unread => Ok(()),
+        // these act locally, or as `begin_archive` does, before `send`.
+        Act::Open | Act::CopyId | Act::Archive | Act::Rename | Act::Read | Act::Unread => Ok(()),
     }
 }
 
@@ -1460,7 +1412,7 @@ mod tests {
     }
 
     #[ev_gui::test]
-    fn archived_managed_session_can_retry_or_choose_workspace_disposition(cx: &mut TestAppContext) {
+    fn archived_managed_session_can_retry_cleanup(cx: &mut TestAppContext) {
         let root = cx.new(|cx| {
             let mut root = crate::root::fixture::root(Seen::new(at(150)), cx);
             let mut s = session(2);
@@ -1469,7 +1421,7 @@ mod tests {
             root.machines = Ok(listing(std::iter::once(s)));
             root
         });
-        root.update(cx, |root, cx| {
+        root.update(cx, |root, _| {
             let key = ("mac".into(), format!("{:032x}", 2));
             assert_eq!(
                 root.archive_tree(&key).len(),
@@ -1483,13 +1435,6 @@ mod tests {
                 .map(|(act, _, _, _)| act)
                 .collect();
             assert!(actions.contains(&Act::Archive));
-            assert!(!actions.contains(&Act::DiscardWorkspace));
-            root.act(key.clone(), Act::DiscardWorkspace, cx);
-            assert!(root.is_armed(&key, &Act::DiscardWorkspace));
-            assert!(
-                root.sending.is_empty(),
-                "discard requires a second explicit click"
-            );
         });
     }
 
@@ -1556,13 +1501,11 @@ mod tests {
                         .flatten()
                         .map(|(act, _, _, _)| act)
                         .collect();
-                    for act in [Act::Archive, Act::DiscardWorkspace] {
-                        assert_eq!(
-                            actions.contains(&act),
-                            !complete && act == Act::Archive,
-                            "{act:?}: keep={keep_workspace}, complete={complete}"
-                        );
-                    }
+                    assert_eq!(
+                        actions.contains(&Act::Archive),
+                        !complete,
+                        "keep={keep_workspace}, complete={complete}"
+                    );
                 }
             }
         });
@@ -1583,13 +1526,10 @@ mod tests {
         }
     }
 
-    fn fixture(cx: &mut TestAppContext, s: SessionInfo, armed: bool) -> &mut VisualTestContext {
+    fn fixture(cx: &mut TestAppContext, s: SessionInfo) -> &mut VisualTestContext {
         let root = cx.new(|cx| {
             let mut root = crate::root::fixture::root(Seen::new(at(150)), cx);
             root.machines = Ok(listing(std::iter::once(s)));
-            if armed {
-                root.armed = Some((("mac".into(), format!("{:032x}", 2)), Act::Archive));
-            }
             root
         });
         let (_, cx) = cx.add_window_view(|_, _| CardView(root));
@@ -1623,7 +1563,7 @@ mod tests {
         for status in ["running", "idle", "closed"] {
             let mut s = session(2);
             s.status = status.into();
-            let cx = fixture(cx, s, false);
+            let cx = fixture(cx, s);
             assert!(cx.debug_bounds("card-action-Open").is_none());
             assert!(cx.debug_bounds("card-action-Stop").is_none());
             assert!(cx.debug_bounds("card-location").is_some());
@@ -1651,7 +1591,7 @@ mod tests {
         s.label = Some(
             serde_json::from_value(serde_json::json!({"briefing": "Useful context"})).unwrap(),
         );
-        let cx = fixture(cx, s, false);
+        let cx = fixture(cx, s);
         let content = content(cx);
         for selector in [
             "card-live",
@@ -1673,7 +1613,7 @@ mod tests {
     fn compact_plan_handles_pending_and_completed(cx: &mut TestAppContext) {
         for status in ["pending", "done"] {
             let s = detailed_session(&serde_json::json!([{"text": "One step", "status": status}]));
-            let cx = fixture(cx, s, false);
+            let cx = fixture(cx, s);
             assert!(cx.debug_bounds("card-plan-heading").is_some());
             assert_eq!(
                 cx.debug_bounds("card-plan-step").is_some(),
@@ -1690,7 +1630,7 @@ mod tests {
             "日本語の進捗を確認しています ".repeat(30),
         ] {
             let s = detailed_session(&serde_json::json!([{"text": text, "status": "in_progress"}]));
-            let cx = fixture(cx, s, false);
+            let cx = fixture(cx, s);
             let bounds = cx.debug_bounds("card-plan-step").expect("step");
             inside(content(cx), bounds, "card-plan-step");
             assert!(bounds.size.height <= px(40.));
@@ -1706,7 +1646,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({"briefing": "A long briefing ".repeat(40)}))
                 .unwrap(),
         );
-        let cx = fixture(cx, s, false);
+        let cx = fixture(cx, s);
         cx.simulate_resize(ev_gui::size(px(780.), px(180.)));
         cx.redraw();
         let panel = cx.debug_bounds("session-card").expect("card");
@@ -1751,7 +1691,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let cx = fixture(cx, s, false);
+        let cx = fixture(cx, s);
         let content = content(cx);
         for selector in ["card-briefing", "card-live"] {
             inside(
@@ -1786,7 +1726,7 @@ mod tests {
                 }))
                 .unwrap(),
             );
-            let cx = fixture(cx, s, false);
+            let cx = fixture(cx, s);
             assert!(cx.debug_bounds("card-briefing").is_none());
             assert!(cx.debug_bounds("card-plan").is_none());
             assert!(cx.debug_bounds("card-live").is_some());
@@ -1834,7 +1774,7 @@ mod tests {
             s.cwd = format!("/workspace/{}", "unbroken".repeat(60));
             s.model = "model".repeat(80);
             s.label = Some(serde_json::from_value(serde_json::json!({"briefing": text})).unwrap());
-            let cx = fixture(cx, s, false);
+            let cx = fixture(cx, s);
             let content = content(cx);
             for (selector, lines) in [("card-title", 2.), ("card-briefing", 2.), ("card-live", 1.)]
             {

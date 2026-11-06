@@ -237,18 +237,17 @@ impl Root {
         let key: Key = (machine.clone(), s.id.clone());
         let card = self.shows_card(&key).then(|| self.card(&key, cx)).flatten();
         let unread = mark == Mark::Unread;
-        let armed = self.is_armed(&key, &card::Act::Archive);
         let hover = Hover::Session(key.clone());
         // hover actions are built only for the row under the pointer. a
         // subagent shown archived under its parent but still open gets
         // neither: deleting it alone would only be refused.
-        let pointed = armed || self.hover.as_ref() == Some(&hover);
+        let pointed = self.hover.as_ref() == Some(&hover);
         let action = if !pointed {
             None
         } else if archived(s) {
             s.damaged.is_empty().then(|| Self::delete_button(&key, cx))
         } else {
-            (!gone).then(|| Self::archive_button(&machine, &s.id, armed, cx))
+            (!gone).then(|| Self::archive_button(&machine, &s.id, cx))
         };
         let draggable = s.parent.is_none() && !gone;
         let stale = self.stale(&machine);
@@ -405,13 +404,7 @@ impl Root {
     }
 
     /// The row's archive button, which shows while the pointer is on it.
-    /// While `armed`, it asks before it stops what runs or takes control.
-    fn archive_button(
-        machine: &str,
-        id: &str,
-        armed: bool,
-        cx: &mut Context<Self>,
-    ) -> ev_gui::Stateful<Div> {
+    fn archive_button(machine: &str, id: &str, cx: &mut Context<Self>) -> ev_gui::Stateful<Div> {
         let key: Key = (machine.to_string(), id.to_string());
         clickable(ev_gui::ElementId::Name(
             format!("archive/{machine}/{id}").into(),
@@ -426,22 +419,13 @@ impl Root {
         .items_center()
         .rounded_sm()
         .bg(theme::hover())
-        .when(!armed, |b| {
-            b.invisible()
-                .group_hover("session-row", ev_gui::StyleRefinement::visible)
-        })
+        .invisible()
+        .group_hover("session-row", ev_gui::StyleRefinement::visible)
         .on_click(cx.listener(move |root, _, _, cx| {
             cx.stop_propagation();
             root.act(key.clone(), card::Act::Archive, cx);
         }))
-        .when(armed, |b| {
-            b.text_xs()
-                .text_color(theme::danger())
-                .child("Stop and archive?")
-        })
-        .when(!armed, |b| {
-            b.child(icons::icon(Icon::Archive, 12., theme::muted()))
-        })
+        .child(icons::icon(Icon::Archive, 12., theme::muted()))
     }
 }
 
