@@ -306,7 +306,14 @@ impl SessionView {
                 .sources
                 .request(self.search.generation, search::Query::new(&state.query)),
         );
-        cx.notify();
+        self.redraw_search(cx);
+    }
+
+    /// A scan began or ended: only the rows' marks and the box's count
+    /// show it, and streaming text starts a scan per batch.
+    fn redraw_search(&self, cx: &mut Context<Self>) {
+        self.panes.redraw_transcript(cx);
+        self.panes.redraw_box(cx);
     }
 
     fn accept_feed_search(&mut self, result: search::Results, cx: &mut Context<Self>) {
@@ -364,8 +371,7 @@ impl SessionView {
         } else if let Some(entry) = tool_rows {
             self.relayout_from(false, entry);
         }
-        self.panes.box_changed();
-        cx.notify();
+        self.redraw_search(cx);
     }
 
     fn confirm_feed_search(&mut self, cx: &mut Context<Self>) {
