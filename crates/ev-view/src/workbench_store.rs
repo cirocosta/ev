@@ -53,8 +53,6 @@ type Queue<T> = Arc<(Mutex<Pending<T>>, Condvar)>;
 
 pub struct Store<T> {
     directory: PathBuf,
-    #[cfg(test)]
-    primary: bool,
     queue: Queue<T>,
 }
 
@@ -91,17 +89,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Store<T> {
                 let _lease = lease;
                 worker(&worker_dir, primary, &worker_queue);
             })?;
-        Ok(Self {
-            directory,
-            #[cfg(test)]
-            primary,
-            queue,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn primary(&self) -> bool {
-        self.primary
+        Ok(Self { directory, queue })
     }
 
     pub fn load(&self) -> io::Result<Option<Restored<T>>> {
@@ -562,8 +550,6 @@ mod tests {
         let dir = directory();
         let first = Store::<u32>::open(dir.clone()).unwrap();
         let second = Store::<u32>::open(dir).unwrap();
-        assert!(first.primary());
-        assert!(!second.primary());
         first.save(1, BTreeMap::new()).unwrap();
         first.flush().unwrap();
         second

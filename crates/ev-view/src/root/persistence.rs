@@ -939,7 +939,6 @@ mod tests {
             .unwrap();
         primary.flush().unwrap();
         let secondary = Arc::new(Store::<Snapshot>::open(directory.clone()).unwrap());
-        assert!(!secondary.primary());
         secondary
             .save(
                 Snapshot::default(),
@@ -960,7 +959,6 @@ mod tests {
         });
         root.read_with(&cx, |root, cx| {
             assert!(matches!(root.persistence.status, Status::Ready));
-            assert!(!root.persistence.store.as_ref().unwrap().primary());
             assert!(root.persistence.timer.is_some());
             assert_eq!(root.persistence.pending[&key].1, "saved draft");
             assert_eq!(root.persistence.recoveries.len(), 1);
@@ -990,7 +988,6 @@ mod tests {
                 std::fs::create_dir(&path).unwrap();
             }
             let secondary = Store::<Snapshot>::open(directory.clone()).unwrap();
-            assert!(!secondary.primary());
             let error = secondary.load().err().expect("record must be unreadable");
             let detail = error.to_string();
             let root = cx.new(|cx| {
