@@ -1065,12 +1065,13 @@ impl Shaped {
     /// glyph against the mask, so a long draft scrolled in a capped box
     /// would walk all its glyphs for the few rows in view.
     fn showing(&self, mask: Bounds<Pixels>) -> impl Iterator<Item = (Point<Pixels>, &WrappedLine)> {
-        // a glyph's font box can hang past its row.
+        // a glyph's font box can hang past its row, either way.
         let overhang = self.line_height * 2.;
         self.placed().filter_map(move |(_, top, line)| {
             let origin = self.bounds.origin + point(px(0.), top);
-            let bottom = origin.y + line.size(self.line_height).height + overhang;
-            (origin.y < mask.bottom() && bottom > mask.top()).then_some((origin, line))
+            let bottom = origin.y + line.size(self.line_height).height;
+            (origin.y - overhang < mask.bottom() && bottom + overhang > mask.top())
+                .then_some((origin, line))
         })
     }
 
