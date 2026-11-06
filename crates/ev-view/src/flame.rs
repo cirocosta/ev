@@ -276,7 +276,7 @@ pub fn build(t: &Transcript, children: &Children, now: Time) -> Model {
     build_with(t, children, now, memo, true)
 }
 
-/// What `build_with` keeps of finished turns between builds. A finished
+/// What a build keeps of finished turns between builds. A finished
 /// turn never changes, so its steps are laid out once; it is laid out
 /// again only when the children the view follows under it change. Start
 /// a new memo when the transcript starts over.
@@ -292,8 +292,8 @@ pub struct Memo {
 }
 
 impl Memo {
-    /// Hands back a chart model that `build_with` made, so that the next
-    /// build places only the turns that changed and moves the others to
+    /// Hands back a chart model that a build made, so that the next build
+    /// places only the turns that changed and moves the others to
     /// the new axis. A model still shared is dropped.
     pub fn recycle(&mut self, model: Rc<Model>) {
         self.spare = Some(model);
@@ -323,10 +323,23 @@ struct Laid {
     work: Vec<(Work, Time, Time)>,
 }
 
-/// Builds the model, reusing the finished turns that `memo` holds, so
-/// that an event costs the turns that run, not the whole session. It
-/// builds the flame graph when `graph` is set and the chart otherwise,
-/// since the panel shows one of them.
+/// What the panel asks of a build.
+pub struct Build {
+    /// Builds the flame graph when set and the chart otherwise, since the
+    /// panel shows one of them.
+    pub graph: bool,
+    /// Once this has passed it lays out no more finished turns that the
+    /// memo lacks, and counts them in `pending`: the view builds again on
+    /// the next frame, so that opening the timeline of a long session
+    /// never holds a frame for long.
+    pub budget: Option<std::time::Duration>,
+    /// The slice the graph and the summary cover, or the whole session.
+    pub selected: Option<Range>,
+    /// Whether the chart opens subagent calls into their child's turns.
+    pub details: bool,
+}
+
+/// Builds the whole session without a budget, for measuring and tests.
 #[cfg(any(test, feature = "perf"))]
 pub fn build_with(
     t: &Transcript,
@@ -335,36 +348,13 @@ pub fn build_with(
     memo: &mut Memo,
     graph: bool,
 ) -> Model {
-    build_within(t, children, now, memo, graph, None)
-}
-
-/// Builds as `build_with` does, but once `budget` has passed it lays out
-/// no more finished turns that the memo lacks, and counts them in
-/// `pending`: the view builds again on the next frame, so that opening
-/// the timeline of a long session never holds a frame for long.
-#[cfg(any(test, feature = "perf"))]
-pub fn build_within(
-    t: &Transcript,
-    children: &Children,
-    now: Time,
-    memo: &mut Memo,
-    graph: bool,
-    budget: Option<std::time::Duration>,
-) -> Model {
-    build_selected(t, children, now, memo, graph, budget, None)
-}
-
-#[cfg(any(test, feature = "perf"))]
-pub fn build_selected(
-    t: &Transcript,
-    children: &Children,
-    now: Time,
-    memo: &mut Memo,
-    graph: bool,
-    budget: Option<std::time::Duration>,
-    selected: Option<Range>,
-) -> Model {
-    build_presentation(t, children, now, memo, graph, budget, selected, true)
+    let build = Build {
+        graph,
+        budget: None,
+        selected: None,
+        details: true,
+    };
+    build_presentation(t, children, now, memo, build)
 }
 
 /// The axis of every turn's spans and every process. Merging a turn's
@@ -389,16 +379,19 @@ fn bounds(node: &Node, intervals: &mut Vec<Range>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Builds the model, reusing the finished turns that `memo` holds, so
+/// that an event costs the turns that run, not the whole session.
 pub fn build_presentation(
     t: &Transcript,
     children: &Children,
     now: Time,
     memo: &mut Memo,
-    graph: bool,
-    budget: Option<std::time::Duration>,
-    selected: Option<Range>,
-    details: bool,
+    Build {
+        graph,
+        budget,
+        selected,
+        details,
+    }: Build,
 ) -> Model {
     let cwd = &t.state.session.cwd;
     if memo.cwd != *cwd {
@@ -1864,8 +1857,13 @@ mod tests {
         let mut builds = 0;
         let model = loop {
             builds += 1;
-            let budget = Some(std::time::Duration::ZERO);
-            let model = build_within(&t, &none, now(), &mut memo, false, budget);
+            let build = Build {
+                graph: false,
+                budget: Some(std::time::Duration::ZERO),
+                selected: None,
+                details: true,
+            };
+            let model = build_presentation(&t, &none, now(), &mut memo, build);
             if model.pending == 0 {
                 break model;
             }
@@ -1938,20 +1936,16 @@ mod tests {
             .unwrap();
         let children = Children::from([((0, call), &child)]);
         let mut memo = Memo::default();
-        let expanded =
-            build_presentation(&parent, &children, now(), &mut memo, true, None, None, true);
+        let build = |details| Build {
+            graph: true,
+            budget: None,
+            selected: None,
+            details,
+        };
+        let expanded = build_presentation(&parent, &children, now(), &mut memo, build(true));
         let laid = memo.turns[&0].1.clone();
         memo.recycle(Rc::new(expanded.clone()));
-        let collapsed = build_presentation(
-            &parent,
-            &children,
-            now(),
-            &mut memo,
-            true,
-            None,
-            None,
-            false,
-        );
+        let collapsed = build_presentation(&parent, &children, now(), &mut memo, build(false));
         assert!(Rc::ptr_eq(&laid, &memo.turns[&0].1));
         assert_eq!(expanded.graph, collapsed.graph);
         assert_eq!(expanded.summary, collapsed.summary);
@@ -1972,8 +1966,7 @@ mod tests {
                 .any(|s| s.kind == Kind::Subagent)
         );
         memo.recycle(Rc::new(collapsed));
-        let again =
-            build_presentation(&parent, &children, now(), &mut memo, true, None, None, true);
+        let again = build_presentation(&parent, &children, now(), &mut memo, build(true));
         assert_eq!(expanded, again);
     }
 }

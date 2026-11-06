@@ -13,14 +13,17 @@ fn fixture() -> Transcript {
 }
 
 fn built(t: &Transcript, graph: bool, range: Option<Range>) -> Model {
-    build_selected(
+    build_presentation(
         t,
         &Children::new(),
         events().last().unwrap().time,
         &mut Memo::default(),
-        graph,
-        None,
-        range,
+        Build {
+            graph,
+            budget: None,
+            selected: range,
+            details: true,
+        },
     )
 }
 
@@ -76,15 +79,7 @@ fn later_turn_poll_refreshes_observed_coverage_without_relaying_finished_turns()
     let split = all.iter().position(|e| e.kind == "turn.end").unwrap() + 1;
     let mut t = Transcript::from_events(&all[..split]);
     let mut memo = Memo::default();
-    let before = build_selected(
-        &t,
-        &Children::new(),
-        all[split - 1].time,
-        &mut memo,
-        false,
-        None,
-        None,
-    );
+    let before = build_with(&t, &Children::new(), all[split - 1].time, &mut memo, false);
     let process = before
         .chart
         .spans
@@ -102,14 +97,12 @@ fn later_turn_poll_refreshes_observed_coverage_without_relaying_finished_turns()
     for event in &all[split..] {
         t.push(event);
     }
-    let after = build_selected(
+    let after = build_with(
         &t,
         &Children::new(),
         all.last().unwrap().time,
         &mut memo,
         false,
-        None,
-        None,
     );
     assert!(Rc::ptr_eq(&laid, &memo.turns.get(&0).unwrap().1));
     let process = after.chart.spans.iter().find(|s| s.id == id).unwrap();

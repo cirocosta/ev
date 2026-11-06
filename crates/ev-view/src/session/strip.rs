@@ -116,10 +116,12 @@ impl SessionView {
                 &children,
                 now,
                 memo,
-                graph,
-                Some(LAY_BUDGET),
-                self.panel.range(),
-                self.panel.subagent_details,
+                flame::Build {
+                    graph,
+                    budget: Some(LAY_BUDGET),
+                    selected: self.panel.range(),
+                    details: self.panel.subagent_details,
+                },
             );
             *cache = Some((key, Rc::new(model)));
         }
