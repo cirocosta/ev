@@ -53,6 +53,21 @@ impl Folds {
             || (self.auto_full.contains(&key) && !self.preview.contains(&key))
     }
 
+    /// The streaming answer will land as `to`, no longer `from`, and takes
+    /// what it shows along: `from` now names the item that landed.
+    pub(in crate::session) fn move_stream(&mut self, from: Key, to: Key) {
+        let moved = |key: Key| if key == from { to } else { key };
+        self.latest = self.latest.map(moved);
+        for set in [&mut self.auto_full, &mut self.full, &mut self.preview] {
+            if set.remove(&from) {
+                set.insert(to);
+            }
+        }
+        self.sources = (self.sources.drain())
+            .map(|(key, hash)| (moved(key), hash))
+            .collect();
+    }
+
     pub(in crate::session) fn plan_open(&self, turn: &Turn, key: Key) -> bool {
         turn.end.is_none() != self.plans.contains(&key)
     }

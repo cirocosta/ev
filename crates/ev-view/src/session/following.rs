@@ -345,6 +345,7 @@ impl SessionView {
             if this == Scope::Text {
                 continue;
             }
+            let stream = super::rows::stream_key(&self.transcript);
             match message {
                 Followed::Signal(Signal::Connected) => self.connection = Connection::Live,
                 Followed::Signal(Signal::Lost(why)) => {
@@ -374,6 +375,7 @@ impl SessionView {
                 // `apply` spreads replays out before they get here.
                 Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
+            self.carry_stream_folds(stream);
         }
         self.settle_plan_attempt();
         if check_plan && self.replayed {
@@ -1080,6 +1082,7 @@ mod tests {
 
 #[cfg(test)]
 mod live_tests {
+    use super::super::rows::stream_key;
     use super::*;
     use ev_gui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::json;
@@ -1151,6 +1154,52 @@ mod live_tests {
             after > before,
             "drew nothing: {before} renders, then {after}"
         );
+    }
+
+    /// An item landing in the running turn moves the key the streaming
+    /// text will have; the answer keeps what it showed and lands with it.
+    #[ev_gui::test]
+    fn an_item_landing_mid_stream_keeps_the_answer_open(cx: &mut TestAppContext) {
+        let (view, cx) = live(cx);
+        start_turn(&view, cx);
+        let long = "A paragraph.\n\n".repeat(60);
+        view.update(cx, |view, cx| {
+            view.apply(vec![text(0, &long)], cx);
+            let mut was = stream_key(&view.transcript).unwrap();
+            view.folds.sources.insert((was, 7));
+            let open = stream_rows(view);
+            assert!(open > 1, "the answer shows open");
+            for landing in ["mail", "unreadable", "spoken"] {
+                match landing {
+                    "mail" => {
+                        let mail = persisted(
+                            view,
+                            json!({"type":"mail","mail":{"id":"m","key":"k",
+                                "from":{"session":"peer"},"to":{"session":"test"},"text":"hi"}}),
+                        );
+                        view.apply(vec![mail], cx);
+                    }
+                    "unreadable" => {
+                        let seq = view.transcript.state.last_seq + 1;
+                        let bad = Signal::Unreadable(seq, "bad line".into());
+                        view.apply(vec![Followed::Signal(bad)], cx);
+                    }
+                    _ => view.spoken("user", "hi", cx),
+                }
+                let now = stream_key(&view.transcript).unwrap();
+                assert_ne!(now, was, "{landing} moved the key");
+                assert_eq!(stream_rows(view), open, "{landing} collapsed the answer");
+                assert!(view.folds.sources.contains(&(now, 7)), "{landing}");
+                was = now;
+            }
+            let message = persisted(
+                view,
+                json!({"type":"message","message":{"role":"assistant","text":long}}),
+            );
+            view.apply(vec![message], cx);
+            assert_eq!(view.folds.latest, Some(was));
+            assert!(view.folds.text_full(was), "it landed open");
+        });
     }
 }
 

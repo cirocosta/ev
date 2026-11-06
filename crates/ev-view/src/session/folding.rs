@@ -77,6 +77,26 @@ impl SessionView {
         }
     }
 
+    /// An item landing in the running turn moves the key the streaming
+    /// text will land as; what the answer shows stays with it. Whoever
+    /// moved the key lays the rows out.
+    pub(super) fn carry_stream_folds(&mut self, was: Option<Key>) {
+        if self.streamed.text.trim().is_empty() {
+            return;
+        }
+        let (Some(was), Some(now)) = (was, stream_key(&self.transcript)) else {
+            return;
+        };
+        if was == now {
+            return;
+        }
+        self.folds.move_stream(was, now);
+        // a search's saved folds follow too; latest already, this lays out nothing.
+        if self.folds.latest == Some(now) {
+            self.auto_expand_answer(now);
+        }
+    }
+
     pub(super) fn auto_expand_latest_answer(&mut self) {
         let key = if self.streamed.text.trim().is_empty() {
             self.transcript

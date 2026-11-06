@@ -115,10 +115,12 @@ impl SessionView {
 
     /// A final line spoken here: it shows at once, and the utterance the
     /// log records takes its place.
-    fn spoken(&mut self, role: &str, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn spoken(&mut self, role: &str, text: &str, cx: &mut Context<Self>) {
         let from = self.transcript.entries.len().saturating_sub(1);
+        let stream = super::rows::stream_key(&self.transcript);
         self.transcript
             .spoken(chrono::Utc::now().fixed_offset(), role, text);
+        self.carry_stream_folds(stream);
         self.relayout_from(false, from);
         self.mark_latest_unseen();
         cx.notify();
