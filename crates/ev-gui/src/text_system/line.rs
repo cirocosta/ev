@@ -201,6 +201,10 @@ fn paint_line(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
+    let mask = window.content_mask().bounds;
+    if origin.y >= mask.bottom() {
+        return Ok(());
+    }
     let line_bounds = Bounds::new(
         origin,
         size(
@@ -232,7 +236,7 @@ fn paint_line(
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
-        for (run_ix, run) in layout.runs.iter().enumerate() {
+        'runs: for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
@@ -279,6 +283,10 @@ fn paint_line(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    // rows only go down: the rest would not show.
+                    if glyph_origin.y >= mask.bottom() {
+                        break 'runs;
+                    }
                 }
                 prev_glyph_position = glyph.position;
 
@@ -372,8 +380,7 @@ fn paint_line(
                     size: max_glyph_size,
                 };
 
-                let content_mask = window.content_mask();
-                if max_glyph_bounds.intersects(&content_mask.bounds) {
+                if max_glyph_bounds.intersects(&mask) {
                     if glyph.is_emoji {
                         window.paint_emoji(
                             glyph_origin + baseline_offset,
@@ -442,9 +449,11 @@ fn paint_line_background(
 ) -> Result<()> {
     // most text has no background: skip the glyph walk and the layer,
     // which takes a draw-order search like any primitive.
-    if decoration_runs
-        .iter()
-        .all(|run| run.background_color.is_none())
+    let mask = window.content_mask().bounds;
+    if origin.y >= mask.bottom()
+        || decoration_runs
+            .iter()
+            .all(|run| run.background_color.is_none())
     {
         return Ok(());
     }
@@ -474,7 +483,7 @@ fn paint_line_background(
         );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
-        for (run_ix, run) in layout.runs.iter().enumerate() {
+        'runs: for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
@@ -507,6 +516,10 @@ fn paint_line_background(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    // rows only go down: the rest would not show.
+                    if glyph_origin.y >= mask.bottom() {
+                        break 'runs;
+                    }
                 }
                 prev_glyph_position = glyph.position;
 
