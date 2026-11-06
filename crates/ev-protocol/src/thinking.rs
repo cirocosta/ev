@@ -64,12 +64,12 @@ impl State {
         if segment.is_empty() || segment.len() > 64 {
             return Err("invalid thinking segment identity".into());
         }
-        if self
-            .thinking
-            .as_ref()
-            .is_some_and(|open| open.segment != segment)
-            || self.thinking_closed.iter().any(|id| id == segment)
-        {
+        let refused = match &self.thinking {
+            Some(open) => open.segment != segment,
+            // an open segment passed this when it opened and leaves only by closing.
+            None => self.thinking_closed.iter().any(|id| id == segment),
+        };
+        if refused {
             return Err("thinking segment transition does not match open segment".into());
         }
         match thinking {

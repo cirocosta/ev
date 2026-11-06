@@ -1063,15 +1063,21 @@ impl Transcript {
     }
 
     fn thinking(&mut self, thinking: &crate::Thinking) {
+        // the fold counted this event, and a segment's first delta has no item.
+        let first = matches!(thinking, crate::Thinking::Delta { .. })
+            && self.state.thinking.as_ref().is_some_and(|s| s.events == 1);
         let Some(turn) = self.open_turn() else {
             return;
         };
         let (_, segment) = thinking.identity();
         // this is the only place that adds a segment, so at most one matches.
-        let found = turn
-            .items
-            .iter()
-            .rposition(|item| matches!(item, Item::Thinking { segment: id, .. } if id == segment));
+        let found = (!first)
+            .then(|| {
+                turn.items.iter().rposition(
+                    |item| matches!(item, Item::Thinking { segment: id, .. } if id == segment),
+                )
+            })
+            .flatten();
         let index = match found {
             Some(index) => index,
             None if matches!(thinking, crate::Thinking::Delta { .. }) => {
