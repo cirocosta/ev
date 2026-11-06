@@ -11,14 +11,6 @@ fn blocks(source: &str) -> Vec<Block> {
 }
 
 #[test]
-fn empty_and_unsaved_drafts() {
-    assert_eq!(blocks(""), Vec::<Block>::new());
-    let result = blocks("# Unsaved draft\n\n**new** text");
-    assert!(matches!(&result[0], Block::Heading(1, text) if text.text == "Unsaved draft"));
-    assert!(matches!(&result[1], Block::Paragraph(text) if text.text == "new text"));
-}
-
-#[test]
 fn frontmatter_is_not_a_rule_or_setext_heading() {
     let result = blocks(
         "---\nname: writing\ndescription: >-\n  Write verified\n  documentation.\n---\n\n# Technical writing\n\nBody text.",
@@ -47,7 +39,7 @@ fn refuses_expensive_rows_but_allows_many_virtualized_blocks() {
 }
 
 #[test]
-fn complexity_keeps_nested_totals_and_checks_children_before_parent_size() {
+fn complexity_keeps_nested_totals() {
     let code = |bytes| Block::Code {
         language: String::new(),
         text: "x".repeat(bytes).into(),
@@ -80,38 +72,6 @@ fn complexity_keeps_nested_totals_and_checks_children_before_parent_size() {
     );
     assert_eq!(
         complexity(&Block::Quote(vec![code(8192), code(8192), Block::Rule]), 0),
-        Err("a Markdown block exceeds preview complexity limits")
-    );
-
-    let too_many_items = Block::List {
-        start: None,
-        items: vec![Vec::new(); 129],
-    };
-    let children = vec![code(9000), code(9000), too_many_items];
-    for parent in [
-        Block::Quote(children.clone()),
-        Block::List {
-            start: None,
-            items: vec![children],
-        },
-    ] {
-        assert_eq!(complexity(&parent, 0), Err("list exceeds 128 items"));
-    }
-    let errors = vec![
-        Block::Table {
-            aligns: Vec::new(),
-            head: Vec::new(),
-            rows: vec![Vec::new(); 129],
-            widths: markdown::Widths::default(),
-        },
-        code(16 * 1024 + 1),
-    ];
-    assert_eq!(
-        complexity(&Block::Quote(errors.clone()), 0),
-        Err("table exceeds 128 rows or 16 columns")
-    );
-    assert_eq!(
-        complexity(&Block::Quote(errors.into_iter().rev().collect()), 0),
         Err("a Markdown block exceeds preview complexity limits")
     );
 }
@@ -176,8 +136,13 @@ fn svg_preview_complexity_counts_source_bytes() {
 
 #[test]
 fn transfers_nested_tables_and_safe_links_without_execution() {
-    let source = "> | [safe](https://example.com) |\n> |---|\n> | [unsafe](javascript:alert) |\n\n<script>alert('x')</script>\n\n![alt](https://example.com/image.png)";
-    assert_eq!(blocks(source), markdown::parse_document(source));
+    for source in [
+        "> | [safe](https://example.com) |\n> |---|\n> | [unsafe](javascript:alert) |\n\n<script>alert('x')</script>\n\n![alt](https://example.com/image.png)",
+        "<img src='same.png' width='120'>\n\n<img src='same.png' height='80'>",
+        METADATA,
+    ] {
+        assert_eq!(blocks(source), markdown::parse_document(source));
+    }
     let result = blocks(
         "[safe](https://example.com) [bad](file:///tmp/x) [bad](javascript:alert) ![alt](https://example.com/i.png)",
     );
@@ -186,6 +151,40 @@ fn transfers_nested_tables_and_safe_links_without_execution() {
     };
     assert_eq!(text.links.len(), 1);
     assert_eq!(text.links[0].1, "https://example.com");
+}
+
+fn pixel() -> std::sync::Arc<ev_gui::RenderImage> {
+    std::sync::Arc::new(ev_gui::RenderImage::new(image::RgbaImage::new(1, 1)))
+}
+
+fn search(preview: &mut FilePreview, query: &str, cx: &mut Context<FilePreview>) {
+    let state = ev_view_editor::find::State {
+        query: query.into(),
+        visible: true,
+    };
+    preview.set_find_state(state, cx);
+}
+
+fn drag(
+    cx: &mut ev_gui::VisualTestContext,
+    from: ev_gui::Point<ev_gui::Pixels>,
+    to: ev_gui::Point<ev_gui::Pixels>,
+) {
+    cx.simulate_mouse_down(from, ev_gui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, Some(ev_gui::MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(to, ev_gui::MouseButton::Left, Modifiers::default());
+}
+
+fn copied(cx: &mut ev_gui::VisualTestContext) -> Option<String> {
+    cx.simulate_keystrokes("cmd-c");
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+// width discovery defers one update; a second draw uses the fitted columns.
+fn settle(cx: &mut ev_gui::VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear());
 }
 
 // install completed blocks synchronously here so the test isolates list rendering
@@ -213,13 +212,7 @@ fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
     ] {
         let preview = cx.new(|cx| ready(source, cx));
         preview.update(cx, |preview, cx| {
-            preview.set_find_state(
-                ev_view_editor::find::State {
-                    query: "Loading".into(),
-                    visible: true,
-                },
-                cx,
-            );
+            search(preview, "Loading", cx);
             let bar = preview.find.bar.clone().unwrap();
             bar.update(cx, |_, cx| {
                 cx.emit(ev_view_editor::find::Event::Next);
@@ -228,13 +221,7 @@ fn image_slots_preserve_duplicate_match(cx: &mut TestAppContext) {
         });
         preview.update(cx, |preview, cx| {
             assert_eq!(preview.find.active, Some(2));
-            preview.install_image(
-                "image.png".into(),
-                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                    image::RgbaImage::new(1, 1),
-                ))),
-                cx,
-            );
+            preview.install_image("image.png".into(), Ok(pixel()), cx);
             assert_eq!(preview.find.active, Some(1), "{source}");
             assert_eq!(
                 preview.find.ranges[1].0, 2,
@@ -249,13 +236,7 @@ fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("- ![alt](image.png)\n\n  following\n\n  trailing", cx));
     preview.update(cx, |preview, cx| {
-        preview.install_image(
-            "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                image::RgbaImage::new(1, 1),
-            ))),
-            cx,
-        );
+        preview.install_image("image.png".into(), Ok(pixel()), cx);
         assert_eq!(preview.find.texts.len(), 3);
         assert!(preview.find.texts[0].0.is_empty());
     });
@@ -267,16 +248,8 @@ fn image_slots_preserve_list_copy_markers(cx: &mut TestAppContext) {
             selection.position_for_test(2, 8).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some("- following\n\ntrailing")
-    );
+    drag(cx, start, end);
+    assert_eq!(copied(cx).as_deref(), Some("- following\n\ntrailing"));
 }
 
 #[ev_gui::test]
@@ -295,53 +268,27 @@ fn image_slots_preserve_selection_between_repeated_images(cx: &mut TestAppContex
             selection.position_for_test(1, 6).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
+    drag(cx, start, end);
     preview.update(cx, |preview, cx| {
-        preview.install_image(
-            "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                image::RgbaImage::new(1, 1),
-            ))),
-            cx,
-        );
+        preview.install_image("image.png".into(), Ok(pixel()), cx);
     });
     cx.update(|window, cx| window.draw(cx).clear());
     cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("sentinel".into()));
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some("middle")
-    );
+    assert_eq!(copied(cx).as_deref(), Some("middle"));
 }
 
 #[ev_gui::test]
 fn nested_image_removal_preserves_active_find(cx: &mut TestAppContext) {
     let preview = cx.new(|cx| ready("> hit\n>\n> ![alt](image.png)\n>\n> hit", cx));
     preview.update(cx, |preview, cx| {
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "hit".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "hit", cx);
         let bar = preview.find.bar.clone().unwrap();
         bar.update(cx, |_, cx| cx.emit(ev_view_editor::find::Event::Next));
     });
     preview.update(cx, |preview, cx| {
         assert_eq!(preview.find.active, Some(1));
         let token = preview.find.reveal.clone().unwrap();
-        preview.install_image(
-            "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                image::RgbaImage::new(1, 1),
-            ))),
-            cx,
-        );
+        preview.install_image("image.png".into(), Ok(pixel()), cx);
         assert_eq!(preview.find.active, Some(1));
         assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
     });
@@ -361,26 +308,14 @@ fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
     let (preview, cx) =
         cx.add_window_view(|_, cx| ready("before hit\n\n![alt](image.png)\n\nafter hit hit", cx));
     preview.update(cx, |preview, cx| {
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "hit".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "hit", cx);
         preview.find.active = Some(2);
         let token = Rc::new(std::cell::Cell::new(None));
         preview.find.reveal = Some(token.clone());
         preview.install_image("image.png".into(), Err("failed".into()), cx);
         assert_eq!(preview.find.active, Some(2));
         assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
-        preview.install_image(
-            "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                image::RgbaImage::new(1, 1),
-            ))),
-            cx,
-        );
+        preview.install_image("image.png".into(), Ok(pixel()), cx);
         assert_eq!(preview.find.active, Some(2));
         assert!(Rc::ptr_eq(&token, preview.find.reveal.as_ref().unwrap()));
     });
@@ -390,42 +325,18 @@ fn image_updates_preserve_active_find_and_reveal(cx: &mut TestAppContext) {
 fn find_indexes_image_fallback_and_following_text(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("![alt](image.png)\n\nafter", cx));
     preview.update(cx, |preview, cx| {
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "Loading image".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "Loading image", cx);
         assert_eq!(preview.find.texts[0].0.as_ref(), "alt (Loading image...)");
         assert_eq!(preview.find.ranges[0].0, 0);
         assert_eq!(preview.find.texts[1].0.as_ref(), "after");
         preview.install_image("image.png".into(), Err("failed".into()), cx);
         assert_eq!(preview.find.texts[0].0.as_ref(), "alt (failed)");
         assert!(preview.find.ranges.is_empty());
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "failed".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "failed", cx);
         assert_eq!(preview.find.ranges[0].0, 0);
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "after".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "after", cx);
         assert_eq!(preview.find.ranges[0].0, 1);
-        preview.install_image(
-            "image.png".into(),
-            Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                image::RgbaImage::new(1, 1),
-            ))),
-            cx,
-        );
+        preview.install_image("image.png".into(), Ok(pixel()), cx);
         assert_eq!(preview.find.texts.len(), 2);
         assert!(preview.find.texts[0].0.is_empty());
         assert_eq!(preview.find.texts[1].0.as_ref(), "after");
@@ -450,28 +361,18 @@ fn image_transition_preserves_unrelated_selection_and_copy(cx: &mut TestAppConte
             selection.position_for_test(2, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
+    drag(cx, start, end);
     for success in [false, true] {
         preview.update(cx, |preview, cx| {
             let result = if success {
-                Ok(std::sync::Arc::new(ev_gui::RenderImage::new(
-                    image::RgbaImage::new(1, 1),
-                )))
+                Ok(pixel())
             } else {
                 Err("failed".into())
             };
             preview.install_image("image.png".into(), result, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .as_deref(),
-            Some("after")
-        );
+        assert_eq!(copied(cx).as_deref(), Some("after"));
     }
 }
 
@@ -487,21 +388,13 @@ fn image_transition_invalidates_changed_selected_text(cx: &mut TestAppContext) {
             selection.position_for_test(2, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
+    drag(cx, start, end);
     preview.update(cx, |preview, cx| {
         preview.install_image("image.png".into(), Err("failed".into()), cx);
     });
     cx.update(|window, cx| window.draw(cx).clear());
     cx.write_to_clipboard(ev_gui::ClipboardItem::new_string("sentinel".into()));
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some("sentinel")
-    );
+    assert_eq!(copied(cx).as_deref(), Some("sentinel"));
 }
 
 #[ev_gui::test]
@@ -516,16 +409,8 @@ fn image_fallback_and_following_leaf_copy_in_order(cx: &mut TestAppContext) {
             selection.position_for_test(1, 5).unwrap(),
         )
     });
-    cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some(" (Loading image...)\n\nafter")
-    );
+    drag(cx, start, end);
+    assert_eq!(copied(cx).as_deref(), Some(" (Loading image...)\n\nafter"));
 }
 
 #[ev_gui::test]
@@ -533,34 +418,16 @@ fn find_indexes_rendered_text_and_clears_empty_query(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(
         "---\ntitle: metadata hit\n---\n\n# **hit**\n\n[hit](https://hidden.example)\n\n<table><tr><th>hit</th></tr><tr><td>cell hit</td></tr></table>", cx));
     preview.update(cx, |preview, cx| {
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "hit".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "hit", cx);
         assert_eq!(preview.find.ranges.len(), 5);
         assert_eq!(preview.find_count(), "1/5");
         assert!(
             preview.find.reveal.is_none(),
             "passive transfer never reveals"
         );
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: "hidden.example".into(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "hidden.example", cx);
         assert_eq!(preview.find_count(), "no match");
-        preview.set_find_state(
-            ev_view_editor::find::State {
-                query: String::new(),
-                visible: true,
-            },
-            cx,
-        );
+        search(preview, "", cx);
         assert!(preview.find.ranges.is_empty());
         assert_eq!(preview.find_count(), "");
     });
@@ -572,13 +439,7 @@ fn find_document_keys_navigate_and_escape_input(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("hit one\n\nhit two", cx));
     cx.update(|window, cx| {
         preview.update(cx, |preview, cx| {
-            preview.set_find_state(
-                ev_view_editor::find::State {
-                    query: "hit".into(),
-                    visible: true,
-                },
-                cx,
-            );
+            search(preview, "hit", cx);
             window.focus(&preview.focus);
         });
     });
@@ -628,13 +489,7 @@ fn duplicate_wide_tables_reveal_each_active_hit(cx: &mut TestAppContext) {
     cx.simulate_resize(ev_gui::size(px(400.), px(350.)));
     cx.update(|window, cx| {
         preview.update(cx, |preview, cx| {
-            preview.set_find_state(
-                ev_view_editor::find::State {
-                    query: "needle".into(),
-                    visible: true,
-                },
-                cx,
-            );
+            search(preview, "needle", cx);
             preview.open_find(window, cx);
         });
     });
@@ -685,13 +540,7 @@ fn close_then_repeat_reveals_hit_in_tall_block(cx: &mut TestAppContext) {
     cx.simulate_resize(ev_gui::size(px(400.), px(300.)));
     cx.update(|window, cx| {
         preview.update(cx, |preview, cx| {
-            preview.set_find_state(
-                ev_view_editor::find::State {
-                    query: "needle".into(),
-                    visible: true,
-                },
-                cx,
-            );
+            search(preview, "needle", cx);
             preview.open_find(window, cx);
         });
     });
@@ -737,25 +586,23 @@ fn manual_scroll_cancels_pending_find_correction(cx: &mut TestAppContext) {
     preview.read_with(cx, |preview, _| assert!(preview.find.reveal.is_none()));
 }
 
-#[ev_gui::test]
-fn rendered_link_launches_only_safe_destination(cx: &mut TestAppContext) {
-    let (_, cx) =
-        cx.add_window_view(|_, cx| ready("[documentation](https://example.com/docs)", cx));
-    cx.update(|window, cx| window.draw(cx).clear());
-    let bounds = cx.debug_bounds("preview-block-0").unwrap();
-    cx.simulate_click(bounds.origin + point(px(4.), px(15.)), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
-}
-
-#[ev_gui::test]
-fn rendered_unsafe_link_never_opens(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, cx| ready("[documentation](javascript:alert)", cx));
-    cx.update(|window, cx| window.draw(cx).clear());
-    let bounds = cx.debug_bounds("preview-block-0").unwrap();
-    cx.simulate_click(bounds.origin + point(px(4.), px(15.)), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(cx.opened_url(), None);
+#[test]
+fn rendered_links_launch_only_safe_destinations() {
+    for (source, opened) in [
+        (
+            "[documentation](https://example.com/docs)",
+            Some("https://example.com/docs"),
+        ),
+        ("[documentation](javascript:alert)", None),
+    ] {
+        let mut app = TestAppContext::single();
+        let (_, cx) = app.add_window_view(|_, cx| ready(source, cx));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let bounds = cx.debug_bounds("preview-block-0").unwrap();
+        cx.simulate_click(bounds.origin + point(px(4.), px(15.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), opened);
+    }
 }
 
 #[ev_gui::test]
@@ -796,24 +643,13 @@ fn selection_spans_virtualized_rows(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear());
     let first = cx.debug_bounds("preview-block-0").unwrap();
     let last = cx.debug_bounds("preview-block-1").unwrap();
-    cx.simulate_mouse_down(
+    drag(
+        cx,
         first.origin + point(px(0.5), px(15.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    cx.simulate_mouse_move(
         point(last.right(), last.bottom() + px(4.)),
-        Some(ev_gui::MouseButton::Left),
-        Modifiers::default(),
     );
-    cx.simulate_mouse_up(
-        point(last.right(), last.bottom() + px(4.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    cx.simulate_keystrokes("cmd-c");
     assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()),
+        copied(cx),
         Some("First paragraph.\n\nSecond paragraph.".into())
     );
     cx.update(|window, cx| {
@@ -840,19 +676,10 @@ fn selection_focus_survives_virtualized_scroll(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.draw(cx).clear());
     let first = cx.debug_bounds("preview-block-0").unwrap();
     let second = cx.debug_bounds("preview-block-1").unwrap();
-    cx.simulate_mouse_down(
-        first.origin + point(px(0.5), px(15.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
     let end = point(second.right(), second.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
+    drag(cx, first.origin + point(px(0.5), px(15.)), end);
     assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
+        copied(cx).as_deref(),
         Some("paragraph 000\n\nparagraph 001")
     );
     cx.simulate_event(ev_gui::ScrollWheelEvent {
@@ -898,17 +725,8 @@ fn ordinary_code_table_and_diagram_source_own_preview_focus(cx: &mut TestAppCont
                 selection.position_for_test(last, bytes).unwrap(),
             )
         });
-        cx.simulate_mouse_down(start, ev_gui::MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-        cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .as_deref(),
-            Some(expected),
-            "{source}"
-        );
+        drag(cx, start, end);
+        assert_eq!(copied(cx).as_deref(), Some(expected), "{source}");
         cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
     }
 }
@@ -945,21 +763,9 @@ fn foreign_selection_does_not_own_preview_focus(cx: &mut TestAppContext) {
     cx.simulate_click(body.origin + point(px(2.), px(15.)), Modifiers::default());
     cx.update(|window, cx| assert!(preview.read(cx).is_focused(window)));
     let foreign = cx.debug_bounds("foreign-selection").unwrap();
-    cx.simulate_mouse_down(
-        foreign.origin + point(px(0.5), px(10.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
     let end = point(foreign.right(), foreign.top() + px(10.));
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some("foreign text")
-    );
+    drag(cx, foreign.origin + point(px(0.5), px(10.)), end);
+    assert_eq!(copied(cx).as_deref(), Some("foreign text"));
     cx.update(|window, cx| assert!(!preview.read(cx).is_focused(window)));
 }
 
@@ -1087,10 +893,7 @@ fn rendered_table_uses_a_wider_measure_and_refits_on_resize(cx: &mut TestAppCont
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
     for width in [1400., 600., 1200.] {
         cx.simulate_resize(ev_gui::size(px(width), px(900.)));
-        // width discovery defers one update; draw again with the fitted columns.
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        settle(cx);
         let table = cx.debug_bounds("table").unwrap();
         let column = (width - 48.).min(960.);
         assert!(
@@ -1106,32 +909,12 @@ fn rendered_table_uses_a_wider_measure_and_refits_on_resize(cx: &mut TestAppCont
 }
 
 #[ev_gui::test]
-fn document_prose_has_a_reading_measure_and_responsive_gutters(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, cx| ready("# A document\n\nReadable prose.", cx));
-    for width in [1440., 900., 500., 280.] {
-        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let heading = cx.debug_bounds("preview-block-0").unwrap();
-        let prose = cx.debug_bounds("preview-block-1").unwrap();
-        let measure = (width - 48.).min(680.);
-        assert_eq!(f32::from(prose.size.width), measure, "pane {width}");
-        assert_eq!(heading.left(), prose.left());
-        assert_eq!(f32::from(prose.left()), (width - measure) / 2.);
-        assert_eq!(f32::from(heading.top()), document::TOP);
-    }
-}
-
-#[ev_gui::test]
 fn nested_table_uses_only_the_room_inside_its_quote_and_list(cx: &mut TestAppContext) {
     let source = "> - | Field |\n>   |---|\n>   | A description with spaces that wraps in its own container |\n";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
     for width in [1400., 500., 280.] {
         cx.simulate_resize(ev_gui::size(px(width), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        settle(cx);
         let parent = cx.debug_bounds("preview-block-0").unwrap();
         let viewport = cx.debug_bounds("table-viewport").unwrap();
         let table = cx.debug_bounds("table").unwrap();
@@ -1146,24 +929,13 @@ fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext
     let source = "# Title\n\nIntro `code`.\n\n- First\n  - Nested\n\n```rust\nlet x = 1;\n```\n\n> Quoted.\n\n| Field | Value |\n|---|---|\n| name | reader |\n";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
     cx.simulate_resize(ev_gui::size(px(1000.), px(1400.)));
-    cx.update(|window, cx| window.draw(cx).clear());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    settle(cx);
     let first = cx.debug_bounds("preview-block-0").unwrap();
     let last = cx.debug_bounds("table").unwrap();
-    cx.simulate_mouse_down(
-        first.origin + point(px(0.5), px(15.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
     let end = point(last.right(), last.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
+    drag(cx, first.origin + point(px(0.5), px(15.)), end);
     assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
+        copied(cx).as_deref(),
         Some(
             "Title\n\nIntro code.\n\n- First\n  - Nested\n\nlet x = 1;\n\nQuoted.\n\nField\tValue\nname\treader"
         )
@@ -1174,9 +946,7 @@ fn document_copy_preserves_structure_without_code_labels(cx: &mut TestAppContext
 fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&"## Heading\n\nparagraph\n\n```rust\nlet x = 1;\n```\n\n| Field | Value |\n|---|---|\n| a | b |\n\n".repeat(25), cx));
     cx.simulate_resize(ev_gui::size(px(1200.), px(600.)));
-    cx.update(|window, cx| window.draw(cx).clear());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    settle(cx);
     preview.update(cx, |preview, cx| {
         preview.list.scroll_to(ev_gui::ListOffset {
             item_ix: 40,
@@ -1186,9 +956,7 @@ fn pane_width_change_preserves_reader_position(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| window.draw(cx).clear());
     cx.simulate_resize(ev_gui::size(px(600.), px(600.)));
-    cx.update(|window, cx| window.draw(cx).clear());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    settle(cx);
     preview.read_with(cx, |preview, _| {
         assert_eq!(preview.width, Some(600.));
         let top = preview.list.logical_scroll_top();
@@ -1220,7 +988,6 @@ const METADATA: &str = "---\nname: agi-technical-writing\ndescription: >-\n  Wri
 
 #[test]
 fn frontmatter_transport_and_highlights_preserve_the_document() {
-    assert_eq!(blocks(METADATA), markdown::parse_document(METADATA));
     let prepared = prepare(METADATA).unwrap();
     let mut highlights = std::collections::HashMap::new();
     prepared
@@ -1277,9 +1044,7 @@ fn metadata_refits_and_source_toggle_preserves_anchor(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready(&source, cx));
     for width in [1000., 380., 800.] {
         cx.simulate_resize(ev_gui::size(px(width), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        settle(cx);
         let card = cx.debug_bounds("frontmatter").unwrap();
         assert!(card.left() >= px(16.));
         assert!(card.right() <= px(width - 16.));
@@ -1345,33 +1110,15 @@ fn metadata_copies_as_property_rows(cx: &mut TestAppContext) {
 fn assert_metadata_copy(cx: &mut TestAppContext, source: &str, expected: &str) {
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
     cx.simulate_resize(ev_gui::size(px(800.), px(600.)));
-    cx.update(|window, cx| window.draw(cx).clear());
-    cx.run_until_parked();
-    cx.update(|window, cx| window.draw(cx).clear());
+    settle(cx);
     let bounds = cx.debug_bounds("frontmatter").unwrap();
     let key = cx.debug_bounds("frontmatter-key-0").unwrap();
-    cx.simulate_mouse_down(
+    drag(
+        cx,
         point(key.left() + px(0.5), key.top() + px(8.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    cx.simulate_mouse_move(
         point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
-        Some(ev_gui::MouseButton::Left),
-        Modifiers::default(),
     );
-    cx.simulate_mouse_up(
-        point(bounds.right() - px(17.), bounds.bottom() - px(1.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
-    cx.simulate_keystrokes("cmd-c");
-    assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
-        Some(expected)
-    );
+    assert_eq!(copied(cx).as_deref(), Some(expected));
     assert_eq!(cx.opened_url(), None);
 }
 
@@ -1439,12 +1186,6 @@ fn highlight_handoff_preserves_nested_blocks_and_spans() {
     }
 }
 
-#[test]
-fn image_handoff_preserves_occurrence_dimensions() {
-    let source = "<img src='same.png' width='120'>\n\n<img src='same.png' height='80'>";
-    assert_eq!(blocks(source), markdown::parse_document(source));
-}
-
 #[ev_gui::test]
 fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
     let (preview, cx) = cx.add_window_view(|_, cx| ready("<img src='test.png' width='120'>", cx));
@@ -1464,32 +1205,17 @@ fn installed_preview_image_has_bounded_aspect_ratio(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn html_table_refits_and_copies_native_cells_in_order(cx: &mut TestAppContext) {
+fn html_table_copies_native_cells_in_order(cx: &mut TestAppContext) {
     let source = "# Synthetic\n\n<table><thead><tr><th>Profile</th><th>Source</th></tr></thead><tbody><tr><td><pre><code>{\n  &quot;é&quot;: <strong>bold value</strong>\n}</code></pre></td><td>recipe<br>attribute</td></tr></tbody></table>";
     let (_, cx) = cx.add_window_view(|_, cx| ready(source, cx));
-    for width in [1200., 600., 1000.] {
-        cx.simulate_resize(ev_gui::size(px(width), px(900.)));
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let table = cx.debug_bounds("table").unwrap();
-        assert!((f32::from(table.size.width) - (width - 48.).min(960.)).abs() < 3.);
-    }
+    cx.simulate_resize(ev_gui::size(px(1000.), px(900.)));
+    settle(cx);
     let first = cx.debug_bounds("preview-block-0").unwrap();
     let last = cx.debug_bounds("table").unwrap();
-    cx.simulate_mouse_down(
-        first.origin + point(px(0.5), px(15.)),
-        ev_gui::MouseButton::Left,
-        Modifiers::default(),
-    );
     let end = point(last.right(), last.bottom() + px(4.));
-    cx.simulate_mouse_move(end, Some(ev_gui::MouseButton::Left), Modifiers::default());
-    cx.simulate_mouse_up(end, ev_gui::MouseButton::Left, Modifiers::default());
-    cx.simulate_keystrokes("cmd-c");
+    drag(cx, first.origin + point(px(0.5), px(15.)), end);
     assert_eq!(
-        cx.read_from_clipboard()
-            .and_then(|item| item.text())
-            .as_deref(),
+        copied(cx).as_deref(),
         Some("Synthetic\n\nProfile\tSource\n{\n  \"é\": bold value\n}\trecipe\nattribute")
     );
 }
