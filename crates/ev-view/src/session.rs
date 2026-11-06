@@ -151,12 +151,7 @@ pub struct SessionView {
     latest_jump: Cell<Option<(u64, u8)>>,
     feed_search: Option<search_ui::State>,
     feed_focus: ev_gui::FocusHandle,
-    search_follow: Rc<Cell<bool>>,
-    search_restore: Option<(search_ui::Reading, u64)>,
-    search_generation: u64,
-    search_restore_epoch: u64,
-    search_ranges: RefCell<search_drawing::Ranges>,
-    search_reveal_attempts: u8,
+    search: search_ui::Tracking,
     /// The move answer columns ask of the list, to keep the reader's
     /// place as they measure blocks above the view.
     shift: crate::markdown::column::Pending,
@@ -463,7 +458,6 @@ impl SessionView {
         let list = ListState::new(0, ListAlignment::Top, px(400.));
         let at_tail = Rc::new(Cell::new(false));
         let scroll_intent_generation = Cell::new(0);
-        let search_follow = Rc::new(Cell::new(false));
         let stream_anchor = Rc::new(Cell::new(None));
         let editor = cx.new(|cx| Editor::new(PLACEHOLDER, cx).composer().with_images());
         let asking = Asking::new(cx);
@@ -505,12 +499,7 @@ impl SessionView {
             latest_jump: Cell::new(None),
             feed_search: None,
             feed_focus: cx.focus_handle(),
-            search_follow,
-            search_restore: None,
-            search_generation: 0,
-            search_restore_epoch: 0,
-            search_ranges: RefCell::default(),
-            search_reveal_attempts: 0,
+            search: search_ui::Tracking::default(),
             shift: Rc::default(),
             stream_anchor,
             svg_revision: Cell::new(0),

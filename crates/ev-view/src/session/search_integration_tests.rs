@@ -82,7 +82,7 @@ fn settle(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
         let ready = view.read_with(cx, |view, _| {
             view.feed_search.as_ref().is_none_or(|state| {
                 state.results.as_ref().is_some_and(|results| {
-                    results.accepts(view.search_generation, state.sources.revision())
+                    results.accepts(view.search.generation, state.sources.revision())
                 })
             })
         });
@@ -115,7 +115,7 @@ fn deferred_search_reveal_yields_to_new_scroll_intent(cx: &mut TestAppContext) {
             let state = view.feed_search.as_mut().unwrap();
             state.reveal.set(Some(bounds));
             state.pending_reveal = true;
-            view.search_reveal_attempts = 0;
+            view.search.reveal_attempts = 0;
             view.prepare_search_reveal(window, cx);
             // manual input can arrive before the deferred reveal runs.
             view.scroll_intent_generation
@@ -129,7 +129,7 @@ fn deferred_search_reveal_yields_to_new_scroll_intent(cx: &mut TestAppContext) {
             (after.item_ix, after.offset_in_item),
             (before.item_ix, before.offset_in_item)
         );
-        assert_eq!(view.search_reveal_attempts, 0, "stale reveal must not run");
+        assert_eq!(view.search.reveal_attempts, 0, "stale reveal must not run");
         assert!(!view.feed_search.as_ref().unwrap().pending_reveal);
     });
 }
@@ -527,9 +527,9 @@ fn feed_search_live_updates_do_not_cancel_a_pending_reading_restore(cx: &mut Tes
     settle(&view, cx);
     cx.update(|window, cx| view.update(cx, |view, cx| {
         view.cancel_feed_search(cx);
-        assert!(view.search_restore.is_some());
+        assert!(view.search.restore.is_some());
         apply(view, cx, json!({"type":"turn.start","turn_start":{"id":"restore-race"}}));
-        assert!(view.search_restore.is_some());
+        assert!(view.search.restore.is_some());
         view.prepare_search(window, cx);
         apply(view, cx, json!({"type":"message","message":{"role":"user","text":"Concurrent appended content."}}));
     }));

@@ -1,6 +1,6 @@
 //! Ephemeral feed search. The ordinary composer is never edited or replaced.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -61,7 +61,43 @@ pub(super) struct State {
     _results: Task<()>,
 }
 
+/// What a view keeps of its search beyond [`State`], some of it to finish
+/// after the search closes.
+#[derive(Default)]
+pub(super) struct Tracking {
+    pub(super) follow: Cell<bool>,
+    pub(super) restore: Option<(Reading, u64)>,
+    pub(super) generation: u64,
+    restore_epoch: u64,
+    pub(super) ranges: RefCell<super::search_drawing::Ranges>,
+    pub(super) reveal_attempts: u8,
+}
+
 impl State {
+    fn checkpoint(&self, reading: Reading) -> Checkpoint {
+        Checkpoint {
+            query: self.query.clone(),
+            query_capped: self.query_capped,
+            results: self.results.clone(),
+            active: self.active,
+            reading,
+        }
+    }
+
+    fn begin_edit(&mut self, reading: Reading) {
+        if !self.editing {
+            self.committed = Some(self.checkpoint(reading.clone()));
+            self.edit_origin = reading;
+            self.editing = true;
+        }
+    }
+
+    /// Starts revealing over, as what the last reveal measured is stale.
+    pub(super) fn fresh_reveal(&mut self, pending: bool) {
+        self.reveal = Rc::default();
+        self.pending_reveal = pending;
+    }
+
     pub(super) fn auto_expand_answer(&mut self, key: super::Key) {
         self.original.folds.latest = Some(key);
         self.original.folds.auto_full.insert(key);
@@ -131,21 +167,11 @@ impl SessionView {
             return false;
         }
         self.mark_latest_unseen();
-        self.search_restore = None;
-        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        self.search.restore = None;
+        self.search.restore_epoch = self.search.restore_epoch.wrapping_add(1);
         let reading = self.search_reading();
         if let Some(state) = self.feed_search.as_mut() {
-            if !state.editing {
-                state.committed = Some(Checkpoint {
-                    query: state.query.clone(),
-                    query_capped: state.query_capped,
-                    results: state.results.clone(),
-                    active: state.active,
-                    reading: reading.clone(),
-                });
-                state.edit_origin = reading;
-                state.editing = true;
-            }
+            state.begin_edit(reading);
             self.refocus = Refocus::Box;
             self.panes.box_changed();
             cx.notify();
@@ -193,7 +219,7 @@ impl SessionView {
             _events: events,
             _results: results,
         });
-        self.search_follow.set(true);
+        self.search.follow.set(true);
         self.at_tail.set(false);
         self.relayout(false);
         self.sync_search_sources(0, true, cx);
@@ -233,8 +259,7 @@ impl SessionView {
                     .results
                     .as_ref()
                     .and_then(|results| results.step(state.active, backwards));
-                state.reveal = Rc::new(Cell::new(None));
-                state.pending_reveal = state.active.is_some();
+                state.fresh_reveal(state.active.is_some());
                 self.search_reveal(cx);
                 cx.notify();
             }
@@ -252,17 +277,7 @@ impl SessionView {
         if state.query == text {
             return;
         }
-        if !state.editing {
-            state.committed = Some(Checkpoint {
-                query: state.query.clone(),
-                query_capped: state.query_capped,
-                results: state.results.clone(),
-                active: state.active,
-                reading: reading.clone(),
-            });
-            state.edit_origin = reading;
-            state.editing = true;
-        }
+        state.begin_edit(reading);
         let query = search::Query::new(&text);
         state.query_capped = query.capped;
         if query.capped {
@@ -272,8 +287,8 @@ impl SessionView {
         }
         state.query = query.text;
         state.intent = Intent::Preview;
-        self.search_restore = None;
-        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
+        self.search.restore = None;
+        self.search.restore_epoch = self.search.restore_epoch.wrapping_add(1);
         self.submit_feed_search(cx);
     }
 
@@ -281,16 +296,15 @@ impl SessionView {
         let Some(state) = self.feed_search.as_mut() else {
             return;
         };
-        self.search_generation = self.search_generation.wrapping_add(1);
-        state.reveal = Rc::new(Cell::new(None));
+        self.search.generation = self.search.generation.wrapping_add(1);
         if state.pending_reveal && state.intent == Intent::None {
             state.intent = Intent::Resume;
         }
-        state.pending_reveal = false;
+        state.fresh_reveal(false);
         state.worker.submit(
             state
                 .sources
-                .request(self.search_generation, search::Query::new(&state.query)),
+                .request(self.search.generation, search::Query::new(&state.query)),
         );
         cx.notify();
     }
@@ -299,7 +313,7 @@ impl SessionView {
         let Some(state) = self.feed_search.as_mut() else {
             return;
         };
-        if !result.accepts(self.search_generation, state.sources.revision()) {
+        if !result.accepts(self.search.generation, state.sources.revision()) {
             return;
         }
         let old_hit = state
@@ -337,10 +351,9 @@ impl SessionView {
             state.active.and_then(|at| result.hits.get(at)),
         );
         state.results = Some(Rc::new(result));
-        state.reveal = Rc::new(Cell::new(None));
-        state.pending_reveal = reveal && state.active.is_some();
+        state.fresh_reveal(reveal && state.active.is_some());
         if state.active.is_none() && preview {
-            self.search_restore = Some((
+            self.search.restore = Some((
                 state.edit_origin.clone(),
                 self.scroll_intent_generation.get(),
             ));
@@ -374,13 +387,7 @@ impl SessionView {
         }
         state.editing = false;
         state.focus = Some(self.feed_focus.clone());
-        state.committed = Some(Checkpoint {
-            query: state.query.clone(),
-            query_capped: state.query_capped,
-            results: state.results.clone(),
-            active: state.active,
-            reading,
-        });
+        state.committed = Some(state.checkpoint(reading));
         // a scan may still be pending when Enter confirms the query.
         self.submit_feed_search(cx);
         self.panes.box_changed();
@@ -388,15 +395,14 @@ impl SessionView {
     }
 
     pub(super) fn cancel_feed_search(&mut self, cx: &mut Context<Self>) {
-        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
-        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search.restore_epoch = self.search.restore_epoch.wrapping_add(1);
+        self.search.generation = self.search.generation.wrapping_add(1);
         self.shift.borrow_mut().take();
         let Some(mut state) = self.feed_search.take() else {
             return;
         };
-        state.worker.cancel(self.search_generation);
-        state.reveal = Rc::new(Cell::new(None));
-        state.pending_reveal = false;
+        state.worker.cancel(self.search.generation);
+        state.fresh_reveal(false);
         if state.editing
             && let Some(checkpoint) = state.committed.take()
         {
@@ -407,7 +413,7 @@ impl SessionView {
                 .update(cx, |editor, cx| editor.set_text(&checkpoint.query, cx));
             state.results.clone_from(&checkpoint.results);
             state.active = checkpoint.active;
-            self.search_restore = Some((
+            self.search.restore = Some((
                 checkpoint.reading.clone(),
                 self.scroll_intent_generation.get(),
             ));
@@ -418,11 +424,11 @@ impl SessionView {
             state.worker.submit(
                 state
                     .sources
-                    .request(self.search_generation, search::Query::new(&state.query)),
+                    .request(self.search.generation, search::Query::new(&state.query)),
             );
             self.feed_search = Some(state);
         } else {
-            self.search_restore = Some((state.original, self.scroll_intent_generation.get()));
+            self.search.restore = Some((state.original, self.scroll_intent_generation.get()));
             self.refocus = super::naming::Refocus::Box;
         }
         self.relayout(false);
@@ -434,13 +440,13 @@ impl SessionView {
         if self.feed_search.is_none() {
             return;
         }
-        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search.generation = self.search.generation.wrapping_add(1);
         if let Some(state) = self.feed_search.take() {
-            state.worker.cancel(self.search_generation);
+            state.worker.cancel(self.search.generation);
         }
-        self.search_restore = None;
-        self.search_restore_epoch = self.search_restore_epoch.wrapping_add(1);
-        self.search_follow.set(false);
+        self.search.restore = None;
+        self.search.restore_epoch = self.search.restore_epoch.wrapping_add(1);
+        self.search.follow.set(false);
         self.at_tail.set(false);
         self.shift.borrow_mut().take();
         self.refocus = super::naming::Refocus::Box;
@@ -501,12 +507,12 @@ impl SessionView {
         {
             focus.focus(window);
         }
-        let Some((reading, generation)) = self.search_restore.take() else {
+        let Some((reading, generation)) = self.search.restore.take() else {
             return;
         };
         if generation != self.scroll_intent_generation.get() {
             if self.feed_search.is_none() {
-                self.search_follow.set(false);
+                self.search.follow.set(false);
             }
             return;
         }
@@ -514,16 +520,16 @@ impl SessionView {
         self.folds = reading.folds.clone();
         self.sync_children(cx);
         self.relayout(false);
-        let epoch = self.search_restore_epoch;
+        let epoch = self.search.restore_epoch;
         let view = cx.weak_entity();
         // restore after this frame measures the composer, not a platform display tick.
         cx.defer(move |cx| {
             let _ = view.update(cx, |view, cx| {
-                if epoch != view.search_restore_epoch {
+                if epoch != view.search.restore_epoch {
                     return;
                 }
                 if view.feed_search.is_none() {
-                    view.search_follow.set(false);
+                    view.search.follow.set(false);
                 }
                 if view.scroll_intent_generation.get() != generation {
                     return;
@@ -544,7 +550,7 @@ impl SessionView {
                 view.shift.borrow_mut().take();
                 if view.feed_search.is_none() {
                     view.at_tail.set(false);
-                    view.search_follow.set(false);
+                    view.search.follow.set(false);
                 }
                 cx.notify();
             });
@@ -611,7 +617,7 @@ impl SessionView {
         }
         let state = self.feed_search.as_ref()?;
         let current = state.results.as_ref().is_some_and(|results| {
-            results.accepts(self.search_generation, state.sources.revision())
+            results.accepts(self.search.generation, state.sources.revision())
         });
         if !state.editing
             || (current
@@ -635,7 +641,7 @@ impl SessionView {
         let Some(result) = state
             .results
             .as_ref()
-            .filter(|result| result.accepts(self.search_generation, state.sources.revision()))
+            .filter(|result| result.accepts(self.search.generation, state.sources.revision()))
         else {
             return if state.query.is_empty() {
                 "this chat".into()

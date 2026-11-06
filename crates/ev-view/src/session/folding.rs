@@ -67,7 +67,7 @@ impl SessionView {
         if let Some(search) = &mut self.feed_search {
             search.auto_expand_answer(key);
         }
-        if let Some((reading, _)) = &mut self.search_restore {
+        if let Some((reading, _)) = &mut self.search.restore {
             reading.folds.latest = Some(key);
             reading.folds.auto_full.insert(key);
         }

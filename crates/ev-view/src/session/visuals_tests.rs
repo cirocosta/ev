@@ -965,12 +965,12 @@ fn deferred_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
                 view.find_feed(&super::FindFeed, window, cx);
                 view.cancel_feed_search(cx);
                 view.prepare_search(window, cx);
-                assert!(view.search_follow.get());
+                assert!(view.search.follow.get());
             });
         }
     });
     view.read_with(cx, |view, _| {
-        assert!(!view.search_follow.get());
+        assert!(!view.search.follow.get());
         assert!(!view.at_tail.get());
     });
 }
@@ -992,14 +992,14 @@ fn pending_search_exit_cannot_override_upward_intent(cx: &mut TestAppContext) {
             view.update(cx, |view, cx| {
                 view.find_feed(&super::FindFeed, window, cx);
                 view.cancel_feed_search(cx);
-                assert!(view.search_follow.get());
+                assert!(view.search.follow.get());
             });
         } else {
             view.update(cx, |view, cx| view.prepare_search(window, cx));
         }
     });
     view.read_with(cx, |view, _| {
-        assert!(!view.search_follow.get());
+        assert!(!view.search.follow.get());
         assert!(!view.at_tail.get());
     });
 }
@@ -1027,7 +1027,7 @@ fn upward_intent_during_search_is_sticky_after_search_exit(cx: &mut TestAppConte
         });
     });
     view.read_with(cx, |view, _| {
-        assert!(!view.search_follow.get());
+        assert!(!view.search.follow.get());
         assert!(!view.at_tail.get());
     });
 }

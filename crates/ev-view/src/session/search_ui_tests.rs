@@ -84,7 +84,7 @@ fn cancel_edit_restores_committed_query_and_rejects_stale_results(cx: &mut TestA
         let editor = view.feed_search.as_ref().unwrap().editor.clone();
         editor.update(cx, |editor, cx| editor.set_text("discarded", cx));
         view.preview_feed_search(cx);
-        let old_generation = view.search_generation;
+        let old_generation = view.search.generation;
         view.cancel_feed_search(cx);
         let revision = view.feed_search.as_ref().unwrap().sources.revision();
         view.accept_feed_search(
@@ -101,7 +101,7 @@ fn cancel_edit_restores_committed_query_and_rejects_stale_results(cx: &mut TestA
         assert!(!state.editing);
         assert_eq!(state.query, "kept");
         assert_eq!(state.editor.read(cx).text(), "kept");
-        assert!(view.search_restore.is_some());
+        assert!(view.search.restore.is_some());
     });
 }
 
@@ -113,7 +113,7 @@ fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
         let revision = view.feed_search.as_ref().unwrap().sources.revision();
         view.accept_feed_search(
             search::Results {
-                generation: view.search_generation,
+                generation: view.search.generation,
                 revision,
                 query: search::Query::new("missing"),
                 hits: vec![],
@@ -124,7 +124,7 @@ fn no_match_keeps_editing_and_restores_fixed_origin(cx: &mut TestAppContext) {
         let state = view.feed_search.as_ref().unwrap();
         assert!(state.editing);
         assert!(state.active.is_none());
-        assert!(view.search_restore.is_some());
+        assert!(view.search.restore.is_some());
     });
 }
 

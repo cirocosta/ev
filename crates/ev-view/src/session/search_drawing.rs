@@ -1,7 +1,6 @@
 //! Search decoration and occurrence reveal without changing transcript height keys.
 
 use std::{
-    cell::Cell,
     collections::HashMap,
     hash::{Hash, Hasher},
     ops::Range,
@@ -60,7 +59,7 @@ impl SessionView {
     pub(super) fn search_hit(&self) -> Option<&Hit> {
         let state = self.feed_search.as_ref()?;
         let results = state.results.as_ref()?;
-        if !results.accepts(self.search_generation, state.sources.revision()) {
+        if !results.accepts(self.search.generation, state.sources.revision()) {
             return None;
         }
         results.hits.get(state.active?)
@@ -69,10 +68,10 @@ impl SessionView {
     fn search_ranges(&self, id: DocumentId) -> Option<LeafRanges> {
         let state = self.feed_search.as_ref()?;
         let results = state.results.as_ref()?;
-        if !results.accepts(self.search_generation, state.sources.revision()) {
+        if !results.accepts(self.search.generation, state.sources.revision()) {
             return None;
         }
-        let mut cache = self.search_ranges.borrow_mut();
+        let mut cache = self.search.ranges.borrow_mut();
         if cache.generation != results.generation {
             let mut grouped: HashMap<DocumentId, Vec<(usize, Range<usize>)>> = HashMap::new();
             for hit in &results.hits {
@@ -181,10 +180,9 @@ impl SessionView {
             });
         }
         if let Some(state) = &mut self.feed_search {
-            state.reveal = Rc::new(Cell::new(None));
-            state.pending_reveal = true;
+            state.fresh_reveal(true);
         }
-        self.search_reveal_attempts = 0;
+        self.search.reveal_attempts = 0;
         cx.notify();
     }
 
@@ -210,7 +208,7 @@ impl SessionView {
         }
         state.pending_reveal = false;
         let reveal = state.reveal.clone();
-        let generation = self.search_generation;
+        let generation = self.search.generation;
         let intent_generation = self.scroll_intent_generation.get();
         let view = cx.weak_entity();
         let viewport = self.list.viewport_bounds();
@@ -222,7 +220,7 @@ impl SessionView {
         // deferred effects run after this frame has painted its text layouts.
         cx.defer(move |cx| {
             let _ = view.update(cx, |view, cx| {
-                if generation != view.search_generation
+                if generation != view.search.generation
                     || view
                         .feed_search
                         .as_ref()
@@ -238,7 +236,7 @@ impl SessionView {
                     return;
                 }
                 let bounds = reveal.take();
-                view.search_reveal_attempts += 1;
+                view.search.reveal_attempts += 1;
                 let delta = bounds.map(|bounds| bounds.top() - center);
                 let moved = delta.is_some_and(|delta| {
                     if delta.abs() <= px(24.) {
@@ -255,7 +253,7 @@ impl SessionView {
                     });
                     true
                 });
-                let retry = (bounds.is_none() || moved) && view.search_reveal_attempts < 4;
+                let retry = (bounds.is_none() || moved) && view.search.reveal_attempts < 4;
                 if let Some(state) = &mut view.feed_search {
                     state.pending_reveal = retry;
                 }
