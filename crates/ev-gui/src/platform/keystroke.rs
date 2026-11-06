@@ -249,11 +249,6 @@ impl KeybindingKeystroke {
     pub fn key(&self) -> &str {
         &self.inner.key
     }
-
-    /// Produces a representation of this key that Parse can understand.
-    pub fn unparse(&self) -> String {
-        unparse(&self.inner.modifiers, &self.inner.key)
-    }
 }
 
 fn is_printable_key(key: &str) -> bool {
@@ -365,15 +360,6 @@ impl Modifiers {
         }
     }
 
-    /// Returns how many modifier keys are pressed.
-    pub fn number_of_modifiers(&self) -> u8 {
-        self.control as u8
-            + self.alt as u8
-            + self.shift as u8
-            + self.platform as u8
-            + self.function as u8
-    }
-
     /// Returns [`Modifiers`] with no modifiers.
     pub fn none() -> Modifiers {
         Default::default()
@@ -383,22 +369,6 @@ impl Modifiers {
     pub fn command() -> Modifiers {
         Modifiers {
             platform: true,
-            ..Default::default()
-        }
-    }
-
-    /// Returns [`Modifiers`] with just control.
-    pub fn control() -> Modifiers {
-        Modifiers {
-            control: true,
-            ..Default::default()
-        }
-    }
-
-    /// Returns [`Modifiers`] with just alt.
-    pub fn alt() -> Modifiers {
-        Modifiers {
-            alt: true,
             ..Default::default()
         }
     }

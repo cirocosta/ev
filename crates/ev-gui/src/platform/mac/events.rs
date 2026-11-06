@@ -284,7 +284,6 @@ impl PlatformInput {
                             window_height - px(native_event.locationInWindow().y as f32),
                         ),
 
-                        pressed_button: None,
                         modifiers: read_modifiers(native_event),
                     })
                 }),

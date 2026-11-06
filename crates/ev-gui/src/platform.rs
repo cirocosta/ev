@@ -30,7 +30,6 @@ use std::{
     sync::Arc,
 };
 use strum::EnumIter;
-use uuid::Uuid;
 
 pub use app_menu::*;
 pub use keystroke::*;
@@ -99,10 +98,6 @@ pub(crate) trait Platform: 'static {
 pub trait PlatformDisplay: Send + Sync + Debug {
     /// Get the ID for this display
     fn id(&self) -> DisplayId;
-
-    /// Returns a stable identifier for this display that can be persisted and used
-    /// across system restarts.
-    fn uuid(&self) -> Result<Uuid>;
 
     /// Get the bounds for this display
     fn bounds(&self) -> Bounds<Pixels>;
@@ -240,12 +235,7 @@ pub(crate) trait PlatformTextSystem: Send + Sync {
 
 pub(crate) struct NoopTextSystem;
 
-impl NoopTextSystem {
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self
-    }
-}
+impl NoopTextSystem {}
 
 impl PlatformTextSystem for NoopTextSystem {
     fn add_fonts(&self, _fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -393,6 +383,7 @@ pub(crate) trait PlatformAtlas: Send + Sync {
     fn remove(&self, key: &AtlasKey);
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct AtlasTextureList<T> {
     textures: Vec<Option<T>>,
     free_list: Vec<usize>,
@@ -416,12 +407,6 @@ impl<T> ops::Index<usize> for AtlasTextureList<T> {
 }
 
 impl<T> AtlasTextureList<T> {
-    #[allow(unused)]
-    fn drain(&mut self) -> std::vec::Drain<'_, Option<T>> {
-        self.free_list.clear();
-        self.textures.drain(..)
-    }
-
     #[allow(dead_code)]
     fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
         self.textures.iter_mut().flatten()
@@ -743,11 +728,6 @@ impl WindowBounds {
             WindowBounds::Fullscreen(bounds) => *bounds,
         }
     }
-
-    /// Creates a new window bounds that centers the window on the screen.
-    pub fn centered(size: Size<Pixels>, cx: &App) -> Self {
-        WindowBounds::Windowed(Bounds::centered(None, size, cx))
-    }
 }
 
 impl Default for WindowOptions {
@@ -850,21 +830,6 @@ pub enum PromptButton {
 }
 
 impl PromptButton {
-    /// Create a button with label
-    pub fn new(label: impl Into<SharedString>) -> Self {
-        PromptButton::Other(label.into())
-    }
-
-    /// Create an Ok button
-    pub fn ok(label: impl Into<SharedString>) -> Self {
-        PromptButton::Ok(label.into())
-    }
-
-    /// Create a Cancel button
-    pub fn cancel(label: impl Into<SharedString>) -> Self {
-        PromptButton::Cancel(label.into())
-    }
-
     #[allow(dead_code)]
     pub(crate) fn is_cancel(&self) -> bool {
         matches!(self, PromptButton::Cancel(_))
@@ -1032,11 +997,6 @@ impl ClipboardItem {
         if any_entries { Some(answer) } else { None }
     }
 
-    /// Get the item's entries
-    pub fn entries(&self) -> &[ClipboardEntry] {
-        &self.entries
-    }
-
     /// Get owned versions of the item's entries
     pub fn into_entries(self) -> impl Iterator<Item = ClipboardEntry> {
         self.entries.into_iter()
@@ -1128,11 +1088,6 @@ impl Hash for Image {
 }
 
 impl Image {
-    /// An empty image containing no data
-    pub fn empty() -> Self {
-        Self::from_bytes(ImageFormat::Png, Vec::new())
-    }
-
     /// Create an image from a format and bytes
     pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
         Self {
@@ -1140,21 +1095,6 @@ impl Image {
             format,
             bytes,
         }
-    }
-
-    /// Get this image's ID
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    /// Get the format of the clipboard image
-    pub fn format(&self) -> ImageFormat {
-        self.format
-    }
-
-    /// Get the raw bytes of the clipboard image
-    pub fn bytes(&self) -> &[u8] {
-        self.bytes.as_slice()
     }
 }
 
@@ -1168,11 +1108,6 @@ impl ClipboardString {
     /// Create a new clipboard string with the given text
     pub fn new(text: String) -> Self {
         Self { text }
-    }
-
-    /// Get the text of the clipboard string
-    pub fn text(&self) -> &String {
-        &self.text
     }
 }
 

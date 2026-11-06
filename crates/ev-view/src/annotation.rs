@@ -393,7 +393,7 @@ impl Editor {
             }
         }));
         let weak = cx.weak_entity();
-        self.focus_loss = Some(window.on_focus_out(&self.focus, cx, move |_, _, cx| {
+        self.focus_loss = Some(window.on_focus_out(&self.focus, cx, move |_, cx| {
             let _ = weak.update(cx, Self::cancel_stroke);
         }));
     }

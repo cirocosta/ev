@@ -224,9 +224,6 @@ impl WindowFocusEvent {
     }
 }
 
-/// This is provided when subscribing for `Window::on_focus_out` events.
-pub struct FocusOutEvent {}
-
 slotmap::new_key_type! {
     /// A globally unique identifier for a focusable element.
     pub struct FocusId;
@@ -3021,13 +3018,13 @@ impl Window {
         &mut self,
         handle: &FocusHandle,
         cx: &mut App,
-        mut listener: impl FnMut(FocusOutEvent, &mut Window, &mut App) + 'static,
+        mut listener: impl FnMut(&mut Window, &mut App) + 'static,
     ) -> Subscription {
         let focus_id = handle.id;
         let (subscription, activate) =
             self.new_focus_listener(Box::new(move |event, window, cx| {
                 if !event.previous_focus_path.is_empty() && event.is_focus_out(focus_id) {
-                    listener(FocusOutEvent {}, window, cx)
+                    listener(window, cx)
                 }
                 true
             }));

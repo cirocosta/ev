@@ -1,14 +1,11 @@
 use crate::{Bounds, DisplayId, Pixels, PlatformDisplay, px, size};
-use anyhow::Result;
 use cocoa::{
     appkit::NSScreen,
     base::{id, nil},
     foundation::{NSDictionary, NSString},
 };
-use core_foundation::uuid::{CFUUIDGetUUIDBytes, CFUUIDRef};
 use core_graphics::display::{CGDirectDisplayID, CGDisplayBounds, CGGetActiveDisplayList};
 use objc::{msg_send, sel, sel_impl};
-use uuid::Uuid;
 
 #[derive(Debug)]
 pub(crate) struct MacDisplay(pub(crate) CGDirectDisplayID);
@@ -59,42 +56,9 @@ impl MacDisplay {
     }
 }
 
-#[link(name = "ApplicationServices", kind = "framework")]
-unsafe extern "C" {
-    fn CGDisplayCreateUUIDFromDisplayID(display: CGDirectDisplayID) -> CFUUIDRef;
-}
-
 impl PlatformDisplay for MacDisplay {
     fn id(&self) -> DisplayId {
         DisplayId(self.0)
-    }
-
-    fn uuid(&self) -> Result<Uuid> {
-        let cfuuid = unsafe { CGDisplayCreateUUIDFromDisplayID(self.0 as CGDirectDisplayID) };
-        anyhow::ensure!(
-            !cfuuid.is_null(),
-            "AppKit returned a null from CGDisplayCreateUUIDFromDisplayID"
-        );
-
-        let bytes = unsafe { CFUUIDGetUUIDBytes(cfuuid) };
-        Ok(Uuid::from_bytes([
-            bytes.byte0,
-            bytes.byte1,
-            bytes.byte2,
-            bytes.byte3,
-            bytes.byte4,
-            bytes.byte5,
-            bytes.byte6,
-            bytes.byte7,
-            bytes.byte8,
-            bytes.byte9,
-            bytes.byte10,
-            bytes.byte11,
-            bytes.byte12,
-            bytes.byte13,
-            bytes.byte14,
-            bytes.byte15,
-        ]))
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
