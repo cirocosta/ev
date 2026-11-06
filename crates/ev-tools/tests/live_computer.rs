@@ -736,6 +736,42 @@ fn same_window_drag(driver: &mut Driver, window: &Value, win: &Value, button: &V
     )
     .unwrap();
     let _ = fs::remove_file(driver.root.join("cancel-drop"));
+    // out-of-window drop rejection: the final waypoint lies beyond the verified
+    // window, so the per-event guard refuses the drop before dispatch; the
+    // ledger snaps the cleanup release back to the anchor and no drop side
+    // effect can occur.
+    let before = state(&driver.root, |_| true);
+    let base_drops = before["drops"].as_u64().unwrap();
+    let base_downs = before["downs"].as_u64().unwrap();
+    let base_ups = before["ups"].as_u64().unwrap();
+    let outside = json!({
+        "x": win["width"].as_f64().unwrap() + 40.0,
+        "y": win["height"].as_f64().unwrap() / 2.0,
+    });
+    let start = center(&button_bounds);
+    let rejected = driver.invoke(
+        json!({"action":"physical_drag","window":window,"space":"window","points":[start,outside]}),
+    );
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["error"]["delivery"], "uncertain");
+    let message = rejected["error"]["message"].as_str().unwrap();
+    assert!(message.contains("guarded drop rejected"), "{rejected}");
+    assert!(
+        message.contains("released at the drag anchor"),
+        "{rejected}"
+    );
+    // move, down, and the out-of-window waypoint landed; the drop never did.
+    assert_eq!(rejected["error"]["posts_delivered"], 3);
+    let after = state(&driver.root, |v| {
+        v["ups"].as_u64().is_some_and(|n| n == base_ups + 1)
+    });
+    assert_eq!(after["downs"].as_u64().unwrap(), base_downs + 1);
+    assert_eq!(after["drops"].as_u64().unwrap(), base_drops);
+    fs::write(
+        driver.root.join("physical-drag-reject-readback.json"),
+        after.to_string(),
+    )
+    .unwrap();
 }
 
 #[cfg(target_os = "linux")]
