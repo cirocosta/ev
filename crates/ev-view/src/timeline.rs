@@ -190,7 +190,7 @@ impl Panel {
             }),
             Hover::Cell(i) => cells(&model.graph, &self.graph_path(&model.graph))
                 .get(i)
-                .map(|c| c.detail.clone()),
+                .map(|c| c.detail(&model.graph)),
         }
     }
 }
@@ -1173,26 +1173,36 @@ fn paint_break(
 
 /// A frame of the flame graph laid out: its row and its share of the
 /// width, from 0 to 1.
-#[derive(Debug, Clone, PartialEq)]
-struct Tile {
-    pub row: usize,
-    pub start: f64,
-    pub end: f64,
-    pub kind: Kind,
-    pub label: String,
-    pub detail: String,
+struct Tile<'a> {
+    row: usize,
+    start: f64,
+    end: f64,
+    frame: &'a Frame,
     /// The frame, by child index from the root.
     path: Vec<usize>,
 }
 
+impl Tile<'_> {
+    /// The line under the graph while the pointer is over the tile.
+    fn detail(&self, root: &Frame) -> String {
+        #[allow(clippy::cast_precision_loss)]
+        let share = self.frame.ms as f64 * 100. / root.ms.max(1) as f64;
+        format!(
+            "{} · {} aggregate calls · {} inclusive · {share:.0}% of shown work",
+            self.frame.label,
+            theme::duration(self.frame.ms),
+            theme::duration(self.frame.inclusive_ms)
+        )
+    }
+}
+
 /// Lays the graph out from the frame at `path`: the frames above it full
 /// width, then everything under it by its share of its time.
-fn cells(root: &Frame, path: &[usize]) -> Vec<Tile> {
+fn cells<'a>(root: &'a Frame, path: &[usize]) -> Vec<Tile<'a>> {
     let mut out = Vec::new();
     let mut frame = root;
-    let total = root.ms.max(1);
     for depth in 0..=path.len() {
-        out.push(cell(frame, depth, (0., 1.), total, &path[..depth]));
+        out.push(cell(frame, depth, (0., 1.), &path[..depth]));
         if let Some(next) = path.get(depth).and_then(|&i| frame.children.get(i)) {
             frame = next;
         } else {
@@ -1201,36 +1211,26 @@ fn cells(root: &Frame, path: &[usize]) -> Vec<Tile> {
     }
     let depth = out.len() - 1;
     let mut trail = path[..depth].to_vec();
-    lay(frame, depth, (0., 1.), total, &mut trail, &mut out);
+    lay(frame, depth, (0., 1.), &mut trail, &mut out);
     out
 }
 
-fn cell(frame: &Frame, row: usize, (start, end): (f64, f64), total: i64, path: &[usize]) -> Tile {
-    #[allow(clippy::cast_precision_loss)]
-    let share = frame.ms as f64 * 100. / total as f64;
+fn cell<'a>(frame: &'a Frame, row: usize, (start, end): (f64, f64), path: &[usize]) -> Tile<'a> {
     Tile {
         row,
         start,
         end,
-        kind: frame.kind,
-        label: frame.label.clone(),
-        detail: format!(
-            "{} · {} aggregate calls · {} inclusive · {share:.0}% of shown work",
-            frame.label,
-            theme::duration(frame.ms),
-            theme::duration(frame.inclusive_ms)
-        ),
+        frame,
         path: path.to_vec(),
     }
 }
 
-fn lay(
-    frame: &Frame,
+fn lay<'a>(
+    frame: &'a Frame,
     row: usize,
     (start, end): (f64, f64),
-    total: i64,
     path: &mut Vec<usize>,
-    out: &mut Vec<Tile>,
+    out: &mut Vec<Tile<'a>>,
 ) {
     let mut at = start;
     #[allow(clippy::cast_precision_loss)]
@@ -1239,9 +1239,9 @@ fn lay(
         #[allow(clippy::cast_precision_loss)]
         let to = at + child.ms as f64 * per_ms;
         path.push(i);
-        out.push(cell(child, row + 1, (at, to), total, path));
+        out.push(cell(child, row + 1, (at, to), path));
         if to - at > 1e-4 {
-            lay(child, row + 1, (at, to), total, path, out);
+            lay(child, row + 1, (at, to), path, out);
         }
         path.pop();
         at = to;
@@ -1264,7 +1264,8 @@ fn paint_graph(
             continue;
         }
         let hovered = hover == Some(Hover::Cell(index));
-        paint_span(b, c.row, (x0, x1), c.kind, &c.label, hovered, window, cx);
+        let Frame { kind, label, .. } = c.frame;
+        paint_span(b, c.row, (x0, x1), *kind, label, hovered, window, cx);
     }
 }
 
@@ -1349,14 +1350,14 @@ mod tests {
             ],
         );
         let all = cells(&root, &[]);
-        let b = all.iter().find(|c| c.label == "b").unwrap();
+        let b = all.iter().find(|c| c.frame.label == "b").unwrap();
         assert_eq!((b.row, b.path.as_slice()), (1, &[1][..]));
         assert!((b.start - 0.6).abs() < 1e-9 && (b.end - 1.).abs() < 1e-9);
 
         let zoomed = cells(&root, &[0]);
         let labels: Vec<_> = zoomed
             .iter()
-            .map(|c| (c.label.as_str(), c.row, c.start, c.end))
+            .map(|c| (c.frame.label.as_str(), c.row, c.start, c.end))
             .collect();
         assert_eq!(
             labels,
@@ -1367,7 +1368,7 @@ mod tests {
                 ("y", 2, 0.5, 1.)
             ]
         );
-        assert!(zoomed[1].detail.contains("60% of shown work"));
+        assert!(zoomed[1].detail(&root).contains("60% of shown work"));
     }
 
     #[test]
