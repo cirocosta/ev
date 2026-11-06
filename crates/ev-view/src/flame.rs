@@ -977,14 +977,10 @@ fn tool_detail(tool: &ToolCallItem, ms: i64, cwd: &str) -> String {
         && let Some(code) = shell.exit_code
     {
         parts.push(format!("exit {code}"));
-        parts.push(format!(
-            "{} output {}",
+        parts.push(tools::plural(
             shell.output_lines,
-            if shell.output_lines == 1 {
-                "line"
-            } else {
-                "lines"
-            }
+            "output line",
+            "output lines",
         ));
     }
     parts.extend(
@@ -1010,13 +1006,8 @@ fn tool_detail(tool: &ToolCallItem, ms: i64, cwd: &str) -> String {
         }
         if let Some(diff) = &facts.diff {
             parts.push(format!(
-                "{} diff {}{}",
-                diff.hunks.len(),
-                if diff.hunks.len() == 1 {
-                    "hunk"
-                } else {
-                    "hunks"
-                },
+                "{}{}",
+                tools::plural(diff.hunks.len(), "diff hunk", "diff hunks"),
                 if diff.more > 0 { " (more omitted)" } else { "" }
             ));
         }

@@ -487,11 +487,7 @@ fn line(question: &Question, state: &str, color: ev_gui::Rgba) -> Div {
 }
 
 fn asked(n: usize) -> String {
-    if n == 1 {
-        "Asked 1 question".into()
-    } else {
-        format!("Asked {n} questions")
-    }
+    format!("Asked {}", crate::tools::plural(n, "question", "questions"))
 }
 
 /// An answered or withdrawn question as one line; opened, the answers

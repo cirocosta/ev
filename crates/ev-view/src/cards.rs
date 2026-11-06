@@ -2620,7 +2620,6 @@ pub fn recalled(
             format!("{detail} · {gone}")
         };
     }
-    let noun = if n == 1 { "memory" } else { "memories" };
     let line = call_line(ElementId::NamedInteger("recalled".into(), row as u64))
         .on_click(move |_, _, cx| on_toggle(cx))
         .child(chevron(open))
@@ -2628,7 +2627,7 @@ pub fn recalled(
         .child(call_text(
             "memory",
             "Recalled",
-            format!("{n} {noun}"),
+            tools::plural(n, "memory", "memories"),
             theme::muted(),
         ))
         .children(details(vec![(detail, Tone::Faint)]))

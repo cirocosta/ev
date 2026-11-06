@@ -13,6 +13,7 @@ use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
 use crate::theme;
+use crate::tools;
 
 /// Where a goal stands, as its line shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,10 +103,7 @@ pub fn line(goal: &Goal, running: bool, history: bool, view: &Entity<SessionView
                 .text_color(theme::faint())
                 .hover(|b| b.bg(theme::hover()).text_color(theme::text()))
                 .on_click(move |_, _, cx| toggle.update(cx, SessionView::toggle_goal_history))
-                .child(match goal.audits.len() {
-                    1 => "1 verdict".to_string(),
-                    n => format!("{n} verdicts"),
-                })
+                .child(tools::plural(goal.audits.len(), "verdict", "verdicts"))
                 .child(icons::icon(
                     if history {
                         Icon::ChevronDown

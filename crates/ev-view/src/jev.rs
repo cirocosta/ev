@@ -15,6 +15,7 @@ use crate::cards::clickable;
 use crate::icons::{self, Icon};
 use crate::session::SessionView;
 use crate::theme;
+use crate::tools;
 
 /// Jev's verdicts on a session's turns, and what the reader opened.
 #[derive(Debug, Default)]
@@ -359,11 +360,9 @@ fn footnote(v: &Verdict) -> String {
     let mut parts = Vec::new();
     if let Some(e) = &v.evidence {
         let mut read = format!(
-            "Read {} {} and {} tool {}",
-            e.messages,
-            plural(e.messages, "message"),
-            e.tool_results,
-            plural(e.tool_results, "result")
+            "Read {} and {}",
+            tools::plural(e.messages, "message", "messages"),
+            tools::plural(e.tool_results, "tool result", "tool results")
         );
         if e.truncated {
             read.push_str(", some clipped");
@@ -381,14 +380,6 @@ fn footnote(v: &Verdict) -> String {
         ));
     }
     parts.join(" \u{b7} ")
-}
-
-fn plural(n: u32, word: &str) -> String {
-    if n == 1 {
-        word.to_string()
-    } else {
-        format!("{word}s")
-    }
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use ev_protocol::DiffFacts;
 use crate::border;
 use crate::cards;
 use crate::theme;
+use crate::tools;
 
 mod code_line;
 
@@ -636,14 +637,13 @@ fn hunk_line(diff: &Diff, header: &str, section: &str, folded: u64) -> Div {
                 .child(section.to_string()),
         )
         .when(folded > 0, |line| {
-            let lines = if folded == 1 { "line" } else { "lines" };
             line.child(
                 div()
                     .flex_none()
                     .font_family(theme::SANS)
                     .text_xs()
                     .text_color(theme::faint())
-                    .child(format!("{folded} unchanged {lines}")),
+                    .child(tools::plural(folded, "unchanged line", "unchanged lines")),
             )
         })
 }
