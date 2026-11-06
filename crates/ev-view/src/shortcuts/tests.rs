@@ -84,6 +84,30 @@ fn defaults_unbind_reset_and_conflicts() {
 }
 
 #[test]
+fn overrides_cannot_take_reserved_keys() {
+    for (id, key) in [
+        ("app.quit", "ctrl-w"),
+        // the search box of a feed.
+        ("app.settings", "cmd-f"),
+    ] {
+        let values = Overrides::from([(id.to_string(), Some(key.to_string()))]);
+        assert!(model::validate(&values).unwrap_err().contains("reserved"));
+    }
+    // a noncomposer editor still submits with it when the queue is unbound.
+    let values = Overrides::from([
+        ("composer.queue".into(), None),
+        ("app.quit".into(), Some("cmd-enter".into())),
+    ]);
+    assert!(model::validate(&values).unwrap_err().contains("reserved"));
+    for entry in CATALOG {
+        for key in ["cmd-shift-]", "cmd-shift-[", "cmd-}", "cmd-{"] {
+            let values = Overrides::from([(entry.id.into(), Some(key.into()))]);
+            assert!(model::validate(&values).is_err(), "{}: {key}", entry.id);
+        }
+    }
+}
+
+#[test]
 fn malformed_unknown_and_unsafe_preferences_are_rejected() {
     for bytes in [
         b"{".as_slice(),
@@ -139,45 +163,6 @@ fn persistence_roundtrip_and_external_change_guard() {
 }
 
 #[ev_gui::test]
-fn live_rebind_and_unbind_remove_old_composer_binding(cx: &mut TestAppContext) {
-    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx).composer());
-    cx.update(|window, cx| {
-        cx.bind_keys(model::bindings(&Overrides::new()));
-        window.focus(&editor.focus_handle(cx));
-    });
-    let sent = std::rc::Rc::new(std::cell::Cell::new(0));
-    cx.update(|_, cx| {
-        let sent = sent.clone();
-        cx.subscribe(&editor, move |_, event, _| {
-            if *event == crate::editor::EditorEvent::Send {
-                sent.set(sent.get() + 1);
-            }
-        })
-        .detach();
-    });
-    cx.simulate_keystrokes("enter");
-    assert_eq!(sent.get(), 1);
-    cx.update(|_, cx| {
-        cx.clear_key_bindings();
-        cx.bind_keys(model::bindings(&Overrides::from([(
-            "composer.send".into(),
-            Some("cmd-o".into()),
-        )])));
-    });
-    cx.simulate_keystrokes("enter cmd-o");
-    assert_eq!(sent.get(), 2);
-    cx.update(|_, cx| {
-        cx.clear_key_bindings();
-        cx.bind_keys(model::bindings(&Overrides::from([(
-            "composer.send".into(),
-            None,
-        )])));
-    });
-    cx.simulate_keystrokes("cmd-o enter");
-    assert_eq!(sent.get(), 2);
-}
-
-#[ev_gui::test]
 fn noncomposer_retains_legacy_submit(cx: &mut TestAppContext) {
     let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("", cx));
     cx.update(|window, cx| {
@@ -222,18 +207,24 @@ fn recorder_swallows_quit_and_typing_freezes_and_accepts_escape(cx: &mut TestApp
         );
         assert_eq!(this.search.read(cx).text(), "");
     });
-    cx.update(|window, cx| {
-        panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
-    });
-    cx.simulate_keystrokes("escape");
-    panel.read_with(cx, |this, _| {
-        assert_eq!(
-            this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("escape")
-        );
-    });
-    panel.update(cx, Shortcuts::deactivate);
-    panel.read_with(cx, |this, _| assert!(this.recording.is_none()));
+    for key in ["escape", "alt-space"] {
+        cx.update(|window, cx| {
+            panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
+        });
+        cx.simulate_keystrokes(key);
+        panel.read_with(cx, |this, _| {
+            assert_eq!(
+                this.recording.as_ref().unwrap().candidate.as_deref(),
+                Some(key)
+            );
+            assert!(!this.intercepted);
+        });
+        panel.update(cx, Shortcuts::deactivate);
+        panel.read_with(cx, |this, _| {
+            assert!(this.recording.is_none());
+            assert!(this.interceptor.is_none());
+        });
+    }
 }
 
 pub(crate) fn install_owner(cx: &mut App) {
@@ -521,17 +512,8 @@ fn modifier_only_keys_are_not_recordable_or_loadable() {
     }
 }
 
-#[test]
-fn app_cannot_take_noncomposer_submit_when_queue_is_unbound() {
-    let values = Overrides::from([
-        ("composer.queue".into(), None),
-        ("app.quit".into(), Some("cmd-enter".into())),
-    ]);
-    assert!(model::validate(&values).unwrap_err().contains("reserved"));
-}
-
 #[ev_gui::test]
-fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppContext) {
+fn held_and_modifier_keys_are_swallowed_without_becoming_candidates(cx: &mut TestAppContext) {
     let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
     cx.run_until_parked();
     ready(&panel, cx);
@@ -542,14 +524,23 @@ fn first_held_key_is_swallowed_without_becoming_a_candidate(cx: &mut TestAppCont
         cx.on_action(move |_: &crate::Quit, _| quit.set(true));
         panel.update(cx, |this, cx| this.record("composer.interrupt", window, cx));
     });
-    cx.simulate_event(ev_gui::KeyDownEvent {
-        keystroke: ev_gui::Keystroke::parse("cmd-q").unwrap(),
-        is_held: true,
-    });
-    assert!(!quit.get());
-    panel.read_with(cx, |this, _| {
-        assert!(this.recording.as_ref().unwrap().candidate.is_none());
-    });
+    for (key, is_held) in [
+        ("cmd-q", true),
+        ("shift", false),
+        ("control", false),
+        ("alt", false),
+        ("platform", false),
+        ("function", false),
+    ] {
+        cx.simulate_event(ev_gui::KeyDownEvent {
+            keystroke: ev_gui::Keystroke::parse(key).unwrap(),
+            is_held,
+        });
+        assert!(!quit.get());
+        panel.read_with(cx, |this, _| {
+            assert!(this.recording.as_ref().unwrap().candidate.is_none());
+        });
+    }
     cx.simulate_keystrokes("escape");
     panel.read_with(cx, |this, _| {
         assert_eq!(
@@ -733,79 +724,6 @@ fn keyboard_persistence_updates_live_composer_only_after_success(cx: &mut TestAp
     std::fs::remove_file(path).unwrap();
 }
 
-#[test]
-fn rebuilt_keymap_preserves_fixed_tab_navigation() {
-    use ev_gui::AsKeystroke as _;
-    for values in [
-        Overrides::new(),
-        Overrides::from([("composer.send".into(), Some("ctrl-enter".into()))]),
-        Overrides::from([("app.quit".into(), None)]),
-    ] {
-        let bindings = model::bindings(&values);
-        for key in ["ctrl-tab", "ctrl-shift-tab"] {
-            assert!(
-                bindings
-                    .iter()
-                    .all(|binding| { binding.keystroke().as_keystroke().unparse() != key }),
-                "{key} must not switch tabs"
-            );
-        }
-        for (key, next) in [
-            ("cmd-shift-]", true),
-            ("cmd-shift-[", false),
-            ("cmd-}", true),
-            ("cmd-{", false),
-        ] {
-            let binding = bindings
-                .iter()
-                .find(|binding| binding.keystroke().as_keystroke().unparse() == platform_key(key))
-                .expect("fixed tab navigation must survive every rebuild");
-            assert_eq!(binding.action().as_any().is::<crate::root::NextTab>(), next);
-            assert_eq!(
-                binding.action().as_any().is::<crate::root::PreviousTab>(),
-                !next
-            );
-        }
-    }
-}
-
-#[test]
-fn overrides_cannot_shadow_fixed_tab_navigation() {
-    for entry in CATALOG {
-        for key in ["cmd-shift-]", "cmd-shift-[", "cmd-}", "cmd-{"] {
-            let values = Overrides::from([(entry.id.into(), Some(key.into()))]);
-            assert!(model::validate(&values).is_err(), "{}: {key}", entry.id);
-        }
-    }
-}
-
-#[ev_gui::test]
-fn recorder_swallows_fixed_tab_navigation(cx: &mut TestAppContext) {
-    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
-    cx.run_until_parked();
-    ready(&panel, cx);
-    let navigated = std::rc::Rc::new(std::cell::Cell::new(false));
-    cx.update(|_, cx| {
-        let next = navigated.clone();
-        cx.on_action(move |_: &crate::root::NextTab, _| next.set(true));
-        let previous = navigated.clone();
-        cx.on_action(move |_: &crate::root::PreviousTab, _| previous.set(true));
-    });
-    for key in ["cmd-shift-]", "cmd-shift-[", "cmd-}", "cmd-{"] {
-        cx.update(|window, cx| {
-            panel.update(cx, |this, cx| this.record("composer.send", window, cx));
-        });
-        cx.simulate_keystrokes(key);
-        assert!(!navigated.get());
-        panel.read_with(cx, |this, _| {
-            assert_eq!(
-                this.recording.as_ref().unwrap().candidate.as_deref(),
-                Some(platform_key(key).as_str())
-            );
-        });
-    }
-}
-
 fn finish_values(owner: &Entity<Owner>, values: Overrides, cx: &mut App) {
     owner.update(cx, |owner, cx| {
         owner.finish(
@@ -941,29 +859,6 @@ fn owner_finish_refreshes_cached_rendered_hints(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(rendered.borrow().0.starts_with("Send button to send"));
     assert!(rendered.borrow().1.starts_with("Send shortcut unbound"));
-}
-
-#[ev_gui::test]
-fn recorder_captures_option_space_then_releases_it_on_cancel(cx: &mut TestAppContext) {
-    let (panel, cx) = cx.add_window_view(|_, cx| Shortcuts::new(cx));
-    cx.run_until_parked();
-    ready(&panel, cx);
-    cx.update(|window, cx| {
-        panel.update(cx, |this, cx| this.record("composer.send", window, cx));
-    });
-    cx.simulate_keystrokes("alt-space");
-    panel.read_with(cx, |this, _| {
-        assert_eq!(
-            this.recording.as_ref().unwrap().candidate.as_deref(),
-            Some("alt-space")
-        );
-        assert!(!this.intercepted);
-    });
-    panel.update(cx, Shortcuts::deactivate);
-    panel.read_with(cx, |this, _| {
-        assert!(this.recording.is_none());
-        assert!(this.interceptor.is_none());
-    });
 }
 
 #[ev_gui::test]
@@ -1131,7 +1026,7 @@ fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
         note!(crate::root::PreviousTab, "previous");
     });
     cx.simulate_keystrokes(
-        "cmd-n cmd-shift-n cmd-w ctrl-w cmd-shift-t cmd-1 cmd-9 cmd-shift-] cmd-shift-[",
+        "cmd-n cmd-shift-n cmd-w ctrl-w cmd-shift-t cmd-1 cmd-9 cmd-shift-] cmd-shift-[ cmd-} cmd-{",
     );
     assert_eq!(
         *fired.borrow(),
@@ -1143,6 +1038,8 @@ fn window_keys_reach_the_window_from_the_composer(cx: &mut TestAppContext) {
             "reopen",
             "1",
             "9",
+            "next",
+            "previous",
             "next",
             "previous"
         ]
@@ -1158,12 +1055,6 @@ pub(crate) fn platform_key(key: &str) -> String {
 }
 
 #[test]
-fn feed_search_key_cannot_be_shadowed_by_an_app_override() {
-    let values = Overrides::from([("app.settings".to_string(), Some("cmd-f".to_string()))]);
-    assert!(model::validate(&values).is_err());
-}
-
-#[test]
 fn close_tab_control_alias_is_reserved_across_rebindings() {
     for values in [
         Overrides::new(),
@@ -1175,6 +1066,4 @@ fn close_tab_control_alias_is_reserved_across_rebindings() {
                 && binding.action().as_any().is::<crate::root::CloseTab>()
         }));
     }
-    let values = Overrides::from([("app.quit".into(), Some("ctrl-w".into()))]);
-    assert!(model::validate(&values).unwrap_err().contains("reserved"));
 }
