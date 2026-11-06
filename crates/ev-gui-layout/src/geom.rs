@@ -251,13 +251,6 @@ impl<T: Copy> Rect<T> {
 }
 
 impl Rect<f32> {
-    pub const ZERO: Self = Rect {
-        left: 0.,
-        right: 0.,
-        top: 0.,
-        bottom: 0.,
-    };
-
     #[inline]
     pub(crate) fn horizontal(self) -> f32 {
         self.left + self.right

@@ -130,14 +130,6 @@ impl AssetSource for Assets {
             .find(|(n, _)| Some(*n) == name)
             .map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
-
-    fn list(&self, path: &str) -> ev_gui::Result<Vec<SharedString>> {
-        Ok(FILES
-            .iter()
-            .map(|(name, _)| SharedString::from(format!("icons/{name}.svg")))
-            .filter(|p| p.starts_with(path))
-            .collect())
-    }
 }
 
 #[cfg(test)]
