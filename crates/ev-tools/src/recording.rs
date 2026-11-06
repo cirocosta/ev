@@ -23,9 +23,9 @@ const PERSISTENCE_NOTE: &str = "the recording is saved at the path and persists 
 const DISK_NOTE: &str = "a 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800; cost grows with region area";
 
 /// The deadline a recording call may use, from the R5 arithmetic in
-/// [`ev_computer::record::finalize_budget`]: 25 s + 2 s spawn/bounds + 2 s
-/// finalization = 29 s, inside the 30 s `timeout_ms` ceiling with 1 s of
-/// headroom for scheduler noise.
+/// [`ev_computer::record::finalize_budget`]: 24 s duration + 2 s bounds +
+/// 1 s spawn + 2 s finalization = 29 s, inside the 30 s `timeout_ms`
+/// ceiling with 1 s of headroom for scheduler noise.
 #[cfg(target_os = "macos")]
 fn deadline_for(duration_s: u32) -> std::time::Instant {
     std::time::Instant::now() + ev_computer::record::finalize_budget(duration_s)
@@ -440,10 +440,10 @@ impl ToolExtension for RecordingTools {
     fn specs(&self) -> Vec<ToolSpec> {
         vec![spec(
             "record",
-            "Record a region of the main display to a video file and return its envelope. macOS only; Linux replies UNSUPPORTED. region is in screen points; negative, zero-dimension, and off-screen regions are rejected against live display bounds, never clamped. duration is 1..25 s; out-of-policy values are rejected, never clamped. The call is synchronous: it waits for the recording to finalize at its cap (about duration plus 4 s) and never signals the running recorder, so there is no stop; a recording finalizes at its cap even if ev exits. One recording runs at a time; restart after completion. The recording lands in .agi.local/computer-recordings/<session>-<unix-ts>.mov, persists until deleted, and its ignore status is not guaranteed. The envelope is JSON only: the recording is never an attachment. It carries path, size_bytes, requested_cap_s, duration_s, nominal_fps, encoded_frames, and codec from the container; unparsable fields are null with a metadata unparsed note. The region may include unrelated ambient content, and capture can fail without Screen Recording permission. A 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800. Encoded cadence is not compositor refresh; no smoothness claim.",
+            "Record a region of the main display to a video file and return its envelope. macOS only; Linux replies UNSUPPORTED. region is in screen points; negative, zero-dimension, and off-screen regions are rejected against live display bounds, never clamped. duration is 1..24 s; out-of-policy values are rejected, never clamped. The call is synchronous: it waits for the recording to finalize at its cap (about duration plus 2 s after the child spawns) and never signals the running recorder, so there is no stop; a recording finalizes at its cap even if ev exits. One recording runs at a time; restart after completion. The recording lands in .agi.local/computer-recordings/<session>-<unix-ts>.mov, persists until deleted, and its ignore status is not guaranteed. The envelope is JSON only: the recording is never an attachment. It carries path, size_bytes, requested_cap_s, duration_s, nominal_fps, encoded_frames, and codec from the container; unparsable fields are null with a metadata unparsed note. The region may include unrelated ambient content, and capture can fail without Screen Recording permission. A 30 s recording is roughly 2.5 MB at 320x200 points and 40 MB at 1280x800. Encoded cadence is not compositor refresh; no smoothness claim.",
             json!({
                 "region":{"type":"object","description":"screen rectangle in points on the main display; x and y are the top-left corner","properties":{"x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},"width":{"type":"integer","minimum":1},"height":{"type":"integer","minimum":1}},"required":["x","y","width","height"],"additionalProperties":false},
-                "duration":{"type":"integer","minimum":1,"maximum":25,"description":"recording length in seconds; 1..25; out-of-policy values are rejected, never clamped"}
+                "duration":{"type":"integer","minimum":1,"maximum":ev_computer::record::MAX_DURATION_S,"description":"recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"}
             }),
             &["region", "duration"],
         )]
@@ -913,11 +913,16 @@ mod tests {
 
     #[test]
     fn deadline_arithmetic_fits_the_tool_ceiling() {
-        use ev_computer::record::{FINALIZE_MARGIN_S, MAX_DURATION_S, SPAWN_MARGIN_S};
-        // R5: the synchronous finalization of an accepted recording must
-        // fit the 30 s timeout_ms ceiling: 25 + 2 + 2 = 29 s.
-        assert_eq!(SPAWN_MARGIN_S + FINALIZE_MARGIN_S, 4);
-        assert!(u64::from(MAX_DURATION_S) + SPAWN_MARGIN_S + FINALIZE_MARGIN_S <= 30);
+        use ev_computer::record::{
+            BOUNDS_MARGIN_S, FINALIZE_MARGIN_S, MAX_DURATION_S, SPAWN_MARGIN_S,
+        };
+        // R5: the synchronous call is bounded by the 30 s timeout_ms
+        // ceiling with every phase charged: 24 + 2 + 1 + 2 = 29 s. The
+        // wait deadline itself starts after the bounds query and spawn.
+        assert_eq!(BOUNDS_MARGIN_S + SPAWN_MARGIN_S + FINALIZE_MARGIN_S, 5);
+        assert!(
+            u64::from(MAX_DURATION_S) + BOUNDS_MARGIN_S + SPAWN_MARGIN_S + FINALIZE_MARGIN_S <= 30
+        );
         let began = std::time::Instant::now();
         let deadline = deadline_for(MAX_DURATION_S);
         assert!(
@@ -953,7 +958,7 @@ mod tests {
         );
         assert_eq!(
             spec.parameters["properties"]["duration"]["description"],
-            "recording length in seconds; 1..25; out-of-policy values are rejected, never clamped"
+            "recording length in seconds; 1..24; out-of-policy values are rejected, never clamped"
         );
         let guide = include_str!("../../../docs/computer.md")
             .split_whitespace()
@@ -962,7 +967,7 @@ mod tests {
         for phrase in [
             "Linux replies `UNSUPPORTED`",
             "out-of-policy values are rejected, never clamped",
-            "`duration` is 1..25 s",
+            "`duration` is 1..24 s",
             "the recording is never an attachment",
             "`nominal_fps`, `encoded_frames`, and `codec`",
             "\"metadata unparsed\" note",

@@ -193,7 +193,7 @@ supported. The capture image bounds apply: 16 MiB input, 8192 pixels per dimensi
 `record` captures a region of the main display to a video file and returns one JSON envelope.
 It is macOS-only; Linux replies `UNSUPPORTED`. `region` is in screen points; negative,
 zero-dimension, and off-screen regions are rejected against live display bounds —
-`screencapture` would clamp them silently. `duration` is 1..25 s; out-of-policy values are
+`screencapture` would clamp them silently. `duration` is 1..24 s; out-of-policy values are
 rejected, never clamped. The call is synchronous: it waits for the recording to finalize at
 its cap (about duration plus 4 s) and never signals the running recorder, so there is no stop,
 and the file finalizes at its cap even if ev exits. One recording runs at a time; a second is

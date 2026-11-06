@@ -9,29 +9,36 @@ use std::time::{Duration, Instant};
 
 /// Longest recording the tool accepts, in seconds. R5: validation rejects
 /// longer requests, it never clamps them to this value.
-pub const MAX_DURATION_S: u32 = 25;
-
-/// The tool's own synchronous budget: launch, wait for finalization, and
-/// parse the envelope inside one call.
+///
+/// The whole synchronous call is bounded by the 30 s `timeout_ms` ceiling
+/// with at least 1 s of headroom, and every phase is charged at its worst
+/// case:
 ///
 /// ```text
-/// deadline = duration + SPAWN_MARGIN_S + FINALIZE_MARGIN_S
-///          <= 25 + 2 + 2 = 29 s <= 30 s timeout_ms ceiling (R5, reviewer-checked)
+/// bounds query <= BOUNDS_MARGIN_S   = 2 s (the query's own deadline; a
+///                slower query fails the call before any recording starts)
+/// admission    <= SPAWN_MARGIN_S    = 1 s (on-screen check, recording
+///                path, state lock, process-group spawn and reaper thread)
+/// recording    =   duration             (the -V cap is the only terminator)
+/// finalization <= FINALIZE_MARGIN_S = 2 s (cap overshoot ~0.4 s measured
+///                by the fork, reaper poll, envelope file read)
+/// total        <= 2 + 1 + 24 + 2 = 29 s <= 30 s ceiling, 1 s headroom
 /// ```
 ///
-/// `SPAWN_MARGIN_S` covers the on-display-bounds query and the child spawn:
-/// the one-shot `swift -e` bounds read measured ~1.0 s on the probe machine,
-/// leaving 1 s of slack. `FINALIZE_MARGIN_S` covers finalization past the cap:
-/// the policy fork measured the child reaping ~0.4 s after an 8 s cap. Both
-/// margins keep the accepted maximum strictly inside the 30 s ceiling, with
-/// the headroom (1 s) left over for scheduler noise.
-pub const SPAWN_MARGIN_S: u64 = 2;
+/// The bounds query runs before the wait deadline starts, so it is charged
+/// at the call level instead of inside [`finalize_budget`]; leaving it
+/// uncharged let a 25 s request block for ~31 s (R5 reviewer finding).
+pub const MAX_DURATION_S: u32 = 24;
+pub const BOUNDS_MARGIN_S: u64 = 2;
+pub const SPAWN_MARGIN_S: u64 = 1;
 pub const FINALIZE_MARGIN_S: u64 = 2;
 
-/// The deadline a recording of `duration_s` must meet; a slower
+/// The wait deadline a recording of `duration_s` gets, measured from just
+/// after the child spawns: the recording to its cap plus the finalization
+/// overshoot, the reaper's poll, and the envelope's file read. A slower
 /// finalization is reported honestly, never killed.
 pub fn finalize_budget(duration_s: u32) -> Duration {
-    Duration::from_secs(u64::from(duration_s) + SPAWN_MARGIN_S + FINALIZE_MARGIN_S)
+    Duration::from_secs(u64::from(duration_s) + FINALIZE_MARGIN_S)
 }
 
 /// Main display bounds in screen points: the coordinate space
@@ -264,9 +271,11 @@ impl Drop for Recorder {
 
 /// Container metadata for a finalized recording. Every field is `None` when
 /// the box is absent, truncated, or untrustworthy — the envelope reports
-/// "metadata unparsed" rather than guessing. tkhd is deliberately ignored:
-/// the policy fork measured it reporting width 0.0/height 0.25 while the
-/// ffprobe truth was 640x400, so dimensions come from stsd.
+/// "metadata unparsed" rather than guessing. Track values come from the
+/// first `hdlr`-video track only, so later tracks never overwrite them.
+/// tkhd is deliberately ignored: the policy fork measured it reporting
+/// width 0.0/height 0.25 while the ffprobe truth was 640x400, so
+/// dimensions come from stsd.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mp4Metadata {
     /// movie duration from mvhd: the observed mvhd and mdhd differ by
@@ -321,7 +330,21 @@ fn read_timescale_duration(bytes: &[u8], body: usize) -> Option<(u64, u64)> {
 #[derive(Default)]
 struct Walker {
     movie: Option<(u64, u64)>,
-    track: Option<(u64, u64)>,
+    /// the committed first video track; later tracks never overwrite it.
+    track: Option<Track>,
+    /// the trak being collected. `walk_boxes` visits a container's children
+    /// before the container itself, so the pending track is complete when
+    /// its `trak` box is visited.
+    pending: Option<Track>,
+}
+
+/// One trak's parsed values. A track counts as video only when its `hdlr`
+/// handler type is `vide`, so an audio track's timescale, cadence, and
+/// codec can never win the first-track commit.
+#[derive(Default)]
+struct Track {
+    handler: Option<[u8; 4]>,
+    mdhd: Option<(u64, u64)>,
     stsd: Option<(String, Option<(u32, u32)>)>,
     stts: Option<Vec<(u32, u32)>>,
 }
@@ -330,7 +353,26 @@ impl Walker {
     fn visit(&mut self, typ: [u8; 4], body: usize, bytes: &[u8]) -> Option<()> {
         match &typ {
             b"mvhd" => self.movie = read_timescale_duration(bytes, body),
-            b"mdhd" => self.track = read_timescale_duration(bytes, body),
+            b"trak" => {
+                // the first video track wins; every later track, video or
+                // not, is ignored entirely so its mdhd/stts/stsd cannot
+                // overwrite the committed values.
+                if let Some(track) = self.pending.take()
+                    && self.track.is_none()
+                    && track.handler == Some(*b"vide")
+                {
+                    self.track = Some(track);
+                }
+            }
+            b"hdlr" => {
+                self.pending.get_or_insert_with(Track::default).handler = bytes
+                    .get(body + 8..body + 12)
+                    .map(|handler| [handler[0], handler[1], handler[2], handler[3]]);
+            }
+            b"mdhd" => {
+                self.pending.get_or_insert_with(Track::default).mdhd =
+                    read_timescale_duration(bytes, body);
+            }
             b"stsd" => {
                 let entry_count = read_u32(bytes, body + 4)?;
                 let entry = body + 8;
@@ -348,7 +390,7 @@ impl Walker {
                 } else {
                     None
                 };
-                self.stsd = Some((codec, dimensions));
+                self.pending.get_or_insert_with(Track::default).stsd = Some((codec, dimensions));
             }
             b"stts" => {
                 let entry_count = read_u32(bytes, body + 4)?;
@@ -358,7 +400,7 @@ impl Walker {
                         Some((read_u32(bytes, at)?, read_u32(bytes, at + 4)?))
                     })
                     .collect::<Option<_>>()?;
-                self.stts = Some(entries);
+                self.pending.get_or_insert_with(Track::default).stts = Some(entries);
             }
             _ => {}
         }
@@ -372,38 +414,47 @@ fn gcd(a: u32, b: u32) -> u32 {
 
 /// Parses the metadata a finalized recording reports, walking the boxes
 /// the policy fork's prototype matched against ffprobe: duration from
-/// mvhd, frames and cadence from stts plus the track timescale, codec and
-/// dimensions from stsd. No dependencies, no tkhd.
+/// mvhd, frames and cadence from the first video track (`hdlr` handler
+/// `vide`) plus its track timescale, codec and dimensions from its stsd.
+/// Later tracks are ignored, so a second track can never overwrite the
+/// first one's values. No dependencies, no tkhd.
 pub fn parse_metadata(bytes: &[u8]) -> Mp4Metadata {
     let mut walker = Walker::default();
     walk_boxes(bytes, 0, bytes.len(), &mut |typ, body, _end| {
         let _ = walker.visit(typ, body, bytes);
     });
-    let frames = walker.stts.as_ref().map(|entries| {
-        entries
-            .iter()
-            .map(|(count, _)| u64::from(*count))
-            .sum::<u64>()
-    });
-    let nominal_fps =
-        walker
-            .track
-            .as_ref()
-            .zip(walker.stts.as_ref())
-            .and_then(|((timescale, _), entries)| {
-                let first = entries.first()?.1;
-                let uniform = entries.iter().all(|(_, delta)| *delta == first);
-                (uniform && first > 0).then(|| {
-                    let divisor = gcd(u32::try_from(*timescale).unwrap_or(0), first);
-                    (
-                        u32::try_from(timescale / u64::from(divisor)).unwrap_or(0),
-                        first / divisor,
-                    )
-                })
-            });
-    let (codec, dimensions) = walker.stsd.map_or((None, None), |(codec, dimensions)| {
-        (Some(codec), dimensions)
-    });
+    let frames = walker
+        .track
+        .as_ref()
+        .and_then(|track| track.stts.as_ref())
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(count, _)| u64::from(*count))
+                .sum::<u64>()
+        });
+    let nominal_fps = walker
+        .track
+        .as_ref()
+        .and_then(|track| track.mdhd.as_ref())
+        .zip(walker.track.as_ref().and_then(|track| track.stts.as_ref()))
+        .and_then(|((timescale, _), entries)| {
+            let first = entries.first()?.1;
+            let uniform = entries.iter().all(|(_, delta)| *delta == first);
+            (uniform && first > 0).then(|| {
+                let divisor = gcd(u32::try_from(*timescale).unwrap_or(0), first);
+                (
+                    u32::try_from(timescale / u64::from(divisor)).unwrap_or(0),
+                    first / divisor,
+                )
+            })
+        });
+    let (codec, dimensions) = walker
+        .track
+        .and_then(|track| track.stsd.clone())
+        .map_or((None, None), |(codec, dimensions)| {
+            (Some(codec), dimensions)
+        });
     let (width, height) = dimensions.unwrap_or((0, 0));
     Mp4Metadata {
         // movie timescales and durations are small integers; the division
@@ -542,9 +593,32 @@ pub mod fixture {
     pub fn non_avc1_mov() -> Vec<u8> {
         build_mov(0, 0, &[(473, 100)], "hvc1", 640, 400)
     }
-    fn build_mov(
-        movie_version: u8,
+    /// The review's two-track guard fixture: the probe's video track
+    /// first, then a second video track whose different mdhd/stts/stsd
+    /// values must never overwrite the committed first track.
+    pub fn two_track_mov() -> Vec<u8> {
+        file_with(&[
+            time_header("mvhd", 6000, 47000, 0),
+            trak_box(0, 6000, 47300, *b"vide", &[(473, 100)], "avc1", 640, 400),
+            trak_box(0, 24000, 12345, *b"vide", &[(321, 50)], "avc1", 320, 200),
+        ])
+    }
+    /// A non-video first track must lose to a later video track: audio
+    /// first (its own timescale, cadence and codec), the probe's video
+    /// track second.
+    pub fn audio_first_two_track_mov() -> Vec<u8> {
+        file_with(&[
+            time_header("mvhd", 6000, 47000, 0),
+            trak_box(0, 44100, 63936, *b"soun", &[(999, 64)], "mp4a", 0, 0),
+            trak_box(0, 6000, 47300, *b"vide", &[(473, 100)], "avc1", 640, 400),
+        ])
+    }
+    #[allow(clippy::too_many_arguments)] // the builder mirrors the mp4 box layout
+    fn trak_box(
         track_version: u8,
+        timescale: u32,
+        duration: u32,
+        handler: [u8; 4],
         stts_entries: &[(u32, u32)],
         codec: &str,
         width: u16,
@@ -570,18 +644,43 @@ pub mod fixture {
         let mdia = boxed(
             "mdia",
             &[
-                time_header("mdhd", 6000, 47300, track_version),
+                time_header("mdhd", timescale, duration, track_version),
+                full_box(
+                    "hdlr",
+                    0,
+                    &[vec![0u8; 4], handler.to_vec(), vec![0u8; 12]].concat(),
+                ),
                 boxed("minf", &stbl),
             ]
             .concat(),
         );
-        let trak = boxed("trak", &[tkhd_with_bogus_dims(), mdia].concat());
-        let moov = boxed(
-            "moov",
-            &[time_header("mvhd", 6000, 47000, movie_version), trak].concat(),
-        );
+        boxed("trak", &[tkhd_with_bogus_dims(), mdia].concat())
+    }
+    fn file_with(moov_body: &[Vec<u8>]) -> Vec<u8> {
         let ftyp = boxed("ftyp", b"isom\0\0\x02\0isomiso2avc1mp41");
-        [ftyp, moov].concat()
+        [ftyp, boxed("moov", &moov_body.concat())].concat()
+    }
+    fn build_mov(
+        movie_version: u8,
+        track_version: u8,
+        stts_entries: &[(u32, u32)],
+        codec: &str,
+        width: u16,
+        height: u16,
+    ) -> Vec<u8> {
+        file_with(&[
+            time_header("mvhd", 6000, 47000, movie_version),
+            trak_box(
+                track_version,
+                6000,
+                47300,
+                *b"vide",
+                stts_entries,
+                codec,
+                width,
+                height,
+            ),
+        ])
     }
 }
 
@@ -657,6 +756,19 @@ mod tests {
         assert_probe_fields(&parse_metadata(&fixture::observed_mov()));
     }
 
+    #[test]
+    fn parser_reads_the_first_video_track_only() {
+        // review finding: a later track's mdhd/stts/stsd must not overwrite
+        // the committed first video track, and a non-video first track with
+        // its own timescale, cadence, and codec must never win.
+        for bytes in [
+            fixture::two_track_mov(),
+            fixture::audio_first_two_track_mov(),
+        ] {
+            assert_probe_fields(&parse_metadata(&bytes));
+        }
+    }
+
     fn marker_command(marker: &PathBuf, delay: &str) -> Command {
         let mut command = Command::new("/bin/sh");
         command
@@ -668,12 +780,24 @@ mod tests {
 
     #[test]
     fn finalize_deadline_fits_the_timeout_ceiling() {
-        // R5: durations over 25 s are rejected, never clamped; the accepted
-        // maximum must finalize synchronously inside the 30 s ceiling with
-        // the margins above and 1 s of headroom.
-        assert_eq!(finalize_budget(MAX_DURATION_S), Duration::from_secs(29));
-        assert!(finalize_budget(MAX_DURATION_S) <= Duration::from_secs(30));
-        assert_eq!(finalize_budget(1), Duration::from_secs(5));
+        // R5: durations over MAX_DURATION_S are rejected, never clamped;
+        // every call phase is charged at its stated worst case and the
+        // accepted maximum must stay inside the 30 s ceiling with 1 s of
+        // headroom. A margin grown past its stated worst case, or a longer
+        // accepted duration, breaks this bound.
+        let total =
+            u64::from(MAX_DURATION_S) + BOUNDS_MARGIN_S + SPAWN_MARGIN_S + FINALIZE_MARGIN_S;
+        assert_eq!(total, 29);
+        // one second of headroom below the 30 s ceiling.
+        assert!(total < 30);
+        // the wait deadline starts after the bounds query and the spawn, so
+        // bounds plus spawn plus the wait budget is the whole call's charged
+        // worst case.
+        assert_eq!(
+            BOUNDS_MARGIN_S + SPAWN_MARGIN_S + finalize_budget(MAX_DURATION_S).as_secs(),
+            total
+        );
+        assert_eq!(finalize_budget(1), Duration::from_secs(3));
     }
 
     #[test]
@@ -717,7 +841,7 @@ mod tests {
     #[test]
     fn capture_command_matches_the_annex_mechanism() {
         let output = PathBuf::from("/tmp/out.mov");
-        let command = capture_command(0, 0, 320, 200, 25, &output);
+        let command = capture_command(0, 0, 320, 200, MAX_DURATION_S, &output);
         assert_eq!(
             command.get_program().to_string_lossy(),
             "/usr/sbin/screencapture",
@@ -728,7 +852,15 @@ mod tests {
             .collect();
         assert_eq!(
             argv,
-            ["-x", "-v", "-V", "25", "-R", "0,0,320,200", "/tmp/out.mov"],
+            [
+                "-x",
+                "-v",
+                "-V",
+                &MAX_DURATION_S.to_string(),
+                "-R",
+                "0,0,320,200",
+                "/tmp/out.mov"
+            ],
             "the recorded argv must stay -x -v -V <cap> -R x,y,w,h out.mov"
         );
     }
