@@ -42,7 +42,7 @@ mod visual_tests;
 mod search;
 
 use buffer::{Buffer, Command, VisualMode};
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use ev_gui::{
     App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -52,6 +52,7 @@ use ev_gui::{
     WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
 };
 use ev_view_ui::editor::{next_word, previous_word, utf16_to_byte};
+#[cfg(test)]
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme;
@@ -156,6 +157,9 @@ pub enum FileEditorEvent {
 pub struct FileEditor {
     search: search::Search,
     baseline: String,
+    /// the last `dirty` answer and the revision it holds for: the footer
+    /// asks on each paint, and an unedited file compares its whole length.
+    dirty: Cell<Option<(u64, bool)>>,
     changes: changes::Changes,
     insert_key: Option<&'static str>,
     insert_escape: Option<insert_escape::Candidate>,
@@ -214,6 +218,7 @@ impl FileEditor {
         let mut editor = Self {
             search: search::Search::default(),
             baseline: String::new(),
+            dirty: Cell::new(None),
             changes: changes::Changes::default(),
             insert_key: None,
             insert_escape: None,
@@ -254,7 +259,7 @@ impl FileEditor {
         let column = if before.len() > LONG_LINE {
             before.chars().count()
         } else {
-            before.graphemes(true).count()
+            graphemes::graphemes(before).count()
         };
         format!("Ln {}, Col {}", self.buffer.row(cursor) + 1, column + 1)
     }
@@ -280,13 +285,22 @@ impl FileEditor {
     }
 
     pub fn dirty(&self) -> bool {
-        self.text() != self.baseline
+        let revision = self.buffer.revision();
+        if let Some((at, dirty)) = self.dirty.get()
+            && at == revision
+        {
+            return dirty;
+        }
+        let dirty = self.text() != self.baseline;
+        self.dirty.set(Some((revision, dirty)));
+        dirty
     }
     pub fn composing(&self) -> bool {
         self.marked.is_some()
     }
     pub fn saved(&mut self, content: String, cx: &mut Context<Self>) {
         self.baseline = content;
+        self.dirty.set(None);
         self.request_changes(cx);
         cx.notify();
     }
@@ -313,6 +327,7 @@ impl FileEditor {
         self.selecting = false;
         // a new buffer counts its revisions from zero again.
         self.shaped = None;
+        self.dirty.set(None);
         self.reversed = false;
         self.horizontal = 0;
         self.reveal();
@@ -1648,6 +1663,19 @@ mod native_tests {
         cx.simulate_keystrokes("u");
         editor.read_with(cx, |editor, _| {
             assert_eq!(editor.text(), "one\ntwo\nthree");
+            assert!(!editor.dirty());
+        });
+    }
+
+    #[ev_gui::test]
+    fn dirty_follows_a_new_baseline_at_the_same_revision(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("old".into(), 1, cx));
+        editor.update(cx, |editor, cx| {
+            assert!(!editor.dirty());
+            editor.saved("other".into(), cx);
+            assert!(editor.dirty());
+            // a new buffer starts at the revision the last answer holds for.
+            editor.replace("new".into(), 1, cx);
             assert!(!editor.dirty());
         });
     }
