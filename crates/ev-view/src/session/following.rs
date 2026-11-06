@@ -293,6 +293,14 @@ impl SessionView {
         let mut ended = false;
         let mut check_plan = false;
         let mut spent = Spent::default();
+        // a text frame can lay out the rows as it opens its answer, so what
+        // shows is taken before any frame applies.
+        let last_row = |view: &Self| {
+            let mut rows = view.rows.iter().rev();
+            rows.find(|(row, _)| matches!(row, Row::Stream(..)))
+                .copied()
+        };
+        let before = (last_row(self), self.at_tail.get());
         // one pass over the batch: a long replay's events do not stay in
         // cache between passes.
         for message in batch {
@@ -404,12 +412,6 @@ impl SessionView {
                 if streamed {
                     // text under a folded turn or a preview's fold changes
                     // no row; only the first such frame shows the jump.
-                    let last_row = |view: &Self| {
-                        let mut rows = view.rows.iter().rev();
-                        rows.find(|(row, _)| matches!(row, Row::Stream(..)))
-                            .copied()
-                    };
-                    let before = (last_row(self), self.at_tail.get());
                     self.restream();
                     self.mark_latest_unseen();
                     if (last_row(self), self.at_tail.get()) != before {
@@ -1073,6 +1075,82 @@ mod tests {
             );
             view
         });
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use ev_gui::{Entity, TestAppContext, VisualTestContext};
+    use serde_json::json;
+
+    fn event(mut value: serde_json::Value, seq: u64) -> Followed {
+        value["seq"] = seq.into();
+        value["time"] = "2026-10-19T00:00:00Z".into();
+        Followed::Signal(Signal::Event(Box::new(
+            serde_json::from_value(value).unwrap(),
+        )))
+    }
+
+    fn persisted(view: &SessionView, value: serde_json::Value) -> Followed {
+        event(value, view.transcript.state.last_seq + 1)
+    }
+
+    /// A view whose stream is live, after one finished turn.
+    fn live(cx: &mut TestAppContext) -> (Entity<SessionView>, &mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::session::test_view("test", "test", cx));
+        view.update(cx, |view, cx| {
+            let answer = crate::session::fixture::answer_session(1, "Earlier.");
+            let mut replay = vec![Followed::Signal(Signal::Connected)];
+            replay.extend(crate::session::batch(answer));
+            replay.push(event(json!({"type":"live","live":{}}), 0));
+            view.apply(replay, cx);
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn start_turn(view: &Entity<SessionView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, cx| {
+            let start = persisted(view, json!({"type":"turn.start","turn_start":{"id":"t2"}}));
+            view.apply(vec![start], cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn text(offset: usize, delta: &str) -> Followed {
+        event(
+            json!({"type":"text","text":{"turn":"t2","offset":offset,"delta":delta}}),
+            0,
+        )
+    }
+
+    fn stream_rows(view: &SessionView) -> usize {
+        (view.rows.iter())
+            .filter(|(row, _)| matches!(row, Row::Stream(..)))
+            .count()
+    }
+
+    /// The first text of an answer after an earlier one lays its row out
+    /// while it folds that answer; the row must also draw.
+    #[ev_gui::test]
+    fn the_first_text_of_a_new_answer_draws(cx: &mut TestAppContext) {
+        let (view, cx) = live(cx);
+        start_turn(&view, cx);
+        let before = view.read_with(cx, |view, cx| {
+            assert!(view.folds.latest.is_some(), "an earlier answer is latest");
+            view.panes.transcript_renders(cx)
+        });
+        view.update(cx, |view, cx| view.apply(vec![text(0, "Hello")], cx));
+        cx.run_until_parked();
+        let after = view.read_with(cx, |view, cx| {
+            assert_eq!(stream_rows(view), 1, "the stream row was laid out");
+            view.panes.transcript_renders(cx)
+        });
+        assert!(
+            after > before,
+            "drew nothing: {before} renders, then {after}"
+        );
     }
 }
 
