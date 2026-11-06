@@ -252,29 +252,9 @@ pub const fn yellow() -> Hsla {
 }
 
 impl Hsla {
-    /// The color red
-    pub const fn red() -> Self {
-        red()
-    }
-
-    /// The color green
-    pub const fn green() -> Self {
-        green()
-    }
-
-    /// The color blue
-    pub const fn blue() -> Self {
-        blue()
-    }
-
     /// The color black
     pub const fn black() -> Self {
         black()
-    }
-
-    /// The color white
-    pub const fn white() -> Self {
-        white()
     }
 
     /// The color transparent black
@@ -315,16 +295,6 @@ impl Hsla {
             let converted_other = Rgba::from(other);
             let blended_rgb = converted_self.blend(converted_other);
             Hsla::from(blended_rgb)
-        }
-    }
-
-    /// Returns a new HSLA color with the same hue, and lightness, but with no saturation.
-    pub fn grayscale(&self) -> Self {
-        Hsla {
-            h: self.h,
-            s: 0.,
-            l: self.l,
-            a: self.a,
         }
     }
 
@@ -416,15 +386,12 @@ pub enum ColorSpace {
     #[default]
     /// The sRGB color space.
     Srgb = 0,
-    /// The Oklab color space.
-    Oklab = 1,
 }
 
 impl Display for ColorSpace {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             ColorSpace::Srgb => write!(f, "sRGB"),
-            ColorSpace::Oklab => write!(f, "Oklab"),
         }
     }
 }

@@ -80,12 +80,6 @@ impl<T: Clone + Debug + Default + PartialEq> Point<T> {
     }
 }
 
-impl<T: Clone + Debug + Default + PartialEq + Negate> Negate for Point<T> {
-    fn negate(self) -> Self {
-        self.map(Negate::negate)
-    }
-}
-
 impl Point<Pixels> {
     /// Scales the point by a given factor, which is typically derived from the resolution
     /// of a target display to ensure proper sizing of UI elements.
@@ -190,21 +184,6 @@ where
             },
         }
     }
-
-    /// Clamps the point to a specified range.
-    ///
-    /// Given a minimum point and a maximum point, this method constrains the current point
-    /// such that its coordinates do not exceed the range defined by the minimum and maximum points.
-    /// If the current point's coordinates are less than the minimum, they are set to the minimum.
-    /// If they are greater than the maximum, they are set to the maximum.
-    ///
-    /// # Arguments
-    ///
-    /// * `min` - A reference to a `Point` representing the minimum allowable coordinates.
-    /// * `max` - A reference to a `Point` representing the maximum allowable coordinates.
-    pub fn clamp(&self, min: &Self, max: &Self) -> Self {
-        self.max(min).min(max)
-    }
 }
 
 impl<T: Clone + Debug + Default + PartialEq> Clone for Point<T> {
@@ -276,19 +255,6 @@ where
         Size {
             width: f(self.width.clone()),
             height: f(self.height.clone()),
-        }
-    }
-}
-
-impl<T> Size<T>
-where
-    T: Clone + Debug + Default + PartialEq + Half,
-{
-    /// Compute the center point of the size.g
-    pub fn center(&self) -> Point<T> {
-        Point {
-            x: self.width.half(),
-            y: self.height.half(),
         }
     }
 }
@@ -455,23 +421,6 @@ impl From<Size<Pixels>> for Size<AbsoluteLength> {
 }
 
 impl Size<Length> {
-    /// Returns a `Size` with both width and height set to fill the available space.
-    ///
-    /// This function creates a `Size` instance where both the width and height are set to `Length::Definite(DefiniteLength::Fraction(1.0))`,
-    /// which represents 100% of the available space in both dimensions.
-    ///
-    /// # Returns
-    ///
-    /// A `Size<Length>` that will fill the available space when used in a layout.
-    pub fn full() -> Self {
-        Self {
-            width: relative(1.).into(),
-            height: relative(1.).into(),
-        }
-    }
-}
-
-impl Size<Length> {
     /// Returns a `Size` with both width and height set to `auto`, which allows the layout engine to determine the size.
     ///
     /// This function creates a `Size` instance where both the width and height are set to `Length::Auto`,
@@ -502,14 +451,6 @@ pub struct Bounds<T: Clone + Debug + Default + PartialEq> {
     pub origin: Point<T>,
     /// The size of the rectangle.
     pub size: Size<T>,
-}
-
-/// Create a bounds with the given origin and size
-pub fn bounds<T: Clone + Debug + Default + PartialEq>(
-    origin: Point<T>,
-    size: Size<T>,
-) -> Bounds<T> {
-    Bounds { origin, size }
 }
 
 impl Bounds<Pixels> {
@@ -697,19 +638,6 @@ where
         Bounds {
             origin: self.origin.clone() - point(amount.clone(), amount),
             size: self.size.clone() + size(double_amount.clone(), double_amount),
-        }
-    }
-
-    /// Extends the bounds different amounts in each direction.
-    #[must_use]
-    pub fn extend(&self, amount: Edges<T>) -> Bounds<T> {
-        Bounds {
-            origin: self.origin.clone() - point(amount.left.clone(), amount.top.clone()),
-            size: self.size.clone()
-                + size(
-                    amount.left.clone() + amount.right.clone(),
-                    amount.top.clone() + amount.bottom,
-                ),
         }
     }
 }
@@ -920,20 +848,6 @@ where
             y: self.origin.y.clone() + self.size.height.clone(),
         }
     }
-
-    /// Returns the requested corner point of the bounds.
-    ///
-    /// # Returns
-    ///
-    /// A `Point<T>` representing the corner of the bounds requested by the parameter.
-    pub fn corner(&self, corner: Corner) -> Point<T> {
-        match corner {
-            Corner::TopLeft => self.origin.clone(),
-            Corner::TopRight => self.top_right(),
-            Corner::BottomLeft => self.bottom_left(),
-            Corner::BottomRight => self.bottom_right(),
-        }
-    }
 }
 
 impl<T> Bounds<T>
@@ -1030,18 +944,9 @@ impl<T: Clone + Debug + Default + PartialEq + Display + Add<T, Output = T>> Disp
     }
 }
 
-impl Size<DevicePixels> {
-    /// Converts the size from physical to logical pixels.
-    pub(crate) fn to_pixels(self, scale_factor: f32) -> Size<Pixels> {
-        size(
-            px(self.width.0 as f32 / scale_factor),
-            px(self.height.0 as f32 / scale_factor),
-        )
-    }
-}
-
 impl Size<Pixels> {
     /// Converts the size from logical to physical pixels.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn to_device_pixels(self, scale_factor: f32) -> Size<DevicePixels> {
         size(
             DevicePixels((self.width.0 * scale_factor).round() as i32),
@@ -1069,30 +974,6 @@ impl Bounds<Pixels> {
         Bounds {
             origin: self.origin.scale(factor),
             size: self.size.scale(factor),
-        }
-    }
-
-    /// Convert the bounds from logical pixels to physical pixels
-    pub fn to_device_pixels(self, factor: f32) -> Bounds<DevicePixels> {
-        Bounds {
-            origin: point(
-                DevicePixels((self.origin.x.0 * factor).round() as i32),
-                DevicePixels((self.origin.y.0 * factor).round() as i32),
-            ),
-            size: self.size.to_device_pixels(factor),
-        }
-    }
-}
-
-impl Bounds<DevicePixels> {
-    /// Convert the bounds from physical pixels to logical pixels
-    pub fn to_pixels(self, scale_factor: f32) -> Bounds<Pixels> {
-        Bounds {
-            origin: point(
-                px(self.origin.x.0 as f32 / scale_factor),
-                px(self.origin.y.0 as f32 / scale_factor),
-            ),
-            size: self.size.to_pixels(scale_factor),
         }
     }
 }
@@ -1167,31 +1048,6 @@ impl<T: Clone + Debug + Default + PartialEq> Edges<T> {
             right: value.clone(),
             bottom: value.clone(),
             left: value,
-        }
-    }
-
-    /// Applies a function to each field of the `Edges`, producing a new `Edges<U>`.
-    ///
-    /// This method allows for converting an `Edges<T>` to an `Edges<U>` by specifying a closure
-    /// that defines how to convert between the two types. The closure is applied to each field
-    /// (`top`, `right`, `bottom`, `left`), resulting in new edges of the desired type.
-    ///
-    /// # Arguments
-    ///
-    /// * `f` - A closure that takes a reference to a value of type `T` and returns a value of type `U`.
-    ///
-    /// # Returns
-    ///
-    /// Returns a new `Edges<U>` with each field mapped by the provided function.
-    pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Edges<U>
-    where
-        U: Clone + Debug + Default + PartialEq,
-    {
-        Edges {
-            top: f(&self.top),
-            right: f(&self.right),
-            bottom: f(&self.bottom),
-            left: f(&self.left),
         }
     }
 
@@ -1455,21 +1311,6 @@ where
             bottom_left: value,
         }
     }
-
-    /// Returns the requested corner.
-    ///
-    /// # Returns
-    ///
-    /// A `Point<T>` representing the corner requested by the parameter.
-    #[must_use]
-    pub fn corner(&self, corner: Corner) -> T {
-        match corner {
-            Corner::TopLeft => self.top_left.clone(),
-            Corner::TopRight => self.top_right.clone(),
-            Corner::BottomLeft => self.bottom_left.clone(),
-            Corner::BottomRight => self.bottom_right.clone(),
-        }
-    }
 }
 
 impl Corners<AbsoluteLength> {
@@ -1546,34 +1387,6 @@ impl<T: Div<f32, Output = T> + Ord + Clone + Debug + Default + PartialEq> Corner
             top_right: cmp::min(self.top_right, max.clone()),
             bottom_right: cmp::min(self.bottom_right, max.clone()),
             bottom_left: cmp::min(self.bottom_left, max),
-        }
-    }
-}
-
-impl<T: Clone + Debug + Default + PartialEq> Corners<T> {
-    /// Applies a function to each field of the `Corners`, producing a new `Corners<U>`.
-    ///
-    /// This method allows for converting a `Corners<T>` to a `Corners<U>` by specifying a closure
-    /// that defines how to convert between the two types. The closure is applied to each field
-    /// (`top_left`, `top_right`, `bottom_right`, `bottom_left`), resulting in new corners of the desired type.
-    ///
-    /// # Arguments
-    ///
-    /// * `f` - A closure that takes a reference to a value of type `T` and returns a value of type `U`.
-    ///
-    /// # Returns
-    ///
-    /// Returns a new `Corners<U>` with each field mapped by the provided function.
-    #[must_use]
-    pub fn map<U>(&self, f: impl Fn(&T) -> U) -> Corners<U>
-    where
-        U: Clone + Debug + Default + PartialEq,
-    {
-        Corners {
-            top_left: f(&self.top_left),
-            top_right: f(&self.top_right),
-            bottom_right: f(&self.bottom_right),
-            bottom_left: f(&self.bottom_left),
         }
     }
 }
@@ -1727,8 +1540,6 @@ impl Pixels {
     pub const ZERO: Pixels = Pixels(0.0);
     /// The maximum value that can be represented by `Pixels`.
     pub const MAX: Pixels = Pixels(f32::MAX);
-    /// The minimum value that can be represented by `Pixels`.
-    pub const MIN: Pixels = Pixels(f32::MIN);
 
     /// Floors the `Pixels` value to the nearest whole number.
     ///
@@ -1777,17 +1588,6 @@ impl Pixels {
     /// A new `Pixels` instance with the absolute value of the original `Pixels`.
     pub fn abs(&self) -> Self {
         Self(self.0.abs())
-    }
-
-    /// Returns the sign of the `Pixels` value.
-    ///
-    /// # Returns
-    ///
-    /// Returns:
-    /// * `1.0` if the value is positive
-    /// * `-1.0` if the value is negative
-    pub fn signum(&self) -> f32 {
-        self.0.signum()
     }
 
     /// Returns the f64 value of `Pixels`.
@@ -2474,48 +2274,6 @@ impl Half for Pixels {
 impl Half for Rems {
     fn half(&self) -> Self {
         Self(self.0 / 2.)
-    }
-}
-
-/// Provides a trait for types that can negate their values.
-pub trait Negate {
-    /// Returns the negation of the given value
-    fn negate(self) -> Self;
-}
-
-impl Negate for i32 {
-    fn negate(self) -> Self {
-        -self
-    }
-}
-
-impl Negate for f32 {
-    fn negate(self) -> Self {
-        -self
-    }
-}
-
-impl Negate for DevicePixels {
-    fn negate(self) -> Self {
-        Self(-self.0)
-    }
-}
-
-impl Negate for ScaledPixels {
-    fn negate(self) -> Self {
-        Self(-self.0)
-    }
-}
-
-impl Negate for Pixels {
-    fn negate(self) -> Self {
-        Self(-self.0)
-    }
-}
-
-impl Negate for Rems {
-    fn negate(self) -> Self {
-        Self(-self.0)
     }
 }
 

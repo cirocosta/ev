@@ -194,7 +194,7 @@ convert out with `f32::from(pixels)`.
 - `Hsla { h, s, l, a }` with every component in `0.0..=1.0`, hue included
   (not degrees). Style fields such as `border_color` and text color are
   `Hsla`. Build with `hsla(h, s, l, a)`, which clamps; adjust with
-  `opacity(factor)`, `alpha(a)`, `blend` and `grayscale`.
+  `opacity(factor)`, `alpha(a)` and `blend`.
 - `Rgba { r, g, b, a }`, built from hex with `rgb(0x1e1e1e)` or
   `rgba(0x1e1e1eff)`, and convertible both ways with `Hsla`.
 
