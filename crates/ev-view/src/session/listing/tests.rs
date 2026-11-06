@@ -26,6 +26,109 @@ fn with_fixture(name: &str, check: impl FnOnce(&mut SessionView, &mut Context<Se
     });
 }
 
+/// A disclosure shows only in rows, so it draws the transcript and reuses
+/// the bar, the inspector and the box. A child it follows shows in the
+/// inspector too, and the bar's folding menu closes on a bulk fold.
+#[ev_gui::test]
+fn fold_toggles_draw_only_the_rows_they_change(cx: &mut ev_gui::TestAppContext) {
+    type Toggle = fn(&mut SessionView, &mut Context<SessionView>);
+    let batch = crate::session::batch(super::super::fixture::diff_session(2, 1));
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let mut view = crate::session::test_view("test", "test", cx);
+        view.apply(batch, cx);
+        view.folds.open.extend(view.turn_entries());
+        view.relayout(true);
+        view
+    });
+    // the box keeps the height it measured on the frame after its first.
+    view.update(cx, |view, cx| view.panes.redraw_transcript(cx));
+    cx.run_until_parked();
+    let drawn = |view: &ev_gui::Entity<SessionView>, cx: &mut ev_gui::VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            (
+                view.panes.chrome_renders(cx),
+                view.panes.composer_renders(cx),
+                view.panes.transcript_renders(cx),
+            )
+        })
+    };
+    let toggles: [(&str, Toggle); 11] = [
+        ("toggle", |v, cx| v.toggle(Key::top(0, 1), cx)),
+        ("full", |v, cx| v.toggle_full(Key::top(0, 1), cx)),
+        ("program", |v, cx| {
+            v.inspect_program(Key::top(0, 1), true, cx);
+        }),
+        ("mcp", |v, cx| v.toggle_mcp_section(Key::top(0, 1), 0, cx)),
+        ("raw", |v, cx| v.toggle_raw(Key::top(0, 1), cx)),
+        ("source", |v, cx| v.toggle_source(Key::top(0, 1), 1, cx)),
+        ("plan", |v, cx| v.toggle_plan(Key::top(0, 1), cx)),
+        ("test", |v, cx| {
+            let row = TestRow {
+                entry: 0,
+                item: 1,
+                file: 0,
+                case: None,
+                nested: false,
+            };
+            v.toggle_test(row, cx);
+        }),
+        ("setup", |v, cx| v.toggle_setup(0, cx)),
+        ("activity", |v, cx| v.toggle_activity(Key::top(0, 1), cx)),
+        ("turn", |v, cx| v.toggle_turn(0, cx)),
+    ];
+    for (name, toggle) in toggles {
+        let (chrome, boxed, rows) = drawn(&view, cx);
+        view.update(cx, toggle);
+        cx.run_until_parked();
+        let after = drawn(&view, cx);
+        assert_eq!(
+            (after.0, after.1),
+            (chrome, boxed),
+            "{name} drew beyond the rows"
+        );
+        assert!(after.2 > rows, "{name} did not draw the rows");
+    }
+
+    let (chrome, ..) = drawn(&view, cx);
+    view.update(cx, |view, cx| view.fold_all(false, cx));
+    cx.run_until_parked();
+    assert!(
+        drawn(&view, cx).0.0 > chrome.0,
+        "the bar's menu stayed open"
+    );
+
+    let events: Vec<ev_protocol::Event> =
+        include_str!("../../../../ev-protocol/tests/fixtures/subagent.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+    let (chrome, ..) = drawn(&view, cx);
+    view.update(cx, |view, cx| {
+        view.transcript = ev_protocol::Transcript::from_events(&events);
+        view.relayout(true);
+        let call = view
+            .transcript
+            .entries
+            .iter()
+            .enumerate()
+            .find_map(|(e, entry)| {
+                let Entry::Turn(turn) = entry else {
+                    return None;
+                };
+                let child = |item: &Item| matches!(item, Item::Tool(t) if t.child.is_some());
+                Some(Key::top(e, turn.items.iter().position(child)?))
+            });
+        view.toggle(call.expect("a call with a child"), cx);
+        assert_eq!(view.children.len(), 1, "the child is followed");
+    });
+    cx.run_until_parked();
+    let after = drawn(&view, cx).0;
+    assert!(
+        after.0 > chrome.0 && after.1 > chrome.1,
+        "the chrome missed the child"
+    );
+}
+
 #[test]
 fn visible_turn_handles_empty_non_turn_rows_and_pending_tail() {
     with_fixture("shell", |view, _cx| {

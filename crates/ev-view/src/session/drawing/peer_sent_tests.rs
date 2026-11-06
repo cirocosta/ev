@@ -1,11 +1,10 @@
 use super::*;
-use ev_gui::{AppContext as _, Context, Render, Subscription, TestAppContext};
+use ev_gui::{AppContext as _, Context, Render, TestAppContext};
 use ev_protocol::{ToolCall, ToolCallItem};
 
 struct Note {
     session: Entity<SessionView>,
     item: Item,
-    _observe: Subscription,
 }
 
 impl Render for Note {
@@ -17,10 +16,12 @@ impl Render for Note {
     }
 }
 
+/// a disclosure redraws only the transcript pane, which this note is drawn
+/// outside of, so each step draws again.
 #[ev_gui::test]
 fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppContext) {
     let session = cx.new(|cx| crate::session::closed_view("local", "owner", cx));
-    let (_, cx) = cx.add_window_view(|_, cx| Note {
+    let (_, cx) = cx.add_window_view(|_, _| Note {
         session: session.clone(),
         item: Item::Tool(ToolCallItem {
             time: chrono::Utc::now().fixed_offset(),
@@ -35,13 +36,12 @@ fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppCo
             result: None,
             child: None,
         }),
-        _observe: cx.observe(&session, |_, _, cx| cx.notify()),
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("peer-sent-body").is_none());
     let row = cx.debug_bounds("peer-sent-row").unwrap();
     cx.simulate_click(row.center(), ev_gui::Modifiers::default());
-    cx.run_until_parked();
+    cx.redraw();
     assert!(cx.debug_bounds("peer-sent-body").is_some());
     assert!(cx.debug_bounds("activity-tool-0-0").is_none());
     let link = cx.debug_bounds("activity-child-name").unwrap();
@@ -53,21 +53,21 @@ fn note_disclosure_toggles_message_without_duplicate_tool_row(cx: &mut TestAppCo
         })
     });
     cx.simulate_click(link.center(), ev_gui::Modifiers::default());
-    cx.run_until_parked();
+    cx.redraw();
     assert!(navigated.get());
     assert!(session.read_with(cx, |view, _| view.folds.full.contains(&Key::top(0, 0))));
     let row = cx.debug_bounds("peer-sent-row").unwrap();
     cx.simulate_click(row.center(), ev_gui::Modifiers::default());
-    cx.run_until_parked();
+    cx.redraw();
     assert!(cx.debug_bounds("peer-sent-body").is_none());
     cx.update(|window, _| {
         window.blur();
         window.focus_next();
     });
     crate::cards::press(cx, "enter");
-    cx.run_until_parked();
+    cx.redraw();
     assert!(cx.debug_bounds("peer-sent-body").is_some());
     crate::cards::press(cx, "space");
-    cx.run_until_parked();
+    cx.redraw();
     assert!(cx.debug_bounds("peer-sent-body").is_none());
 }

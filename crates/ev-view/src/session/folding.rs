@@ -17,14 +17,20 @@ impl SessionView {
         flip(&mut self.folds.calls, key);
         self.want_tool_thumbs();
         self.load_thumbs(cx);
-        // a child followed or dropped changes the rows of its call.
-        let from = if self.sync_children(cx) {
-            0
+        // a child followed or dropped changes the rows of its call, and
+        // what the inspector and the timeline show.
+        if self.sync_children(cx) {
+            self.relayout(false);
+            cx.notify();
         } else {
-            key.row_entry()
-        };
-        self.relayout_from(false, from);
-        cx.notify();
+            self.refold(key.row_entry(), cx);
+        }
+    }
+
+    /// A disclosure changed: only the rows from `entry` on show it.
+    fn refold(&mut self, entry: usize, cx: &mut Context<Self>) {
+        self.relayout_from(false, entry);
+        self.panes.redraw_transcript(cx);
     }
 
     pub(crate) fn text_disclosure_changed(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -110,8 +116,7 @@ impl SessionView {
         } else {
             flip(&mut self.folds.full, key);
         }
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     /// Focus survives list-row replacement when an output disclosure changes height.
@@ -129,49 +134,42 @@ impl SessionView {
         } else {
             self.folds.raw.remove(&key);
         }
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     pub(crate) fn toggle_mcp_section(&mut self, key: Key, section: u8, cx: &mut Context<Self>) {
         flip(&mut self.folds.mcp_sections, (key, section));
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     /// Shows a structured result as raw output, without changing its text cap.
     pub fn toggle_raw(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.raw, key);
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     /// Shows a message's diagram as its source, or as a diagram again.
     pub fn toggle_source(&mut self, key: Key, hash: u64, cx: &mut Context<Self>) {
         flip(&mut self.folds.sources, (key, hash));
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     /// Opens a plan into its steps, or folds it to its line.
     pub fn toggle_plan(&mut self, key: Key, cx: &mut Context<Self>) {
         flip(&mut self.folds.plans, key);
-        self.relayout_from(false, key.row_entry());
-        cx.notify();
+        self.refold(key.row_entry(), cx);
     }
 
     /// Opens a file of a test run into its cases, or a case into its
     /// message, or folds it.
     pub(super) fn toggle_test(&mut self, row: TestRow, cx: &mut Context<Self>) {
         flip(&mut self.folds.tests, (row.key(), row.file, row.case));
-        self.relayout_from(false, row.entry);
-        cx.notify();
+        self.refold(row.entry, cx);
     }
 
     pub fn toggle_setup(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.setup, entry);
-        self.relayout_from(false, entry);
-        cx.notify();
+        self.refold(entry, cx);
     }
 
     pub(super) fn containing_activity(&self, key: Key) -> Option<Key> {
@@ -245,7 +243,7 @@ impl SessionView {
         };
         flip(&mut self.folds.activities, key);
         self.mark_latest_unseen();
-        self.layout_from(false, key.row_entry(), false);
+        self.refold(key.row_entry(), cx);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
         {
@@ -254,15 +252,13 @@ impl SessionView {
                 offset_in_item: px(0.),
             });
         }
-        cx.notify();
     }
 
     /// Folds a turn into its header, or unfolds it.
     pub fn toggle_turn(&mut self, entry: usize, cx: &mut Context<Self>) {
         flip(&mut self.folds.open, entry);
         self.at_tail.set(false);
-        self.relayout_from(false, entry);
-        cx.notify();
+        self.refold(entry, cx);
     }
 
     /// the top viewport row owns the target, including rows inside a child.
@@ -281,6 +277,7 @@ impl SessionView {
     }
 
     /// change group headers only, even in folded turns and loaded children.
+    /// notifies the session, not just the rows: the bar's menu closes on it.
     pub(super) fn fold_groups(
         &mut self,
         target: Option<usize>,
@@ -296,7 +293,7 @@ impl SessionView {
             }
         }
         self.at_tail.set(false);
-        self.layout_from(false, 0, false);
+        self.relayout(false);
         if let Some(anchor) = anchor
             && let Some(item_ix) = self.rows.iter().position(|(row, _)| *row == anchor)
         {
@@ -308,6 +305,7 @@ impl SessionView {
         cx.notify();
     }
 
+    /// notifies the session, not just the rows: the bar's menu closes on it.
     pub(super) fn fold_all(&mut self, fold: bool, cx: &mut Context<Self>) {
         if fold {
             self.folds.open.clear();
