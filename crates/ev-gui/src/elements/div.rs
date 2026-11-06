@@ -1855,10 +1855,7 @@ impl Interactivity {
             })
         }
 
-        if self.hover_style.is_some()
-            || self.base_style.mouse_cursor.is_some()
-            || cx.active_drag.is_some() && has_drag_over_styles
-        {
+        if self.hover_style.is_some() || cx.active_drag.is_some() && has_drag_over_styles {
             let hitbox = hitbox.clone();
             let was_hovered = hitbox.is_hovered(window);
             let current_view = window.current_view();

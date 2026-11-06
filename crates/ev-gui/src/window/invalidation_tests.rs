@@ -1,7 +1,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use crate::{
-    AnyView, Context, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
+    AnyView, Context, CursorStyle, Entity, FocusHandle, IntoElement, PlatformWindow as _, Render,
     StyleRefinement, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, rgb,
 };
 
@@ -262,4 +262,37 @@ fn released_entities_and_closed_windows_are_forgotten(cx: &mut TestAppContext) {
     assert!(!known(cx, root), "a closed window reads nothing");
     cx.cx
         .update(|cx| assert!(!cx.tracked_entities.contains_key(&window)));
+}
+
+struct CursorOnly;
+
+impl Render for CursorOnly {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(100.)).h(px(50.)).cursor_pointer()
+    }
+}
+
+struct Holder(Entity<CursorOnly>);
+
+impl Render for Holder {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// The cursor follows the last frame's hit test, so crossing an element
+/// whose hover changes only the cursor draws nothing.
+#[ev_gui::test]
+fn crossing_a_cursor_only_element_draws_nothing(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| Holder(cx.new(|_| CursorOnly)));
+    let view = root.read_with(cx, |root, _| root.0.entity_id());
+    // only the active window sets the cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let renders = cx.update(|_, cx| cx.view_renders(view));
+    for (x, cursor) in [(50., CursorStyle::PointingHand), (300., CursorStyle::Arrow)] {
+        cx.simulate_mouse_move(point(px(x), px(25.)), None, Default::default());
+        assert_eq!(*cx.test_platform.active_cursor.lock(), cursor);
+        assert_eq!(cx.update(|_, cx| cx.view_renders(view)), renders);
+    }
 }
