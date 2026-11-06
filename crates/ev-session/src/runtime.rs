@@ -252,6 +252,7 @@ impl Session {
                     blobs.clone(),
                 );
                 let computer = ev_tools::integrations::ComputerTools::new(&id, blobs.clone());
+                let recorder = ev_tools::recording::RecordingTools::new(&id, cwd.clone());
                 let viewer =
                     ev_tools::integrations::ArtifactViewer::new(cwd.clone(), blobs.clone());
                 let mcp = ev_tools::integrations::McpTools::new(
@@ -271,6 +272,7 @@ impl Session {
                     .with_skills(skills)
                     .with_extension(Arc::new(browser))
                     .with_extension(Arc::new(computer))
+                    .with_extension(Arc::new(recorder))
                     .with_extension(Arc::new(viewer))
                     .with_extension(Arc::new(mcp))
                     .with_extension(Arc::new(self.decision_tools()));

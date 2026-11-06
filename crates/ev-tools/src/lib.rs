@@ -8,6 +8,7 @@ pub mod files;
 pub mod integrations;
 mod plan;
 mod prepared_read;
+pub mod recording;
 mod schemas;
 mod search;
 pub use cap::cap_at;
