@@ -3,7 +3,7 @@
 use ev_gui::{AnyElement, Context, Div, ParentElement, Styled, div, prelude::*, px};
 
 use super::Root;
-use super::listing::{Entry, archived, entries, project_name};
+use super::listing::{Entry, archived, project_name};
 use crate::cards::{button, clickable};
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -64,10 +64,7 @@ impl Root {
         let all = if facts.is_some() {
             Vec::new()
         } else {
-            self.machines
-                .as_ref()
-                .map(|m| entries(m))
-                .unwrap_or_default()
+            self.entries_by_update()
         };
         let any = self.machines.as_ref().is_ok_and(|machines| {
             machines

@@ -1,6 +1,6 @@
 //! Deleting archived sessions for good: a plan captured from the listing,
 //! a confirmation, and requests sent off the UI thread, children first.
-use super::{Key, Root, archived, entries};
+use super::{Key, Root, archived};
 use crate::cards::clickable;
 use crate::theme;
 use ev_client::{Client, SessionInfo};
@@ -200,7 +200,8 @@ impl Root {
             .iter()
             .map(|m| (m.server.machine.as_str(), &m.server.client))
             .collect();
-        let all: Vec<_> = entries(machines)
+        let all: Vec<_> = self
+            .entries_by_update()
             .into_iter()
             .map(|(m, s)| Target {
                 key: (m.into(), s.id.clone()),

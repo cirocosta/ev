@@ -10,7 +10,7 @@ use ev_gui::{
 };
 use ev_protocol::{STEP_DONE, STEP_IN_PROGRESS, STEP_PENDING};
 
-use super::listing::{archived, entries, is_child};
+use super::listing::{archived, is_child};
 use super::{Key, Root};
 use crate::attention;
 use crate::cards::clickable;
@@ -244,10 +244,7 @@ impl Root {
     /// Open sessions archive with their subagent tree on any machine.
     /// An archived owner's cleanup retry targets only that owner.
     pub(super) fn archive_tree(&self, key: &Key) -> Vec<(Key, SessionInfo)> {
-        let Ok(machines) = &self.machines else {
-            return Vec::new();
-        };
-        let all = entries(machines);
+        let all = self.entries_by_update();
         let Some(&root) = all.iter().find(|(m, s)| *m == key.0 && s.id == key.1) else {
             return Vec::new();
         };

@@ -531,71 +531,68 @@ impl Root {
 
     pub(super) fn palette_items(&self, cx: &App) -> Vec<Item> {
         let mut items = Vec::new();
-        if let Ok(machines) = &self.machines {
-            let entries = super::listing::entries(machines);
-            let recent: std::collections::HashMap<_, _> = self
-                .tab_used
-                .iter()
-                .rev()
-                .enumerate()
-                .map(|(i, key)| (key, i))
-                .collect();
-            let mut sessions = Vec::with_capacity(entries.len());
-            let mut project_labels = std::collections::HashMap::new();
-            for (position, (machine, s)) in entries.into_iter().enumerate() {
-                let title = s.display_title();
-                let title = if title.trim().is_empty() {
-                    crate::session::short(&s.id).to_string()
-                } else {
-                    title.to_string()
-                };
-                // keyed by the borrowed id: a formatted key per session
-                // allocated more than the label lookups it saves.
-                let project = project_labels
-                    .entry(s.project_id.as_deref().filter(|id| !id.is_empty()))
-                    .or_insert_with(|| self.project_label(&super::listing::project_key(s)));
-                let mut detail = String::with_capacity(project.len() + machine.len() + 4);
-                detail.push_str(project);
-                detail.push_str(" · ");
-                detail.push_str(machine);
-                let key = (machine.to_string(), s.id.clone());
-                let worker = s.parent.is_some();
-                let mut context = String::with_capacity(
-                    detail.len() + s.status.len() + s.cwd.len() + s.id.len() + 16,
-                );
-                context.push_str(&detail);
-                context.push_str(" · ");
-                context.push_str(&s.status);
-                if worker {
-                    context.push_str(" · worker");
-                }
-                for part in [&s.cwd, &s.id] {
-                    context.push('\n');
-                    context.push_str(part);
-                }
-                let context: SharedString = context.into();
-                let hide_default =
-                    self.selected.as_ref() == Some(&key) || super::listing::archived(s);
-                let order = (
-                    recent.get(&key).copied().unwrap_or(usize::MAX),
-                    worker,
-                    position,
-                );
-                let item = Item {
-                    kind: "Session",
-                    name_key: search::fold(&title),
-                    key: search::fold(&context),
-                    label: title.into(),
-                    detail: detail.into(),
-                    context,
-                    target: Target::Session(key),
-                    hide_default,
-                };
-                sessions.push((order, item));
+        let entries = self.entries_by_update();
+        let recent: std::collections::HashMap<_, _> = self
+            .tab_used
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, key)| (key, i))
+            .collect();
+        let mut sessions = Vec::with_capacity(entries.len());
+        let mut project_labels = std::collections::HashMap::new();
+        for (position, (machine, s)) in entries.into_iter().enumerate() {
+            let title = s.display_title();
+            let title = if title.trim().is_empty() {
+                crate::session::short(&s.id).to_string()
+            } else {
+                title.to_string()
+            };
+            // keyed by the borrowed id: a formatted key per session
+            // allocated more than the label lookups it saves.
+            let project = project_labels
+                .entry(s.project_id.as_deref().filter(|id| !id.is_empty()))
+                .or_insert_with(|| self.project_label(&super::listing::project_key(s)));
+            let mut detail = String::with_capacity(project.len() + machine.len() + 4);
+            detail.push_str(project);
+            detail.push_str(" · ");
+            detail.push_str(machine);
+            let key = (machine.to_string(), s.id.clone());
+            let worker = s.parent.is_some();
+            let mut context = String::with_capacity(
+                detail.len() + s.status.len() + s.cwd.len() + s.id.len() + 16,
+            );
+            context.push_str(&detail);
+            context.push_str(" · ");
+            context.push_str(&s.status);
+            if worker {
+                context.push_str(" · worker");
             }
-            sessions.sort_by_key(|(order, _)| *order);
-            items.extend(sessions.into_iter().map(|(_, item)| item));
+            for part in [&s.cwd, &s.id] {
+                context.push('\n');
+                context.push_str(part);
+            }
+            let context: SharedString = context.into();
+            let hide_default = self.selected.as_ref() == Some(&key) || super::listing::archived(s);
+            let order = (
+                recent.get(&key).copied().unwrap_or(usize::MAX),
+                worker,
+                position,
+            );
+            let item = Item {
+                kind: "Session",
+                name_key: search::fold(&title),
+                key: search::fold(&context),
+                label: title.into(),
+                detail: detail.into(),
+                context,
+                target: Target::Session(key),
+                hide_default,
+            };
+            sessions.push((order, item));
         }
+        sessions.sort_by_key(|(order, _)| *order);
+        items.extend(sessions.into_iter().map(|(_, item)| item));
         if self.session.is_some() {
             for (name, detail) in crate::commands::catalog() {
                 items.push(Item::new(

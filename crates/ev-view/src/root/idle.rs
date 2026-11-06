@@ -59,7 +59,7 @@ fn window(
     });
     if open {
         root.update(cx, |root, _| {
-            root.unfolded = super::entries(root.machines.as_ref().unwrap())
+            root.unfolded = super::listing::entries(root.machines.as_ref().unwrap())
                 .into_iter()
                 .map(|(m, s)| (m.to_string(), s.id.clone()))
                 .collect();

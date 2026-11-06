@@ -68,7 +68,7 @@ use empty::Facts;
 use frame::Part;
 use listing::trail;
 pub(crate) use listing::{
-    Entry, GENERAL_KEY, PROJECT_PREFIX, archived, entries, machine_projects, project_name,
+    Entry, GENERAL_KEY, PROJECT_PREFIX, archived, machine_projects, project_name,
 };
 use listing_cache::{ListedAt, Titles, relisted};
 pub use open::OpenTarget;
@@ -925,6 +925,17 @@ impl Root {
         Some(m.server.client.clone())
     }
 
+    /// Every listed session, newest update first, sorted once per listing.
+    fn entries_by_update(&self) -> Vec<Entry<'_>> {
+        let Ok(machines) = &self.machines else {
+            return Vec::new();
+        };
+        self.listed_at
+            .borrow_mut()
+            .orders
+            .of(self.listing_changes, machines, false)
+    }
+
     /// The listed session `key` names.
     fn listed(&self, key: &Key) -> Option<&SessionInfo> {
         let machines = self.machines.as_ref().ok()?;
@@ -1088,7 +1099,7 @@ mod attention_tests {
             root
         });
         root.update(&mut cx, |root, _| {
-            let all = entries(root.machines.as_ref().unwrap());
+            let all = root.entries_by_update();
             let machine_count = root.needing(&all);
             assert_eq!(
                 machine_count, 0,

@@ -7,10 +7,7 @@ use crate::archives::{Action, Library, Record};
 
 impl Root {
     pub(super) fn archive_records(&self) -> Vec<Record> {
-        let Ok(machines) = &self.machines else {
-            return Vec::new();
-        };
-        let all = super::listing::entries(machines);
+        let all = self.entries_by_update();
         let forest = super::ancestry::Forest::new(&all, &self.seen);
         let mut unique = std::collections::HashSet::new();
         let mut records: Vec<_> = all

@@ -5,7 +5,6 @@
 use ev_client::{Client, SessionInfo};
 use ev_gui::{AnyView, AppContext as _, Context, Entity, Subscription};
 
-use super::listing::entries;
 use super::{Key, Root};
 use crate::attention::{self, Mark};
 use crate::crumbs::Reveal;
@@ -524,10 +523,10 @@ impl Root {
 
     /// Opens the next session that needs the reader, after the open one.
     pub(super) fn next_needing_you(&mut self, cx: &mut Context<Self>) {
-        let Ok(machines) = &self.machines else {
+        if self.machines.is_err() {
             return;
-        };
-        let all = entries(machines);
+        }
+        let all = self.entries_by_update();
         let marked: Vec<(Mark, &str, &SessionInfo)> = all
             .iter()
             .map(|&(m, s)| (attention::mark(m, s, Some(&self.seen)), m, s))
