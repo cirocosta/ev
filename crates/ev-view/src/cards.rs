@@ -50,20 +50,26 @@ pub fn chevron(open: bool) -> Svg {
         .debug_selector(|| "activity-disclosure".into())
 }
 
-/// A small text button that copies `text`; it shows while the pointer is
-/// over its message or over the button itself, which may sit outside the
-/// message. Faded out rather than hidden: a hidden element takes no clicks.
-fn copy_button(id: ElementId, text: &str) -> Stateful<Div> {
-    let text = text.to_string();
+/// A small text button that runs `copy`, which reads the message on the
+/// click so that drawing one does not copy it. It shows while the pointer
+/// is over its message or over the button itself, which may sit outside
+/// the message. Faded out rather than hidden: a hidden element takes no
+/// clicks.
+fn copy_button(
+    row: usize,
+    view: &Entity<SessionView>,
+    copy: impl Fn(&mut SessionView, &mut ev_gui::Context<SessionView>) + 'static,
+) -> Stateful<Div> {
+    let view = view.clone();
     div()
-        .id(id)
+        .id(ElementId::NamedInteger("copy".into(), row as u64))
         .p_1()
         .rounded_md()
         .cursor_pointer()
         .opacity(0.)
         .group_hover("message", |b| b.opacity(1.))
         .hover(|b| b.opacity(1.).bg(theme::hover()))
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))
+        .on_click(move |_, _, cx| view.update(cx, |v, cx| copy(v, cx)))
         .child(icons::icon(Icon::Copy, 13., theme::faint()))
 }
 
@@ -333,7 +339,7 @@ pub fn user(
                     .when(fork.is_some(), ev_gui::Styled::flex)
                     .when(!text.is_empty(), |controls| {
                         controls.child(
-                            copy_button(ElementId::NamedInteger("copy".into(), row as u64), text)
+                            copy_button(row, view, move |v, cx| v.copy_message(key, cx))
                                 .debug_selector(|| "user-copy".into()),
                         )
                     })
@@ -408,7 +414,8 @@ pub(super) fn thumbnail(
 /// fork controls above it.
 pub fn assistant(
     row: usize,
-    text: &str,
+    view: &Entity<SessionView>,
+    copy: impl Fn(&mut SessionView, &mut ev_gui::Context<SessionView>) + 'static,
     markdown: AnyElement,
     interrupted: bool,
     fork: Option<AnyElement>,
@@ -431,10 +438,7 @@ pub fn assistant(
                 .right_0()
                 .when(fork.is_some(), ev_gui::Styled::flex)
                 .children(fork)
-                .child(copy_button(
-                    ElementId::NamedInteger("copy".into(), row as u64),
-                    text,
-                )),
+                .child(copy_button(row, view, copy).debug_selector(|| "assistant-copy".into())),
         )
         .into_any_element()
 }

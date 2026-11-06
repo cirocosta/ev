@@ -30,6 +30,33 @@ impl SessionView {
         }
     }
 
+    /// Copies the message at `key` as its copy button promises: a user
+    /// message without the space around it, an answer as it came.
+    pub(crate) fn copy_message(&mut self, key: Key, cx: &mut ev_gui::Context<Self>) {
+        let Some(Entry::Turn(turn)) = self
+            .transcript_of(key)
+            .and_then(|transcript| transcript.entries.get(key.entry))
+        else {
+            return;
+        };
+        let text = match turn.items.get(key.item) {
+            Some(Item::User { text, .. }) => text.trim(),
+            Some(Item::Assistant { text, .. }) => text.as_str(),
+            _ => return,
+        };
+        cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(text.to_owned()));
+    }
+
+    /// Copies the answer so far. It is empty once it has landed, and a
+    /// click before the next draw must not wipe the clipboard.
+    pub(super) fn copy_stream(&mut self, cx: &mut ev_gui::Context<Self>) {
+        if !self.streamed.text.is_empty() {
+            cx.write_to_clipboard(ev_gui::ClipboardItem::new_string(
+                self.streamed.text.clone(),
+            ));
+        }
+    }
+
     pub(crate) fn copy_browser_original(&mut self, key: Key, cx: &mut ev_gui::Context<Self>) {
         let Some(tool) = self
             .original_tool(key)

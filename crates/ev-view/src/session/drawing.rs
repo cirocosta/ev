@@ -306,7 +306,14 @@ impl SessionView {
                         .into_any_element()
                 };
                 let fork = self.fork_button(ix, key, view);
-                let card = cards::assistant(ix, text, markdown, *interrupted, fork);
+                let card = cards::assistant(
+                    ix,
+                    view,
+                    move |v, cx| v.copy_message(key, cx),
+                    markdown,
+                    *interrupted,
+                    fork,
+                );
                 if key.call.is_none() {
                     return card;
                 }
@@ -592,7 +599,7 @@ impl SessionView {
             let markdown = cards::disclosure::markdown(key, false, markdown, view)
                 .clip_bounds(clip)
                 .into_any_element();
-            return cards::assistant(ix, &self.streamed.text, markdown, false, None);
+            return cards::assistant(ix, view, Self::copy_stream, markdown, false, None);
         }
         let growing = kept.get(part..=part).is_none();
         let blocks = kept.get(part..=part).unwrap_or(tail);
@@ -622,7 +629,7 @@ impl SessionView {
         if part > 0 {
             markdown
         } else {
-            cards::assistant(ix, &self.streamed.text, markdown, false, None)
+            cards::assistant(ix, view, Self::copy_stream, markdown, false, None)
         }
     }
 
@@ -2006,6 +2013,9 @@ mod provenance_tests;
 #[cfg(test)]
 #[path = "readability_tests.rs"]
 mod readability_tests;
+
+#[cfg(test)]
+mod copy_tests;
 
 #[cfg(test)]
 mod peer_sent_tests;
