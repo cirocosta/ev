@@ -1190,6 +1190,39 @@ fn native_worker_timeout_is_bounded_and_uncertain_after_send() {
 }
 
 #[test]
+fn native_focus_guard_failure_is_not_delivered_and_retry_safe() {
+    let _processes = crate::PROCESS_TESTS.lock().unwrap();
+    let mut pipe = super::transport::Pipe::default();
+    let cancel = AtomicBool::new(false);
+    let result = pipe.call(
+        std::path::Path::new("/bin/sh"),
+        &[
+            "-c",
+            "IFS= read -r line; printf '%s\\n' '{\"error\":{\"code\":\"ACTION_FAILED\",\"message\":\"target window is not focused; retry only after re-verifying focus\",\"dispatched\":false}}'",
+        ],
+        "prepare_input",
+        &json!({"action":"press","key":"Cmd+Q","window":"w"}),
+        &Context {
+            cancelled: &cancel,
+            deadline: Instant::now() + Duration::from_millis(100),
+        },
+        false,
+    );
+    let error = result.unwrap_err();
+    assert_eq!(error.code, "ACTION_FAILED");
+    assert_eq!(error.delivery, "not_delivered");
+    let envelope = super::failure(Some("press"), &error);
+    let body: serde_json::Value = serde_json::from_str(&envelope.text).unwrap();
+    assert_eq!(body["error"]["code"], "ACTION_FAILED");
+    assert_eq!(body["error"]["delivery"], "not_delivered");
+    assert_eq!(body["error"]["retry_safe"], true);
+    assert_eq!(
+        body["error"]["message"],
+        "target window is not focused; retry only after re-verifying focus"
+    );
+}
+
+#[test]
 fn parent_input_cleanup_survives_native_timeout_without_replay() {
     let cancel = AtomicBool::new(false);
     let cx = Context {
