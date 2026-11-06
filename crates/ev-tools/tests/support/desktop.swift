@@ -11,6 +11,8 @@ var rowCount = 100
 var sample = 0
 var downs = 0
 var keyDowns = 0
+var keyUps = 0
+var heldModifiers = 0
 var drags = 0
 var ups = 0
 var drops = 0
@@ -56,10 +58,37 @@ let dragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .l
 }
 
 _ = dragMonitor
-/// the keyboard detector: counts key downs that actually reach this app, so a
-/// guarded dispatch that lands in the wrong window is visible in the state.
-let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-    keyDowns += 1
+/// the keyboard detector: counts key downs and key ups that reach this app and
+/// tracks the modifiers currently held, so an interrupted chord's cleanup is
+/// visible as held modifiers returning to zero with every down matched by an up.
+let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+    switch event.type {
+    case .keyDown:
+        keyDowns += 1
+    case .keyUp:
+        keyUps += 1
+    case .flagsChanged:
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        var count = 0
+        if flags.contains(.shift) {
+            count += 1
+        }
+        if flags.contains(.control) {
+            count += 1
+        }
+        if flags.contains(.option) {
+            count += 1
+        }
+        if flags.contains(.command) {
+            count += 1
+        }
+        if flags.contains(.function) {
+            count += 1
+        }
+        heldModifiers = count
+    default:
+        break
+    }
     return event
 }
 
@@ -94,7 +123,7 @@ let timer = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         }
         let selection = (window.firstResponder as? NSTextView)?.selectedRange() ?? NSRange(location: 0, length: 0)
         sample += 1
-        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount, "downs": downs, "keyDowns": keyDowns, "drags": drags, "ups": ups, "drops": drops]
+        let state: [String: Any] = ["sample": sample, "pid": ProcessInfo.processInfo.processIdentifier, "toolkit": "macos", "text": editor.stringValue, "clicks": clicks, "checked": check.state == .on, "scroll": pane.contentView.bounds.origin.y, "selection": [selection.location, selection.length], "rows": rowCount, "downs": downs, "keyDowns": keyDowns, "keyUps": keyUps, "heldModifiers": heldModifiers, "drags": drags, "ups": ups, "drops": drops]
         if let bytes = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]) {
             try? bytes.write(to: root.appendingPathComponent("state.json"), options: .atomic)
         }
