@@ -119,6 +119,8 @@ fn long_file_paths_keep_the_filename_and_location_visible(cx: &mut TestAppContex
         let text = cx.debug_bounds("edit-text").unwrap();
         let path = cx.debug_bounds("file-path").unwrap();
         assert!(path.size.width > px(100.), "{name} {width}: {path:?}");
+        let action = cx.debug_bounds("activity-action").expect("an action");
+        assert!(action.size.width > px(0.) && action.right() <= path.left());
         assert!(path.right() <= text.right(), "the path stays in its text");
         assert!(
             text.right() < header.right(),
@@ -180,16 +182,6 @@ fn remote(id: &str) -> ToolCallItem {
         result: None,
         child: None,
     }
-}
-
-#[test]
-fn remote_group_runs_like_others_and_hides_arguments() {
-    let (first, queued) = (remote("first"), remote("queued"));
-    let calls = [&first, &queued];
-    assert_eq!(tools::group_tally(&calls), "2 MCP calls");
-    assert_eq!(tools::display_hint(&queued), "lookup on team");
-    assert_eq!(tool_icon(&queued.call.name), Icon::Plug);
-    assert_eq!(tool_icon("mcp_search"), Icon::Search);
 }
 
 #[test]

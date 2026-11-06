@@ -1,30 +1,6 @@
 use super::*;
 use ev_gui::{Context, Render, TestAppContext, Window};
 
-struct Label(&'static str);
-impl Render for Label {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(360.)).child(call_text(
-            self.0,
-            "Read",
-            "src/a-long-directory/main.rs:40".into(),
-            theme::muted(),
-        ))
-    }
-}
-
-#[ev_gui::test]
-fn read_action_precedes_the_clickable_file_location(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, _| Label("read_file"));
-    cx.update(|window, cx| window.draw(cx).clear());
-    let action = cx
-        .debug_bounds("activity-action")
-        .expect("read has an action");
-    let path = cx.debug_bounds("file-path").unwrap();
-    assert!(action.size.width > px(0.));
-    assert!(action.right() <= path.left());
-}
-
 struct NarrowAction {
     view: Entity<SessionView>,
     width: f32,
@@ -100,6 +76,10 @@ fn long_action_phrases_leave_room_for_targets_and_status_at_narrow_widths(cx: &m
                 "shell",
                 json!({"command":format!("ssh {} 'false'", "h".repeat(100))}),
             ),
+            (
+                "shell",
+                json!({"command":format!("ssh xps 'printf {}'", "preview".repeat(30))}),
+            ),
         ] {
             for skipped in [false, true] {
                 let (_, cx) = cx.add_window_view(|_, cx| NarrowAction {
@@ -125,6 +105,7 @@ fn long_action_phrases_leave_room_for_targets_and_status_at_narrow_widths(cx: &m
                 );
                 assert!(target.left() >= action.right() && target.right() <= title.right());
                 if let Some(host) = cx.debug_bounds("activity-shell-host") {
+                    assert!(host.size.width >= px(18.), "{name} {width}: {host:?}");
                     assert!(host.right() <= title.right());
                 }
                 assert!(title.right() <= status.left() && status.right() <= row.right());

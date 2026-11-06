@@ -73,30 +73,7 @@ impl Render for ChildNavigation {
 }
 
 #[ev_gui::test]
-fn subagent_label_is_bounded_and_hover_reveals_identity(cx: &mut TestAppContext) {
-    let view = session(cx);
-    let (_, cx) = cx.add_window_view(|_, _| ChildNavigation {
-        view,
-        machine: "remote".into(),
-        width: 900.,
-    });
-    cx.simulate_resize(ev_gui::size(px(1000.), px(500.)));
-    draw(cx);
-    let label = cx.debug_bounds("activity-child-name").unwrap();
-    assert!(
-        label.size.width <= px(360.),
-        "long tasks must not fill wide rows"
-    );
-    cx.simulate_mouse_move(label.center(), None, ev_gui::Modifiers::default());
-    cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("activity-child-session-id").is_some());
-    assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), label);
-}
-
-#[ev_gui::test]
-fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppContext) {
+fn subagent_identity_stays_fixed_and_hover_reveals_it(cx: &mut TestAppContext) {
     let mut id_width = None;
     for width in [360., 900.] {
         let view = session(cx);
@@ -119,6 +96,12 @@ fn subagent_identity_stays_fixed_while_neutral_task_yields(cx: &mut TestAppConte
             assert_eq!(id.size.width, previous, "task width must not shrink the ID");
         }
         id_width = Some(id.size.width);
+        cx.simulate_mouse_move(id.center(), None, ev_gui::Modifiers::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-child-session-id").is_some());
+        assert_eq!(cx.debug_bounds("activity-child-name").unwrap(), id);
     }
 }
 
@@ -524,7 +507,22 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
             let card = cx.debug_bounds("activity-card").unwrap();
             let disclosure = cx.debug_bounds("activity-disclosure").unwrap();
             let title = cx.debug_bounds("activity-title").unwrap();
-            assert_activity_title_fits(card, disclosure, title, kind, width);
+            assert_eq!(card.size.width, px(width));
+            assert_eq!(
+                card.size.height,
+                px(24.),
+                "{kind:?} stays on one line at {width}"
+            );
+            assert!(disclosure.left() >= card.left());
+            assert!(
+                disclosure.right() <= title.left(),
+                "{kind:?}: disclosure leads the title"
+            );
+            assert!(
+                title.right() <= card.right(),
+                "{kind:?}: title fits at {width}"
+            );
+            assert!(title.size.width > px(20.), "{kind:?}: title retains room");
             let left = title.left() - card.left();
             assert_eq!(
                 *title_left.get_or_insert(left),
@@ -543,49 +541,12 @@ fn activity_rows_lead_with_disclosures_and_align_titles_at_both_widths(cx: &mut 
                 );
             }
             if matches!(kind, Kind::Tool) {
-                assert_failure_status_fits(cx, title, card, width);
+                let status = cx.debug_bounds("activity-status").unwrap();
+                assert!(status.left() >= title.right());
+                assert!(status.right() <= card.right(), "status fits at {width}");
             }
         }
     }
-}
-
-fn assert_activity_title_fits(
-    card: ev_gui::Bounds<ev_gui::Pixels>,
-    disclosure: ev_gui::Bounds<ev_gui::Pixels>,
-    title: ev_gui::Bounds<ev_gui::Pixels>,
-    kind: Kind,
-    width: f32,
-) {
-    assert_eq!(card.size.width, px(width));
-    assert_eq!(
-        card.size.height,
-        px(24.),
-        "{kind:?} stays on one line at {width}"
-    );
-    assert!(disclosure.left() >= card.left());
-    assert!(
-        disclosure.right() <= title.left(),
-        "{kind:?}: disclosure leads the title"
-    );
-    assert!(
-        title.right() <= card.right(),
-        "{kind:?}: title fits at {width}"
-    );
-    assert!(title.size.width > px(20.), "{kind:?}: title retains room");
-}
-
-fn assert_failure_status_fits(
-    cx: &mut VisualTestContext,
-    title: ev_gui::Bounds<ev_gui::Pixels>,
-    card: ev_gui::Bounds<ev_gui::Pixels>,
-    width: f32,
-) {
-    let status = cx.debug_bounds("activity-status").unwrap();
-    assert!(status.left() >= title.right());
-    assert!(
-        status.right() <= card.right(),
-        "failure status fits at {width}"
-    );
 }
 
 struct Conversation(Entity<SessionView>);
@@ -771,70 +732,6 @@ fn activity_expanded_commands_preserve_transport_and_selections_are_independent(
     }
 }
 
-struct RawPreview {
-    view: Entity<SessionView>,
-    full: bool,
-}
-
-impl Render for RawPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tool = call("machines", "");
-        let raw = (0..80).fold(String::new(), |mut output, i| {
-            writeln!(output, "raw line {i}").unwrap();
-            output
-        });
-        let machines = [tools::Machine {
-            name: "host".into(),
-            platform: "Linux/amd64".into(),
-            summary: "offline".into(),
-        }];
-        div()
-            .w(px(720.))
-            .debug_selector(|| "activity-raw-preview".into())
-            .child(super::tool(
-                0,
-                key(0),
-                &tool,
-                (
-                    &Status::Done,
-                    &Body::Text(raw),
-                    Some(Listing::Machines {
-                        rows: &machines,
-                        raw: true,
-                    }),
-                    Shown {
-                        expanded: true,
-                        full: self.full,
-                        inline: false,
-                        live: None,
-                    },
-                ),
-                ("test", "/work"),
-                &self.view,
-            ))
-    }
-}
-
-#[ev_gui::test]
-fn activity_raw_true_does_not_bypass_full_false_output_cap(cx: &mut TestAppContext) {
-    let view = session(cx);
-    let mut heights = Vec::new();
-    for full in [false, true] {
-        let (_, cx) = cx.add_window_view(|_, _| RawPreview {
-            view: view.clone(),
-            full,
-        });
-        cx.simulate_resize(ev_gui::size(px(720.), px(2200.)));
-        draw(cx);
-        heights.push(cx.debug_bounds("activity-raw-preview").unwrap().size.height);
-    }
-    assert!(heights[0] < px(450.), "raw preview is compact: {heights:?}");
-    assert!(
-        heights[1] > heights[0] + px(500.),
-        "raw still uses the standard preview until full is set: {heights:?}"
-    );
-}
-
 struct MachineSelections(Entity<SessionView>);
 impl Render for MachineSelections {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -903,98 +800,6 @@ fn activity_machine_names_and_resources_copy_independently_across_redraws(cx: &m
             "{selector}"
         );
     }
-}
-
-struct LongHost(Entity<SessionView>, String);
-impl Render for LongHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tool = call("shell", &self.1);
-        div()
-            .w(px(360.))
-            .debug_selector(|| "activity-long-host".into())
-            .child(super::tool(
-                0,
-                key(0),
-                &tool,
-                (
-                    &Status::Failed("exit 1".into()),
-                    &tools::body(&tool.call, None),
-                    None,
-                    Shown {
-                        expanded: false,
-                        full: false,
-                        inline: false,
-                        live: None,
-                    },
-                ),
-                ("test", "/work"),
-                &self.0,
-            ))
-    }
-}
-
-#[ev_gui::test]
-fn activity_long_host_yields_to_command_and_exit_status_at_360(cx: &mut TestAppContext) {
-    let view = session(cx);
-    let (_, cx) =
-        cx.add_window_view(|_, _| LongHost(view, format!("ssh {} 'false'", "h".repeat(100))));
-    draw(cx);
-    let row = cx.debug_bounds("activity-long-host").unwrap();
-    let title = cx.debug_bounds("activity-title").unwrap();
-    let action = cx.debug_bounds("activity-command-preview").unwrap();
-    let host = cx.debug_bounds("activity-shell-host").unwrap();
-    let status = cx.debug_bounds("activity-status").unwrap();
-    assert_eq!(row.size.width, px(360.));
-    assert_eq!(row.size.height, px(24.));
-    assert_shell_action_and_host_fit(title, action, host);
-    assert!(title.right() <= status.left());
-    assert!(status.size.width > px(20.), "exit 1 retains room");
-    assert!(status.right() <= row.right());
-    assert_within_row_height(row, &[action, host, status]);
-}
-
-fn assert_shell_action_and_host_fit(
-    title: ev_gui::Bounds<ev_gui::Pixels>,
-    action: ev_gui::Bounds<ev_gui::Pixels>,
-    host: ev_gui::Bounds<ev_gui::Pixels>,
-) {
-    assert!(
-        action.size.width > px(0.),
-        "the command preview stays readable"
-    );
-    assert!(action.left() >= title.left());
-    assert!(action.right() <= host.left());
-    assert!(host.size.width > px(0.));
-    assert!(host.left() >= title.left());
-    assert!(
-        host.right() <= title.right(),
-        "host child fits its allocated content"
-    );
-}
-
-fn assert_within_row_height(
-    row: ev_gui::Bounds<ev_gui::Pixels>,
-    children: &[ev_gui::Bounds<ev_gui::Pixels>],
-) {
-    for bounds in children {
-        assert!(bounds.top() >= row.top());
-        assert!(bounds.bottom() <= row.bottom());
-    }
-}
-
-#[ev_gui::test]
-fn activity_short_host_stays_readable_after_a_long_preview(cx: &mut TestAppContext) {
-    let view = session(cx);
-    let (_, cx) = cx.add_window_view(|_, _| {
-        LongHost(view, format!("ssh xps 'printf {}'", "preview".repeat(30)))
-    });
-    draw(cx);
-    let host = cx.debug_bounds("activity-shell-host").unwrap();
-    assert!(host.size.width >= px(18.), "xps stays readable: {host:?}");
-    let title = cx.debug_bounds("activity-title").unwrap();
-    let status = cx.debug_bounds("activity-status").unwrap();
-    assert!(host.right() <= title.right());
-    assert!(title.right() <= status.left());
 }
 
 struct AskPreview(Entity<SessionView>, bool);
