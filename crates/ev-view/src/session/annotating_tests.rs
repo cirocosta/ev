@@ -450,7 +450,12 @@ async fn sent_image_annotation_creates_a_copy(cx: &mut TestAppContext) {
     let (client, requests) = server(false);
     let (view, cx) = setup(cx, client);
     let original = attachment("sent-original");
-    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_attachment(&original, window, cx)));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let key = super::super::Key::top(0, 0);
+            v.preview_transcript_attachment(&original, key, window, cx);
+        });
+    });
     wait_for(&view, cx, |v| {
         v.attaching
             .preview
@@ -480,7 +485,12 @@ async fn viewing_an_image_is_not_work_until_it_is_marked(cx: &mut TestAppContext
     let (client, _requests) = server(false);
     let (view, cx) = setup(cx, client);
     let original = attachment("sent-original");
-    cx.update(|window, cx| view.update(cx, |v, cx| v.preview_attachment(&original, window, cx)));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let key = super::super::Key::top(0, 0);
+            v.preview_transcript_attachment(&original, key, window, cx);
+        });
+    });
     wait_for(&view, cx, |v| v.attaching.markup.is_some()).await;
     // ready to draw, but quitting or closing loses nothing yet.
     view.read_with(cx, |v, cx| {

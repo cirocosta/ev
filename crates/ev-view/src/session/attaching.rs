@@ -717,6 +717,8 @@ impl SessionView {
         Some((client, child.session.clone()))
     }
 
+    /// Opens an image of the transcript in the preview; its full size
+    /// comes from the server of the session `key` belongs to.
     pub fn preview_transcript_attachment(
         &mut self,
         a: &Attachment,
@@ -727,28 +729,6 @@ impl SessionView {
         let Some((client, session)) = self.attachment_origin(key.call) else {
             return;
         };
-        self.preview_from(a, client, session, window, cx);
-    }
-
-    /// Opens an image of the transcript in the preview; its full size
-    /// comes from the server.
-    pub fn preview_attachment(
-        &mut self,
-        a: &Attachment,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.preview_from(a, self.client.clone(), self.id.clone(), window, cx);
-    }
-
-    fn preview_from(
-        &mut self,
-        a: &Attachment,
-        client: ev_client::Client,
-        session: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         if self.showcase.offline() {
             return;
         }
@@ -804,7 +784,7 @@ impl SessionView {
             }
             (Upload::Ready(a), None) => {
                 let a = a.clone();
-                self.preview_attachment(&a, window, cx);
+                self.preview_transcript_attachment(&a, super::Key::top(0, 0), window, cx);
                 if let Some(preview) = self.attaching.preview.as_mut() {
                     preview.target = Some(key);
                 }

@@ -284,7 +284,8 @@ mod tests {
                 assert!(view.children.is_empty());
                 view.attaching.want([&attachment]);
                 view.load_thumbs(cx);
-                view.preview_attachment(&attachment, window, cx);
+                let key = super::super::Key::top(0, 0);
+                view.preview_transcript_attachment(&attachment, key, window, cx);
                 assert!(view.attaching.preview.is_none());
             });
         });
