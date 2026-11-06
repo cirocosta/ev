@@ -148,19 +148,42 @@ enum Editing {
     Disabled,
 }
 
+/// What the box is for, which picks its keys.
+enum Mode {
+    Plain,
+    Find,
+    /// Holds the handle its capped scroll parent tracks to reveal the caret.
+    Composer(ev_gui::ScrollHandle),
+    NewSession,
+}
+
+impl Mode {
+    fn key_context(&self) -> &'static str {
+        match self {
+            Mode::Plain => CONTEXT,
+            Mode::Find => "Editor Find",
+            Mode::Composer(_) => "Editor Composer",
+            Mode::NewSession => "Editor NewSessionDraft",
+        }
+    }
+
+    fn composer(&self) -> bool {
+        matches!(self, Mode::Composer(_))
+    }
+}
+
 // masking, selection, and suggestions are independent editor modes.
 #[allow(clippy::struct_excessive_bools)]
 #[must_use]
 pub struct Editor {
     secret: bool,
-    key_context: &'static str,
+    mode: Mode,
     lines: Lines,
     editing: Editing,
     focus: FocusHandle,
     text: String,
     mentions: Vec<Mention>,
     revealed: Option<(u64, usize)>,
-    composer_scroll: Option<ev_gui::ScrollHandle>,
     placeholder: SharedString,
     selected: Range<usize>,
     reversed: bool,
@@ -196,14 +219,13 @@ impl Editor {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             secret: false,
-            key_context: CONTEXT,
+            mode: Mode::Plain,
             lines: Lines::Multiple,
             editing: Editing::Enabled,
             focus: cx.focus_handle(),
             text: String::new(),
             mentions: Vec::new(),
             revealed: None,
-            composer_scroll: None,
             placeholder: placeholder.into(),
             selected: 0..0,
             reversed: false,
@@ -227,27 +249,27 @@ impl Editor {
 
     /// binds shift-enter to the previous match in a Find input.
     pub fn find_input(mut self) -> Self {
-        self.key_context = "Editor Find";
+        self.mode = Mode::Find;
         self
     }
 
     /// uses the customizable composer commands instead of legacy submit keys.
     pub fn composer(mut self) -> Self {
-        self.key_context = "Editor Composer";
-        self.composer_scroll = Some(ev_gui::ScrollHandle::new());
+        self.mode = Mode::Composer(ev_gui::ScrollHandle::new());
         self
     }
 
     /// track this handle on the composer's capped scroll parent for caret reveal.
     /// other editor modes keep their existing scrolling behavior.
     pub fn composer_scroll_handle(&self) -> Option<ev_gui::ScrollHandle> {
-        (self.key_context == "Editor Composer" && matches!(self.lines, Lines::Multiple))
-            .then(|| self.composer_scroll.clone())
-            .flatten()
+        match (&self.mode, &self.lines) {
+            (Mode::Composer(scroll), Lines::Multiple) => Some(scroll.clone()),
+            _ => None,
+        }
     }
 
     fn edit_draft(&mut self, _: &EditDraft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.key_context != "Editor Composer" || matches!(self.editing, Editing::Disabled) {
+        if !self.mode.composer() || matches!(self.editing, Editing::Disabled) {
             return;
         }
         if self.provisional_range().is_some() {
@@ -263,7 +285,7 @@ impl Editor {
     }
 
     pub fn draft_snapshot(&self) -> Option<(u64, String)> {
-        (self.key_context == "Editor Composer"
+        (self.mode.composer()
             && matches!(self.editing, Editing::Enabled)
             && self.provisional_range().is_none())
         .then(|| (self.revision, self.text.clone()))
@@ -276,7 +298,7 @@ impl Editor {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Result<u64, &'static str> {
-        if self.key_context != "Editor Composer" || matches!(self.editing, Editing::Disabled) {
+        if !self.mode.composer() || matches!(self.editing, Editing::Disabled) {
             return Err("The original composer is unavailable. Copy this text before closing.");
         }
         if self.revision != revision || self.provisional_range().is_some() {
@@ -369,7 +391,7 @@ impl Editor {
 
     /// Draft-only key context; normal composer shortcuts remain unchanged.
     pub fn new_session(mut self) -> Self {
-        self.key_context = "Editor NewSessionDraft";
+        self.mode = Mode::NewSession;
         self
     }
 
@@ -377,15 +399,28 @@ impl Editor {
         if self.provisional_range().is_some() {
             return;
         }
-        let range = self.selected.clone();
-        let text = " @";
-        edit_mentions(&mut self.mentions, &range, text.len());
+        self.splice(&self.selected.clone(), " @");
+        cx.notify();
+    }
+
+    /// Replaces `range` with `text`, moves mentions past it, and leaves the
+    /// caret after it; returns where the caret is.
+    fn splice(&mut self, range: &Range<usize>, text: &str) -> usize {
+        edit_mentions(&mut self.mentions, range, text.len());
         self.text.replace_range(range.clone(), text);
+        self.revision += 1;
         let end = range.start + text.len();
         self.selected = end..end;
         self.reversed = false;
-        self.revision += 1;
-        cx.notify();
+        end
+    }
+
+    /// Whether `text` may not go in: while dictating, disabled, or a control
+    /// character in a single line.
+    fn refuses(&self, text: &str) -> bool {
+        self.dictation.is_some()
+            || matches!(self.editing, Editing::Disabled)
+            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
     }
 
     pub fn mentions(&self) -> &[Mention] {
@@ -430,17 +465,12 @@ impl Editor {
         {
             return;
         }
-        let token = format!("@{label}");
-        edit_mentions(&mut self.mentions, &range, token.len() + 1);
-        self.text.replace_range(range.clone(), &format!("{token} "));
+        let end = self.splice(&range, &format!("@{label} "));
         self.mentions.push(Mention {
-            range: range.start..range.start + token.len(),
+            range: range.start..end - 1,
             key,
         });
         self.mentions.sort_by_key(|m| m.range.start);
-        self.selected = range.start + token.len() + 1..range.start + token.len() + 1;
-        self.reversed = false;
-        self.revision += 1;
         cx.notify();
     }
 
@@ -764,28 +794,20 @@ impl Editor {
         }
     }
 
+    /// What a copy takes: nothing from a secret or while dictating.
+    fn selected_text(&self) -> Option<String> {
+        (!self.secret && self.dictation.is_none() && !self.selected.is_empty())
+            .then(|| self.text[self.selected.clone()].to_string())
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.secret {
-            return;
-        }
-        if self.dictation.is_some() {
-            return;
-        }
-        if !self.selected.is_empty() {
-            let text = self.text[self.selected.clone()].to_string();
+        if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.secret {
-            return;
-        }
-        if self.dictation.is_some() {
-            return;
-        }
-        if !self.selected.is_empty() {
-            let text = self.text[self.selected.clone()].to_string();
+        if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.replace_text_in_range(None, "", window, cx);
         }
@@ -904,19 +926,11 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.is_some()
-            || matches!(self.editing, Editing::Disabled)
-            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
-        {
+        if self.refuses(text) {
             return;
         }
         let range = self.replaced_range(range.as_ref());
-        edit_mentions(&mut self.mentions, &range, text.len());
-        self.text.replace_range(range.clone(), text);
-        self.revision += 1;
-        let end = range.start + text.len();
-        self.selected = end..end;
-        self.reversed = false;
+        self.splice(&range, text);
         self.marked = None;
         self.goal = None;
         cx.notify();
@@ -930,22 +944,17 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dictation.is_some()
-            || matches!(self.editing, Editing::Disabled)
-            || (matches!(self.lines, Lines::Single) && text.chars().any(char::is_control))
-        {
+        if self.refuses(text) {
             return;
         }
         let range = self.replaced_range(range.as_ref());
-        edit_mentions(&mut self.mentions, &range, text.len());
-        self.text.replace_range(range.clone(), text);
-        self.revision += 1;
-        self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
+        let end = self.splice(&range, text);
+        self.marked = (!text.is_empty()).then_some(range.start..end);
         // the input method places the selection within the marked text.
-        self.selected = selected.map_or(range.start + text.len()..range.start + text.len(), |s| {
-            range.start + utf16_to_byte(text, s.start)..range.start + utf16_to_byte(text, s.end)
-        });
-        self.reversed = false;
+        if let Some(s) = selected {
+            self.selected = range.start + utf16_to_byte(text, s.start)
+                ..range.start + utf16_to_byte(text, s.end);
+        }
         cx.notify();
     }
 
@@ -1332,7 +1341,7 @@ impl Element for EditorElement {
             (None, rects)
         };
         let reveal = (editor.revision, editor.cursor());
-        if editor.key_context == "Editor NewSessionDraft"
+        if matches!(editor.mode, Mode::NewSession)
             && editor.focus.is_focused(window)
             && editor.revealed != Some(reveal)
         {
@@ -1434,10 +1443,20 @@ impl Element for EditorElement {
     }
 }
 
+/// A listener for the action `A` that asks `event` of the owner, unless an
+/// input method is composing.
+fn emits<A>(event: EditorEvent) -> impl Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) {
+    move |editor, _, _, cx| {
+        if !editor.is_composing() {
+            cx.emit(event);
+        }
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .key_context(self.key_context)
+            .key_context(self.mode.key_context())
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -1464,28 +1483,16 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_line_end))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::newline))
-            .on_action(cx.listener(|editor, _: &Send, _, cx| {
-                if !editor.is_composing() {
-                    cx.emit(EditorEvent::Send);
-                }
-            }))
-            .on_action(cx.listener(|editor, _: &Queue, _, cx| {
-                if !editor.is_composing() {
-                    cx.emit(EditorEvent::Queue);
-                }
-            }))
-            .on_action(cx.listener(|editor, _: &Interrupt, _, cx| {
-                if !editor.is_composing() {
-                    cx.emit(EditorEvent::Interrupt);
-                }
-            }))
+            .on_action(cx.listener(emits::<Send>(EditorEvent::Send)))
+            .on_action(cx.listener(emits::<Queue>(EditorEvent::Queue)))
+            .on_action(cx.listener(emits::<Interrupt>(EditorEvent::Interrupt)))
             .on_action(cx.listener(|_, _: &Complete, _, cx| {
                 cx.emit(EditorEvent::Complete);
             }))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .when(self.key_context == "Editor Composer", |view| {
+            .when(self.mode.composer(), |view| {
                 view.on_action(cx.listener(Self::edit_draft))
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))

@@ -130,6 +130,17 @@ struct LeafLayout {
 }
 
 impl LeafLayout {
+    /// A text that holds a place until its element is built.
+    fn reserved(text: SharedString, join: Join) -> Self {
+        LeafLayout {
+            text,
+            join,
+            layout: unplaced(),
+            placed: false,
+            row_offsets: Vec::new(),
+        }
+    }
+
     /// Finds where each row of aligned text starts, once its layout is
     /// done; left-aligned text needs none.
     fn align(&mut self) {
@@ -211,28 +222,27 @@ impl LeafLayout {
             };
             append_rectangle(&mut rects, &self.layout, from, to, ch == '\n');
         }
-        for rect in &mut rects {
+        self.onto_rows(&mut rects);
+        rects
+    }
+
+    /// Moves rectangles onto their aligned rows. Newline highlights end at
+    /// the text box, not beyond its aligned edge.
+    fn onto_rows(&self, rects: &mut [Bounds<Pixels>]) {
+        for rect in rects {
             rect.origin.x += self.row_offset(rect.top());
             rect.size.width = rect
                 .size
                 .width
                 .min((self.layout.bounds().right() - rect.left()).max(px(0.)));
         }
-        rects
     }
 
     fn rectangles(&mut self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
         self.align();
         let mut rects = rectangles(&self.layout, &self.text, range);
         if !self.row_offsets.is_empty() {
-            for rect in &mut rects {
-                rect.origin.x += self.row_offset(rect.top());
-                // newline highlights end at the text box, not beyond its aligned edge.
-                rect.size.width = rect
-                    .size
-                    .width
-                    .min((self.layout.bounds().right() - rect.left()).max(px(0.)));
-            }
+            self.onto_rows(&mut rects);
         }
         rects
     }
@@ -306,6 +316,15 @@ impl Frame {
         } else {
             self.texts.get_mut(index)
         }
+    }
+
+    /// The texts laid out this frame; `place` only marks those in the active store.
+    fn placed(&self) -> impl Iterator<Item = (usize, &LeafLayout)> {
+        self.sparse
+            .iter()
+            .map(|(&index, text)| (index, text))
+            .chain(self.texts.iter().enumerate())
+            .filter(|(_, text)| text.placed)
     }
 
     fn logical(&self, index: usize) -> (&SharedString, Join) {
@@ -439,13 +458,7 @@ impl Selection {
     /// built later.
     pub fn reserve(&self, text: SharedString, join: Join) -> Slot {
         let mut frame = self.0.borrow_mut();
-        let leaf = LeafLayout {
-            text,
-            join,
-            layout: unplaced(),
-            placed: false,
-            row_offsets: Vec::new(),
-        };
+        let leaf = LeafLayout::reserved(text, join);
         if let Some(refill) = &mut frame.refill
             && refill.start < refill.end
         {
@@ -472,16 +485,11 @@ impl Selection {
     /// Holds the places of `texts`, in reading order, for a block that
     /// is built later, if at all.
     pub fn reserve_all(&self, texts: &[(SharedString, Join)]) {
-        let mut frame = self.0.borrow_mut();
-        frame
-            .texts
-            .extend(texts.iter().map(|(text, join)| LeafLayout {
-                text: text.clone(),
-                join: *join,
-                layout: unplaced(),
-                placed: false,
-                row_offsets: Vec::new(),
-            }));
+        self.0.borrow_mut().texts.extend(
+            texts
+                .iter()
+                .map(|(text, join)| LeafLayout::reserved(text.clone(), *join)),
+        );
     }
 
     /// The texts at `range` and how each joins the copy: what building a
@@ -661,31 +669,12 @@ impl Selection {
                 at.y.clamp(clip.top(), clip.bottom() - px(0.5)),
             )
         });
-        let candidate = if frame.backing.is_some() {
-            frame
-                .sparse
-                .iter()
-                .filter(|(_, text)| {
-                    text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
-                })
-                .min_by(|(_, a), (_, b)| {
-                    distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
-                })
-                .map(|(&index, _)| index)
-        } else {
-            frame
-                .texts
-                .iter()
-                .enumerate()
-                .filter(|(_, text)| {
-                    text.placed && clip.is_none_or(|clip| text.layout.bounds().intersects(&clip))
-                })
-                .min_by(|(_, a), (_, b)| {
-                    distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
-                })
-                .map(|(index, _)| index)
-        }?;
-        let leaf = candidate;
+        let (leaf, _) = frame
+            .placed()
+            .filter(|(_, text)| clip.is_none_or(|clip| text.layout.bounds().intersects(&clip)))
+            .min_by(|(_, a), (_, b)| {
+                distance(a.layout.bounds(), at).total_cmp(&distance(b.layout.bounds(), at))
+            })?;
         let text = frame.layout_mut(leaf).unwrap();
         text.align();
         let byte = text
@@ -810,13 +799,10 @@ impl Selection {
     }
 
     fn contains(&self, at: Point<Pixels>) -> bool {
-        let frame = self.0.borrow();
-        let contains = |text: &LeafLayout| text.placed && text.layout.bounds().contains(&at);
-        if frame.backing.is_some() {
-            frame.sparse.values().any(contains)
-        } else {
-            frame.texts.iter().any(contains)
-        }
+        self.0
+            .borrow()
+            .placed()
+            .any(|(_, text)| text.layout.bounds().contains(&at))
     }
 
     /// Draws again the view that drew this scope: its texts read the
@@ -1202,15 +1188,9 @@ fn display_range(text: &str, range: Range<usize>) -> Range<usize> {
     if range.is_empty() || range.start >= text.len() {
         return 0..0;
     }
-    let start_byte = text.floor_char_boundary(range.start);
-    let mut start = unicode_segmentation::GraphemeCursor::new(start_byte, text.len(), true);
-    let from = if start.is_boundary(text, 0).unwrap_or(false) {
-        start_byte
-    } else {
-        start.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
-    };
+    let from = boundary(text, range.start);
     let end = text.ceil_char_boundary(range.end);
-    let mut finish = unicode_segmentation::GraphemeCursor::new(end, text.len(), true);
+    let mut finish = GraphemeCursor::new(end, text.len(), true);
     let to = if finish.is_boundary(text, 0).unwrap_or(false) {
         end
     } else {
@@ -1308,15 +1288,8 @@ impl Element for Leaf {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let focused = self
-            .selection
-            .0
-            .borrow()
-            .state
-            .as_ref()
-            .is_some_and(|state| state.borrow().focus.is_focused(window));
         self.paint_search(window);
-        if focused {
+        if self.selection.is_focused(window) {
             let range = self.selection.range(self.index);
             let rects = self
                 .selection
