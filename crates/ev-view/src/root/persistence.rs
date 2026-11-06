@@ -38,6 +38,8 @@ pub(super) struct Persistence {
     quit: QuitState,
     /// Flushes this quit has waited on, which `QUIT_FLUSHES` bounds.
     quit_flushes: u8,
+    /// Answers of Cancel, which retract a quit whose flush is still out.
+    pub(super) quit_refusals: u64,
     generation: u64,
     pub(super) window: Option<ev_gui::AnyWindowHandle>,
     recoveries: Vec<std::path::PathBuf>,
@@ -80,6 +82,11 @@ impl Persistence {
         }
         self.quit = quit;
         true
+    }
+
+    /// A refused quit starts over: its flushes say nothing about the next.
+    pub(super) fn refuse_quit(&mut self) {
+        self.quit_flushes = 0;
     }
 
     pub(super) fn loading(&self) -> bool {
@@ -860,6 +867,7 @@ impl Root {
         self.persistence.quit = QuitState::Pending;
         let store = self.persistence.store.as_ref().unwrap().clone();
         let generation = self.persistence.generation;
+        let refusals = self.persistence.quit_refusals;
         let window = self.persistence.window;
         let weak_root = cx.weak_entity();
         cx.spawn(async move |this, cx| {
@@ -876,7 +884,9 @@ impl Root {
                 if !root.persistence.acknowledge_quit(generation, quit) {
                     // a newer press owns the quit, or a tick saved past this
                     // flush and nobody will press again: go round for it.
-                    if !matches!(root.persistence.quit, QuitState::Idle) {
+                    if !matches!(root.persistence.quit, QuitState::Idle)
+                        || root.persistence.quit_refusals != refusals
+                    {
                         return;
                     }
                     result = Ok(());
@@ -1382,6 +1392,77 @@ mod tests {
         root.read_with(cx, |root, _| {
             assert!(matches!(root.persistence.status, Status::Unavailable));
         });
+    }
+
+    /// The prompt came first here, as the executor runs a queued flush before
+    /// an answer can arrive.
+    #[ev_gui::test]
+    fn cancel_retracts_a_quit_whose_flush_a_tick_outran(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, _store, _, cx) = settled_window(directory.path(), cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.watch_window(window, cx)));
+        let window = cx.update(|window, _| window.window_handle());
+        root.update(cx, |root, cx| {
+            let review =
+                cx.new(|cx| crate::archive_review::Review::new("Chat", "Suggested", None, 1, cx));
+            review.update(cx, crate::archive_review::Review::submit);
+            root.archive_review = Some(review);
+            assert!(root.keep_window_open(true, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        // a flush is out, stalled, and a tick saves past it. nothing runs yet.
+        root.update(cx, |root, cx| {
+            root.archive_review = None;
+            assert!(root.keep_window_open(true, cx));
+            assert!(matches!(root.persistence.quit, QuitState::Pending));
+            let offline = ("gone".into(), format!("{:032x}", 6));
+            let surface = (LocalState::default(), "typed".into());
+            root.persistence.pending.insert(offline, surface);
+            root.save_workbench(cx);
+            assert!(matches!(root.persistence.quit, QuitState::Idle));
+        });
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(
+            window.update(cx, |_, _, _| ()).is_ok(),
+            "the reader answered Cancel, and the window closed"
+        );
+    }
+
+    #[ev_gui::test]
+    fn refused_quits_leave_the_flush_budget_alone(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let (root, _store, _, cx) = settled_window(directory.path(), cx);
+        cx.update(|window, cx| root.update(cx, |root, cx| root.watch_window(window, cx)));
+        let change = |root: &mut Root, n: u32| {
+            let offline = ("gone".into(), format!("{:032x}", 6));
+            let surface = (LocalState::default(), format!("{n}"));
+            root.persistence.pending.insert(offline, surface);
+        };
+        for n in 0..8 {
+            root.update(cx, |root, cx| {
+                change(root, n);
+                assert!(root.keep_window_open(true, cx));
+                let review = cx
+                    .new(|cx| crate::archive_review::Review::new("Chat", "Suggested", None, 1, cx));
+                review.update(cx, crate::archive_review::Review::submit);
+                // something that blocks arrives while the flush runs.
+                root.archive_review = Some(review);
+            });
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt(), "round {n}: the blocker asks");
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            root.update(cx, |root, _| root.archive_review = None);
+        }
+        // the workbench is quiet from here on, and nothing blocks.
+        root.update(cx, |root, cx| {
+            change(root, 100);
+            root.keep_window_open(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.pending_prompt(), None, "a healthy quit should not ask");
     }
 
     #[ev_gui::test]

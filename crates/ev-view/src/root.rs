@@ -611,10 +611,12 @@ impl Root {
             "A new session holds a message you wrote: open it, or cancel and discard it, before quitting"
         } else {
             if self.settings_keep_open(close_window, cx) {
+                self.persistence.refuse_quit();
                 return true;
             }
             return self.workbench_keep_open(close_window, cx);
         };
+        self.persistence.refuse_quit();
         self.confirm_exit(close_window, why, cx);
         true
     }
@@ -651,6 +653,9 @@ impl Root {
             };
             let _ = this.update(cx, |root, cx| {
                 root.exit_prompt = None;
+                if !confirmed {
+                    root.persistence.quit_refusals += 1;
+                }
                 if confirmed {
                     // explicit consent bypasses client-only guards, never server lifecycle.
                     if close_window {
