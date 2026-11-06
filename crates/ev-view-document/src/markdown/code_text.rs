@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use ev_gui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, IntoElement, LayoutId, Pixels,
-    Rgba, Style, TextLayout, TextStyle, Window, fill, point, px, size,
+    Rgba, SharedString, Style, TextLayout, TextStyle, Window, fill, point, px, size,
 };
 
 use crate::theme;
@@ -19,6 +19,7 @@ type Build = Box<dyn FnOnce(&TextStyle) -> (AnyElement, TextLayout)>;
 pub struct CodeText {
     build: Option<Build>,
     code: Vec<Range<usize>>,
+    text: SharedString,
 }
 
 /// How far the fill reaches past the code on each side.
@@ -29,11 +30,13 @@ const FILL: f32 = 1.3;
 impl CodeText {
     pub fn new(
         code: Vec<Range<usize>>,
+        text: SharedString,
         build: impl FnOnce(&TextStyle) -> (AnyElement, TextLayout) + 'static,
     ) -> Self {
         Self {
             build: Some(Box::new(build)),
             code,
+            text,
         }
     }
 }
@@ -107,7 +110,7 @@ impl Element for CodeText {
             ..theme::text()
         };
         for range in &self.code {
-            for (x0, x1, y) in pieces(&laid.layout, range.clone()) {
+            for (x0, x1, y) in pieces(&laid.layout, &self.text, range.clone()) {
                 let line = laid.layout.line_height();
                 let height = laid.font_size * FILL;
                 let top = y + (line - height) / 2.;
@@ -127,17 +130,40 @@ impl Element for CodeText {
 }
 
 /// The parts of `range` on each line, as left, right and the line's top.
-/// The index where a line wraps reads as the end of the line before, so
-/// a character whose end is on a later line starts that line.
-fn pieces(layout: &TextLayout, range: Range<usize>) -> Vec<(Pixels, Pixels, Pixels)> {
-    let mut out: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
-    let full = layout.text();
-    let Some(text) = full.get(range.clone()) else {
-        return out;
+fn pieces(layout: &TextLayout, text: &str, range: Range<usize>) -> Vec<(Pixels, Pixels, Pixels)> {
+    // truncating gives the layout a text of its own, and only then.
+    let truncated;
+    let text = if layout.len() == text.len() {
+        text
+    } else {
+        truncated = layout.text();
+        &truncated
     };
+    let Some(code) = text.get(range.clone()) else {
+        return Vec::new();
+    };
+    // a span on one row needs only its ends: ascii glyphs only move right.
+    if !code.is_empty()
+        && code.is_ascii()
+        && let (Some(from), Some(to)) = (
+            layout.position_for_index(range.start),
+            layout.position_for_index(range.end),
+        )
+        && from.y == to.y
+    {
+        return vec![(from.x, to.x, from.y)];
+    }
+    walk(layout, code, range.start)
+}
+
+/// The parts of `code`, which starts at `start`, char by char. The index
+/// where a line wraps reads as the end of the line before, so a character
+/// whose end is on a later line starts that line.
+fn walk(layout: &TextLayout, code: &str, start: usize) -> Vec<(Pixels, Pixels, Pixels)> {
+    let mut out: Vec<(Pixels, Pixels, Pixels)> = Vec::new();
     let left = layout.bounds().left();
-    for (offset, c) in text.char_indices() {
-        let at = range.start + offset;
+    for (offset, c) in code.char_indices() {
+        let at = start + offset;
         let (Some(from), Some(to)) = (
             layout.position_for_index(at),
             layout.position_for_index(at + c.len_utf8()),
@@ -155,4 +181,64 @@ fn pieces(layout: &TextLayout, range: Range<usize>) -> Vec<(Pixels, Pixels, Pixe
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use ev_gui::{IntoElement, ParentElement, Render, Styled, StyledText, TestAppContext, div, px};
+
+    use super::{pieces, walk};
+
+    /// Text in a narrow box, wrapped or truncated to fit.
+    struct Narrow(Option<StyledText>, bool);
+
+    impl Render for Narrow {
+        fn render(
+            &mut self,
+            _: &mut ev_gui::Window,
+            _: &mut ev_gui::Context<Self>,
+        ) -> impl IntoElement {
+            let narrow = div().w(px(120.));
+            let narrow = if self.1 { narrow.truncate() } else { narrow };
+            narrow.children(self.0.take())
+        }
+    }
+
+    /// One-row spans take their ends alone; every span still fills what
+    /// walking it char by char fills, across wraps and at their edges.
+    #[ev_gui::test]
+    fn spans_fill_what_walking_them_fills(cx: &mut TestAppContext) {
+        let text = "fine words wrapping along here\nand 界 here again and again";
+        let styled = StyledText::new(text);
+        let layout = styled.layout().clone();
+        let (_, cx) = cx.add_window_view(|_, _| Narrow(Some(styled), false));
+        cx.update(|window, cx| window.draw(cx).clear());
+        let (mut one_row, mut wrapped) = (0, 0);
+        for start in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+            for end in (start..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+                let code = &text[start..end];
+                let walked = walk(&layout, code, start);
+                match walked.len() {
+                    0 => {}
+                    1 => one_row += 1,
+                    _ => wrapped += 1,
+                }
+                assert_eq!(pieces(&layout, text, start..end), walked, "{code:?}");
+            }
+        }
+        assert!(one_row > 0 && wrapped > 0, "{one_row} {wrapped}");
+    }
+
+    /// A span that truncation cuts gets no fill, though its source has it.
+    #[ev_gui::test]
+    fn a_span_cut_by_truncation_has_no_fill(cx: &mut TestAppContext) {
+        let text = "a long line of words that the narrow box truncates";
+        let styled = StyledText::new(text);
+        let layout = styled.layout().clone();
+        let (_, cx) = cx.add_window_view(|_, _| Narrow(Some(styled), true));
+        cx.update(|window, cx| window.draw(cx).clear());
+        assert!(layout.len() < text.len());
+        assert_eq!(pieces(&layout, text, 0..text.len()), []);
+        assert_eq!(pieces(&layout, text, 0..1).len(), 1);
+    }
 }

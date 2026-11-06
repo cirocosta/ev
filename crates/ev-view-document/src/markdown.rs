@@ -1548,7 +1548,7 @@ fn render_inline(inline: &Inline, diagrams: &Diagrams) -> AnyElement {
     // hold the text's place in reading order: its element is built at layout.
     let selection =
         selection.map(|(join, selection)| (selection.reserve(shared.clone(), join), selection));
-    let text = code_text::CodeText::new(fills, move |style| {
+    let text = code_text::CodeText::new(fills, shared.clone(), move |style| {
         let runs = code_runs(&source, style, &highlights, &code);
         let text = StyledText::new(shared).with_runs(runs);
         let text = match &reveal {

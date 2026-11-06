@@ -524,8 +524,8 @@ fn filled(
     let clicks = super::clicks(cell, None, selection);
     // hold the cell's place in reading order: its element is built at layout.
     let selection =
-        selection.map(|selection| (selection.reserve(content, join), selection.clone()));
-    super::code_text::CodeText::new(code, move |_| {
+        selection.map(|selection| (selection.reserve(content.clone(), join), selection.clone()));
+    super::code_text::CodeText::new(code, content, move |_| {
         let layout = text.layout().clone();
         let child = match clicks {
             Some(clicks) => clicks.attach(text),
