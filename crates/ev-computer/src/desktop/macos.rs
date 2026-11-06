@@ -87,6 +87,31 @@ impl Mac {
                 .map_err(|_| Failure::invalid("unsupported key chord"))?
         } else if action == "physical_type" {
             crate::input::text_inputs(request.string("text"))
+        } else if action == "physical_drag" {
+            // the helper verified the anchor; waypoints convert window->screen from
+            // the same bounds the guard compares at the guarded down and drop.
+            let bounds = target
+                .map(|n| n.bounds)
+                .ok_or_else(|| Failure::invalid("physical_drag requires a window"))?;
+            let at = |waypoint: crate::Point| crate::Point {
+                x: bounds.x + waypoint.x,
+                y: bounds.y + waypoint.y,
+            };
+            let points = request.points()?;
+            let event = |kind: &str, point: crate::Point| crate::Input {
+                kind: kind.into(),
+                point,
+                count: 1,
+                ..Default::default()
+            };
+            let mut events = vec![event("move", point)];
+            events.push(event("down", point));
+            for waypoint in &points[1..] {
+                events.push(event("drag", at(*waypoint)));
+            }
+            let last = points[points.len() - 1];
+            events.push(event("up", at(last)));
+            events
         } else {
             let event = |kind: &str| crate::Input {
                 kind: kind.into(),
@@ -128,22 +153,33 @@ impl Mac {
             }
             events
         };
+        let mut button_down = false;
         let mut result = super::sequence::deliver(events, cx, |input, cleanup, cx| {
+            // mid-gesture waypoints stay id-less so only the guarded down and the
+            // final up pay for receiver/geometry verification.
+            let waypoint = button_down && matches!(input.kind.as_str(), "move" | "drag");
             self.call(
                 if cleanup {
                     "release_event"
                 } else {
                     "input_event"
                 },
-                json!({"id":if cleanup {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)}),
+                json!({"id":if cleanup || waypoint {None} else {target.map(|n| &n.id)},"input":input,"bounds":target.map(|n| n.bounds)}),
                 cx,
                 true,
             )?;
+            match input.kind.as_str() {
+                "down" => button_down = true,
+                "up" => button_down = false,
+                _ => {}
+            }
             Ok(())
         })?;
         result["mechanism"] = "CGEvent".into();
-        result["pointer_moved"] =
-            (action == "physical_click" || action == "physical_scroll").into();
+        result["pointer_moved"] = (action == "physical_click"
+            || action == "physical_scroll"
+            || action == "physical_drag")
+            .into();
         Ok(result)
     }
     fn node(value: Value) -> Result<Node> {

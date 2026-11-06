@@ -263,8 +263,16 @@ func axPrepareInput(_ data: [String: Any]) throws -> [String: Any] {
     guard CGPreflightPostEventAccess() else { throw AXFailure("PERMISSION_DENIED", "event posting permission unavailable") }
     guard !held() else { throw AXFailure("ACTION_FAILED", "release held modifiers/buttons before global input") }
     let action = data["action"] as? String ?? ""
-    guard action == "physical_click" || action == "physical_scroll" else { return [:] }
+    guard action == "physical_click" || action == "physical_scroll" || action == "physical_drag" else { return [:] }
     var point = Point(x: data["x"] as? Double ?? 0, y: data["y"] as? Double ?? 0)
+    if action == "physical_drag" {
+        // drag requests carry no x/y; the down anchor is the first waypoint.
+        guard let points = data["points"] as? [[String: Any]], let anchor = points.first,
+              let x = anchor["x"] as? Double, let y = anchor["y"] as? Double else {
+            throw AXFailure("INVALID_ARGS", "physical_drag requires points")
+        }
+        point = Point(x: x, y: y)
+    }
     if data["space"] as? String == "window" {
         let entry = try axResolve(data["id"] as? String ?? "")
         let window = try axCGWindow(entry)
