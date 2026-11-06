@@ -1,4 +1,4 @@
-use std::hash::{Hash, Hasher};
+use std::hash::Hash;
 
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
@@ -492,22 +492,6 @@ pub struct HighlightStyle {
     pub fade_out: Option<f32>,
 }
 
-impl Eq for HighlightStyle {}
-
-impl Hash for HighlightStyle {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.color.hash(state);
-        self.font_weight.hash(state);
-        self.font_style.hash(state);
-        self.background_color.hash(state);
-        self.underline.hash(state);
-        self.strikethrough.hash(state);
-        state.write_u32(u32::from_be_bytes(
-            self.fade_out.map(|f| f.to_be_bytes()).unwrap_or_default(),
-        ));
-    }
-}
-
 impl Style {
     /// Get the text style in this element style.
     pub fn text_style(&self) -> Option<&TextStyleRefinement> {
@@ -784,12 +768,6 @@ impl Fill {
     }
 }
 
-impl Default for Fill {
-    fn default() -> Self {
-        Self::Color(Background::default())
-    }
-}
-
 impl From<Hsla> for Fill {
     fn from(color: Hsla) -> Self {
         Self::Color(color.into())
@@ -805,12 +783,6 @@ impl From<Rgba> for Fill {
 impl From<Background> for Fill {
     fn from(background: Background) -> Self {
         Self::Color(background)
-    }
-}
-
-impl From<TextStyle> for HighlightStyle {
-    fn from(other: TextStyle) -> Self {
-        Self::from(&other)
     }
 }
 
@@ -857,42 +829,6 @@ impl HighlightStyle {
                         .unwrap_or(source_fade)
                 })
                 .or(self.fade_out),
-        }
-    }
-}
-
-impl From<Hsla> for HighlightStyle {
-    fn from(color: Hsla) -> Self {
-        Self {
-            color: Some(color),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<FontWeight> for HighlightStyle {
-    fn from(font_weight: FontWeight) -> Self {
-        Self {
-            font_weight: Some(font_weight),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<FontStyle> for HighlightStyle {
-    fn from(font_style: FontStyle) -> Self {
-        Self {
-            font_style: Some(font_style),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<Rgba> for HighlightStyle {
-    fn from(color: Rgba) -> Self {
-        Self {
-            color: Some(color.into()),
-            ..Default::default()
         }
     }
 }

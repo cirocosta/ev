@@ -718,17 +718,6 @@ where
     }
 }
 
-impl<T, S> MulAssign<S> for Bounds<T>
-where
-    T: Mul<S, Output = T> + Clone + Debug + Default + PartialEq,
-    S: Clone,
-{
-    fn mul_assign(&mut self, rhs: S) {
-        self.origin *= rhs.clone();
-        self.size *= rhs;
-    }
-}
-
 impl<T, S> Div<S> for Bounds<T>
 where
     Size<T>: Div<S, Output = Size<T>>,
@@ -932,18 +921,6 @@ impl<T: PartialOrd + Clone + Debug + Default + PartialEq> Bounds<T> {
     }
 }
 
-impl<T: Clone + Debug + Default + PartialEq + Display + Add<T, Output = T>> Display for Bounds<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} - {} (size {})",
-            self.origin,
-            self.bottom_right(),
-            self.size
-        )
-    }
-}
-
 impl Size<Pixels> {
     /// Converts the size from logical to physical pixels.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -995,35 +972,6 @@ pub struct Edges<T: Clone + Debug + Default + PartialEq> {
     pub bottom: T,
     /// The size of the left edge.
     pub left: T,
-}
-
-impl<T> Mul for Edges<T>
-where
-    T: Mul<Output = T> + Clone + Debug + Default + PartialEq,
-{
-    type Output = Self;
-
-    fn mul(self, rhs: Self) -> Self::Output {
-        Self {
-            top: self.top.clone() * rhs.top,
-            right: self.right.clone() * rhs.right,
-            bottom: self.bottom.clone() * rhs.bottom,
-            left: self.left * rhs.left,
-        }
-    }
-}
-
-impl<T, S> MulAssign<S> for Edges<T>
-where
-    T: Mul<S, Output = T> + Clone + Debug + Default + PartialEq,
-    S: Clone,
-{
-    fn mul_assign(&mut self, rhs: S) {
-        self.top = self.top.clone() * rhs.clone();
-        self.right = self.right.clone() * rhs.clone();
-        self.bottom = self.bottom.clone() * rhs.clone();
-        self.left = self.left.clone() * rhs;
-    }
 }
 
 impl<T: Clone + Debug + Default + PartialEq + Copy> Copy for Edges<T> {}
@@ -1407,19 +1355,6 @@ where
     }
 }
 
-impl<T, S> MulAssign<S> for Corners<T>
-where
-    T: Mul<S, Output = T> + Clone + Debug + Default + PartialEq,
-    S: Clone,
-{
-    fn mul_assign(&mut self, rhs: S) {
-        self.top_left = self.top_left.clone() * rhs.clone();
-        self.top_right = self.top_right.clone() * rhs.clone();
-        self.bottom_right = self.bottom_right.clone() * rhs.clone();
-        self.bottom_left = self.bottom_left.clone() * rhs;
-    }
-}
-
 impl<T> Copy for Corners<T> where T: Copy + Clone + Debug + Default + PartialEq {}
 
 impl From<f32> for Corners<Pixels> {
@@ -1465,18 +1400,6 @@ impl Div for Pixels {
     }
 }
 
-impl std::ops::DivAssign for Pixels {
-    fn div_assign(&mut self, rhs: Self) {
-        *self = Self(self.0 / rhs.0);
-    }
-}
-
-impl std::ops::RemAssign for Pixels {
-    fn rem_assign(&mut self, rhs: Self) {
-        self.0 %= rhs.0;
-    }
-}
-
 impl std::ops::Rem for Pixels {
     type Output = Self;
 
@@ -1514,12 +1437,6 @@ impl Mul<Pixels> for usize {
 
     fn mul(self, rhs: Pixels) -> Pixels {
         rhs * self
-    }
-}
-
-impl MulAssign<f32> for Pixels {
-    fn mul_assign(&mut self, rhs: f32) {
-        self.0 *= rhs;
     }
 }
 
@@ -1668,18 +1585,6 @@ impl From<u32> for Pixels {
     }
 }
 
-impl From<Pixels> for usize {
-    fn from(pixels: Pixels) -> Self {
-        pixels.0 as usize
-    }
-}
-
-impl From<usize> for Pixels {
-    fn from(pixels: usize) -> Self {
-        Pixels(pixels as f32)
-    }
-}
-
 /// Represents physical pixels on the display.
 ///
 /// `DevicePixels` is a unit of measurement that refers to the actual pixels on a device's screen.
@@ -1753,18 +1658,6 @@ impl From<u64> for DevicePixels {
     }
 }
 
-impl From<DevicePixels> for usize {
-    fn from(device_pixels: DevicePixels) -> Self {
-        device_pixels.0 as usize
-    }
-}
-
-impl From<usize> for DevicePixels {
-    fn from(device_pixels: usize) -> Self {
-        DevicePixels(device_pixels as i32)
-    }
-}
-
 /// Represents scaled pixels that take into account the device's scale factor.
 ///
 /// `ScaledPixels` are used to ensure that UI elements appear at the correct size on devices
@@ -1825,61 +1718,9 @@ impl Debug for ScaledPixels {
     }
 }
 
-impl From<ScaledPixels> for DevicePixels {
-    fn from(scaled: ScaledPixels) -> Self {
-        DevicePixels(scaled.0.ceil() as i32)
-    }
-}
-
 impl From<DevicePixels> for ScaledPixels {
     fn from(device: DevicePixels) -> Self {
         ScaledPixels(device.0 as f32)
-    }
-}
-
-impl From<ScaledPixels> for f64 {
-    fn from(scaled_pixels: ScaledPixels) -> Self {
-        scaled_pixels.0 as f64
-    }
-}
-
-impl From<ScaledPixels> for u32 {
-    fn from(pixels: ScaledPixels) -> Self {
-        pixels.0 as u32
-    }
-}
-
-impl From<f32> for ScaledPixels {
-    fn from(pixels: f32) -> Self {
-        Self(pixels)
-    }
-}
-
-impl Div for ScaledPixels {
-    type Output = f32;
-
-    fn div(self, rhs: Self) -> Self::Output {
-        self.0 / rhs.0
-    }
-}
-
-impl std::ops::DivAssign for ScaledPixels {
-    fn div_assign(&mut self, rhs: Self) {
-        *self = Self(self.0 / rhs.0);
-    }
-}
-
-impl std::ops::RemAssign for ScaledPixels {
-    fn rem_assign(&mut self, rhs: Self) {
-        self.0 %= rhs.0;
-    }
-}
-
-impl std::ops::Rem for ScaledPixels {
-    type Output = Self;
-
-    fn rem(self, rhs: Self) -> Self {
-        Self(self.0 % rhs.0)
     }
 }
 
@@ -1907,20 +1748,6 @@ impl Mul<usize> for ScaledPixels {
     }
 }
 
-impl Mul<ScaledPixels> for usize {
-    type Output = ScaledPixels;
-
-    fn mul(self, rhs: ScaledPixels) -> ScaledPixels {
-        rhs * self
-    }
-}
-
-impl MulAssign<f32> for ScaledPixels {
-    fn mul_assign(&mut self, rhs: f32) {
-        self.0 *= rhs;
-    }
-}
-
 /// A length in rems, multiples of [`Window::rem_size`](crate::Window::rem_size), which is fixed
 /// at 16px: a length of `2rems` is `32px`.
 #[derive(Clone, Copy, Default, Add, Sub, Mul, Div, Neg, PartialEq)]
@@ -1944,12 +1771,6 @@ impl Mul<Pixels> for Rems {
 impl Display for Rems {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}rem", self.0)
-    }
-}
-
-impl Debug for Rems {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Display::fmt(self, f)
     }
 }
 
@@ -2209,20 +2030,8 @@ impl From<DefiniteLength> for Length {
     }
 }
 
-impl From<AbsoluteLength> for Length {
-    fn from(length: AbsoluteLength) -> Self {
-        Self::Definite(length.into())
-    }
-}
-
 impl Default for Length {
     fn default() -> Self {
-        Self::Definite(DefiniteLength::default())
-    }
-}
-
-impl From<()> for Length {
-    fn from(_: ()) -> Self {
         Self::Definite(DefiniteLength::default())
     }
 }
@@ -2241,24 +2050,6 @@ pub trait Half {
     fn half(&self) -> Self;
 }
 
-impl Half for i32 {
-    fn half(&self) -> Self {
-        self / 2
-    }
-}
-
-impl Half for f32 {
-    fn half(&self) -> Self {
-        self / 2.
-    }
-}
-
-impl Half for DevicePixels {
-    fn half(&self) -> Self {
-        Self(self.0 / 2)
-    }
-}
-
 impl Half for ScaledPixels {
     fn half(&self) -> Self {
         Self(self.0 / 2.)
@@ -2266,12 +2057,6 @@ impl Half for ScaledPixels {
 }
 
 impl Half for Pixels {
-    fn half(&self) -> Self {
-        Self(self.0 / 2.)
-    }
-}
-
-impl Half for Rems {
     fn half(&self) -> Self {
         Self(self.0 / 2.)
     }
@@ -2298,12 +2083,6 @@ impl IsZero for DevicePixels {
     }
 }
 
-impl IsZero for ScaledPixels {
-    fn is_zero(&self) -> bool {
-        self.0 == 0.
-    }
-}
-
 impl IsZero for Pixels {
     fn is_zero(&self) -> bool {
         self.0 == 0.
@@ -2316,29 +2095,11 @@ impl IsZero for Rems {
     }
 }
 
-impl IsZero for AbsoluteLength {
-    fn is_zero(&self) -> bool {
-        match self {
-            AbsoluteLength::Pixels(pixels) => pixels.is_zero(),
-            AbsoluteLength::Rems(rems) => rems.is_zero(),
-        }
-    }
-}
-
 impl IsZero for DefiniteLength {
     fn is_zero(&self) -> bool {
         match self {
             DefiniteLength::Absolute(length) => length.is_zero(),
             DefiniteLength::Fraction(fraction) => *fraction == 0.,
-        }
-    }
-}
-
-impl IsZero for Length {
-    fn is_zero(&self) -> bool {
-        match self {
-            Length::Definite(length) => length.is_zero(),
-            Length::Auto => false,
         }
     }
 }
@@ -2361,18 +2122,6 @@ where
 impl<T: IsZero + Clone + Debug + Default + PartialEq> IsZero for Bounds<T> {
     fn is_zero(&self) -> bool {
         self.size.is_zero()
-    }
-}
-
-impl<T> IsZero for Corners<T>
-where
-    T: IsZero + Clone + Debug + Default + PartialEq,
-{
-    fn is_zero(&self) -> bool {
-        self.top_left.is_zero()
-            && self.top_right.is_zero()
-            && self.bottom_right.is_zero()
-            && self.bottom_left.is_zero()
     }
 }
 

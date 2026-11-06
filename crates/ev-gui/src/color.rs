@@ -1,5 +1,5 @@
 use std::{
-    fmt::{self, Display, Formatter},
+    fmt::{self, Formatter},
     hash::{Hash, Hasher},
 };
 
@@ -155,19 +155,6 @@ impl Hash for Hsla {
         state.write_u32(u32::from_be_bytes(self.s.to_be_bytes()));
         state.write_u32(u32::from_be_bytes(self.l.to_be_bytes()));
         state.write_u32(u32::from_be_bytes(self.a.to_be_bytes()));
-    }
-}
-
-impl Display for Hsla {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "hsla({:.2}, {:.2}%, {:.2}%, {:.2})",
-            self.h * 360.,
-            self.s * 100.,
-            self.l * 100.,
-            self.a
-        )
     }
 }
 
@@ -392,15 +379,6 @@ pub enum ColorSpace {
     Oklab = 1,
 }
 
-impl Display for ColorSpace {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            ColorSpace::Srgb => write!(f, "sRGB"),
-            ColorSpace::Oklab => write!(f, "Oklab"),
-        }
-    }
-}
-
 /// A background color, which can be either a solid color or a linear gradient.
 #[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -429,7 +407,6 @@ impl std::fmt::Debug for Background {
     }
 }
 
-impl Eq for Background {}
 impl Default for Background {
     fn default() -> Self {
         Self {

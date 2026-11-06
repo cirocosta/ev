@@ -1,6 +1,4 @@
 use anyhow::Error;
-use etagere::euclid::Point2D;
-use lyon::math::{Vector, vector};
 use lyon::tessellation::{
     BuffersBuilder, FillTessellator, FillVertex, StrokeTessellator, StrokeVertex, VertexBuffers,
 };
@@ -25,24 +23,6 @@ pub struct PathBuilder {
     pub style: PathStyle,
 }
 
-impl From<lyon::path::Builder> for PathBuilder {
-    fn from(builder: lyon::path::Builder) -> Self {
-        Self {
-            raw: builder.with_svg(),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<lyon::path::builder::WithSvg<lyon::path::BuilderImpl>> for PathBuilder {
-    fn from(raw: lyon::path::builder::WithSvg<lyon::path::BuilderImpl>) -> Self {
-        Self {
-            raw,
-            ..Default::default()
-        }
-    }
-}
-
 impl From<lyon::math::Point> for Point<Pixels> {
     fn from(p: lyon::math::Point) -> Self {
         point(px(p.x), px(p.y))
@@ -52,18 +32,6 @@ impl From<lyon::math::Point> for Point<Pixels> {
 impl From<Point<Pixels>> for lyon::math::Point {
     fn from(p: Point<Pixels>) -> Self {
         lyon::math::point(p.x.0, p.y.0)
-    }
-}
-
-impl From<Point<Pixels>> for Vector {
-    fn from(p: Point<Pixels>) -> Self {
-        vector(p.x.0, p.y.0)
-    }
-}
-
-impl From<Point<Pixels>> for Point2D<f32, Pixels> {
-    fn from(p: Point<Pixels>) -> Self {
-        Point2D::new(p.x.0, p.y.0)
     }
 }
 
