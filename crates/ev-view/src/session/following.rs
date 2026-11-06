@@ -498,6 +498,7 @@ impl SessionView {
         }
         if verdict != self.verdict_shape(Row::TurnEnd(last)) {
             self.relayout_after_events(false, last);
+            self.panes.redraw_transcript(cx);
         }
         self.panes.redraw_chrome(cx);
     }
@@ -1204,6 +1205,47 @@ mod live_tests {
             assert_eq!(view.folds.latest, Some(was));
             assert!(view.folds.text_full(was), "it landed open");
         });
+    }
+
+    /// A verdict a status frame changes lays its row out; it must draw.
+    #[ev_gui::test]
+    fn a_verdict_a_status_frame_changes_draws(cx: &mut TestAppContext) {
+        let (view, cx) = live(cx);
+        let turn = view.read_with(cx, |view, _| {
+            view.transcript.turns().next_back().unwrap().id.clone()
+        });
+        let verdict = |word: &str, reason: &str| ev_protocol::Verdict {
+            turn: turn.clone(),
+            verdict: word.into(),
+            reason: reason.into(),
+            ..Default::default()
+        };
+        let (goal, listing) = (
+            verdict("verified", "the log"),
+            verdict("not_done", "a listing"),
+        );
+        view.update(cx, |view, cx| {
+            view.transcript.state.goal = Some(ev_protocol::Goal {
+                audits: vec![goal],
+                ..Default::default()
+            });
+            view.set_verdict(Some(listing), cx);
+        });
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, cx| view.panes.transcript_renders(cx));
+        view.update(cx, |view, cx| {
+            let status = event(json!({"type":"status","status":{"activity":"thinking"}}), 0);
+            view.apply(vec![status], cx);
+        });
+        cx.run_until_parked();
+        let after = view.read_with(cx, |view, cx| {
+            assert_eq!(view.jev.get(&turn).unwrap().verdict, "verified");
+            view.panes.transcript_renders(cx)
+        });
+        assert!(
+            after > before,
+            "drew nothing: {before} renders, then {after}"
+        );
     }
 }
 
