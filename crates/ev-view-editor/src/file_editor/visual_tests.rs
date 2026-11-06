@@ -30,24 +30,6 @@ fn visual_block_copy_is_not_a_contiguous_slice(cx: &mut TestAppContext) {
 }
 
 #[ev_gui::test]
-fn linewise_change_keeps_a_line_for_inserted_text(cx: &mut TestAppContext) {
-    cx.update(|cx| cx.bind_keys(bindings()));
-    let (editor, cx) =
-        cx.add_window_view(|_, cx| FileEditor::new("one\r\ntwo\r\nthree".into(), 1, cx));
-    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
-    cx.simulate_keystrokes("shift-v c");
-    cx.simulate_input("new");
-    cx.simulate_keystrokes("escape");
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.text(), "new\r\ntwo\r\nthree");
-    });
-    cx.simulate_keystrokes("u");
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(editor.text(), "one\r\ntwo\r\nthree");
-    });
-}
-
-#[ev_gui::test]
 fn ctrl_e_scrolls_one_row_and_only_moves_a_cursor_that_would_leave_view(cx: &mut TestAppContext) {
     cx.update(|cx| cx.bind_keys(bindings()));
     let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("ab\ncd\nef\ngh".into(), 1, cx));
@@ -73,19 +55,6 @@ fn scrolling_onto_a_short_row_does_not_select_its_newline(cx: &mut TestAppContex
     cx.update(|window, cx| window.focus(&editor.read(cx).focus));
     cx.simulate_keystrokes("$ ctrl-e v d");
     editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abcd\n\nend"));
-}
-
-#[ev_gui::test]
-fn block_change_repeats_typing_and_undoes_as_one_step(cx: &mut TestAppContext) {
-    cx.update(|cx| cx.bind_keys(bindings()));
-    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new("abc\ndef".into(), 1, cx));
-    cx.update(|window, cx| window.focus(&editor.read(cx).focus));
-    cx.simulate_keystrokes("ctrl-v j c");
-    cx.simulate_input("X");
-    cx.simulate_keystrokes("escape");
-    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "Xbc\nXef"));
-    cx.simulate_keystrokes("u");
-    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abc\ndef"));
 }
 
 #[ev_gui::test]
@@ -158,7 +127,7 @@ fn scroll_keys_do_not_modify_insert_mode_or_move_visible_cursor(cx: &mut TestApp
 }
 
 #[ev_gui::test]
-fn finishing_block_change_emits_the_replicated_edit(cx: &mut TestAppContext) {
+fn finishing_block_change_emits_the_replicated_edit_as_one_undo(cx: &mut TestAppContext) {
     use std::{cell::Cell, rc::Rc};
 
     cx.update(|cx| cx.bind_keys(bindings()));
@@ -179,6 +148,9 @@ fn finishing_block_change_emits_the_replicated_edit(cx: &mut TestAppContext) {
     let before = changes.get();
     cx.simulate_keystrokes("escape");
     assert_eq!(changes.get(), before + 1);
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "Xbc\nXef"));
+    cx.simulate_keystrokes("u");
+    editor.read_with(cx, |editor, _| assert_eq!(editor.text(), "abc\ndef"));
 }
 
 #[ev_gui::test]

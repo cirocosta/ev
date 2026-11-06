@@ -968,22 +968,4 @@ mod tests {
             "a slow first parse must not leave the file plain"
         );
     }
-
-    #[test]
-    #[ignore = "manual raw engine timing, run with --ignored --nocapture"]
-    fn raw_parse_timing() {
-        for &(language, sample) in CASES {
-            let text = sample.repeat(1000);
-            let start = Instant::now();
-            let mut engine = Engine::new(text.clone(), language).unwrap();
-            let initialization = start.elapsed();
-            let start = Instant::now();
-            let outcome = engine.highlight_outcome(0..sample.len());
-            eprintln!(
-                "{language:?}: {} bytes, init {initialization:?}, highlight {:?}, {outcome:?}",
-                text.len(),
-                start.elapsed(),
-            );
-        }
-    }
 }

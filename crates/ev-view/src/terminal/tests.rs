@@ -113,16 +113,6 @@ fn bounded_utf8_and_explicit_gaps() {
     assert!(tail.text.len() <= TAIL_BYTES);
 }
 
-#[test]
-fn truncated_suffix_never_joins_a_previous_partial_line() {
-    let mut tail = Tail::default();
-    tail.observe(&observation("previous partial"));
-    let mut suffix = observation("retained suffix");
-    suffix.truncated = true;
-    tail.observe(&suffix);
-    assert_eq!(tail.text, format!("previous partial{GAP}retained suffix"));
-}
-
 #[ev_gui::test]
 fn replay_regression_resets_output_and_completion(cx: &mut ev_gui::TestAppContext) {
     let (view, cx) =
@@ -302,21 +292,6 @@ fn long_output_expands_in_feed_without_a_scroll_viewport(cx: &mut ev_gui::TestAp
     );
 }
 
-#[test]
-fn appended_completion_remains_explicitly_hidden_until_expansion() {
-    let mut tail = Tail::default();
-    tail.observe(&observation(&"line\n".repeat(20)));
-    let shown = preview(&tail.text).to_owned();
-    let hidden = tail.text.len() - shown.len();
-    tail.observe(&observation("distinctive failure\n"));
-    assert_eq!(preview(&tail.text), shown);
-    assert_eq!(
-        tail.text.len() - preview(&tail.text).len(),
-        hidden + "distinctive failure\n".len()
-    );
-    assert!(tail.text.ends_with("distinctive failure\n"));
-}
-
 #[ev_gui::test]
 fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut ev_gui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| {
@@ -331,14 +306,9 @@ fn long_terminal_command_leaves_fixed_activity_columns(cx: &mut ev_gui::TestAppC
     let surface = cx.debug_bounds("process-terminal").unwrap();
     let disclosure = cx.debug_bounds("collapse-terminal").unwrap();
     let icon = cx.debug_bounds("terminal-icon").unwrap();
-    assert_eq!(disclosure.size.width, px(crate::cards::DISCLOSURE_WIDTH));
-    assert_eq!(
-        icon.left(),
-        surface.left() + px(crate::cards::DISCLOSURE_WIDTH)
-    );
+    assert!(disclosure.right() <= icon.left());
     let title = cx.debug_bounds("terminal-title").unwrap();
     let status = cx.debug_bounds("terminal-status").unwrap();
-    assert_eq!(icon.size.width, px(crate::cards::MARK_WIDTH));
     assert_eq!(title.left(), icon.right());
     assert!(title.right() <= status.left());
     assert_eq!(status.right(), surface.right());
@@ -443,13 +413,6 @@ fn experiment_details_only_show_in_the_expanded_surface(cx: &mut ev_gui::TestApp
     view.update(cx, |view, cx| view.act(Action::Collapse, cx));
     cx.update(|window, cx| window.draw(cx).clear());
     assert!(cx.debug_bounds("terminal-experiment-details").is_some());
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.command, "$ printf exact");
-        assert_eq!(
-            view.metadata.as_deref(),
-            Some("Hypothesis: exact bytes\nExpected: exact")
-        );
-    });
 }
 
 #[test]

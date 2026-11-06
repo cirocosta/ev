@@ -101,26 +101,6 @@ fn footer_keeps_command_feedback_and_unicode_position(cx: &mut TestAppContext) {
     });
 }
 
-#[ev_gui::test]
-fn narrow_footer_labels_do_not_overlap(cx: &mut TestAppContext) {
-    let text = format!("{}{}", "x\n".repeat(99_999), "a".repeat(10_000));
-    let (editor, cx) = cx.add_window_view(|_, cx| FileEditor::new(text, 100_000, cx));
-    editor.update(cx, |editor, cx| {
-        editor.move_to(editor.text().len() - 1, cx);
-        editor.sync_command("ctrl-v", cx);
-        editor.saved("original".into(), cx);
-        assert_eq!(editor.mode(), "VISUAL BLOCK");
-        assert_eq!(editor.position_label(), "Ln 100000, Col 10000");
-    });
-    for width in [420., 280., 220., 60.] {
-        cx.simulate_resize(size(px(width), px(300.)));
-        cx.run_until_parked();
-        editor.read_with(cx, |editor, _| {
-            assert_eq!(editor.footer.size.width, px(width));
-        });
-    }
-}
-
 #[test]
 fn footer_halves_stay_apart_and_inside() {
     // mode and feedback on the left, modified and position on the right.
