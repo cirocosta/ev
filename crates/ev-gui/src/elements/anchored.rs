@@ -17,7 +17,6 @@ pub struct Anchored {
     anchor_corner: Corner,
     fit_mode: AnchoredFitMode,
     anchor_position: Option<Point<Pixels>>,
-    offset: Option<Point<Pixels>>,
 }
 
 /// anchored gives you an element that will avoid overflowing the window bounds.
@@ -28,7 +27,6 @@ pub fn anchored() -> Anchored {
         anchor_corner: Corner::TopLeft,
         fit_mode: AnchoredFitMode::SwitchAnchor,
         anchor_position: None,
-        offset: None,
     }
 }
 
@@ -43,13 +41,6 @@ impl Anchored {
     /// (otherwise the location the anchored element is rendered is used)
     pub fn position(mut self, anchor: Point<Pixels>) -> Self {
         self.anchor_position = Some(anchor);
-        self
-    }
-
-    /// Offset the final position by this amount.
-    /// Useful when you want to anchor to an element but offset from it, such as in PopoverMenu.
-    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
-        self.offset = Some(offset);
         self
     }
 
@@ -125,11 +116,7 @@ impl Element for Anchored {
         let size: Size<Pixels> = (child_max - child_min).into();
 
         let origin = self.anchor_position.unwrap_or(bounds.origin);
-        let mut desired = Bounds::from_corner_and_size(
-            self.anchor_corner,
-            origin + self.offset.unwrap_or_default(),
-            size,
-        );
+        let mut desired = Bounds::from_corner_and_size(self.anchor_corner, origin, size);
 
         let limits = Bounds {
             origin: Point::default(),

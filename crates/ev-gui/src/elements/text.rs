@@ -631,7 +631,6 @@ pub struct InteractiveText {
     text: StyledText,
     click_listener:
         Option<Box<dyn Fn(&[Range<usize>], InteractiveTextClickEvent, &mut Window, &mut App)>>,
-    hover_listener: Option<Box<dyn Fn(Option<usize>, MouseMoveEvent, &mut Window, &mut App)>>,
     tooltip_builder: Option<Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyView>>>,
     tooltip_id: Option<TooltipId>,
     clickable_ranges: Vec<Range<usize>>,
@@ -658,7 +657,6 @@ impl InteractiveText {
             element_id: id.into(),
             text,
             click_listener: None,
-            hover_listener: None,
             tooltip_builder: None,
             tooltip_id: None,
             clickable_ranges: Vec::new(),
@@ -681,16 +679,6 @@ impl InteractiveText {
             }
         }));
         self.clickable_ranges = ranges;
-        self
-    }
-
-    /// on_hover is called when the mouse moves over a character within the text, passing the
-    /// index of the hovered character, or None if the mouse leaves the text.
-    pub fn on_hover(
-        mut self,
-        listener: impl Fn(Option<usize>, MouseMoveEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.hover_listener = Some(Box::new(listener));
         self
     }
 
@@ -823,7 +811,6 @@ impl Element for InteractiveText {
                 }
 
                 window.on_mouse_event({
-                    let mut hover_listener = self.hover_listener.take();
                     let hitbox = hitbox.clone();
                     let text_layout = text_layout.clone();
                     let hovered_index = interactive_state.hovered_index.clone();
@@ -833,9 +820,6 @@ impl Element for InteractiveText {
                             let updated = text_layout.index_for_position(event.position).ok();
                             if current != updated {
                                 hovered_index.set(updated);
-                                if let Some(hover_listener) = hover_listener.as_ref() {
-                                    hover_listener(updated, event.clone(), window, cx);
-                                }
                                 cx.notify(current_view);
                             }
                         }

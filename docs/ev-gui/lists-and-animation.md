@@ -37,9 +37,7 @@ you scroll down.
   adds the delta and calls `cx.notify(current_view)` when the offset moved.
 
 `ScrollHandle` offers `offset()`, `set_offset()`, `max_offset()`,
-`scroll_to_bottom()`, `scroll_to_item(ix)`, and
-`top_item()`, `logical_scroll_top()`, which binary-search
-last frame's child bounds. `set_offset` takes effect at once; the
+`scroll_to_bottom()` and `scroll_to_item(ix)`. `set_offset` takes effect at once; the
 `scroll_to_*` requests apply in the next prepaint. For a
 deeper descendant, `.anchor_scroll(Some(ScrollAnchor::for_handle(handle)))`
 records its origin, and `anchor.scroll_to(window, cx)` scrolls to it next

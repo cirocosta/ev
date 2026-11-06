@@ -6,8 +6,8 @@
 
 use crate::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    Hitbox, InteractiveElement, Interactivity, IntoElement, IsZero, LayoutId, ListSizingBehavior,
-    Overflow, Pixels, ScrollHandle, Size, StyleRefinement, Styled, Window, point, size,
+    Hitbox, InteractiveElement, Interactivity, IntoElement, IsZero, LayoutId, Overflow, Pixels,
+    ScrollHandle, Size, StyleRefinement, Styled, Window, point, size,
 };
 use smallvec::SmallVec;
 use std::{cell::RefCell, cmp, ops::Range, rc::Rc};
@@ -45,7 +45,6 @@ where
             ..Interactivity::new()
         },
         scroll_handle: None,
-        sizing_behavior: ListSizingBehavior::default(),
     }
 }
 
@@ -58,7 +57,6 @@ pub struct UniformList {
     >,
     interactivity: Interactivity,
     scroll_handle: Option<UniformListScrollHandle>,
-    sizing_behavior: ListSizingBehavior,
 }
 
 /// Frame state used by the [UniformList].
@@ -103,18 +101,6 @@ pub struct DeferredScrollToItem {
 pub struct UniformListScrollState {
     pub base_handle: ScrollHandle,
     pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
-    /// Size of the item, captured during last layout.
-    pub last_item_size: Option<ItemSize>,
-}
-
-#[derive(Copy, Clone, Debug, Default)]
-/// The size of the item and its contents.
-pub struct ItemSize {
-    /// The size of the item.
-    pub item: Size<Pixels>,
-    /// The size of the item's contents, which may be larger than the item itself,
-    /// if the item was bounded by a parent element.
-    pub contents: Size<Pixels>,
 }
 
 impl UniformListScrollHandle {
@@ -123,7 +109,6 @@ impl UniformListScrollHandle {
         Self(Rc::new(RefCell::new(UniformListScrollState {
             base_handle: ScrollHandle::new(),
             deferred_scroll_to_item: None,
-            last_item_size: None,
         })))
     }
 
@@ -164,12 +149,9 @@ impl Element for UniformList {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let max_items = self.item_count;
         let item_size = self.measure_item(None, window, cx);
-        let layout_id = self.interactivity.request_layout(
-            global_id,
-            window,
-            cx,
-            |style, window, cx| match self.sizing_behavior {
-                ListSizingBehavior::Infer => {
+        let layout_id =
+            self.interactivity
+                .request_layout(global_id, window, cx, |style, window, _| {
                     window.with_text_style(style.text_style().cloned(), |window| {
                         window.request_measured_layout(
                             style,
@@ -193,13 +175,7 @@ impl Element for UniformList {
                             },
                         )
                     })
-                }
-                ListSizingBehavior::Auto => window
-                    .with_text_style(style.text_style().cloned(), |window| {
-                        window.request_layout(style, None, cx)
-                    }),
-            },
-        );
+                });
 
         (
             layout_id,
@@ -241,10 +217,6 @@ impl Element for UniformList {
         let item_height = longest_item_size.height;
         let shared_scroll_to_item = self.scroll_handle.as_mut().and_then(|handle| {
             let mut handle = handle.0.borrow_mut();
-            handle.last_item_size = Some(ItemSize {
-                item: padded_bounds.size,
-                contents: content_size,
-            });
             handle.deferred_scroll_to_item.take()
         });
 
@@ -387,12 +359,6 @@ impl IntoElement for UniformList {
 }
 
 impl UniformList {
-    /// Sets the sizing behavior, similar to the `List` element.
-    pub fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self {
-        self.sizing_behavior = behavior;
-        self
-    }
-
     fn measure_item(
         &self,
         list_width: Option<Pixels>,
