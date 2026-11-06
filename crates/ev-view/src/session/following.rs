@@ -5,9 +5,10 @@
 use ev_client::Signal;
 use ev_gui::{AppContext as _, Context, Task};
 use ev_protocol::{
-    Entry, Item, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION, TYPE_DELEGATION, TYPE_INPUT,
-    TYPE_LIVE, TYPE_META, TYPE_STATUS, TYPE_TEXT, TYPE_TURN_END, TYPE_TURN_START,
-    TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR, TYPE_WORKSPACE_READY, Transcript,
+    ACTIVITY_COMPACTING, Entry, Item, SUBAGENT_TOOL, TYPE_APPROVAL, TYPE_CONTROL, TYPE_DECISION,
+    TYPE_DELEGATION, TYPE_INPUT, TYPE_LIVE, TYPE_META, TYPE_PLANNING, TYPE_STATUS, TYPE_TEXT,
+    TYPE_TURN_END, TYPE_TURN_START, TYPE_WORKSPACE_BASE, TYPE_WORKSPACE_ERROR,
+    TYPE_WORKSPACE_READY, Transcript,
 };
 
 use super::rows::{Folds, Row, wanted_children};
@@ -290,7 +291,7 @@ impl SessionView {
         // compaction and the timeline make activity change transcript content.
         let plain_activity = self.replayed
             && self.connection == Connection::Live
-            && self.activity != "compacting"
+            && self.activity != ACTIVITY_COMPACTING
             && !self.strip.open;
         let mut ended = false;
         let mut check_plan = false;
@@ -304,7 +305,7 @@ impl SessionView {
                     || (self.replayed
                         && matches!(
                             kind,
-                            "planning"
+                            TYPE_PLANNING
                                 | ev_protocol::TYPE_FILE_EDIT
                                 | TYPE_TURN_END
                                 | TYPE_WORKSPACE_BASE
@@ -325,7 +326,7 @@ impl SessionView {
                 let compacting = e
                     .status
                     .as_ref()
-                    .is_some_and(|s| s.activity == "compacting");
+                    .is_some_and(|s| s.activity == ACTIVITY_COMPACTING);
                 match kind {
                     TYPE_TEXT => Scope::Text,
                     TYPE_META => Scope::Meta,
@@ -364,6 +365,7 @@ impl SessionView {
                     terminal_entries.extend(entry);
                 }
                 Followed::Ended(why) => self.ended(why),
+                Followed::Missing(why) => self.ended(Some(why)),
                 // `apply` spreads replays out before they get here.
                 Followed::Replay(_) => debug_assert!(false, "a replay reached apply_with whole"),
             }
@@ -501,7 +503,7 @@ impl SessionView {
             };
             let item = turn.items.get(key.item);
             key.call.is_none()
-                && matches!(item, Some(Item::Tool(tool)) if tool.call.name == "subagent")
+                && matches!(item, Some(Item::Tool(tool)) if tool.call.name == SUBAGENT_TOOL)
         };
         self.tool_views.retain(|key| !spawn(key));
     }
@@ -555,7 +557,7 @@ impl SessionView {
         match e.kind.as_str() {
             TYPE_STATUS => {
                 let status = e.status.unwrap_or_default();
-                self.compaction = (status.activity == "compacting")
+                self.compaction = (status.activity == ACTIVITY_COMPACTING)
                     .then_some(status.compaction)
                     .flatten();
                 self.activity = status.activity;
@@ -563,7 +565,7 @@ impl SessionView {
             }
             TYPE_LIVE => {
                 let live = e.live.unwrap_or_default();
-                self.compaction = (live.status.activity == "compacting")
+                self.compaction = (live.status.activity == ACTIVITY_COMPACTING)
                     .then_some(live.status.compaction)
                     .flatten();
                 self.activity = live.status.activity;
@@ -1293,7 +1295,7 @@ impl Drop for Spent {
 
 /// How many replayed messages a first replay needs to fold away from the
 /// drawing thread; shorter ones fold faster than a hand-off.
-pub(super) const PREFOLD_FROM: usize = 512;
+pub(crate) const PREFOLD_FROM: usize = 512;
 
 /// What a batch can have changed; a mix can have changed anything.
 #[derive(Clone, Copy, PartialEq)]

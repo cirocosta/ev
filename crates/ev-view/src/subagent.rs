@@ -11,7 +11,7 @@ use ev_gui::{Context, Task};
 use ev_protocol::{Entry, Item, TYPE_LIVE, TYPE_STATUS, ToolCallItem, Transcript};
 
 use crate::feed::{self, Followed};
-use crate::session::SessionView;
+use crate::session::{PREFOLD_FROM, SessionView};
 use crate::tools;
 
 /// The clients of the machines the window lists, by machine name.
@@ -77,7 +77,7 @@ impl Fold {
                     TYPE_LIVE => self.activity = e.live.unwrap_or_default().status.activity,
                     _ => self.transcript.push_owned(e),
                 },
-                Followed::Ended(Some(why)) if why.ends_with("(404)") => {
+                Followed::Missing(_) => {
                     self.retry_at = Some(Instant::now() + RETRY_AFTER);
                     self.state = State::Missing;
                 }
@@ -88,10 +88,6 @@ impl Fold {
         reset
     }
 }
-
-/// How many messages a child's first replay needs to fold away from the
-/// drawing thread, as a session's does.
-const PREFOLD_FROM: usize = 512;
 
 /// How long a follow that found no session waits before trying again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -320,7 +316,7 @@ mod tests {
     #[test]
     fn a_child_not_made_yet_is_followed_again() {
         let mut child = Child::new("xps".into(), "abc".into());
-        child.apply(vec![Followed::Ended(Some("no such session (404)".into()))]);
+        child.apply(vec![Followed::Missing("no such session (404)".into())]);
         assert!(child.missing());
         assert!(
             child.status().contains("start on xps"),

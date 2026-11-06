@@ -159,7 +159,7 @@ pub(super) fn item_shape(turn: &Turn, folds: &Folds, key: Key) -> u64 {
     match turn.items.get(key.item) {
         Some(Item::Tool(tool)) => {
             // a spawn card's height follows its delegation's text.
-            let text = if tool.call.name == "subagent" {
+            let text = if tool.call.name == ev_protocol::SUBAGENT_TOOL {
                 use std::hash::{Hash, Hasher};
                 let mut hash = std::hash::DefaultHasher::new();
                 tool.result.as_ref().map(|r| &r.text).hash(&mut hash);

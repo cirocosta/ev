@@ -243,7 +243,10 @@ impl SessionView {
 
     /// Live activity is transient: never replay it as conversation history.
     fn compacting_row(&self) -> Option<Row> {
-        if !self.replayed || self.connection != Connection::Live || self.activity != "compacting" {
+        if !self.replayed
+            || self.connection != Connection::Live
+            || self.activity != ev_protocol::ACTIVITY_COMPACTING
+        {
             return None;
         }
         let entry = self.transcript.entries.len().checked_sub(1)?;

@@ -390,7 +390,7 @@ pub(crate) fn coordination_summary(call: &ToolCall, result: Option<&ToolResult>)
             preview(argument(call, "text"))
         ));
     }
-    if call.name != "subagent" {
+    if call.name != ev_protocol::SUBAGENT_TOOL {
         return None;
     }
     let state = match result {
@@ -753,7 +753,7 @@ pub fn status(call: &ToolCall, result: Option<&ToolResult>) -> Status {
     if result.failed {
         return Status::Failed("failed".into());
     }
-    if call.name == "subagent" && ev_protocol::delegation_pending(&result.text) {
+    if call.name == ev_protocol::SUBAGENT_TOOL && ev_protocol::delegation_pending(&result.text) {
         return Status::Background(String::new());
     }
     if call.name != "shell" {

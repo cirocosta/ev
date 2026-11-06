@@ -417,6 +417,8 @@ pub enum Followed {
     Signal(Signal),
     /// The follow ended: the session closed, or the server refused.
     Ended(Option<String>),
+    /// The follow ended as the server still does not know the session.
+    Missing(String),
     /// A first replay whole, held until it ended, so that a view folds it
     /// in one piece away from its drawing thread rather than in the pieces
     /// it was read in.
@@ -447,7 +449,9 @@ impl Followed {
             Followed::Signal(Signal::Connected | Signal::KeepAlive | Signal::Unreadable(..)) => {
                 false
             }
-            Followed::Signal(Signal::Lost(_) | Signal::Reset) | Followed::Ended(_) => true,
+            Followed::Signal(Signal::Lost(_) | Signal::Reset)
+            | Followed::Ended(_)
+            | Followed::Missing(_) => true,
             Followed::Replay(replay) => replay.iter().any(Followed::ends_replay),
         }
     }
@@ -529,8 +533,11 @@ pub fn follow_folding(
             fold.end();
             let _ = tx.send_blocking(Followed::Replay(held));
         }
-        let reason = result.err().map(|err: Error| err.to_string());
-        let _ = tx.send_blocking(Followed::Ended(reason));
+        let _ = tx.send_blocking(match result {
+            Err(err) if not_found(&err) => Followed::Missing(err.to_string()),
+            Err(err) => Followed::Ended(Some(err.to_string())),
+            Ok(()) => Followed::Ended(None),
+        });
     });
     rx
 }
@@ -1099,6 +1106,7 @@ mod replay_tests {
             Followed::Signal(Signal::Event(e)) => e.kind.clone(),
             Followed::Signal(other) => format!("{other:?}"),
             Followed::Ended(why) => format!("ended {why:?}"),
+            Followed::Missing(why) => format!("missing {why:?}"),
             Followed::Replay(_) => "replay".into(),
         };
         let Followed::Replay(replay) = &got[0] else {

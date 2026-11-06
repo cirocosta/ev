@@ -825,6 +825,7 @@ mod fixture;
 pub(crate) use fixture::{batch, closed_view, test_view};
 mod folding;
 mod following;
+pub(crate) use following::PREFOLD_FROM;
 mod fork_composer;
 mod forking;
 pub(crate) mod initial;

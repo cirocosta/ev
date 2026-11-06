@@ -1211,7 +1211,7 @@ impl Transcript {
                     });
                 }
                 for call in m.tool_calls {
-                    if call.name == SUBAGENT {
+                    if call.name == crate::event::SUBAGENT_TOOL {
                         self.spawns.push(Spawn {
                             entry,
                             item: turn.items.len(),
@@ -1489,13 +1489,10 @@ fn attach_result(turn: &mut Turn, seq: u64, time: Time, m: Message) -> Option<us
     None
 }
 
-/// The name of the tool that starts subagents.
-const SUBAGENT: &str = "subagent";
-
 /// The session a subagent call runs in: the one it names when it
 /// continues an earlier child, else the id derived from the call.
 fn child(parent: &str, call: &ToolCall) -> Option<Child> {
-    if call.name != SUBAGENT {
+    if call.name != crate::event::SUBAGENT_TOOL {
         return None;
     }
     let argument = |key: &str| {
